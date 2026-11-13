@@ -2720,6 +2720,148 @@ void WorldHeightMap::streamWriteGround(Int x0, Int y0, Int w, Int h, const Unsig
 	}
 }
 
+Int WorldHeightMap::streamTextureClassOfCell(Int x, Int y) const
+{
+	if (x < 0 || y < 0 || x >= m_width || y >= m_height || m_tileNdxes == nullptr) {
+		return -1;
+	}
+	const Int tile = m_tileNdxes[y * m_width + x] >> 2;
+	for (Int c = 0; c < m_numTextureClasses; c++) {
+		const TXTextureClass &tc = m_textureClasses[c];
+		if (tile >= tc.firstTile && tile < tc.firstTile + tc.numTiles) {
+			return c;
+		}
+	}
+	return -1;
+}
+
+/** World Builder's automatic blend (WorldHeightMapEdit::blendToThisClass / blendSpecificTiles), for streamed ground:
+per cell, the neighbouring texture of the highest priority above its own is blended over it - from the one side it
+touches (a straight soft edge), from a corner (a diagonal one), or from two sides at a corner (a long diagonal); a cell
+that the other texture touches on three sides, or on two opposite ones, becomes that texture. */
+Int WorldHeightMap::streamBlendGround(Int x0, Int y0, Int x1, Int y1, const Int *priority, Int numClasses)
+{
+	if (m_tileNdxes == nullptr || m_blendTileNdxes == nullptr || priority == nullptr) {
+		return 0;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > m_width - 1) x1 = m_width - 1;
+	if (y1 > m_height - 1) y1 = m_height - 1;
+	if (x0 > x1 || y0 > y1) {
+		return 0;
+	}
+	const Int w = x1 - x0 + 3, h = y1 - y0 + 3;		// the block and a ring of neighbours
+	std::vector<Int> cls((size_t)(w * h), -1);
+	for (Int j = 0; j < h; j++) {
+		for (Int i = 0; i < w; i++) {
+			cls[(size_t)(j * w + i)] = streamTextureClassOfCell(x0 - 1 + i, y0 - 1 + j);
+		}
+	}
+	auto classAt = [&](Int x, Int y) -> Int { return cls[(size_t)((y - y0 + 1) * w + (x - x0 + 1))]; };
+	auto prio = [&](Int c) -> Int { return c >= 0 && c < numClasses ? priority[c] : -1; };
+	auto tileOf = [&](Int x, Int y, Int c) -> Int {
+		const TXTextureClass &tc = m_textureClasses[c];
+		const Int tile = tc.firstTile + ((x >> 1) % tc.width) + tc.width * ((y >> 1) % tc.width);
+		return (tile << 2) + 2 * (y & 1) + (x & 1);
+	};
+	// the blend descriptions in use, so equal ones are shared (the table holds NUM_BLEND_TILES)
+	std::map<unsigned long long, Int> known;
+	for (Int k = 1; k < m_numBlendedTiles; k++) {
+		const TBlendTileInfo &b = m_blendedTiles[k];
+		const unsigned long long key = ((unsigned long long)(UnsignedInt)b.blendNdx << 32) | ((UnsignedInt)b.horiz << 0) |
+			((UnsignedInt)b.vert << 1) | ((UnsignedInt)b.rightDiagonal << 2) | ((UnsignedInt)b.leftDiagonal << 3) |
+			((UnsignedInt)b.longDiagonal << 4) | ((UnsignedInt)b.inverted << 8) | ((UnsignedInt)(b.customBlendEdgeClass + 1) << 16);
+		known.insert(std::make_pair(key, k));
+	}
+	if (m_numBlendedTiles < 1) {
+		m_numBlendedTiles = 1;		// 0 means "no blend"
+	}
+	Int blended = 0;
+	for (Int y = y0; y <= y1; y++) {
+		for (Int x = x0; x <= x1; x++) {
+			const Int ndx = y * m_width + x;
+			m_blendTileNdxes[ndx] = 0;
+			m_extraBlendTileNdxes[ndx] = 0;
+			const Int own = classAt(x, y);
+			if (own < 0) continue;
+			// the neighbour texture of the highest priority above our own
+			Int best = -1;
+			for (Int j = -1; j <= 1; j++) {
+				for (Int i = -1; i <= 1; i++) {
+					if (i == 0 && j == 0) continue;
+					const Int c = classAt(x + i, y + j);
+					if (c >= 0 && c != own && prio(c) > prio(own) && (best < 0 || prio(c) > prio(best))) best = c;
+				}
+			}
+			if (best < 0) continue;
+			const Bool left = classAt(x - 1, y) == best, right = classAt(x + 1, y) == best;
+			const Bool bottom = classAt(x, y - 1) == best, top = classAt(x, y + 1) == best;
+			const Int sides = (Int)left + (Int)right + (Int)bottom + (Int)top;
+			if (sides >= 3 || (left && right) || (top && bottom)) {
+				m_tileNdxes[ndx] = (Short)tileOf(x, y, best);		// squeezed in: it becomes the other texture
+				continue;
+			}
+			TBlendTileInfo info;
+			memset(&info, 0, sizeof(info));
+			info.blendNdx = tileOf(x, y, best);
+			info.customBlendEdgeClass = -1;
+			Int sx = x, sy = y;
+			Bool longDiagonal = false;
+			if (sides == 1) {
+				sx = left ? x - 1 : right ? x + 1 : x;
+				sy = bottom ? y - 1 : top ? y + 1 : y;
+			} else if (sides == 2) {
+				// two sides at a corner: the long diagonal, from the opposite corner as World Builder does it
+				longDiagonal = true;
+				if (top) sy--;
+				if (bottom) sy++;
+				if (left) sx++;
+				if (right) sx--;
+			} else {
+				// a corner only
+				for (Int j = -1; j <= 1 && sx == x; j += 2) {
+					for (Int i = -1; i <= 1; i += 2) {
+						if (classAt(x + i, y + j) == best) { sx = x + i; sy = y + j; break; }
+					}
+				}
+			}
+			if (sy == y) {
+				info.horiz = true;
+				info.inverted = (sx < x);
+			} else if (sx == x) {
+				info.vert = true;
+				info.inverted = (sy < y);
+			} else {
+				if (sx > x) info.rightDiagonal = true; else info.leftDiagonal = true;
+				info.inverted = (sy < y);
+				if (longDiagonal) {
+					info.longDiagonal = true;
+					info.inverted = !info.inverted;
+					info.rightDiagonal = !info.rightDiagonal;
+					info.leftDiagonal = !info.leftDiagonal;
+				}
+			}
+			const unsigned long long key = ((unsigned long long)(UnsignedInt)info.blendNdx << 32) | ((UnsignedInt)info.horiz << 0) |
+				((UnsignedInt)info.vert << 1) | ((UnsignedInt)info.rightDiagonal << 2) | ((UnsignedInt)info.leftDiagonal << 3) |
+				((UnsignedInt)info.longDiagonal << 4) | ((UnsignedInt)info.inverted << 8) | ((UnsignedInt)(info.customBlendEdgeClass + 1) << 16);
+			Int slot;
+			std::map<unsigned long long, Int>::iterator it = known.find(key);
+			if (it != known.end()) {
+				slot = it->second;
+			} else {
+				if (m_numBlendedTiles >= NUM_BLEND_TILES) continue;		// the table is full: a hard edge
+				slot = m_numBlendedTiles++;
+				m_blendedTiles[slot] = info;
+				known.insert(std::make_pair(key, slot));
+			}
+			m_blendTileNdxes[ndx] = (Short)slot;
+			blended++;
+		}
+	}
+	return blended;
+}
+
 void WorldHeightMap::streamRecomputeCliffs(Int x0, Int y0, Int x1, Int y1)
 {
 	if (m_cellCliffState == nullptr) {

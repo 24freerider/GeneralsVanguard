@@ -2438,7 +2438,13 @@ Matrix4x4 matProj, matView, matWW3D;
 //-------------------------------------------------------------------------------------------------
 void WaterRenderObjClass::renderWater()
 {
-	for (PolygonTrigger *pTrig=PolygonTrigger::getFirstPolygonTrigger(); pTrig; pTrig = pTrig->getNext()) {
+	// GeneralsX @feature ZeroHourEarth: the map's water areas, then the streamed world's (a chain of their own)
+	for (Int gxList = 0; gxList < 2; ++gxList)
+#if RTS_ZEROHOUR
+	for (PolygonTrigger *pTrig = gxList == 0 ? PolygonTrigger::getFirstPolygonTrigger() : g_gxStreamWaterFirst; pTrig; pTrig = pTrig->getNext()) {
+#else
+	for (PolygonTrigger *pTrig = gxList == 0 ? PolygonTrigger::getFirstPolygonTrigger() : nullptr; pTrig; pTrig = pTrig->getNext()) {
+#endif
 		if (pTrig->isWaterArea()) {
 			if (pTrig->getNumPoints()>2) {
 				if (pTrig->isRiver()) {
@@ -3153,6 +3159,15 @@ Real WaterRenderObjClass::getWaterHeight(Real x, Real y)
 	iLoc.x = REAL_TO_INT_FLOOR( x + 0.5f );
 	iLoc.y = REAL_TO_INT_FLOOR( y + 0.5f );
 	iLoc.z = 0;
+
+#if RTS_ZEROHOUR
+	// GeneralsX @feature ZeroHourEarth: the streamed world keeps its water per chunk (PolygonTrigger.h)
+	if (g_gxStreamWaterLookup != nullptr)
+	{
+		PolygonTrigger *pTrig = g_gxStreamWaterLookup(x, y);
+		return pTrig != nullptr ? (Real)pTrig->getPoint(0)->z : INVALID_WATER_HEIGHT;
+	}
+#endif
 
 	for( PolygonTrigger *pTrig = PolygonTrigger::getFirstPolygonTrigger(); pTrig; pTrig = pTrig->getNext() )
 	{

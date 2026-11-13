@@ -80,10 +80,13 @@
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
+#include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/TerrainLogic.h"
 // last: it #defines MAX_LINKS, which Waypoint (GameLogic/TerrainLogic.h) has as an enum
 #include "W3DDevice/GameClient/W3DRoadBuffer.h"
@@ -233,10 +236,17 @@ struct ChunkLine
 	Int points() const { return (Int)(xyz.size() / 3); }
 };
 
+/// One rectangle of water surface (worldserver/chunkgen.py _water): chunk-relative world units, the level in world z.
+struct ChunkWater
+{
+	Real x0, y0, x1, y1, z;
+};
+
 struct Chunk
 {
 	Int cx, cy, n;
 	std::vector<std::string> strings;
+	std::vector<ChunkWater> water;
 	std::vector<Real> heights;					///< n * n world z, rows south to north
 	std::vector<UnsignedByte> ground;		///< n * n ground classes
 	std::vector<ChunkLine> lines;
@@ -256,8 +266,7 @@ struct RawRoad
 };
 void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw);
 
-/// worldserver/chunkgen.py's payload. Water is skipped for now (the terrain already carries its bed).
-/// Runs on the network thread: nothing here touches the game.
+/// worldserver/chunkgen.py's payload. Runs on the network thread: nothing here touches the game.
 Chunk *parseChunk(const std::string &payload)
 {
 	Reader r(payload);
@@ -320,6 +329,28 @@ Chunk *parseChunk(const std::string &payload)
 		if (r.ok && o.tmpl < c->strings.size()) c->objects.push_back(o);
 	}
 	if (!r.ok) { delete c; return nullptr; }
+	// water: rectangles (any polygon is taken by its bounds)
+	const unsigned int numWater = r.get<unsigned int>();
+	if (!r.ok || numWater > 10000) return c;		// an old payload without water is still a chunk
+	for (unsigned int i = 0; i < numWater && r.ok; ++i) {
+		ChunkWater w;
+		w.z = r.get<float>();
+		r.get<unsigned char>();	// flags
+		r.raw(3);
+		const unsigned int points = r.get<unsigned int>();
+		if (points > 100000) break;
+		const unsigned char *pts = r.raw((size_t)points * 8);
+		if (pts == nullptr || points < 3) continue;
+		for (unsigned int k = 0; k < points; ++k) {
+			float xy[2];
+			memcpy(xy, pts + (size_t)k * 8, sizeof(xy));
+			if (k == 0 || xy[0] < w.x0) w.x0 = xy[0];
+			if (k == 0 || xy[0] > w.x1) w.x1 = xy[0];
+			if (k == 0 || xy[1] < w.y0) w.y0 = xy[1];
+			if (k == 0 || xy[1] > w.y1) w.y1 = xy[1];
+		}
+		if (w.x1 - w.x0 >= 1.0f && w.y1 - w.y0 >= 1.0f) c->water.push_back(w);
+	}
 	return c;
 }
 
@@ -495,6 +526,9 @@ private:
 	// ---- game
 	void applyTerrain(Chunk *c, WorldHeightMap *map);
 	void terrainChanged(Bool rebuildPaths);
+	void rebuildWater();										///< the window's water areas, from its chunks
+	void clearWater();
+	static PolygonTrigger *waterLookup(Real x, Real y);	///< g_gxStreamWaterLookup
 	void populate(Chunk *c);
 	void depopulate(Chunk *c);
 	void createQueued(Int budget);
@@ -533,6 +567,7 @@ private:
 	Int m_n, m_window, m_winCx, m_winCy;
 	std::vector<std::string> m_groundClasses;
 	std::vector<Int> m_classToTexture;
+	std::vector<Int> m_texturePriority;		///< per texture class of the base map: soft edges go from higher over lower
 	std::string m_placeName;
 	GXWorldPlace m_openPlace;
 
@@ -543,6 +578,25 @@ private:
 	Int m_unparked = 0, m_rerequested = 0;		///< counters for the log / overlay
 	Bool m_edgeBlocked = FALSE;								///< the camera is held at an edge whose chunks have not come yet
 	Bool m_limitSet = FALSE;
+	// water: one polygon trigger (a water area) per rectangle, and per window chunk the rectangles over it
+	struct WaterRect { PolygonTrigger *trigger; Int x0, y0, x1, y1, z; };
+	std::vector<PolygonTrigger *> m_waterTriggers;
+	std::vector<std::vector<WaterRect> > m_waterGrid;	///< [slot = (cy - winCy) * window + (cx - winCx)]
+	Bool m_waterDirty = FALSE;
+	double m_lastWaterMs = 0.0;
+	// units the window left behind: kept here, at their place in the world, until it comes back to them
+	struct ParkedUnit
+	{
+		std::string tmpl;
+		Int player;
+		double ax, ay;				///< world units from the grid's origin (not the window's)
+		Real angle, health;
+		Int veterancy;
+	};
+	std::vector<ParkedUnit> m_parkedUnits;
+	Int m_unitsParked = 0, m_unitsRestored = 0;
+	void parkUnitsOutside();
+	void restoreParkedUnits();
 
 	// game
 	Bool m_active;
@@ -626,6 +680,7 @@ void GXWorldStream::dropChunks()
 	m_parked.clear();
 	m_requested.clear();
 	m_createQueue.clear();
+	m_parkedUnits.clear();
 }
 
 Bool GXWorldStream::haveChunk(const ChunkKey &key)
@@ -1047,16 +1102,116 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 	map->streamWriteHeights(x0, y0, m_n, m_n, c->heights.data());
 	if (!m_classToTexture.empty()) {
 		map->streamWriteGround(x0, y0, m_n, m_n, c->ground.data(), m_classToTexture.data(), (Int)m_classToTexture.size());
+		// soft edges: the chunk and the ring of its neighbours' cells along it (their edges now meet new ground)
+		if (!m_texturePriority.empty()) {
+			map->streamBlendGround(x0 - 1, y0 - 1, x0 + m_n, y0 + m_n, m_texturePriority.data(), (Int)m_texturePriority.size());
+		}
 	}
 	map->streamRecomputeCliffs(x0 - 1, y0 - 1, x0 + m_n, y0 + m_n);
 	c->applied = TRUE;
 	m_terrainDirty = TRUE;
+	m_waterDirty = TRUE;
+}
+
+/** WATER. Each chunk brings its water as rectangles at the level the elevation data measured there; the ground
+inside a rectangle is either under water (the bed) or above it (the bank), so the shore is where the ground crosses the
+level. Each rectangle is a water area (a polygon trigger) of the map, made again for the whole window whenever its
+chunks change; the game finds them per chunk (g_gxStreamWaterLookup), not by walking hundreds of triggers per query. */
+void GXWorldStream::clearWater()
+{
+	g_gxStreamWaterLookup = nullptr;
+	g_gxStreamWaterFirst = nullptr;
+	// our own chain, outside the map's trigger list (PolygonTrigger.h); one at a time (deleting a trigger deletes the
+	// ones linked after it, recursively)
+	for (size_t i = 0; i < m_waterTriggers.size(); ++i) {
+		m_waterTriggers[i]->setNextPoly(nullptr);
+		deleteInstance(m_waterTriggers[i]);
+	}
+	m_waterTriggers.clear();
+	m_waterGrid.clear();
+}
+
+void GXWorldStream::rebuildWater()
+{
+	m_waterDirty = FALSE;
+	const double t0 = wsNow();
+	clearWater();
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	m_waterGrid.assign((size_t)(m_window * m_window), std::vector<WaterRect>());
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->applied || !inWindow(c->cx, c->cy) || c->water.empty()) continue;
+		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+		std::vector<WaterRect> &slot = m_waterGrid[(size_t)((c->cy - m_winCy) * m_window + (c->cx - m_winCx))];
+		for (size_t k = 0; k < c->water.size(); ++k) {
+			const ChunkWater &w = c->water[k];
+			WaterRect r;
+			r.x0 = REAL_TO_INT_FLOOR(ox + w.x0 + 0.5f); r.x1 = REAL_TO_INT_FLOOR(ox + w.x1 + 0.5f);
+			r.y0 = REAL_TO_INT_FLOOR(oy + w.y0 + 0.5f); r.y1 = REAL_TO_INT_FLOOR(oy + w.y1 + 0.5f);
+			r.z = REAL_TO_INT_FLOOR(w.z + 0.5f);
+			PolygonTrigger *t = newInstance(PolygonTrigger)(4);
+			t->setTriggerName(AsciiString("GXStreamWater"));
+			t->setWaterArea(TRUE);
+			t->setShouldRender(TRUE);
+			ICoord3D p;
+			p.z = r.z;
+			p.x = r.x0; p.y = r.y0; t->addPoint(p);
+			p.x = r.x1; p.y = r.y0; t->addPoint(p);
+			p.x = r.x1; p.y = r.y1; t->addPoint(p);
+			p.x = r.x0; p.y = r.y1; t->addPoint(p);
+			t->setNextPoly(m_waterTriggers.empty() ? nullptr : m_waterTriggers.back());
+			m_waterTriggers.push_back(t);
+			g_gxStreamWaterFirst = t;
+			r.trigger = t;
+			slot.push_back(r);
+		}
+	}
+	g_gxStreamWaterLookup = &GXWorldStream::waterLookup;
+	if (TheTerrainRenderObject != nullptr) {
+		std::vector<Int> boxes;
+		boxes.reserve(m_waterTriggers.size() * 4);
+		for (size_t s = 0; s < m_waterGrid.size(); ++s) {
+			for (size_t k = 0; k < m_waterGrid[s].size(); ++k) {
+				const WaterRect &r = m_waterGrid[s][k];
+				boxes.push_back(r.x0); boxes.push_back(r.y0); boxes.push_back(r.x1); boxes.push_back(r.y1);
+			}
+		}
+		TheTerrainRenderObject->streamWaterChanged(boxes.empty() ? nullptr : boxes.data(), (Int)(boxes.size() / 4));
+	}
+	m_lastWaterMs = (wsNow() - t0) * 1000.0;
+}
+
+PolygonTrigger *GXWorldStream::waterLookup(Real x, Real y)
+{
+	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || self->m_waterGrid.empty()) return nullptr;
+	const Real chunkUnits = self->m_n * MAP_XY_FACTOR;
+	const Int ix = REAL_TO_INT_FLOOR(x + 0.5f), iy = REAL_TO_INT_FLOOR(y + 0.5f);
+	PolygonTrigger *best = nullptr;
+	Int bestZ = 0;
+	// the point's chunk and, on its edge, the chunk before it (a rectangle ends on the next chunk's first vertex)
+	const Int sx = REAL_TO_INT_FLOOR(x / chunkUnits), sy = REAL_TO_INT_FLOOR(y / chunkUnits);
+	for (Int dy = -1; dy <= 0; ++dy) {
+		for (Int dx = -1; dx <= 0; ++dx) {
+			const Int cx = sx + dx, cy = sy + dy;
+			if (cx < 0 || cy < 0 || cx >= self->m_window || cy >= self->m_window) continue;
+			const std::vector<WaterRect> &slot = self->m_waterGrid[(size_t)(cy * self->m_window + cx)];
+			for (size_t k = 0; k < slot.size(); ++k) {
+				const WaterRect &r = slot[k];
+				if (ix < r.x0 || ix > r.x1 || iy < r.y0 || iy > r.y1) continue;
+				if (best == nullptr || r.z > bestZ) { best = r.trigger; bestZ = r.z; }
+			}
+		}
+	}
+	return best;
 }
 
 /** The ground of the window changed: redraw it, and (after a shift) rebuild what the pathfinder knows of it. */
 void GXWorldStream::terrainChanged(Bool rebuildPaths)
 {
 	m_terrainDirty = FALSE;
+	// the water first: the pathfinder classifies cells under water as water
+	if (m_waterDirty) rebuildWater();
 	const double t0 = wsNow();
 	if (TheTerrainRenderObject != nullptr) {
 		TheTerrainRenderObject->streamTerrainChanged();
@@ -1376,6 +1531,81 @@ Object *GXWorldStream::spawnUnit(const char *templateName, Real heading)
 	return obj;
 }
 
+/** UNITS OUTSIDE THE WINDOW. The map is only the window: a unit the window left behind would stand off the map, where
+the game pulls it back on and hurts it. So it is taken out of the game and kept here - its type, owner, health,
+veterancy, heading and its place in the world - and made again at that very place when the window comes back to it,
+however far away the camera went meanwhile. The world's own buildings come and go with their chunks instead. */
+void GXWorldStream::parkUnitsOutside()
+{
+	if (TheGameLogic == nullptr || ThePlayerList == nullptr) return;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	const Real extent = m_window * chunkUnits;
+	std::set<ObjectID> world;		// the chunks' buildings
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		const std::vector<ChunkObject> &objs = it->second->objects;
+		for (size_t i = 0; i < objs.size(); ++i) if (objs[i].created != INVALID_ID) world.insert(objs[i].created);
+	}
+	std::vector<Object *> out;
+	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
+		const Coord3D *p = obj->getPosition();
+		if (p->x >= 0.0f && p->y >= 0.0f && p->x < extent && p->y < extent) continue;
+		// (a chunk that left the window destroys its buildings, but they leave the list only at the end of the frame)
+		if (obj->isDestroyed() || obj->isContained() || obj->isEffectivelyDead() || world.find(obj->getID()) != world.end()) continue;
+		if (obj->isKindOf(KINDOF_PROJECTILE) || obj->isKindOf(KINDOF_INERT) || obj->isKindOf(KINDOF_BRIDGE) ||
+				obj->isKindOf(KINDOF_BRIDGE_TOWER)) continue;
+		out.push_back(obj);
+	}
+	for (size_t i = 0; i < out.size(); ++i) {
+		Object *obj = out[i];
+		ParkedUnit u;
+		u.tmpl = obj->getTemplate()->getName().str();
+		Player *owner = obj->getControllingPlayer();
+		u.player = owner != nullptr ? owner->getPlayerIndex() : -1;
+		u.ax = (double)m_winCx * chunkUnits + obj->getPosition()->x;
+		u.ay = (double)m_winCy * chunkUnits + obj->getPosition()->y;
+		u.angle = obj->getOrientation();
+		BodyModuleInterface *body = obj->getBodyModule();
+		u.health = body != nullptr ? body->getHealth() : 0.0f;
+		u.veterancy = obj->getExperienceTracker() != nullptr ? (Int)obj->getExperienceTracker()->getVeterancyLevel() : 0;
+		m_parkedUnits.push_back(u);
+		++m_unitsParked;
+		wsLog("unit parked: %s of player %d at %.0f,%.0f, health %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health);
+		TheGameLogic->destroyObject(obj);
+	}
+}
+
+void GXWorldStream::restoreParkedUnits()
+{
+	if (m_parkedUnits.empty() || TheGameLogic == nullptr || ThePlayerList == nullptr) return;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	const Real extent = m_window * chunkUnits;
+	const Real inset = 0.5f * chunkUnits;		// well inside, so it is not parked again at once
+	for (size_t i = 0; i < m_parkedUnits.size();) {
+		const ParkedUnit &u = m_parkedUnits[i];
+		Coord3D pos;
+		pos.x = (Real)(u.ax - (double)m_winCx * chunkUnits);
+		pos.y = (Real)(u.ay - (double)m_winCy * chunkUnits);
+		if (pos.x < inset || pos.y < inset || pos.x > extent - inset || pos.y > extent - inset) { ++i; continue; }
+		const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(u.tmpl.c_str()), FALSE);
+		Player *player = u.player >= 0 ? ThePlayerList->getNthPlayer(u.player) : nullptr;
+		Object *obj = tmpl != nullptr && player != nullptr ? TheThingFactory->newObject(tmpl, player->getDefaultTeam()) : nullptr;
+		if (obj != nullptr) {
+			pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
+			obj->setOrientation(u.angle);
+			obj->setPosition(&pos);
+			BodyModuleInterface *body = obj->getBodyModule();
+			if (body != nullptr && u.health > 0.0f && u.health < body->getHealth()) body->internalChangeHealth(u.health - body->getHealth());
+			if (obj->getExperienceTracker() != nullptr && u.veterancy > 0) {
+				obj->getExperienceTracker()->setVeterancyLevel((VeterancyLevel)u.veterancy, FALSE);
+			}
+			++m_unitsRestored;
+			wsLog("unit restored: %s of player %d at %.0f,%.0f, health %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health);
+		}
+		m_parkedUnits[i] = m_parkedUnits.back();
+		m_parkedUnits.pop_back();
+	}
+}
+
 /** The centre of attention: the followed vehicle, else the point the camera looks at. */
 Bool GXWorldStream::focusPoint(Coord3D *pos, Real *heading)
 {
@@ -1462,10 +1692,24 @@ void GXWorldStream::onMapLoaded()
 	}
 	const double t0 = wsNow();
 	m_classToTexture.clear();
+	m_texturePriority.clear();
 	for (size_t i = 0; i < m_groundClasses.size(); ++i) {
 		const Int tex = map->streamFindTextureClass(m_groundClasses[i].c_str());
 		if (tex < 0) wsLog("ground texture %s is not in the base map", m_groundClasses[i].c_str());
 		m_classToTexture.push_back(tex);
+		if (tex < 0) continue;
+		// which texture softens its edge over which: living cover over bare ground over paving (each one distinct)
+		static const struct { const char *name; Int priority; } kOrder[] = {
+			{ "CliffMediumType1", 10 }, { "RocksMediumType1", 20 }, { "AsphaltType1", 30 }, { "ConcreteType1", 32 },
+			{ "CobblestoneType1", 34 }, { "Cobble01", 36 }, { "WoodType1", 38 }, { "SandMediumType1", 40 },
+			{ "DirtMediumType1", 50 }, { "GrassMediumType38a", 60 }, { "GrassMediumType1", 70 }, { "GrassMediumType11", 80 },
+		};
+		Int priority = 100 + (Int)i;
+		for (size_t k = 0; k < sizeof(kOrder) / sizeof(kOrder[0]); ++k) {
+			if (m_groundClasses[i] == kOrder[k].name) priority = kOrder[k].priority;
+		}
+		if ((Int)m_texturePriority.size() <= tex) m_texturePriority.resize((size_t)tex + 1, -1);
+		m_texturePriority[(size_t)tex] = priority;
 	}
 	m_createQueue.clear();
 	Int applied = 0;
@@ -1539,8 +1783,9 @@ void GXWorldStream::onMapLoaded()
 	const Int queued = (Int)m_createQueue.size();
 	createQueued(1 << 30);
 	requestAround(kPrefetchRing);
-	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %d/%d bridges, %s mode, %.0f ms (terrain %.0f, roads %.0f, radar %.0f)",
-		applied, queued, m_roadPieces, m_roadSegments, m_bridges, m_bridgeCandidates, m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE ? "vehicle" : "free camera",
+	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %d/%d bridges, %d water areas (%.1f ms), %s mode, %.0f ms (terrain %.0f, roads %.0f, radar %.0f)",
+		applied, queued, m_roadPieces, m_roadSegments, m_bridges, m_bridgeCandidates, (Int)m_waterTriggers.size(), m_lastWaterMs,
+		m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE ? "vehicle" : "free camera",
 		(wsNow() - t0) * 1000.0, (tTerrain - t0) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
 }
 
@@ -1569,6 +1814,7 @@ void GXWorldStream::onGameEnded()
 	}
 	if (TheRadar != nullptr) TheRadar->setStreamView(1.0f);
 	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
+	clearWater();
 	if (TheTacticalView != nullptr) {
 		TheTacticalView->setCameraAreaConstraintsEnabled(TRUE);
 		TheTacticalView->setStreamLimit(nullptr);
@@ -1623,11 +1869,14 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 
 	// 2. everything that has a position
 	Object *vehicle = findVehicle();
-	Coord3D goal;
-	Bool moving = FALSE;
-	if (vehicle != nullptr && vehicle->getAIUpdateInterface() != nullptr && vehicle->getAIUpdateInterface()->isMoving()) {
-		goal = *vehicle->getAIUpdateInterface()->getGoalPosition();
-		moving = TRUE;
+	// every unit on its way somewhere: its goal is a point of the window, which moves with the ground too (else it
+	// would keep heading for the old spot - the same place on screen, the middle of the camera)
+	std::vector<std::pair<ObjectID, Coord3D> > goals;
+	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
+		AIUpdateInterface *ai = obj->getAIUpdateInterface();
+		if (ai != nullptr && ai->isMoving() && ai->getGoalPosition() != nullptr) {
+			goals.push_back(std::make_pair(obj->getID(), *ai->getGoalPosition()));
+		}
 	}
 	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
 		Coord3D pos = *obj->getPosition();
@@ -1655,17 +1904,25 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	// 3. the bridges (their logic does not move with the objects: they are built again where they are now), the
 	// terrain picture and the pathfinder (cells moved under every object), the roads, the radar
 	const double tObjects = wsNow();
+	m_waterDirty = TRUE;		// every water area moved with the ground
 	rebuildBridges(TRUE);
 	const double tBridges = wsNow();
 	terrainChanged(TRUE);
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		if (it->second->applied && !it->second->populated) populate(it->second);
 	}
-	if (moving) {
+	for (size_t g = 0; g < goals.size(); ++g) {
+		Object *obj = TheGameLogic->findObjectByID(goals[g].first);
+		if (obj == nullptr || obj->getAIUpdateInterface() == nullptr) continue;
+		Coord3D goal = goals[g].second;
 		goal.x -= dx;
 		goal.y -= dy;
-		vehicle->getAIUpdateInterface()->aiMoveToPosition(&goal, CMD_FROM_AI);
+		obj->getAIUpdateInterface()->aiMoveToPosition(&goal, CMD_FROM_AI);
 	}
+	// units the window left behind are kept off the map (they would be pulled back onto it and hurt), and the ones
+	// the window came back to stand again where they stood
+	parkUnitsOutside();
+	restoreParkedUnits();
 	// the drawn roads move with the ground now; the strip that came in gets its roads a moment later
 	const double tTerrain = wsNow();
 	if (TheTerrainRenderObject != nullptr) TheTerrainRenderObject->streamTranslateRoads(-dx, -dy);
@@ -1690,10 +1947,10 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	}
 	requestAround(kPrefetchRing);
 	++m_shifts;
-	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d bridge(s), "
+	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d bridge(s), %d water area(s) (%.1f ms), "
 		"memory %d + %d parked (%d parked now, %d taken back, %d asked again), %.1f ms "
 		"(scroll %.1f, strip %.1f, objects %.1f, bridges %.1f, visual %.1f, paths %.1f, roads moved %.1f, radar %.1f)",
-		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_bridges,
+		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_bridges, (Int)m_waterTriggers.size(), m_lastWaterMs,
 		(Int)m_chunks.size(), (Int)m_parked.size(), parked, m_unparked, m_rerequested, (wsNow() - t0) * 1000.0,
 		(tScroll - t0) * 1000.0, (tStrip - tScroll) * 1000.0, (tObjects - tStrip) * 1000.0, (tBridges - tObjects) * 1000.0,
 		m_lastVisualMs, m_lastPathMs, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
@@ -1858,6 +2115,8 @@ void GXWorldStream::logicUpdate()
 			w.put<float>(heading);
 			sendMessage(M_POSITION, w.b);
 			requestAround(kPrefetchRing);
+			parkUnitsOutside();		// a unit that drove off the window's edge by itself
+			restoreParkedUnits();
 
 			static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
 			if (s_trace) {

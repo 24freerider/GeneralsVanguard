@@ -150,3 +150,12 @@ public:
 	const WaterHandle* getWaterHandle() const;
 	Bool isValid() const;
 };
+
+/// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration's water: hundreds of streamed water rectangles, kept
+/// per chunk (GXWorldStream.cpp). While set, the water at (x, y) is looked up there - the highest water area there, or
+/// nullptr - instead of walking the whole list of polygon triggers (TerrainLogic::getWaterHandle, W3DWater getWaterHeight).
+/// The streamed water areas are NOT in the map's trigger list (objects keep pointers to the trigger areas they stand in,
+/// scripts walk it): they are a chain of their own, linked by getNext(), drawn by W3DWater renderWater after the map's.
+typedef PolygonTrigger *(*GXStreamWaterLookupFn)(Real x, Real y);
+extern GXStreamWaterLookupFn g_gxStreamWaterLookup;
+extern PolygonTrigger *g_gxStreamWaterFirst;

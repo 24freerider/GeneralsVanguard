@@ -296,6 +296,11 @@ public:  // height map info.
 	void streamWriteGround(Int x0, Int y0, Int w, Int h, const UnsignedByte *cls, const Int *classToTexture, Int numClasses);
 	/// Recompute the cliff flags of the cells in [x0, x1] x [y0, y1] from the heights (after writing them).
 	void streamRecomputeCliffs(Int x0, Int y0, Int x1, Int y1);
+	/// Soft edges between textures in [x0, x1] x [y0, y1], as World Builder's automatic blend makes them: a cell next
+	/// to a texture of higher priority (priority[] per texture class of this map, -1 = never blends) gets that texture
+	/// blended over it from that side or corner. Returns the number of cells blended.
+	Int streamBlendGround(Int x0, Int y0, Int x1, Int y1, const Int *priority, Int numClasses);
+	Int streamTextureClassOfCell(Int x, Int y) const;	///< the texture class of a cell's base tile, or -1
 
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 Reads the dataSize samples of a HeightMapData chunk of any version,
 	/// from just after its dataSize field, into a new[] array. The caller has checked dataSize against the map size.

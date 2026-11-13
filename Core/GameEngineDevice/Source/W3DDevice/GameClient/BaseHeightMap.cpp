@@ -2609,6 +2609,26 @@ void BaseHeightMapRenderObjClass::streamTerrainChanged()
 	}
 }
 
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed water areas were made again (a shift, a chunk that
+came): the terrain tiles that blend softly into the water are found again - only under the water areas (`boxes`:
+x0 y0 x1 y1 world units each), a whole-map scan is ~330,000 tiles. */
+void BaseHeightMapRenderObjClass::streamWaterChanged(const Int *boxes, Int count)
+{
+	if (m_map == nullptr) {
+		return;
+	}
+	m_numShoreLineTiles = 0;
+	const Int border = m_map->getBorderSizeInline();
+	for (Int k = 0; k < count; k++) {
+		const Int *b = boxes + 4 * k;
+		updateShorelineTiles((Int)(b[0] / MAP_XY_FACTOR) + border - 1, (Int)(b[1] / MAP_XY_FACTOR) + border - 1,
+			(Int)(b[2] / MAP_XY_FACTOR) + border + 2, (Int)(b[3] / MAP_XY_FACTOR) + border + 2, m_map);
+	}
+	if (count == 0) {
+		recordShoreLineSortInfos();
+	}
+}
+
 #if RTS_ZEROHOUR
 //=============================================================================
 // BaseHeightMapRenderObjClass::streamSetRoads

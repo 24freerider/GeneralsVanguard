@@ -134,6 +134,7 @@ public:
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The height map was rewritten under us (the World Exploration
 	/// window scrolled, or a streamed chunk arrived): new height range, rebuild the drawn terrain next frame.
 	void streamTerrainChanged();
+	void streamWaterChanged(const Int *boxes, Int count);	///< GeneralsX @feature ZeroHourEarth: the streamed water areas changed: the soft shore again
 #if RTS_ZEROHOUR
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed window's roads (W3DRoadBuffer::loadStreamRoads);
 	/// count < 0 = World Exploration ended, back to the map's own roads. Returns the road pieces now in the buffer.
