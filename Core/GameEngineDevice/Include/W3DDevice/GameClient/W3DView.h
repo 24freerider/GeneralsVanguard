@@ -274,6 +274,7 @@ public:
 	virtual void setFreeCamera( Bool on ) override { m_gxFreeCamera = on; }	///< GeneralsX @feature ZeroHourEarth
 	virtual Bool isFreeCamera() const override { return m_gxFreeCamera; }
 	virtual void setCameraAreaConstraintsEnabled( Bool on ) override { m_gxNoAreaConstraints = !on; m_cameraAreaConstraintsValid = false; }
+	virtual void setStreamLimit( const Region2D *limit ) override;
 
 	virtual void setGuardBandBias( const Coord2D *gb ) override { m_guardBandBias.x = gb->x; m_guardBandBias.y = gb->y; }
 
@@ -321,6 +322,11 @@ private:
 	Bool m_recalcCameraConstraintsAfterScrolling; ///< Recalculates the camera area constraints after the user has moved the camera
 	Bool m_gxFreeCamera = FALSE;					///< GeneralsX @feature ZeroHourEarth: no height settling (setFreeCamera)
 	Bool m_gxNoAreaConstraints = FALSE;		///< GeneralsX @feature ZeroHourEarth: the camera may leave the map
+	Bool m_gxLimitOn = FALSE;							///< GeneralsX @feature ZeroHourEarth: setStreamLimit
+	Region2D m_gxLimit;
+	Bool m_gxLimitPrevValid = FALSE;
+	Coord2D m_gxLimitPrev;								///< the look-at point when the limit was last applied
+	void applyStreamLimit();
 	Bool m_recalcCamera; ///< Recalculates the camera transform in the next render update
 
 	Real getHeightAroundPos(Real x, Real y, Real terrainSampleSize = TERRAIN_SAMPLE_SIZE) const;

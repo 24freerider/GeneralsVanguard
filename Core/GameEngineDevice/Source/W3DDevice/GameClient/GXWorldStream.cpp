@@ -117,7 +117,7 @@ enum
 const int kPort = 47800;
 const unsigned int kProtocol = 2;
 const char *const kVehicle = "AmericaVehicleHumvee";
-const char *const kScout = "AmericaInfantryRanger";
+const char *const kScout = "AmericaVehicleDozer";		// the RTS / free camera mode's unit
 const Real kStartCameraHeight = 560.0f;	// world units above the ground (1 unit = 0.25 m at 1:1): driving
 const Real kRtsCameraHeight = 900.0f;		// the RTS / free camera's start
 const Real kShiftHysteresis = 0.1f;			// of a chunk: the centre must be this far past the middle chunk's edge
@@ -127,6 +127,10 @@ const Real kFreeCameraMaxHeight = 8000.0f;
 const Int kMaxBridges = 12;							// the pathfinder has 13 bridge layers (LAYER_GROUND+1 .. LAYER_WALL-1)
 const double kShiftRoadDelay = 0.15;		// s after a shift before the roads are rebuilt (they are moved at once)
 const Int kPrefetchRing = 2;						// chunks around the window kept downloaded and prepared
+const Int kKeepRing = 3;								// chunks farther than this from the window are parked (kept in memory, out of the game)
+const size_t kParkedMax = 600;					// parked chunks kept for a way back (~30-60 KB each); the oldest go first
+const double kRequestTimeout = 8.0;			// s: a chunk asked for and not come by then is asked for again
+const Real kEdgeSlack = 0.5f;						// of a chunk: how far past the shift point the camera may go while the strip is missing
 
 enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
@@ -239,7 +243,8 @@ struct Chunk
 	std::vector<ChunkObject> objects;
 	Bool applied;												///< its ground is in the window, at the window's current place
 	Bool populated;											///< its objects were queued / created
-	Chunk() : cx(0), cy(0), n(0), applied(FALSE), populated(FALSE) {}
+	UnsignedInt parkedAt;								///< when it was parked (a serial), for dropping the oldest
+	Chunk() : cx(0), cy(0), n(0), applied(FALSE), populated(FALSE), parkedAt(0) {}
 };
 
 /// A road as it comes: the centre of every ribbon point and its height.
@@ -481,6 +486,11 @@ private:
 	Bool inWindow(Int cx, Int cy) const { return cx >= m_winCx && cx < m_winCx + m_window && cy >= m_winCy && cy < m_winCy + m_window; }
 	Int windowChunksPresent() const;
 	void dropChunks();
+	Bool haveChunk(const ChunkKey &key);			///< in memory (a parked chunk is taken back)
+	Bool wanted(const ChunkKey &key, double now);	///< neither here nor parked nor asked for recently
+	void parkChunk(Chunk *c);
+	Bool stripReady(Int dcx, Int dcy);				///< every chunk a shift by (dcx, dcy) brings in is in memory (asks for the rest)
+	void updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Bool readyS);
 
 	// ---- game
 	void applyTerrain(Chunk *c, WorldHeightMap *map);
@@ -527,7 +537,12 @@ private:
 	GXWorldPlace m_openPlace;
 
 	std::map<ChunkKey, Chunk *> m_chunks;
-	std::set<ChunkKey> m_requested;
+	std::map<ChunkKey, double> m_requested;		///< asked for at this time, not come yet
+	std::map<ChunkKey, Chunk *> m_parked;			///< left behind: kept for the way back, out of the game
+	UnsignedInt m_parkSerial = 0;
+	Int m_unparked = 0, m_rerequested = 0;		///< counters for the log / overlay
+	Bool m_edgeBlocked = FALSE;								///< the camera is held at an edge whose chunks have not come yet
+	Bool m_limitSet = FALSE;
 
 	// game
 	Bool m_active;
@@ -605,8 +620,95 @@ void GXWorldStream::dropChunks()
 		delete it->second;
 	}
 	m_chunks.clear();
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_parked.begin(); it != m_parked.end(); ++it) {
+		delete it->second;
+	}
+	m_parked.clear();
 	m_requested.clear();
 	m_createQueue.clear();
+}
+
+Bool GXWorldStream::haveChunk(const ChunkKey &key)
+{
+	if (m_chunks.find(key) != m_chunks.end()) return TRUE;
+	std::map<ChunkKey, Chunk *>::iterator it = m_parked.find(key);
+	if (it == m_parked.end()) return FALSE;
+	Chunk *c = it->second;
+	m_parked.erase(it);
+	c->applied = FALSE;
+	c->populated = FALSE;
+	m_chunks[key] = c;
+	++m_unparked;
+	return TRUE;
+}
+
+Bool GXWorldStream::wanted(const ChunkKey &key, double now)
+{
+	if (haveChunk(key)) return FALSE;
+	std::map<ChunkKey, double>::iterator it = m_requested.find(key);
+	if (it == m_requested.end()) return TRUE;
+	return now - it->second >= kRequestTimeout;	// lost or still far down the server's list: ask again (it keeps one entry per chunk)
+}
+
+/** Keep a chunk that fell behind in memory, out of the game (its objects are already gone, destroyed ones stay
+marked), so coming back needs no server at all. Past kParkedMax the longest parked go. */
+void GXWorldStream::parkChunk(Chunk *c)
+{
+	const ChunkKey key = { c->cx, c->cy };
+	c->applied = FALSE;
+	c->populated = FALSE;
+	c->parkedAt = ++m_parkSerial;
+	m_requested.erase(key);
+	m_parked[key] = c;
+	while (m_parked.size() > kParkedMax) {
+		std::map<ChunkKey, Chunk *>::iterator oldest = m_parked.begin();
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_parked.begin(); it != m_parked.end(); ++it) {
+			if (it->second->parkedAt < oldest->second->parkedAt) oldest = it;
+		}
+		delete oldest->second;
+		m_parked.erase(oldest);
+	}
+}
+
+Bool GXWorldStream::stripReady(Int dcx, Int dcy)
+{
+	const Int nx = m_winCx + dcx, ny = m_winCy + dcy;
+	const double now = wsNow();
+	Bool ready = TRUE;
+	for (Int cy = ny; cy < ny + m_window; ++cy) {
+		for (Int cx = nx; cx < nx + m_window; ++cx) {
+			if (inWindow(cx, cy)) continue;
+			const ChunkKey key = { cx, cy };
+			if (haveChunk(key)) continue;
+			ready = FALSE;
+			if (wanted(key, now)) requestBlock(cx, cy, 1, 1);
+		}
+	}
+	return ready;
+}
+
+/** Hold the camera inside the window on a side whose next strip has not come yet: it slows down past the shift
+point and stops kEdgeSlack further (W3DView::setStreamLimit). Not for a camera following the vehicle. */
+void GXWorldStream::updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Bool readyS)
+{
+	if (TheTacticalView == nullptr) return;
+	Object *vehicle = findVehicle();
+	const Bool follow = vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
+	if (follow || (readyE && readyW && readyN && readyS)) {
+		if (m_limitSet) TheTacticalView->setStreamLimit(nullptr);
+		m_limitSet = FALSE;
+		return;
+	}
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	const Int mid = m_window / 2;
+	const Real kNoLimit = 1.0e9f;
+	Region2D r;
+	r.lo.x = readyW ? -kNoLimit : (mid - kShiftHysteresis - kEdgeSlack) * chunkUnits;
+	r.hi.x = readyE ? kNoLimit : (mid + 1 + kShiftHysteresis + kEdgeSlack) * chunkUnits;
+	r.lo.y = readyS ? -kNoLimit : (mid - kShiftHysteresis - kEdgeSlack) * chunkUnits;
+	r.hi.y = readyN ? kNoLimit : (mid + 1 + kShiftHysteresis + kEdgeSlack) * chunkUnits;
+	TheTacticalView->setStreamLimit(&r);
+	m_limitSet = TRUE;
 }
 
 void GXWorldStream::setSettings(const GXWorldSettings &settings)
@@ -812,8 +914,8 @@ void GXWorldStream::handle(const Message &m)
 		if (c == nullptr) { wsLog("a damaged chunk was dropped"); break; }
 		if (c->n != m_n || !m_hasSession) { delete c; break; }
 		const ChunkKey key = { c->cx, c->cy };
-		std::map<ChunkKey, Chunk *>::iterator it = m_chunks.find(key);
-		if (it != m_chunks.end()) { delete c; break; }	// already have it
+		m_requested.erase(key);		// it came: it may be asked for again once it is dropped
+		if (m_chunks.find(key) != m_chunks.end() || m_parked.find(key) != m_parked.end()) { delete c; break; }	// already have it
 		m_chunks[key] = c;
 		if (m_state == STATE_OPENING && windowChunksPresent() == m_window * m_window) {
 			m_state = STATE_SESSION_READY;
@@ -899,10 +1001,15 @@ Real GXWorldStream::getOpenProgress() const
 void GXWorldStream::requestBlock(Int cx0, Int cy0, Int nx, Int ny)
 {
 	Bool any = FALSE;
+	const double now = wsNow();
 	for (Int j = 0; j < ny; ++j) {
 		for (Int i = 0; i < nx; ++i) {
 			const ChunkKey key = { cx0 + i, cy0 + j };
-			if (m_chunks.find(key) == m_chunks.end() && m_requested.insert(key).second) any = TRUE;
+			if (wanted(key, now)) {
+				if (m_requested.find(key) != m_requested.end()) ++m_rerequested;
+				m_requested[key] = now;
+				any = TRUE;
+			}
 		}
 	}
 	if (!any) return;
@@ -916,11 +1023,12 @@ void GXWorldStream::requestBlock(Int cx0, Int cy0, Int nx, Int ny)
 void GXWorldStream::requestAround(Int ring)
 {
 	if (!m_connected) return;
+	const double now = wsNow();
 	for (Int cy = m_winCy - ring; cy < m_winCy + m_window + ring; ++cy) {
 		Int runStart = 0, runLen = 0;
 		for (Int cx = m_winCx - ring; cx <= m_winCx + m_window + ring; ++cx) {
 			const ChunkKey key = { cx, cy };
-			const Bool missing = cx < m_winCx + m_window + ring && m_chunks.find(key) == m_chunks.end() && m_requested.find(key) == m_requested.end();
+			const Bool missing = cx < m_winCx + m_window + ring && wanted(key, now);
 			if (missing) {
 				if (runLen == 0) runStart = cx;
 				++runLen;
@@ -1463,6 +1571,9 @@ void GXWorldStream::onGameEnded()
 	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
 	if (TheTacticalView != nullptr) {
 		TheTacticalView->setCameraAreaConstraintsEnabled(TRUE);
+		TheTacticalView->setStreamLimit(nullptr);
+		m_limitSet = FALSE;
+		m_edgeBlocked = FALSE;
 		if (m_settings.wireframe) TheTacticalView->set3DWireFrameMode(FALSE);
 	}
 	if (TheTerrainRenderObject != nullptr) {
@@ -1525,6 +1636,8 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		obj->setPosition(&pos);
 	}
 	if (TheTacticalView != nullptr) {
+		TheTacticalView->setStreamLimit(nullptr);		// a jump by a chunk, not a step toward the edge; set again next frame
+		m_limitSet = FALSE;
 		Coord3D look = TheTacticalView->getPosition();
 		look.x -= dx;
 		look.y -= dy;
@@ -1562,21 +1675,26 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	refreshRadar();
 	const double tRadar = wsNow();
 
-	// 4. forget what is far behind, ask for what is ahead
+	// 4. park what is far behind (kept for the way back), ask for what is ahead
+	Int parked = 0;
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end();) {
 		Chunk *c = it->second;
-		if (c->cx < m_winCx - 3 || c->cx >= m_winCx + m_window + 3 || c->cy < m_winCy - 3 || c->cy >= m_winCy + m_window + 3) {
-			delete c;
+		if (c->cx < m_winCx - kKeepRing || c->cx >= m_winCx + m_window + kKeepRing ||
+				c->cy < m_winCy - kKeepRing || c->cy >= m_winCy + m_window + kKeepRing) {
 			it = m_chunks.erase(it);
+			parkChunk(c);
+			++parked;
 		} else {
 			++it;
 		}
 	}
 	requestAround(kPrefetchRing);
 	++m_shifts;
-	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d bridge(s), %.1f ms "
+	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d bridge(s), "
+		"memory %d + %d parked (%d parked now, %d taken back, %d asked again), %.1f ms "
 		"(scroll %.1f, strip %.1f, objects %.1f, bridges %.1f, visual %.1f, paths %.1f, roads moved %.1f, radar %.1f)",
-		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_bridges, (wsNow() - t0) * 1000.0,
+		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_bridges,
+		(Int)m_chunks.size(), (Int)m_parked.size(), parked, m_unparked, m_rerequested, (wsNow() - t0) * 1000.0,
 		(tScroll - t0) * 1000.0, (tStrip - tScroll) * 1000.0, (tObjects - tStrip) * 1000.0, (tBridges - tObjects) * 1000.0,
 		m_lastVisualMs, m_lastPathMs, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
 }
@@ -1660,8 +1778,18 @@ void GXWorldStream::logicUpdate()
 	static const char *s_pan = getenv("ZHE_AUTOPAN");
 	if (s_pan != nullptr && s_pan[0] != '\0' && TheTacticalView != nullptr && m_cameraFrames == 0 &&
 			!(vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera)) {
-		const Real heading = (Real)atof(s_pan) * 3.14159265f / 180.0f;
-		const Real speed = 160.0f / (Real)(Int)LOGICFRAMES_PER_SECOND;	// units per logic frame (4 units = 1 m)
+		// ZHE_AUTOPANSPEED=<units/s> (default 160); ZHE_AUTOPANBACK=<s>: turn round after that long (the way back
+		// must find the world it left)
+		static const char *s_panSpeed = getenv("ZHE_AUTOPANSPEED");
+		static const char *s_panBack = getenv("ZHE_AUTOPANBACK");
+		static UnsignedInt s_panFrames = 0;
+		++s_panFrames;
+		Real heading = (Real)atof(s_pan) * 3.14159265f / 180.0f;
+		if (s_panBack != nullptr && atof(s_panBack) > 0.0 && s_panFrames > (UnsignedInt)(atof(s_panBack) * LOGICFRAMES_PER_SECOND)) {
+			heading += 3.14159265f;
+		}
+		const Real unitsPerSecond = s_panSpeed != nullptr && atof(s_panSpeed) > 0.0 ? (Real)atof(s_panSpeed) : 160.0f;
+		const Real speed = unitsPerSecond / (Real)(Int)LOGICFRAMES_PER_SECOND;	// units per logic frame (4 units = 1 m)
 		Coord3D look = TheTacticalView->getPosition();
 		look.x += cosf(heading) * speed;
 		look.y += sinf(heading) * speed;
@@ -1675,19 +1803,49 @@ void GXWorldStream::logicUpdate()
 		const Real chunkUnits = m_n * MAP_XY_FACTOR;
 		const Int mid = m_window / 2;
 		const Real lo = (mid - kShiftHysteresis) * chunkUnits, hi = (mid + 1 + kShiftHysteresis) * chunkUnits;
-		const Int dcx = focus.x > hi ? 1 : focus.x < lo ? -1 : 0;
-		const Int dcy = focus.y > hi ? 1 : focus.y < lo ? -1 : 0;
+		// a side shifts only when every chunk it brings in is in memory (else the ground there would be the old edge
+		// stretched); until then the camera is held short of it and the chunks are asked for (nearest first)
+		const Bool readyE = stripReady(1, 0), readyW = stripReady(-1, 0), readyN = stripReady(0, 1), readyS = stripReady(0, -1);
+		Int dcx = focus.x > hi ? 1 : focus.x < lo ? -1 : 0;
+		Int dcy = focus.y > hi ? 1 : focus.y < lo ? -1 : 0;
+		const Bool wantedShift = dcx != 0 || dcy != 0;
+		if ((dcx > 0 && !readyE) || (dcx < 0 && !readyW)) dcx = 0;
+		if ((dcy > 0 && !readyN) || (dcy < 0 && !readyS)) dcy = 0;
+		if (dcx != 0 && dcy != 0 && !stripReady(dcx, dcy)) dcy = 0;		// the corner chunk: x now, y when it comes
+		m_edgeBlocked = wantedShift && dcx == 0 && dcy == 0;
 		if (dcx != 0 || dcy != 0) {
 			shiftWorld(dcx, dcy);
 			focusPoint(&focus, &heading);
+		} else {
+			updateCameraLimit(readyE, readyW, readyN, readyS);
 		}
 		// tell the server where we are and where we are heading, about once a second, so it downloads ahead
 		const UnsignedInt frame = TheGameLogic->getFrame();
-		if (frame - m_lastPositionFrame >= (UnsignedInt)LOGICFRAMES_PER_SECOND) {
+		// held at an edge: four times a second, so the server turns to the chunks under the camera at once
+		const UnsignedInt interval = m_edgeBlocked ? (UnsignedInt)LOGICFRAMES_PER_SECOND / 4 : (UnsignedInt)LOGICFRAMES_PER_SECOND;
+		if (frame - m_lastPositionFrame >= interval) {
+			const Real seconds = (Real)(frame - m_lastPositionFrame) / (Real)(Int)LOGICFRAMES_PER_SECOND;
 			m_lastPositionFrame = frame;
+			Real speed = 0.0f;		// chunks per second
 			if (m_haveLastFocus) {
 				const Real mx = focus.x - m_lastFocus.x, my = focus.y - m_lastFocus.y;
 				if (mx * mx + my * my > 100.0f) m_focusHeading = atan2f(my, mx);
+				if (seconds > 0.0f) speed = sqrtf(mx * mx + my * my) / chunkUnits / seconds;
+			}
+			// a fast flight: the next chunks on the way are asked for too, past the prefetch ring
+			if (speed > 0.5f) {
+				const Int depth = speed > 2.0f ? 4 : 2;
+				const Real hc = cosf(m_focusHeading), hs = sinf(m_focusHeading);
+				const Int sx = hc > 0.38f ? 1 : hc < -0.38f ? -1 : 0, sy = hs > 0.38f ? 1 : hs < -0.38f ? -1 : 0;
+				const Int r0 = kPrefetchRing;
+				if (sx != 0) {
+					const Int cx0 = sx > 0 ? m_winCx + m_window + r0 : m_winCx - r0 - depth;
+					for (Int cy = m_winCy - r0; cy < m_winCy + m_window + r0; ++cy) requestBlock(cx0, cy, depth, 1);
+				}
+				if (sy != 0) {
+					const Int cy0 = sy > 0 ? m_winCy + m_window + r0 : m_winCy - r0 - depth;
+					for (Int d = 0; d < depth; ++d) requestBlock(m_winCx - r0, cy0 + d, m_window + 2 * r0, 1);
+				}
 			}
 			if (!(vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera)) {
 				heading = m_focusHeading;
@@ -1774,8 +1932,9 @@ void GXWorldStream::drawOverlay()
 	text[0].format(L"WORLD EXPLORATION  %ls", place.c_str());
 	text[1].format(L"GPS %.5f%lc %.5f%lc   window %dx%d at chunk %d,%d   shifts %d", fabs(lat), lat >= 0 ? L'N' : L'S',
 		fabs(lon), lon >= 0 ? L'E' : L'W', m_window, m_window, m_winCx + mid, m_winCy + mid, m_shifts);
-	text[2].format(L"chunks %d/%d in window, %d in memory   buildings %d   road pieces %d (%d segments, %.0f ms)   bridges %d/%d",
-		chunksPresent, m_window * m_window, (Int)m_chunks.size(), buildings, m_roadPieces, m_roadSegments, m_lastRoadMs,
+	text[2].format(L"chunks %d/%d in window, %d near + %d parked, %d coming%ls   buildings %d   road pieces %d (%d segments, %.0f ms)   bridges %d/%d",
+		chunksPresent, m_window * m_window, (Int)m_chunks.size(), (Int)m_parked.size(), (Int)m_requested.size(),
+		m_edgeBlocked ? L"  [EDGE: waiting for chunks]" : L"", buildings, m_roadPieces, m_roadSegments, m_lastRoadMs,
 		m_bridges, m_bridgeCandidates);
 	const Bool following = findVehicle() != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
 	text[3].format(L"camera height %.0f  pitch %.0f deg   %ls%ls", TheTacticalView->getHeightAboveGround(),
