@@ -95,6 +95,9 @@ static void showSettings()
 			L"MODE: TEST VEHICLE (HUMVEE)" : L"MODE: RTS / FREE CAMERA"));
 	if (s_follow != nullptr)
 		s_follow->winEnable(s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE);
+	if (s_layerTrees != nullptr)
+		GadgetButtonSetText(s_layerTrees, UnicodeString(s_settings.treeMode == GXWorldSettings::TREES_OFF ? L"TREES: OFF" :
+			s_settings.treeMode == GXWorldSettings::TREES_UNLIMITED ? L"TREES: UNLIMITED" : L"TREES: OPTIMIZED"));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -103,7 +106,7 @@ static void readSettings()
 	if (s_follow) s_settings.followCamera = GadgetCheckBoxIsChecked(s_follow);
 	if (s_layerBuildings) s_settings.buildings = GadgetCheckBoxIsChecked(s_layerBuildings);
 	if (s_layerRoads) s_settings.roads = GadgetCheckBoxIsChecked(s_layerRoads);
-	if (s_layerTrees) s_settings.trees = GadgetCheckBoxIsChecked(s_layerTrees);
+	s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
 	if (s_debugOverlay) s_settings.debugOverlay = GadgetCheckBoxIsChecked(s_debugOverlay);
 	if (s_wireframe) s_settings.wireframe = GadgetCheckBoxIsChecked(s_wireframe);
 }
@@ -126,6 +129,11 @@ static void settingsFromEnvironment()
 		s_settings.buildings = FALSE;
 	if ((v = getenv("ZHE_NOROADS")) != nullptr && v[0] == '1')
 		s_settings.roads = FALSE;
+	// ZHE_TREES=off|optimized|unlimited
+	if ((v = getenv("ZHE_TREES")) != nullptr && v[0] != '\0')
+		s_settings.treeMode = (v[0] == 'o' && v[1] == 'f') ? GXWorldSettings::TREES_OFF :
+			(v[0] == 'u' || v[0] == 'U') ? GXWorldSettings::TREES_UNLIMITED : GXWorldSettings::TREES_OPTIMIZED;
+	s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -198,6 +206,12 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 					if (kGridSizes[i] == s_settings.window)
 						next = kGridSizes[(i + 1) % ARRAY_SIZE(kGridSizes)];
 				s_settings.window = next;
+				showSettings();
+			}
+			else if (control == s_layerTrees)
+			{
+				s_settings.treeMode = (s_settings.treeMode + 1) % 3;
+				s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
 				showSettings();
 			}
 			else if (control == s_mode)
@@ -274,7 +288,8 @@ static void openScreen()
 	s_layerBuildings = CodeGuiCheckbox(s_screen, pad + third, cy, third, row, "GXWorldExplore:Buildings", L"Buildings", s_settings.buildings);
 	s_layerRoads = CodeGuiCheckbox(s_screen, pad + 2 * third, cy, third, row, "GXWorldExplore:Roads", L"Roads", s_settings.roads);
 	cy += row + CodeGuiScaleY(6);
-	s_layerTrees = CodeGuiCheckbox(s_screen, pad, cy, third, row, "GXWorldExplore:Trees", L"Trees / water objects", s_settings.trees);
+	s_layerTrees = CodeGuiButton(s_screen, pad, cy, third, row, "GXWorldExplore:Trees", L"TREES",
+		L"Optimized: every tree near the camera, a third of them farther out. Unlimited: every tree and bush of the area (slower).");
 	s_debugOverlay = CodeGuiCheckbox(s_screen, pad + third, cy, third, row, "GXWorldExplore:Overlay", L"Debug overlay", s_settings.debugOverlay);
 	s_wireframe = CodeGuiCheckbox(s_screen, pad + 2 * third, cy, third, row, "GXWorldExplore:Wireframe", L"Wireframe", s_settings.wireframe);
 	cy += row + CodeGuiScaleY(8);

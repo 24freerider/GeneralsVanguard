@@ -2433,6 +2433,18 @@ void BaseHeightMapRenderObjClass::removeAllTrees()
 	}
 };
 
+void BaseHeightMapRenderObjClass::streamClearTrees()
+{
+	if (m_treeBuffer) {
+		m_treeBuffer->streamClearTrees();
+	}
+}
+
+Int BaseHeightMapRenderObjClass::streamTreeCount() const
+{
+	return m_treeBuffer ? m_treeBuffer->getNumTrees() : 0;
+}
+
 //=============================================================================
 // BaseHeightMapRenderObjClass::updateTreePosition
 //=============================================================================
@@ -2618,15 +2630,41 @@ void BaseHeightMapRenderObjClass::streamWaterChanged(const Int *boxes, Int count
 		return;
 	}
 	m_numShoreLineTiles = 0;
-	const Int border = m_map->getBorderSizeInline();
-	for (Int k = 0; k < count; k++) {
-		const Int *b = boxes + 4 * k;
-		updateShorelineTiles((Int)(b[0] / MAP_XY_FACTOR) + border - 1, (Int)(b[1] / MAP_XY_FACTOR) + border - 1,
-			(Int)(b[2] / MAP_XY_FACTOR) + border + 2, (Int)(b[3] / MAP_XY_FACTOR) + border + 2, m_map);
+	if (!m_shoreLineTilePositions) {
+		m_shoreLineTilePositions = NEW shoreLineTileInfo[DEFAULT_MAX_MAP_SHORELINE_TILES];
+		m_shoreLineTilePositionsSize = DEFAULT_MAX_MAP_SHORELINE_TILES;
 	}
-	if (count == 0) {
-		recordShoreLineSortInfos();
+	if (count > 0 && TheWaterTransparency->m_transparentWaterDepth != 0 && TheGlobalData->m_showSoftWaterEdge) {
+		// every tile under a box once (boxes of neighbouring brooks overlap), then one sort, as a full scan leaves them
+		const Int border = m_map->getBorderSizeInline();
+		const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
+		std::vector<UnsignedByte> seen((size_t)(w * h), 0);
+		for (Int k = 0; k < count; k++) {
+			const Int *b = boxes + 4 * k;
+			const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
+			const Int j0 = std::max((Int)(b[1] / MAP_XY_FACTOR) + border - 1, 0), j1 = std::min((Int)(b[3] / MAP_XY_FACTOR) + border + 2, h);
+			for (Int j = j0; j < j1; j++) {
+				for (Int i = i0; i < i1; i++) {
+					UnsignedByte &s = seen[(size_t)(j * w + i)];
+					if (s) continue;
+					s = 1;
+					updateShorelineTile(i, j, border, m_map);
+				}
+			}
+		}
+		const Bool xMajor = (m_map->getXExtent() - 1) > (m_map->getYExtent() - 1);
+		if (xMajor)
+			std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+				[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) {
+					const UnsignedInt ka = ((a.m_xy & 0xffff) << 16) | ((UnsignedInt)a.m_xy >> 16);
+					const UnsignedInt kb = ((b.m_xy & 0xffff) << 16) | ((UnsignedInt)b.m_xy >> 16);
+					return ka < kb;
+				});
+		else
+			std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+				[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) { return (UnsignedInt)a.m_xy < (UnsignedInt)b.m_xy; });
 	}
+	recordShoreLineSortInfos();
 }
 
 #if RTS_ZEROHOUR

@@ -2264,7 +2264,7 @@ const WaterHandle* TerrainLogic::getWaterHandle( Real x, Real y )
 	// GeneralsX @feature ZeroHourEarth: the streamed world keeps its water per chunk
 	if( g_gxStreamWaterLookup != nullptr )
 	{
-		PolygonTrigger *pTrig = g_gxStreamWaterLookup( x, y );
+		PolygonTrigger *pTrig = g_gxStreamWaterLookup( x, y, TRUE );
 		if( pTrig != nullptr )
 		{
 			waterZ = pTrig->getPoint( 0 )->z;

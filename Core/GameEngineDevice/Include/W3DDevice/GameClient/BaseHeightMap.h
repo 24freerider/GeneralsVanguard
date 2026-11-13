@@ -186,6 +186,8 @@ public:
 	void addTree(DrawableID id, Coord3D location, Real scale, Real angle,
 								Real randomScaleAmount,  const W3DTreeDrawModuleData *data);
 	void removeAllTrees();
+	void streamClearTrees();		///< GeneralsX @feature ZeroHourEarth: every tree out, the tree types kept
+	Int streamTreeCount() const;
 	void removeTree(DrawableID id);
 	Bool updateTreePosition(DrawableID id, Coord3D location, Real angle);
 	void renderTrees(CameraClass * camera); ///< renders the tree buffer.

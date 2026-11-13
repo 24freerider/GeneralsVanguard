@@ -90,6 +90,7 @@
 #include "GameLogic/TerrainLogic.h"
 // last: it #defines MAX_LINKS, which Waypoint (GameLogic/TerrainLogic.h) has as an enum
 #include "W3DDevice/GameClient/W3DRoadBuffer.h"
+#include "W3DDevice/GameClient/Module/W3DTreeDraw.h"
 
 #include <algorithm>
 #include <atomic>
@@ -138,6 +139,7 @@ const Real kEdgeSlack = 0.5f;						// of a chunk: how far past the shift point t
 enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
 enum { ROAD_FLAG_BRIDGE = 1 };
+enum { WATER_FLAG_RIVER = 1, WATER_FLAG_FORD = 2 };
 enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4 };
 
 void wsLog(const char *format, ...)
@@ -240,6 +242,7 @@ struct ChunkLine
 struct ChunkWater
 {
 	Real x0, y0, x1, y1, z;
+	UnsignedByte flags;		///< WATER_FLAG_FORD: drawn, but not water to the game's rules (a brook units cross)
 };
 
 struct Chunk
@@ -335,7 +338,7 @@ Chunk *parseChunk(const std::string &payload)
 	for (unsigned int i = 0; i < numWater && r.ok; ++i) {
 		ChunkWater w;
 		w.z = r.get<float>();
-		r.get<unsigned char>();	// flags
+		w.flags = r.get<unsigned char>();
 		r.raw(3);
 		const unsigned int points = r.get<unsigned int>();
 		if (points > 100000) break;
@@ -528,10 +531,11 @@ private:
 	void terrainChanged(Bool rebuildPaths);
 	void rebuildWater();										///< the window's water areas, from its chunks
 	void clearWater();
-	static PolygonTrigger *waterLookup(Real x, Real y);	///< g_gxStreamWaterLookup
+	static PolygonTrigger *waterLookup(Real x, Real y, Bool forLogic);	///< g_gxStreamWaterLookup
 	void populate(Chunk *c);
 	void depopulate(Chunk *c);
 	void createQueued(Int budget);
+	void rebuildTrees();									///< the window's trees into the terrain's tree buffer
 	void shiftWorld(Int dcx, Int dcy);
 	Object *findVehicle();
 	Object *spawnUnit(const char *templateName, Real heading);
@@ -579,7 +583,7 @@ private:
 	Bool m_edgeBlocked = FALSE;								///< the camera is held at an edge whose chunks have not come yet
 	Bool m_limitSet = FALSE;
 	// water: one polygon trigger (a water area) per rectangle, and per window chunk the rectangles over it
-	struct WaterRect { PolygonTrigger *trigger; Int x0, y0, x1, y1, z; };
+	struct WaterRect { PolygonTrigger *trigger; Int x0, y0, x1, y1, z; Bool ford; };
 	std::vector<PolygonTrigger *> m_waterTriggers;
 	std::vector<std::vector<WaterRect> > m_waterGrid;	///< [slot = (cy - winCy) * window + (cx - winCx)]
 	Bool m_waterDirty = FALSE;
@@ -594,6 +598,12 @@ private:
 		Int veterancy;
 	};
 	std::vector<ParkedUnit> m_parkedUnits;
+	// trees: drawn by the terrain's tree buffer, not game objects
+	Bool m_treesDirty = FALSE;
+	double m_treesDue = 0.0;
+	Int m_treesDrawn = 0, m_treesInWindow = 0;
+	double m_lastTreeMs = 0.0;
+	std::map<std::string, const W3DTreeDrawModuleData *> m_treeData;	///< per template name (nullptr: not a W3DTreeDraw tree)
 	Int m_unitsParked = 0, m_unitsRestored = 0;
 	void parkUnitsOutside();
 	void restoreParkedUnits();
@@ -1149,6 +1159,7 @@ void GXWorldStream::rebuildWater()
 			r.x0 = REAL_TO_INT_FLOOR(ox + w.x0 + 0.5f); r.x1 = REAL_TO_INT_FLOOR(ox + w.x1 + 0.5f);
 			r.y0 = REAL_TO_INT_FLOOR(oy + w.y0 + 0.5f); r.y1 = REAL_TO_INT_FLOOR(oy + w.y1 + 0.5f);
 			r.z = REAL_TO_INT_FLOOR(w.z + 0.5f);
+			r.ford = (w.flags & WATER_FLAG_FORD) != 0;
 			PolygonTrigger *t = newInstance(PolygonTrigger)(4);
 			t->setTriggerName(AsciiString("GXStreamWater"));
 			t->setWaterArea(TRUE);
@@ -1181,7 +1192,7 @@ void GXWorldStream::rebuildWater()
 	m_lastWaterMs = (wsNow() - t0) * 1000.0;
 }
 
-PolygonTrigger *GXWorldStream::waterLookup(Real x, Real y)
+PolygonTrigger *GXWorldStream::waterLookup(Real x, Real y, Bool forLogic)
 {
 	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
 	if (self == nullptr || self->m_waterGrid.empty()) return nullptr;
@@ -1199,6 +1210,7 @@ PolygonTrigger *GXWorldStream::waterLookup(Real x, Real y)
 			for (size_t k = 0; k < slot.size(); ++k) {
 				const WaterRect &r = slot[k];
 				if (ix < r.x0 || ix > r.x1 || iy < r.y0 || iy > r.y1) continue;
+				if (forLogic && r.ford) continue;		// a brook: units cross it
 				if (best == nullptr || r.z > bestZ) { best = r.trigger; bestZ = r.z; }
 			}
 		}
@@ -1463,6 +1475,82 @@ void GXWorldStream::depopulate(Chunk *c)
 		o.created = INVALID_ID;
 	}
 	c->populated = FALSE;
+}
+
+/** TREES. The server places them (forests, orchards, parks, scrub; conifers higher up). They are drawn by the
+terrain's tree buffer - the same instanced drawing a map's trees get - with no game object behind them, so tens of
+thousands cost little; they sway, but do not block or burn. After a shift (they all moved) or when chunks came, the
+buffer is filled again from the window's chunks, nearest the camera first:
+	TREES_OPTIMIZED - every tree within two chunks of the window's middle, one in three farther out, no bushes there,
+	                  at most kOptimizedTrees;
+	TREES_UNLIMITED - every tree and bush, up to the buffer's 32,000. */
+static const Int kOptimizedTrees = 12000;
+static const Int kUnlimitedTrees = 32000;
+
+void GXWorldStream::rebuildTrees()
+{
+	m_treesDirty = FALSE;
+	const double t0 = wsNow();
+	if (TheTerrainRenderObject == nullptr) return;
+	TheTerrainRenderObject->streamClearTrees();
+	m_treesDrawn = m_treesInWindow = 0;
+	if (m_settings.treeMode == GXWorldSettings::TREES_OFF || TheThingFactory == nullptr) return;
+	const Bool optimized = m_settings.treeMode != GXWorldSettings::TREES_UNLIMITED;
+	const Int cap = optimized ? kOptimizedTrees : kUnlimitedTrees;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	const Int mid = m_window / 2;
+	// the window's chunks, nearest the middle first (a cap then leaves out the far ones)
+	std::vector<std::pair<Int, Chunk *> > order;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+		const Int dx = abs(c->cx - m_winCx - mid), dy = abs(c->cy - m_winCy - mid);
+		order.push_back(std::make_pair(dx > dy ? dx : dy, c));
+	}
+	std::stable_sort(order.begin(), order.end(),
+		[](const std::pair<Int, Chunk *> &a, const std::pair<Int, Chunk *> &b) { return a.first < b.first; });
+	for (size_t k = 0; k < order.size(); ++k) {
+		Chunk *c = order[k].second;
+		const Bool thin = optimized && order[k].first > 2;
+		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+		std::vector<const W3DTreeDrawModuleData *> data(c->strings.size(), nullptr);
+		std::vector<char> looked(c->strings.size(), 0), bush(c->strings.size(), 0);
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			const ChunkObject &o = c->objects[i];
+			if (o.kind != KIND_TREE || (o.flags & OBJECT_FLAG_DESTROYED)) continue;
+			++m_treesInWindow;
+			if (!looked[o.tmpl]) {
+				looked[o.tmpl] = 1;
+				const std::string &name = c->strings[o.tmpl];
+				bush[o.tmpl] = name.compare(0, 4, "Bush") == 0;
+				std::map<std::string, const W3DTreeDrawModuleData *>::iterator d = m_treeData.find(name);
+				if (d == m_treeData.end()) {
+					const W3DTreeDrawModuleData *found = nullptr;
+					const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(name.c_str()), FALSE);
+					if (tmpl != nullptr) {
+						const ModuleInfo &mi = tmpl->getDrawModuleInfo();
+						for (Int m = 0; m < mi.getCount() && found == nullptr; ++m) {
+							if (mi.getNthName(m).compareNoCase("W3DTreeDraw") == 0) found = (const W3DTreeDrawModuleData *)mi.getNthData(m);
+						}
+					}
+					if (found == nullptr) wsLog("tree %s has no W3DTreeDraw: not drawn", name.c_str());
+					d = m_treeData.insert(std::make_pair(name, found)).first;
+				}
+				data[o.tmpl] = d->second;
+			}
+			if (data[o.tmpl] == nullptr) continue;
+			if (thin && (bush[o.tmpl] || (o.id % 3) != 0)) continue;		// thinned evenly: by the tree's own id
+			if (m_treesDrawn >= cap) break;
+			Coord3D at;
+			at.x = ox + o.x;
+			at.y = oy + o.y;
+			at.z = o.z;
+			TheTerrainRenderObject->addTree(INVALID_DRAWABLE_ID, at, o.scale, o.angle, 0.0f, data[o.tmpl]);
+			++m_treesDrawn;
+		}
+	}
+	m_treesDrawn = TheTerrainRenderObject->streamTreeCount();
+	m_lastTreeMs = (wsNow() - t0) * 1000.0;
 }
 
 /** Create up to `budget` queued objects this frame, so a new strip of town appears over a few frames instead of
@@ -1782,9 +1870,12 @@ void GXWorldStream::onMapLoaded()
 	}
 	const Int queued = (Int)m_createQueue.size();
 	createQueued(1 << 30);
+	rebuildTrees();
 	requestAround(kPrefetchRing);
-	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %d/%d bridges, %d water areas (%.1f ms), %s mode, %.0f ms (terrain %.0f, roads %.0f, radar %.0f)",
+	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %d/%d bridges, %d water areas (%.1f ms), "
+		"%d of %d trees (%.1f ms), %s mode, %.0f ms (terrain %.0f, roads %.0f, radar %.0f)",
 		applied, queued, m_roadPieces, m_roadSegments, m_bridges, m_bridgeCandidates, (Int)m_waterTriggers.size(), m_lastWaterMs,
+		m_treesDrawn, m_treesInWindow, m_lastTreeMs,
 		m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE ? "vehicle" : "free camera",
 		(wsNow() - t0) * 1000.0, (tTerrain - t0) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
 }
@@ -1926,6 +2017,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	// the drawn roads move with the ground now; the strip that came in gets its roads a moment later
 	const double tTerrain = wsNow();
 	if (TheTerrainRenderObject != nullptr) TheTerrainRenderObject->streamTranslateRoads(-dx, -dy);
+	rebuildTrees();			// they moved with the ground, and the far ones are thinned around the new middle
 	m_roadsDirty = TRUE;
 	m_roadDue = tTerrain + kShiftRoadDelay;
 	const double tRoads = wsNow();
@@ -1948,9 +2040,10 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	requestAround(kPrefetchRing);
 	++m_shifts;
 	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d bridge(s), %d water area(s) (%.1f ms), "
-		"memory %d + %d parked (%d parked now, %d taken back, %d asked again), %.1f ms "
+		"%d trees (%.1f ms), memory %d + %d parked (%d parked now, %d taken back, %d asked again), %.1f ms "
 		"(scroll %.1f, strip %.1f, objects %.1f, bridges %.1f, visual %.1f, paths %.1f, roads moved %.1f, radar %.1f)",
 		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_bridges, (Int)m_waterTriggers.size(), m_lastWaterMs,
+		m_treesDrawn, m_lastTreeMs,
 		(Int)m_chunks.size(), (Int)m_parked.size(), parked, m_unparked, m_rerequested, (wsNow() - t0) * 1000.0,
 		(tScroll - t0) * 1000.0, (tStrip - tScroll) * 1000.0, (tObjects - tStrip) * 1000.0, (tBridges - tObjects) * 1000.0,
 		m_lastVisualMs, m_lastPathMs, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
@@ -1993,6 +2086,11 @@ void GXWorldStream::logicUpdate()
 		m_radarDirty = TRUE;
 	}
 	if (m_roadsDirty && now >= m_roadDue) rebuildRoads();
+	if (late && !m_treesDirty) {
+		m_treesDirty = TRUE;
+		m_treesDue = now + kRoadDebounce;		// several chunks often come together
+	}
+	if (m_treesDirty && now >= m_treesDue) rebuildTrees();
 	if (m_radarDirty && now - m_lastRadar >= kRadarInterval) refreshRadar();
 
 	Object *vehicle = findVehicle();

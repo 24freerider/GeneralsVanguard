@@ -3164,7 +3164,7 @@ Real WaterRenderObjClass::getWaterHeight(Real x, Real y)
 	// GeneralsX @feature ZeroHourEarth: the streamed world keeps its water per chunk (PolygonTrigger.h)
 	if (g_gxStreamWaterLookup != nullptr)
 	{
-		PolygonTrigger *pTrig = g_gxStreamWaterLookup(x, y);
+		PolygonTrigger *pTrig = g_gxStreamWaterLookup(x, y, FALSE);
 		return pTrig != nullptr ? (Real)pTrig->getPoint(0)->z : INVALID_WATER_HEIGHT;
 	}
 #endif

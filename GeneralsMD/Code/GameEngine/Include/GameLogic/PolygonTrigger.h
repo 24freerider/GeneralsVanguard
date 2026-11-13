@@ -156,6 +156,7 @@ public:
 /// nullptr - instead of walking the whole list of polygon triggers (TerrainLogic::getWaterHandle, W3DWater getWaterHeight).
 /// The streamed water areas are NOT in the map's trigger list (objects keep pointers to the trigger areas they stand in,
 /// scripts walk it): they are a chain of their own, linked by getNext(), drawn by W3DWater renderWater after the map's.
-typedef PolygonTrigger *(*GXStreamWaterLookupFn)(Real x, Real y);
+/// forLogic: the game's rules ask (brooks, which units ford, are left out); else the picture asks (all water).
+typedef PolygonTrigger *(*GXStreamWaterLookupFn)(Real x, Real y, Bool forLogic);
 extern GXStreamWaterLookupFn g_gxStreamWaterLookup;
 extern PolygonTrigger *g_gxStreamWaterFirst;

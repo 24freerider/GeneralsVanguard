@@ -55,11 +55,15 @@ struct GXWorldSettings
 	Bool followCamera;		///< SPAWN_VEHICLE: the camera follows the vehicle and the window moves with it
 	Bool buildings;
 	Bool roads;
-	Bool trees;						///< trees and water objects (server side; the game creates no trees yet)
+	Bool trees;						///< trees and bushes are generated (server side): treeMode != TREES_OFF
+	/// TREES_OPTIMIZED: every tree near the camera, a third of them farther out, no bushes there, at most kOptimizedTrees;
+	/// TREES_UNLIMITED: every tree of the window (the tree buffer holds 32,000)
+	enum TreeMode { TREES_OFF = 0, TREES_OPTIMIZED = 1, TREES_UNLIMITED = 2 };
+	Int treeMode;
 	Bool debugOverlay;		///< chunk borders, GPS of the camera centre, counts
 	Bool wireframe;
 	GXWorldSettings() : window(7), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
-		trees(TRUE), debugOverlay(FALSE), wireframe(FALSE) {}
+		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE) {}
 };
 
 struct GXWorldPlace
