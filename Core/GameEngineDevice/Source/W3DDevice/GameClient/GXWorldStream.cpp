@@ -73,6 +73,7 @@
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Drawable.h"
+#include "Common/MessageStream.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/TerrainRoads.h"
 #include "GameClient/TerrainVisual.h"
@@ -244,6 +245,7 @@ struct ChunkWater
 {
 	Real x0, y0, x1, y1, z;
 	UnsignedByte flags;		///< WATER_FLAG_FORD: drawn, but not water to the game's rules (a brook units cross)
+	Real px[4], py[4];		///< a brook's piece: its own four corners down the stream (x0..y1 are their bounds)
 };
 
 struct Chunk
@@ -349,6 +351,7 @@ Chunk *parseChunk(const std::string &payload)
 		for (unsigned int k = 0; k < points; ++k) {
 			float xy[2];
 			memcpy(xy, pts + (size_t)k * 8, sizeof(xy));
+			if (k < 4) { w.px[k] = xy[0]; w.py[k] = xy[1]; }
 			if (k == 0 || xy[0] < w.x0) w.x0 = xy[0];
 			if (k == 0 || xy[0] > w.x1) w.x1 = xy[0];
 			if (k == 0 || xy[1] < w.y0) w.y0 = xy[1];
@@ -588,7 +591,7 @@ private:
 	Bool m_edgeBlocked = FALSE;								///< the camera is held at an edge whose chunks have not come yet
 	Bool m_limitSet = FALSE;
 	// water: one polygon trigger (a water area) per rectangle, and per window chunk the rectangles over it
-	struct WaterRect { PolygonTrigger *trigger; Int x0, y0, x1, y1, z; Bool ford; };
+	struct WaterRect { PolygonTrigger *trigger; Int x0, y0, x1, y1, z; Bool ford; Real qx[4], qy[4]; };
 	std::vector<PolygonTrigger *> m_waterTriggers;
 	std::vector<std::vector<WaterRect> > m_waterGrid;	///< [slot = (cy - winCy) * window + (cx - winCx)]
 	Bool m_waterDirty = FALSE;
@@ -1171,10 +1174,20 @@ void GXWorldStream::rebuildWater()
 			t->setShouldRender(TRUE);
 			ICoord3D p;
 			p.z = r.z;
-			p.x = r.x0; p.y = r.y0; t->addPoint(p);
-			p.x = r.x1; p.y = r.y0; t->addPoint(p);
-			p.x = r.x1; p.y = r.y1; t->addPoint(p);
-			p.x = r.x0; p.y = r.y1; t->addPoint(p);
+			if (r.ford) {
+				// a brook's piece: its own corners, so the water follows the stream instead of the cell grid
+				for (Int q = 0; q < 4; ++q) {
+					r.qx[q] = ox + w.px[q];
+					r.qy[q] = oy + w.py[q];
+					p.x = REAL_TO_INT_FLOOR(r.qx[q] + 0.5f); p.y = REAL_TO_INT_FLOOR(r.qy[q] + 0.5f);
+					t->addPoint(p);
+				}
+			} else {
+				p.x = r.x0; p.y = r.y0; t->addPoint(p);
+				p.x = r.x1; p.y = r.y0; t->addPoint(p);
+				p.x = r.x1; p.y = r.y1; t->addPoint(p);
+				p.x = r.x0; p.y = r.y1; t->addPoint(p);
+			}
 			t->setNextPoly(m_waterTriggers.empty() ? nullptr : m_waterTriggers.back());
 			m_waterTriggers.push_back(t);
 			g_gxStreamWaterFirst = t;
@@ -1216,6 +1229,16 @@ PolygonTrigger *GXWorldStream::waterLookup(Real x, Real y, Bool forLogic)
 				const WaterRect &r = slot[k];
 				if (ix < r.x0 || ix > r.x1 || iy < r.y0 || iy > r.y1) continue;
 				if (forLogic && r.ford) continue;		// a brook: units cross it
+				if (r.ford) {
+					// inside its quad (convex, either winding): the point is on one side of all four edges
+					Int pos = 0, neg = 0;
+					for (Int q = 0; q < 4; ++q) {
+						const Int e = (q + 1) & 3;
+						const Real c = (r.qx[e] - r.qx[q]) * (y - r.qy[q]) - (r.qy[e] - r.qy[q]) * (x - r.qx[q]);
+						if (c > 0.0f) ++pos; else if (c < 0.0f) ++neg;
+					}
+					if (pos > 0 && neg > 0) continue;
+				}
 				if (best == nullptr || r.z > bestZ) { best = r.trigger; bestZ = r.z; }
 			}
 		}
@@ -1363,6 +1386,7 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 				Real worstDz = 6.0f;		// 1.5 m off the straight deck
 				for (Int m = a + 1; m < k && len > 160.0f; ++m) {
 					const Real t = sqrtf((welder.x[chain[m]] - x0) * (welder.x[chain[m]] - x0) + (welder.y[chain[m]] - y0) * (welder.y[chain[m]] - y0)) / len;
+					if (t * len < 60.0f || (1.0f - t) * len < 60.0f) continue;		// no stub spans of a few metres
 					const Real dz = fabsf(z[chain[m]] - (z[chain[a]] + (z[chain[k]] - z[chain[a]]) * t));
 					if (dz > worstDz) { worstDz = dz; worst = m; }
 				}
@@ -1643,6 +1667,12 @@ Object *GXWorldStream::spawnUnit(const char *templateName, Real heading)
 	obj->setPosition(&pos);
 	player->getDefaultTeam()->setActive();
 	TheGameLogic->selectObject(obj, TRUE, player->getPlayerMask(), TRUE);
+	// ... and through the message stream, as a click would: the command translator only gives move orders to a
+	// selected group it has seen created (CommandTranslator m_teamExists) - without this the unit took build orders
+	// from its buttons but no move order until the player selected it again by hand
+	GameMessage *sel = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP);
+	sel->appendBooleanArgument(TRUE);
+	sel->appendObjectIDArgument(obj->getID());
 	wsLog("%s at %.0f,%.0f,%.0f", templateName, pos.x, pos.y, pos.z);
 	return obj;
 }
@@ -2245,6 +2275,44 @@ void GXWorldStream::logicUpdate()
 			restoreParkedUnits();
 
 			static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+			// ZHE_PATHTEST=1: can the player's first unit go 250 units each way? (a move order checks exactly this)
+			static const Bool s_pathTest = getenv("ZHE_PATHTEST") != nullptr;
+			if (s_pathTest && TheAI != nullptr && TheAI->pathfinder() != nullptr && ThePlayerList->getLocalPlayer() != nullptr &&
+					(frame / (UnsignedInt)LOGICFRAMES_PER_SECOND) % 3 == 0) {
+				for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
+					if (obj->getControllingPlayer() != ThePlayerList->getLocalPlayer() || obj->getAIUpdateInterface() == nullptr) continue;
+					Pathfinder *pf = TheAI->pathfinder();
+					const LocomotorSet &ls = obj->getAIUpdateInterface()->getLocomotorSet();
+					const Coord3D *from = obj->getPosition();
+					PathfindCell *fc = pf->getClippedCell(TheTerrainLogic->getLayerForDestination(from), from);
+					char line[512];
+					Int n = snprintf(line, sizeof(line), "pathtest %s at %.0f,%.0f cell type %d zone %d:", obj->getTemplate()->getName().str(),
+						from->x, from->y, fc ? (Int)fc->getType() : -1, fc ? (Int)fc->getZone() : -1);
+					for (Int d = 0; d < 8 && n < (Int)sizeof(line) - 40; ++d) {
+						Coord3D to = *from;
+						to.x += 250.0f * cosf(d * 0.785398f);
+						to.y += 250.0f * sinf(d * 0.785398f);
+						PathfindCell *tc = pf->getClippedCell(TheTerrainLogic->getLayerForDestination(&to), &to);
+						const Bool ok = pf->clientSafeQuickDoesPathExist(ls, from, &to);
+						const Bool valid = pf->validMovementPosition(false, TheTerrainLogic->getLayerForDestination(&to), ls, &to);
+						n += snprintf(line + n, sizeof(line) - n, " [%d: %s%s t%d z%d]", d, ok ? "ok" : "NO", valid ? "" : " invalid",
+							tc ? (Int)tc->getType() : -1, tc ? (Int)tc->getZone() : -1);
+					}
+					wsLog("%s", line);
+					// the order a player gives: through the message stream, as the selected unit's move
+					static Int s_ordered = 0;
+					static const Bool s_send = getenv("ZHE_PATHTEST")[0] == '2';
+					if (s_send && s_ordered++ == 1) {
+						GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_DO_MOVETO);
+						Coord3D to = *from;
+						to.x += 250.0f * cosf(1 * 0.785398f);
+						to.y += 250.0f * sinf(1 * 0.785398f);
+						msg->appendLocationArgument(to);
+						wsLog("pathtest: MSG_DO_MOVETO %.0f,%.0f sent (selected: %d)", to.x, to.y, (Int)obj->getDrawable()->isSelected());
+					}
+					break;
+				}
+			}
 			if (s_trace) {
 				double lat = 0, lon = 0;
 				latLonAt(focus.x, focus.y, &lat, &lon);
