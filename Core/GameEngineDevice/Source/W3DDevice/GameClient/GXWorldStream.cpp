@@ -574,6 +574,7 @@ private:
 	Bool coreReady() const;										///< the chunks the game needs to start are in memory
 	void updateObjectRing();									///< the town's objects near the camera in the game, the far ones out
 	Int m_focusCx = -1, m_focusCy = -1;				///< the focus chunk the rings were last laid around
+	Bool m_vehicleHeld = FALSE;								///< the followed vehicle was stopped at an edge that has not come yet
 	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
 	double m_pathsDue = 0.0;
 
@@ -2452,6 +2453,19 @@ void GXWorldStream::logicUpdate()
 			focusPoint(&focus, &heading);
 		} else {
 			updateCameraLimit(readyE, readyW, readyN, readyS);
+			// the followed vehicle of the big window has no camera limit to hold it: two chunks from an edge whose
+			// strip has not come, it stops (it would drive off the map's end); it may be ordered on once the strip is in
+			if (bigWindow() && vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE &&
+					m_settings.followCamera && vehicle->getAIUpdateInterface() != nullptr) {
+				const Real lo2 = 2.0f * chunkUnits, hi2 = (m_window - 2) * chunkUnits;
+				const Coord3D *p = vehicle->getPosition();
+				const Bool atEdge = (!readyE && p->x > hi2) || (!readyW && p->x < lo2) || (!readyN && p->y > hi2) || (!readyS && p->y < lo2);
+				if (atEdge && !m_vehicleHeld) {
+					vehicle->getAIUpdateInterface()->aiIdle(CMD_FROM_AI);
+					wsLog("vehicle held at the window's edge: its chunks have not come yet");
+				}
+				m_vehicleHeld = atEdge;
+			}
 		}
 		// tell the server where we are and where we are heading, about once a second, so it downloads ahead
 		const UnsignedInt frame = TheGameLogic->getFrame();
@@ -2466,10 +2480,12 @@ void GXWorldStream::logicUpdate()
 				if (mx * mx + my * my > 100.0f) m_focusHeading = atan2f(my, mx);
 				if (seconds > 0.0f) speed = sqrtf(mx * mx + my * my) / chunkUnits / seconds;
 			}
-			// the big window: three chunks before the shift point, the chunks that shift will bring are asked for
+			// the big window: three chunks before the shift point (the followed vehicle: six - it cannot be held back
+			// like the camera, so its strip is wanted earlier), the chunks that shift will bring are asked for
 			if (bigWindow()) {
 				const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
-				const Int ahead = 3;
+				const Bool followed = vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
+				const Int ahead = followed ? 6 : 3;
 				const Int east = m_window - kEdgeMargin - mid, west = kEdgeMargin - 1 - mid;
 				const Int sx = fx >= m_window - kEdgeMargin - ahead ? east : fx < kEdgeMargin + ahead ? west : 0;
 				const Int sy = fy >= m_window - kEdgeMargin - ahead ? east : fy < kEdgeMargin + ahead ? west : 0;
