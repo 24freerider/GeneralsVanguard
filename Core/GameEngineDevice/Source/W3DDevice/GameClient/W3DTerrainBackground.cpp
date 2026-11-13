@@ -288,7 +288,7 @@ void W3DTerrainBackground::fillVBRecursive(UnsignedShort *ib, Int xOffset, Int y
 	Bool match = true;
 	Int minX = m_xOrigin+xOffset;
 	Int minY = m_yOrigin+yOffset;
-	Int cornerHeight = m_map->getHeight(minX, minY);
+	Real cornerHeight = m_map->getHeight(minX, minY);	// GeneralsX @feature ZeroHourEarth 13/11/2026 float samples
 
 	for (i=0; i<=width; i++) {
 		for (j=0; j<=width; j++) {
@@ -421,7 +421,7 @@ void W3DTerrainBackground::setFlipRecursive(Int xOffset, Int yOffset, Int width)
 	Bool match = true;
 	Int minX = m_xOrigin+xOffset;
 	Int minY = m_yOrigin+yOffset;
-	Int cornerHeight = m_map->getHeight(minX, minY);
+	Real cornerHeight = m_map->getHeight(minX, minY);	// GeneralsX @feature ZeroHourEarth 13/11/2026 float samples
 
 	for (i=0; i<=width; i++) {
 		for (j=0; j<=width; j++) {

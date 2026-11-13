@@ -409,14 +409,14 @@ void W3DTerrainVisual::handleSeismicSimulations()
           {
             if ( ! m_clientHeightMap->getSeismicUpdateFlag( x, y ) )
             {
-              UnsignedByte heightOfOriginal = m_logicHeightMap->getHeight( x, y ); // LOGIC, YES DEFINITELY THE LOGIC
+              HeightSample heightOfOriginal = m_logicHeightMap->getHeight( x, y ); // LOGIC, YES DEFINITELY THE LOGIC
 
               Real oldSpeed = m_clientHeightMap->getSeismicZVelocity( x, y );
               Real newSpeed = ssn->applyGravity( oldSpeed );// - 0.5f;
 
               m_clientHeightMap->setSeismicZVelocity( x, y, newSpeed );
 
-              Int heightToUse = m_clientHeightMap->getHeight( x, y ) + newSpeed ;
+              HeightSample heightToUse = m_clientHeightMap->getHeight( x, y ) + newSpeed ;
 
 
               if (heightToUse <= heightOfOriginal)
@@ -428,8 +428,7 @@ void W3DTerrainVisual::handleSeismicSimulations()
               {
                 ++fallCount;
 
-                if ( heightToUse > 255 )
-                  heightToUse = 255;
+                // (heights are floats: no byte ceiling to clamp to)
 
               }
     			    m_clientHeightMap->setRawHeight( x, y, heightToUse );
@@ -1298,7 +1297,7 @@ void W3DTerrainVisual::xfer( Xfer *xfer )
 #if RTS_GENERALS && RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 2;
 #else
-	XferVersion currentVersion = 3;
+	XferVersion currentVersion = 4;
 #endif
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
@@ -1353,7 +1352,7 @@ void W3DTerrainVisual::xfer( Xfer *xfer )
 
 	// Write out the terrain height data.
 	if (version >= 2) {
-		UnsignedByte *data = m_logicHeightMap->getDataPtr();
+		HeightSample *data = m_logicHeightMap->getDataPtr();
 		Int len = m_logicHeightMap->getXExtent()*m_logicHeightMap->getYExtent();
 		Int xferLen = len;
 		xfer->xferInt(&xferLen);
@@ -1370,7 +1369,20 @@ void W3DTerrainVisual::xfer( Xfer *xfer )
 				len = xferLen;
 			}
 		}
-		xfer->xferUser(data, len);
+		if (version >= 4) {
+			xfer->xferUser(data, len * (Int)sizeof(HeightSample));
+		} else {
+			// GeneralsX @feature ZeroHourEarth 13/11/2026 a save from before float heights: one byte per sample
+			std::vector<UnsignedByte> bytes(len > 0 ? len : 0);
+			if (xfer->getXferMode() != XFER_LOAD) {
+				for (Int k = 0; k < len; ++k) bytes[k] = (UnsignedByte)(data[k] < 0.0f ? 0.0f : data[k] > 255.0f ? 255.0f : data[k]);
+			}
+			xfer->xferUser(bytes.data(), len);
+			if (xfer->getXferMode() == XFER_LOAD) {
+				for (Int k = 0; k < len; ++k) data[k] = (HeightSample)bytes[k];
+			}
+		}
+		if (xfer->getXferMode() == XFER_LOAD) m_logicHeightMap->recomputeSampleRange();
 		if (xfer->getXferMode() == XFER_LOAD)
     {
 			// Update the display height map.

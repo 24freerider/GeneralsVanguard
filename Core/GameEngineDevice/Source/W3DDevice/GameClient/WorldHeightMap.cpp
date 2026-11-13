@@ -894,6 +894,85 @@ static Bool heightMapSizeFits(Int width, Int height, Int dataSize, Int bytesLeft
 	return (Int64)width * (Int64)height == (Int64)dataSize;
 }
 
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 The samples of a HeightMapData chunk, as floats in units of
+	MAP_HEIGHT_SCALE whatever the file holds.
+
+	Versions 1 to 4: dataSize bytes, one per sample - every existing map. A byte b becomes the float b, so the
+	terrain is exactly what it was.
+
+	Version 5 (written by the Zero Hour Earth generator for true-scale terrain): after dataSize come
+	    Int format, Real zScale, Real zOffset, then dataSize samples
+	format K_HEIGHT_FORMAT_U16: 16-bit unsigned, world z = zOffset + sample * zScale (the writer picks the scale
+	from the map's own relief, so all 65536 steps are used); K_HEIGHT_FORMAT_F32: floats, world z = sample.
+
+	The caller has already required dataSize == width * height and dataSize <= the bytes left in the chunk; the
+	wider samples of version 5 are checked against the chunk here, before anything is allocated. */
+HeightSample *WorldHeightMap::readHeightSamples(DataChunkInput &file, DataChunkInfo *info, Int dataSize)
+{
+	if (dataSize <= 0) {
+		throw ERROR_CORRUPT_FILE_FORMAT;
+	}
+	if (info->version < K_HEIGHT_MAP_VERSION_5) {
+		std::vector<UnsignedByte> bytes(dataSize);
+		file.readArrayOfBytes((char *)bytes.data(), dataSize);
+		HeightSample *data = MSGNEW("WorldHeightMap_readHeightSamples") HeightSample[dataSize];
+		for (Int i = 0; i < dataSize; ++i) {
+			data[i] = (HeightSample)bytes[i];
+		}
+		return data;
+	}
+
+	const Int format = file.readInt();
+	const Real zScale = file.readReal();
+	const Real zOffset = file.readReal();
+	const Int64 sampleBytes = (format == K_HEIGHT_FORMAT_U16) ? 2 : (format == K_HEIGHT_FORMAT_F32) ? 4 : 0;
+	if (sampleBytes == 0 || (Int64)dataSize * sampleBytes > (Int64)file.getChunkDataSizeLeft()) {
+		throw ERROR_CORRUPT_FILE_FORMAT;
+	}
+	HeightSample *data = MSGNEW("WorldHeightMap_readHeightSamples") HeightSample[dataSize];
+	const Real toSample = 1.0f / MAP_HEIGHT_SCALE;
+	if (format == K_HEIGHT_FORMAT_U16) {
+		std::vector<UnsignedShort> raw(dataSize);
+		file.readArrayOfBytes((char *)raw.data(), dataSize * (Int)sizeof(UnsignedShort));
+		for (Int i = 0; i < dataSize; ++i) {
+			data[i] = (zOffset + (Real)raw[i] * zScale) * toSample;
+		}
+	} else {
+		file.readArrayOfBytes((char *)data, dataSize * (Int)sizeof(Real));
+		for (Int i = 0; i < dataSize; ++i) {
+			data[i] *= toSample;
+		}
+	}
+	// A damaged or hostile file must not put NaN or an absurd height into the terrain: the pathfinder, the
+	// partition manager and the renderer all do arithmetic on these.
+	for (Int i = 0; i < dataSize; ++i) {
+		if (!(data[i] > -1.0e7f && data[i] < 1.0e7f)) {
+			data[i] = 0.0f;
+		}
+	}
+	return data;
+}
+
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 Exact bounds of the samples (see getMinSample). */
+void WorldHeightMap::recomputeSampleRange()
+{
+	if (m_data == nullptr || m_dataSize <= 0) {
+		m_minSample = m_maxSample = 0.0f;
+		return;
+	}
+	// m_dataSize may still describe a version-1 map before it was halved; width * height is what is in use.
+	const Int64 used = (Int64)m_width * (Int64)m_height;
+	const Int count = (used > 0 && used < (Int64)m_dataSize) ? (Int)used : m_dataSize;
+	HeightSample lo = m_data[0], hi = m_data[0];
+	for (Int i = 1; i < count; ++i) {
+		const HeightSample v = m_data[i];
+		if (v < lo) lo = v;
+		if (v > hi) hi = v;
+	}
+	m_minSample = lo;
+	m_maxSample = hi;
+}
+
 /** GeneralsX: Every boundary is a playable extent (W3DTerrainLogic::getExtent and
 	getMaximumPathfindExtent take boundary * MAP_XY_FACTOR), which PartitionManager::init and Pathfinder::newMap turn
 	into cell grids by multiplying x by y in Int, with no bound of any kind: 2^20 x 2^12 wrapped the partition grid to
@@ -971,7 +1050,7 @@ Bool WorldHeightMap::ParseHeightMapData(DataChunkInput &file, DataChunkInfo *inf
 		|| !boundariesFitHeightMap(m_boundaries, m_width, m_height)) {
 		throw ERROR_CORRUPT_FILE_FORMAT	;
 	}
-	m_data = MSGNEW("WorldHeightMap_ParseHeightMapData") UnsignedByte[m_dataSize];
+	m_data = readHeightSamples(file, info, m_dataSize);
 
 	Int numBytesX = (m_width+7)/8;	//how many bytes to fit all bitflags
 	Int numBytesY = m_height;
@@ -982,7 +1061,7 @@ Bool WorldHeightMap::ParseHeightMapData(DataChunkInput &file, DataChunkInfo *inf
   fillSeismicZVelocities( 0 );
 
 
-	file.readArrayOfBytes((char *)m_data, m_dataSize);
+	// (the samples were read by readHeightSamples above)
 	// Resize me.
 	if (info->version == K_HEIGHT_MAP_VERSION_1) {
 		Int newWidth = (m_width+1)/2;
@@ -995,6 +1074,7 @@ Bool WorldHeightMap::ParseHeightMapData(DataChunkInput &file, DataChunkInfo *inf
 		}
 	}
 	DEBUG_ASSERTCRASH(file.atEndOfChunk(), ("Unexpected data left over."));
+	recomputeSampleRange();
 	return true;
 }
 
@@ -1065,8 +1145,8 @@ Bool WorldHeightMap::ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, vo
 		|| !boundariesFitHeightMap(m_boundaries, m_width, m_height)) {
 		throw ERROR_CORRUPT_FILE_FORMAT	;
 	}
-	m_data = MSGNEW("WorldHeightMap_ParseSizeOnly") UnsignedByte[m_dataSize];
-	file.readArrayOfBytes((char *)m_data, m_dataSize);
+	m_data = readHeightSamples(file, info, m_dataSize);
+	// (the samples were read by readHeightSamples above)
 	// Resize me.
 	if (info->version == K_HEIGHT_MAP_VERSION_1) {
 		Int newWidth = (m_width+1)/2;
@@ -1080,6 +1160,7 @@ Bool WorldHeightMap::ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, vo
 		m_width = newWidth;
 		m_height = newHeight;
 	}
+	recomputeSampleRange();
 	return true;
 }
 
@@ -1988,10 +2069,11 @@ Bool WorldHeightMap::getUVForTileIndex(Int ndx, Short tileNdx, float U[4], float
 		}
 		// check for excessive heights.
 		if (ndx < this->m_dataSize - m_width - 1) {
-			Int h0 = m_data[ndx];
-			Int h1 = m_data[ndx+1];
-			Int h2 = m_data[ndx+m_width+1];
-			Int h3 = m_data[ndx+m_width];
+			// GeneralsX @feature ZeroHourEarth 13/11/2026 float samples; this stretch test only needs whole steps
+			Int h0 = (Int)m_data[ndx];
+			Int h1 = (Int)m_data[ndx+1];
+			Int h2 = (Int)m_data[ndx+m_width+1];
+			Int h3 = (Int)m_data[ndx+m_width];
 			Int minH, maxH;
 			minH = maxH = h0;
 			if (minH>h1) minH = h1;
@@ -2322,12 +2404,13 @@ void WorldHeightMap::getAlphaUVData(Int xIndex, Int yIndex, float U[4], float V[
 	}
 	if (stretchedForCliff) {
 		// If we had to stretch for clif, check heights.
-		Int p0=getHeight(xIndex, yIndex);
-		Int p1=getHeight(xIndex+1, yIndex);
-		Int p2=getHeight(xIndex+1, yIndex+1);
-		Int p3=getHeight(xIndex, yIndex+1);
-		Int dz1 = abs(p0-p2);
-		Int dz2 = abs(p1-p3);
+		// GeneralsX @feature ZeroHourEarth 13/11/2026 float samples (was Int: fractions decide the diagonal too)
+		Real p0=getHeight(xIndex, yIndex);
+		Real p1=getHeight(xIndex+1, yIndex);
+		Real p2=getHeight(xIndex+1, yIndex+1);
+		Real p3=getHeight(xIndex, yIndex+1);
+		Real dz1 = fabs(p0-p2);
+		Real dz2 = fabs(p1-p3);
 		needFlip = dz1>dz2;
 	}
 #ifdef FLIP_TRIANGLES
