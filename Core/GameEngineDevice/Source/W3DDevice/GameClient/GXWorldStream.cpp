@@ -396,21 +396,34 @@ private:
 	std::unordered_map<long long, std::vector<Int> > m_cells;
 };
 
-/// Ramer-Douglas-Peucker on ids[a..b] (both kept): marks keep[] for the points that stay.
+/// Ramer-Douglas-Peucker on ids[a..b] (both kept): marks keep[] for the points that stay. A run is also split where
+/// one of its pieces turns more than ~10 degrees off the chord: the road buffer draws a join under ~27 degrees as a
+/// smooth mitre, but a sharper one as a fixed tile curve or a hard corner (the "teeth" of a bend reduced too far).
 void simplifyRun(const PointWelder &w, const std::vector<Int> &ids, Int a, Int b, Real eps, std::vector<char> &keep)
 {
 	if (b - a < 2) return;
+	static const Real kCosTurn = 0.985f;	// cos 10 degrees
 	const Real ax = w.x[ids[a]], ay = w.y[ids[a]], bx = w.x[ids[b]], by = w.y[ids[b]];
 	const Real dx = bx - ax, dy = by - ay;
 	const Real len = sqrtf(dx * dx + dy * dy);
-	Real worst = -1.0f;
+	Real worst = -1.0f, minCos = 1.0f;
 	Int at = -1;
 	for (Int i = a + 1; i < b; ++i) {
 		const Real px = w.x[ids[i]] - ax, py = w.y[ids[i]] - ay;
 		const Real d = len > 1e-4f ? fabsf(px * dy - py * dx) / len : sqrtf(px * px + py * py);
 		if (d > worst) { worst = d; at = i; }
 	}
-	if (worst > eps && at > a) {
+	if (len > 1e-4f) {
+		for (Int i = a; i < b; ++i) {
+			const Real sx = w.x[ids[i + 1]] - w.x[ids[i]], sy = w.y[ids[i + 1]] - w.y[ids[i]];
+			const Real sl = sqrtf(sx * sx + sy * sy);
+			if (sl > 1e-4f) {
+				const Real c = (sx * dx + sy * dy) / (sl * len);
+				if (c < minCos) minCos = c;
+			}
+		}
+	}
+	if ((worst > eps || minCos < kCosTurn) && at > a) {
 		keep[at] = 1;
 		simplifyRun(w, ids, a, at, eps, keep);
 		simplifyRun(w, ids, at, b, eps, keep);
@@ -1501,7 +1514,8 @@ void GXWorldStream::populate(Chunk *c)
 	const ChunkKey key = { c->cx, c->cy };
 	for (size_t i = 0; i < c->objects.size(); ++i) {
 		const ChunkObject &o = c->objects[i];
-		if (o.kind != KIND_BUILDING || (o.flags & OBJECT_FLAG_DESTROYED) || o.created != INVALID_ID) continue;
+		// buildings and the town's props (graves, playgrounds, benches, parked cars) are game objects; trees are not
+		if ((o.kind != KIND_BUILDING && o.kind != KIND_PROP) || (o.flags & OBJECT_FLAG_DESTROYED) || o.created != INVALID_ID) continue;
 		Pending p = { key, i };
 		m_createQueue.push_back(p);
 	}
