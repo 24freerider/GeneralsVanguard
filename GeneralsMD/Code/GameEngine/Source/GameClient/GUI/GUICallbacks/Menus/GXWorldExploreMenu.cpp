@@ -77,7 +77,7 @@ static GameWindow *s_layerRoads = nullptr;
 static GameWindow *s_layerTrees = nullptr;
 static GameWindow *s_debugOverlay = nullptr;
 static GameWindow *s_wireframe = nullptr;
-static const Int kGridSizes[] = { 5, 7, 9, 11, 13 };
+static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25 };		// 25: the 4 km world (GXWorldStream.cpp, THE BIG WINDOW)
 
 static void closeScreen();
 

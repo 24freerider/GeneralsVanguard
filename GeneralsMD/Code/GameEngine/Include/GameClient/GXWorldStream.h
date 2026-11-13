@@ -35,6 +35,9 @@
 //       the camera and everything else that has a position moves the opposite way in the same logic
 //       frame. Nothing reloads and nothing waits: a chunk that is late shows the edge of its
 //       neighbour until it arrives.
+//       The big window (17 x 17 chunks and more; 25 x 25 = 4 km, the default) does not move while the
+//       camera roams it: it shifts only near its edge, by as many chunks as bring the camera back to
+//       its middle. Its town stands only around the camera (GXWorldStream.cpp, THE BIG WINDOW).
 //
 // The game side talks to this interface only. It is null on a build without the device layer
 // (headless tools); every caller checks.
@@ -50,7 +53,7 @@
 struct GXWorldSettings
 {
 	enum SpawnMode { SPAWN_FREE_CAMERA = 0, SPAWN_VEHICLE = 1 };
-	Int window;						///< chunks a side of the streamed window, odd, 3..15 (7 = about 1.1 km)
+	Int window;						///< chunks a side of the streamed window, odd, 3..25 (7 = about 1.1 km, 25 = 4 km)
 	Int spawnMode;				///< SpawnMode: RTS / free camera with a scout (default), or the test vehicle
 	Bool followCamera;		///< SPAWN_VEHICLE: the camera follows the vehicle and the window moves with it
 	Bool buildings;
@@ -62,7 +65,7 @@ struct GXWorldSettings
 	Int treeMode;
 	Bool debugOverlay;		///< chunk borders, GPS of the camera centre, counts
 	Bool wireframe;
-	GXWorldSettings() : window(7), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
+	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE) {}
 };
 

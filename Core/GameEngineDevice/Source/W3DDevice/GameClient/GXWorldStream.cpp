@@ -137,6 +137,20 @@ const size_t kParkedMax = 600;					// parked chunks kept for a way back (~30-60 
 const double kRequestTimeout = 8.0;			// s: a chunk asked for and not come by then is asked for again
 const double kIncompleteRetry = 20.0;		// s: a chunk that came incomplete is asked for again this often
 const Real kEdgeSlack = 0.5f;						// of a chunk: how far past the shift point the camera may go while the strip is missing
+// THE BIG WINDOW (kBigWindow chunks a side and more, 25 = 4 km): the camera roams the window freely; the world shifts
+// only when it comes within kEdgeMargin chunks of an edge, then by as many chunks as bring it back to the middle. The
+// town's game objects stand only within kObjectRing chunks of the camera (they are taken away past kObjectKeep), the
+// roads are drawn within kRoadRing, the game starts once kStartRing chunks around the spawn are in, and the rest of the
+// window comes in a few chunks a frame (kLatePerFrame) with the pathfinder rebuilt at most every kPathDelay seconds.
+const Int kBigWindow = 17;
+const Int kEdgeMargin = 5;
+const Int kObjectRing = 5;
+const Int kObjectKeep = 6;
+const Int kRoadRing = 7;
+const Int kStartRing = 4;
+const Int kLatePerFrame = 6;
+const double kPathDelay = 0.5;
+const Int kMaxWindow = 25;
 
 enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
@@ -553,6 +567,15 @@ private:
 	void parkChunk(Chunk *c);
 	Bool stripReady(Int dcx, Int dcy);				///< every chunk a shift by (dcx, dcy) brings in is in memory (asks for the rest)
 	void updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Bool readyS);
+	// ---- the big window (kBigWindow)
+	Bool bigWindow() const { return m_window >= kBigWindow; }
+	Bool focusChunk(Int *fx, Int *fy);					///< the window chunk (0..window-1) of the centre of attention
+	Int focusDistance(const Chunk *c);					///< chunks from the focus chunk (the larger of the two axes)
+	Bool coreReady() const;										///< the chunks the game needs to start are in memory
+	void updateObjectRing();									///< the town's objects near the camera in the game, the far ones out
+	Int m_focusCx = -1, m_focusCy = -1;				///< the focus chunk the rings were last laid around
+	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
+	double m_pathsDue = 0.0;
 
 	// ---- game
 	void applyTerrain(Chunk *c, WorldHeightMap *map);
@@ -799,11 +822,14 @@ void GXWorldStream::updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Boo
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	const Int mid = m_window / 2;
 	const Real kNoLimit = 1.0e9f;
+	// the big window: held two chunks short of its edge (it would show the map's end); else just past the shift point
+	const Real lo = bigWindow() ? 2.0f * chunkUnits : (mid - kShiftHysteresis - kEdgeSlack) * chunkUnits;
+	const Real hi = bigWindow() ? (m_window - 2) * chunkUnits : (mid + 1 + kShiftHysteresis + kEdgeSlack) * chunkUnits;
 	Region2D r;
-	r.lo.x = readyW ? -kNoLimit : (mid - kShiftHysteresis - kEdgeSlack) * chunkUnits;
-	r.hi.x = readyE ? kNoLimit : (mid + 1 + kShiftHysteresis + kEdgeSlack) * chunkUnits;
-	r.lo.y = readyS ? -kNoLimit : (mid - kShiftHysteresis - kEdgeSlack) * chunkUnits;
-	r.hi.y = readyN ? kNoLimit : (mid + 1 + kShiftHysteresis + kEdgeSlack) * chunkUnits;
+	r.lo.x = readyW ? -kNoLimit : lo;
+	r.hi.x = readyE ? kNoLimit : hi;
+	r.lo.y = readyS ? -kNoLimit : lo;
+	r.hi.y = readyN ? kNoLimit : hi;
 	TheTacticalView->setStreamLimit(&r);
 	m_limitSet = TRUE;
 }
@@ -812,7 +838,7 @@ void GXWorldStream::setSettings(const GXWorldSettings &settings)
 {
 	m_settings = settings;
 	if (m_settings.window < 3) m_settings.window = 3;
-	if (m_settings.window > 15) m_settings.window = 15;
+	if (m_settings.window > kMaxWindow) m_settings.window = kMaxWindow;
 	if (!(m_settings.window & 1)) ++m_settings.window;
 }
 
@@ -1001,7 +1027,7 @@ void GXWorldStream::handle(const Message &m)
 		m_winCy = spawnCy - window / 2;
 		m_hasSession = TRUE;
 		wsLog("session at %.4f,%.4f: chunk %d cells, window %d, spawn chunk %d,%d", m_anchorLat, m_anchorLon, n, window, spawnCx, spawnCy);
-		requestBlock(m_winCx, m_winCy, window, window);
+		for (Int cy = m_winCy; cy < m_winCy + window; ++cy) requestBlock(m_winCx, cy, window, 1);	// rows: a request holds at most 400
 		setStatus(L"Downloading the world around the spawn point...");
 		break;
 	}
@@ -1020,7 +1046,7 @@ void GXWorldStream::handle(const Message &m)
 		}
 		if (have != m_chunks.end() || m_parked.find(key) != m_parked.end()) { delete c; break; }	// already have it
 		m_chunks[key] = c;
-		if (m_state == STATE_OPENING && windowChunksPresent() == m_window * m_window) {
+		if (m_state == STATE_OPENING && coreReady()) {
 			m_state = STATE_SESSION_READY;
 			setStatus(L"Ready.");
 		}
@@ -1095,10 +1121,78 @@ Int GXWorldStream::windowChunksPresent() const
 	return present;
 }
 
+/** A small window starts whole; the big one once kStartRing chunks around the spawn (the middle) are in - the rest
+comes while the game runs (logicUpdate: late chunks). */
+Bool GXWorldStream::coreReady() const
+{
+	if (!bigWindow()) return windowChunksPresent() == m_window * m_window;
+	const Int mid = m_window / 2;
+	Int present = 0;
+	for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		const Int dx = it->first.cx - m_winCx - mid, dy = it->first.cy - m_winCy - mid;
+		if (abs(dx) <= kStartRing && abs(dy) <= kStartRing) ++present;
+	}
+	return present == (2 * kStartRing + 1) * (2 * kStartRing + 1);
+}
+
 Real GXWorldStream::getOpenProgress() const
 {
 	if (!m_hasSession) return 0.0f;
+	if (bigWindow()) {
+		const Int mid = m_window / 2;
+		Int present = 0;
+		for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			const Int dx = it->first.cx - m_winCx - mid, dy = it->first.cy - m_winCy - mid;
+			if (abs(dx) <= kStartRing && abs(dy) <= kStartRing) ++present;
+		}
+		return (Real)present / (Real)((2 * kStartRing + 1) * (2 * kStartRing + 1));
+	}
 	return (Real)windowChunksPresent() / (Real)(m_window * m_window);
+}
+
+Bool GXWorldStream::focusChunk(Int *fx, Int *fy)
+{
+	Coord3D focus;
+	Real heading = 0.0f;
+	if (!m_active || !focusPoint(&focus, &heading)) {
+		*fx = *fy = m_window / 2;
+		return FALSE;
+	}
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	Int x = REAL_TO_INT_FLOOR(focus.x / chunkUnits), y = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
+	*fx = x < 0 ? 0 : x >= m_window ? m_window - 1 : x;
+	*fy = y < 0 ? 0 : y >= m_window ? m_window - 1 : y;
+	return TRUE;
+}
+
+Int GXWorldStream::focusDistance(const Chunk *c)
+{
+	Int fx, fy;
+	focusChunk(&fx, &fy);
+	const Int dx = abs(c->cx - m_winCx - fx), dy = abs(c->cy - m_winCy - fy);
+	return dx > dy ? dx : dy;
+}
+
+/** The big window: the town's buildings and props are game objects only near the camera (kObjectRing chunks), and
+leave the game past kObjectKeep (a destroyed one is reported and stays destroyed, as when a chunk leaves the window).
+A small window has all of them. */
+void GXWorldStream::updateObjectRing()
+{
+	Int fx, fy;
+	focusChunk(&fx, &fy);
+	m_focusCx = fx;
+	m_focusCy = fy;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+		const Int dx = abs(c->cx - m_winCx - fx), dy = abs(c->cy - m_winCy - fy);
+		const Int d = dx > dy ? dx : dy;
+		if (!bigWindow() || d <= kObjectRing) {
+			if (!c->populated) populate(c);
+		} else if (d > kObjectKeep && c->populated) {
+			depopulate(c);
+		}
+	}
 }
 
 void GXWorldStream::requestBlock(Int cx0, Int cy0, Int nx, Int ny)
@@ -1350,6 +1444,8 @@ void GXWorldStream::rebuildRoads()
 		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 			Chunk *c = it->second;
 			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+			// the big window: the roads near the camera (a road type's draw buffer holds 65,535 vertices)
+			if (bigWindow() && focusDistance(c) > kRoadRing) continue;
 			const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
 			std::vector<TerrainRoadType *> types(c->strings.size(), nullptr);
 			std::vector<char> looked(c->strings.size(), 0);
@@ -1481,13 +1577,18 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 			prev = k;
 		}
 	}
-	// the nearest to the middle of the window first
-	const Real mid = 0.5f * m_window * chunkUnits;
+	// the nearest to the camera first (the middle of the window before the game runs)
+	Real midX = 0.5f * m_window * chunkUnits, midY = midX;
+	{
+		Coord3D focus;
+		Real heading = 0.0f;
+		if (m_active && focusPoint(&focus, &heading)) { midX = focus.x; midY = focus.y; }
+	}
 	std::vector<size_t> order(spans.size());
 	for (size_t i = 0; i < order.size(); ++i) order[i] = i;
 	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-		const Real da = fabsf(0.5f * (spans[a].x1 + spans[a].x2) - mid) + fabsf(0.5f * (spans[a].y1 + spans[a].y2) - mid);
-		const Real db = fabsf(0.5f * (spans[b].x1 + spans[b].x2) - mid) + fabsf(0.5f * (spans[b].y1 + spans[b].y2) - mid);
+		const Real da = fabsf(0.5f * (spans[a].x1 + spans[a].x2) - midX) + fabsf(0.5f * (spans[a].y1 + spans[a].y2) - midY);
+		const Real db = fabsf(0.5f * (spans[b].x1 + spans[b].x2) - midX) + fabsf(0.5f * (spans[b].y1 + spans[b].y2) - midY);
 		return da < db;
 	});
 	if (order.size() > (size_t)kMaxBridges) order.resize(kMaxBridges);
@@ -1621,14 +1722,12 @@ void GXWorldStream::rebuildTrees()
 	const Bool optimized = m_settings.treeMode != GXWorldSettings::TREES_UNLIMITED;
 	const Int cap = optimized ? kOptimizedTrees : kUnlimitedTrees;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
-	const Int mid = m_window / 2;
-	// the window's chunks, nearest the middle first (a cap then leaves out the far ones)
+	// the window's chunks, nearest the camera first (a cap then leaves out the far ones)
 	std::vector<std::pair<Int, Chunk *> > order;
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
-		const Int dx = abs(c->cx - m_winCx - mid), dy = abs(c->cy - m_winCy - mid);
-		order.push_back(std::make_pair(dx > dy ? dx : dy, c));
+		order.push_back(std::make_pair(focusDistance(c), c));
 	}
 	std::stable_sort(order.begin(), order.end(),
 		[](const std::pair<Int, Chunk *> &a, const std::pair<Int, Chunk *> &b) { return a.first < b.first; });
@@ -1952,7 +2051,8 @@ void GXWorldStream::onMapLoaded()
 	if (TheRadar != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
 		TheRadar->forceOn(ThePlayerList->getLocalPlayer()->getPlayerIndex(), TRUE);
 		// the minimap follows the camera (a window a chunk and a half smaller than the streamed one: always inside it)
-		TheRadar->setStreamView((Real)m_window / ((Real)m_window - 1.4f));
+		// (the big window: about 12 chunks, ~2 km, around the camera - the whole of it would be too small to read)
+		TheRadar->setStreamView(bigWindow() ? (Real)m_window / 12.0f : (Real)m_window / ((Real)m_window - 1.4f));
 	}
 	m_active = TRUE;
 	m_state = STATE_RUNNING;
@@ -1987,9 +2087,10 @@ void GXWorldStream::onMapLoaded()
 	// limit): a few frames into the game it is brought down to the spawn, once.
 	m_cameraFrames = 5;
 
-	// the town: nearest chunks first, all of it before the load screen lifts
+	// the town: nearest chunks first, all of it (the big window: all of it near the camera) before the load screen lifts
 	const Int mid = m_window / 2;
-	for (Int ring = 0; ring <= mid; ++ring) {
+	const Int townRing = bigWindow() ? kObjectRing : mid;
+	for (Int ring = 0; ring <= townRing; ++ring) {
 		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 			Chunk *c = it->second;
 			const Int dx = c->cx - (m_winCx + mid), dy = c->cy - (m_winCy + mid);
@@ -1997,6 +2098,8 @@ void GXWorldStream::onMapLoaded()
 			if (d == ring && c->applied) populate(c);
 		}
 	}
+	m_focusCx = m_focusCy = mid;
+	m_pathsDirty = FALSE;
 	const Int queued = (Int)m_createQueue.size();
 	createQueued(1 << 30);
 	rebuildTrees();
@@ -2058,8 +2161,8 @@ void GXWorldStream::onGameEnded()
 	setStatus(m_connected ? L"Type a place and press Search." : L"The world server is not running.");
 }
 
-/** Move the window by one chunk (dcx, dcy each -1, 0 or 1) and everything in the game the opposite way, in one
-logic frame. Afterwards the centre of attention is in the middle chunk again. */
+/** Move the window by (dcx, dcy) chunks - one in a small window, as many as bring the camera back to the middle in
+the big one - and everything in the game the opposite way, in one logic frame. */
 void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 {
 	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
@@ -2128,9 +2231,8 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	rebuildBridges(TRUE);
 	const double tBridges = wsNow();
 	terrainChanged(TRUE);
-	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
-		if (it->second->applied && !it->second->populated) populate(it->second);
-	}
+	m_pathsDirty = FALSE;
+	updateObjectRing();
 	for (size_t g = 0; g < goals.size(); ++g) {
 		Object *obj = TheGameLogic->findObjectByID(goals[g].first);
 		if (obj == nullptr || obj->getAIUpdateInterface() == nullptr) continue;
@@ -2186,13 +2288,24 @@ void GXWorldStream::logicUpdate()
 	if (map == nullptr) return;
 	handleKeys();
 
-	// chunks that arrived after their place came into the window
+	// chunks that arrived after their place came into the window (the big window: a few a frame, nearest the camera
+	// first - it fills in while the game runs)
 	Bool late = FALSE;
-	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
-		Chunk *c = it->second;
-		if (!c->applied && inWindow(c->cx, c->cy)) {
+	{
+		std::vector<std::pair<Int, Chunk *> > due;
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			Chunk *c = it->second;
+			if (!c->applied && inWindow(c->cx, c->cy)) due.push_back(std::make_pair(bigWindow() ? focusDistance(c) : 0, c));
+		}
+		if (bigWindow() && (Int)due.size() > kLatePerFrame) {
+			std::partial_sort(due.begin(), due.begin() + kLatePerFrame, due.end(),
+				[](const std::pair<Int, Chunk *> &a, const std::pair<Int, Chunk *> &b) { return a.first < b.first; });
+			due.resize(kLatePerFrame);
+		}
+		for (size_t k = 0; k < due.size(); ++k) {
+			Chunk *c = due[k].second;
 			applyTerrain(c, map);
-			populate(c);
+			if (!bigWindow() || due[k].first <= kObjectRing) populate(c);
 			late = TRUE;
 			if (TheAI != nullptr && TheAI->pathfinder() != nullptr) {
 				IRegion2D cells;
@@ -2202,13 +2315,34 @@ void GXWorldStream::logicUpdate()
 			}
 		}
 	}
-	if (late) {
-		rebuildBridges(FALSE);		// a bridge may have come with the chunk; before the pathfinder classifies again
-	}
-	if (late || m_terrainDirty) {
-		terrainChanged(late);
-	}
 	const double now = wsNow();
+	if (late) {
+		// a bridge may have come with the chunk; the pathfinder (a layer per bridge, the new ground's cells) is rebuilt
+		// a moment later, once for all the chunks coming now
+		rebuildBridges(FALSE);
+		if (!m_pathsDirty) m_pathsDue = now + (bigWindow() ? kPathDelay : 0.0);
+		m_pathsDirty = TRUE;
+	}
+	// the camera went to another chunk of the big window: the town, the roads, the trees and the bridges follow it
+	if (bigWindow()) {
+		Int fx, fy;
+		if (focusChunk(&fx, &fy) && (fx != m_focusCx || fy != m_focusCy)) {
+			updateObjectRing();
+			if (rebuildBridges(FALSE)) {
+				if (!m_pathsDirty) m_pathsDue = now;
+				m_pathsDirty = TRUE;
+			}
+			if (!m_roadsDirty) m_roadDue = now + kRoadDebounce;
+			m_roadsDirty = TRUE;
+			if (!m_treesDirty) m_treesDue = now + kRoadDebounce;
+			m_treesDirty = TRUE;
+		}
+	}
+	const Bool paths = m_pathsDirty && now >= m_pathsDue;
+	if (paths) m_pathsDirty = FALSE;
+	if (late || paths || m_terrainDirty) {
+		terrainChanged(paths);
+	}
 	if (late) {
 		if (!m_roadsDirty) m_roadDue = m_lastRoadBuild + kRoadDebounce;
 		m_roadsDirty = TRUE;
@@ -2293,9 +2427,21 @@ void GXWorldStream::logicUpdate()
 		const Real lo = (mid - kShiftHysteresis) * chunkUnits, hi = (mid + 1 + kShiftHysteresis) * chunkUnits;
 		// a side shifts only when every chunk it brings in is in memory (else the ground there would be the old edge
 		// stretched); until then the camera is held short of it and the chunks are asked for (nearest first)
-		const Bool readyE = stripReady(1, 0), readyW = stripReady(-1, 0), readyN = stripReady(0, 1), readyS = stripReady(0, -1);
-		Int dcx = focus.x > hi ? 1 : focus.x < lo ? -1 : 0;
-		Int dcy = focus.y > hi ? 1 : focus.y < lo ? -1 : 0;
+		Bool readyE = TRUE, readyW = TRUE, readyN = TRUE, readyS = TRUE;
+		Int dcx = 0, dcy = 0;
+		if (bigWindow()) {
+			// the big window: nothing moves while the camera is more than kEdgeMargin chunks from every edge; past that,
+			// the shift brings its chunk back to the middle - once every chunk that shift brings in is in memory
+			const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
+			dcx = (fx >= m_window - kEdgeMargin || fx < kEdgeMargin) ? fx - mid : 0;
+			dcy = (fy >= m_window - kEdgeMargin || fy < kEdgeMargin) ? fy - mid : 0;
+			if (dcx != 0 && !stripReady(dcx, 0)) { (dcx > 0 ? readyE : readyW) = FALSE; }
+			if (dcy != 0 && !stripReady(0, dcy)) { (dcy > 0 ? readyN : readyS) = FALSE; }
+		} else {
+			readyE = stripReady(1, 0); readyW = stripReady(-1, 0); readyN = stripReady(0, 1); readyS = stripReady(0, -1);
+			dcx = focus.x > hi ? 1 : focus.x < lo ? -1 : 0;
+			dcy = focus.y > hi ? 1 : focus.y < lo ? -1 : 0;
+		}
 		const Bool wantedShift = dcx != 0 || dcy != 0;
 		if ((dcx > 0 && !readyE) || (dcx < 0 && !readyW)) dcx = 0;
 		if ((dcy > 0 && !readyN) || (dcy < 0 && !readyS)) dcy = 0;
@@ -2320,8 +2466,19 @@ void GXWorldStream::logicUpdate()
 				if (mx * mx + my * my > 100.0f) m_focusHeading = atan2f(my, mx);
 				if (seconds > 0.0f) speed = sqrtf(mx * mx + my * my) / chunkUnits / seconds;
 			}
+			// the big window: three chunks before the shift point, the chunks that shift will bring are asked for
+			if (bigWindow()) {
+				const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
+				const Int ahead = 3;
+				const Int east = m_window - kEdgeMargin - mid, west = kEdgeMargin - 1 - mid;
+				const Int sx = fx >= m_window - kEdgeMargin - ahead ? east : fx < kEdgeMargin + ahead ? west : 0;
+				const Int sy = fy >= m_window - kEdgeMargin - ahead ? east : fy < kEdgeMargin + ahead ? west : 0;
+				if (sx != 0) stripReady(sx, 0);
+				if (sy != 0) stripReady(0, sy);
+				if (sx != 0 && sy != 0) stripReady(sx, sy);
+			}
 			// a fast flight: the next chunks on the way are asked for too, past the prefetch ring
-			if (speed > 0.5f) {
+			else if (speed > 0.5f) {
 				const Int depth = speed > 2.0f ? 4 : 2;
 				const Real hc = cosf(m_focusHeading), hs = sinf(m_focusHeading);
 				const Int sx = hc > 0.38f ? 1 : hc < -0.38f ? -1 : 0, sy = hs > 0.38f ? 1 : hs < -0.38f ? -1 : 0;
