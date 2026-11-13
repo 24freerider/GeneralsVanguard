@@ -135,6 +135,7 @@ const Int kPrefetchRing = 2;						// chunks around the window kept downloaded an
 const Int kKeepRing = 3;								// chunks farther than this from the window are parked (kept in memory, out of the game)
 const size_t kParkedMax = 600;					// parked chunks kept for a way back (~30-60 KB each); the oldest go first
 const double kRequestTimeout = 8.0;			// s: a chunk asked for and not come by then is asked for again
+const double kIncompleteRetry = 20.0;		// s: a chunk that came incomplete is asked for again this often
 const Real kEdgeSlack = 0.5f;						// of a chunk: how far past the shift point the camera may go while the strip is missing
 
 enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
@@ -260,7 +261,9 @@ struct Chunk
 	Bool applied;												///< its ground is in the window, at the window's current place
 	Bool populated;											///< its objects were queued / created
 	UnsignedInt parkedAt;								///< when it was parked (a serial), for dropping the oldest
-	Chunk() : cx(0), cy(0), n(0), applied(FALSE), populated(FALSE), parkedAt(0) {}
+	Bool incomplete;										///< the server lacked some map data (asked again: retryIncomplete)
+	double askedAt;											///< when it came, or was last asked for again
+	Chunk() : cx(0), cy(0), n(0), applied(FALSE), populated(FALSE), parkedAt(0), incomplete(FALSE), askedAt(0.0) {}
 };
 
 /// A road as it comes: the centre of every ribbon point and its height.
@@ -279,8 +282,9 @@ Chunk *parseChunk(const std::string &payload)
 	Reader r(payload);
 	if (r.get<unsigned int>() != 0x4B435847u) return nullptr;	// 'GXCK'
 	const unsigned short version = r.get<unsigned short>();
-	r.get<unsigned short>();	// flags
+	const unsigned short flags = r.get<unsigned short>();	// 1: incomplete (a map tile, or the pitches, not there yet)
 	Chunk *c = new Chunk;
+	c->incomplete = (flags & 1) != 0;
 	c->cx = r.get<int>();
 	c->cy = r.get<int>();
 	c->n = r.get<unsigned short>();
@@ -542,6 +546,9 @@ private:
 	Int windowChunksPresent() const;
 	void dropChunks();
 	Bool haveChunk(const ChunkKey &key);			///< in memory (a parked chunk is taken back)
+	void retryIncomplete();										///< ask again for the chunks that came incomplete
+	void replaceChunk(Chunk *old, Chunk *fresh);	///< the full version of a chunk takes its place
+	double m_lastRetry = 0.0;
 	Bool wanted(const ChunkKey &key, double now);	///< neither here nor parked nor asked for recently
 	void parkChunk(Chunk *c);
 	Bool stripReady(Int dcx, Int dcy);				///< every chunk a shift by (dcx, dcy) brings in is in memory (asks for the rest)
@@ -741,10 +748,14 @@ marked), so coming back needs no server at all. Past kParkedMax the longest park
 void GXWorldStream::parkChunk(Chunk *c)
 {
 	const ChunkKey key = { c->cx, c->cy };
+	m_requested.erase(key);
+	if (c->incomplete) {				// not kept: coming back asks the server again, which by then may have it all
+		delete c;
+		return;
+	}
 	c->applied = FALSE;
 	c->populated = FALSE;
 	c->parkedAt = ++m_parkSerial;
-	m_requested.erase(key);
 	m_parked[key] = c;
 	while (m_parked.size() > kParkedMax) {
 		std::map<ChunkKey, Chunk *>::iterator oldest = m_parked.begin();
@@ -1001,7 +1012,13 @@ void GXWorldStream::handle(const Message &m)
 		if (c->n != m_n || !m_hasSession) { delete c; break; }
 		const ChunkKey key = { c->cx, c->cy };
 		m_requested.erase(key);		// it came: it may be asked for again once it is dropped
-		if (m_chunks.find(key) != m_chunks.end() || m_parked.find(key) != m_parked.end()) { delete c; break; }	// already have it
+		c->askedAt = wsNow();
+		std::map<ChunkKey, Chunk *>::iterator have = m_chunks.find(key);
+		if (have != m_chunks.end() && have->second->incomplete) {
+			replaceChunk(have->second, c);		// the full version of a chunk that came incomplete
+			break;
+		}
+		if (have != m_chunks.end() || m_parked.find(key) != m_parked.end()) { delete c; break; }	// already have it
 		m_chunks[key] = c;
 		if (m_state == STATE_OPENING && windowChunksPresent() == m_window * m_window) {
 			m_state = STATE_SESSION_READY;
@@ -1102,6 +1119,46 @@ void GXWorldStream::requestBlock(Int cx0, Int cy0, Int nx, Int ny)
 	Writer w;
 	w.put<int>(cx0); w.put<int>(cy0); w.put<unsigned short>((unsigned short)nx); w.put<unsigned short>((unsigned short)ny);
 	sendMessage(M_CHUNKS, w.b);
+}
+
+/** INCOMPLETE CHUNKS. The server marks a chunk it made without all of its map data (a tile that did not come, the
+football pitches Overpass has not answered yet) and does not keep it. Such a chunk is asked for again every
+kIncompleteRetry seconds while it is in memory; the full one replaces it (replaceChunk). */
+void GXWorldStream::retryIncomplete()
+{
+	if (!m_connected) return;
+	const double now = wsNow();
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->incomplete || now - c->askedAt < kIncompleteRetry) continue;
+		c->askedAt = now;
+		m_requested[it->first] = now;
+		++m_rerequested;
+		Writer w;
+		w.put<int>(c->cx); w.put<int>(c->cy); w.put<unsigned short>(1); w.put<unsigned short>(1);
+		sendMessage(M_CHUNKS, w.b);
+	}
+}
+
+/** The chunk `old` (in the window or around it) gives way to `fresh`: its objects leave the game (a destroyed one
+is reported, and the server keeps it destroyed), its queued creations are dropped, and `fresh` is placed like a chunk
+that came late (logicUpdate: ground, objects, roads, trees, radar). */
+void GXWorldStream::replaceChunk(Chunk *old, Chunk *fresh)
+{
+	const ChunkKey key = { old->cx, old->cy };
+	wsLog("chunk %d,%d came again %s", key.cx, key.cy, fresh->incomplete ? "(still incomplete)" : "complete");
+	if (fresh->incomplete) {			// nothing new yet: keep the one in the game, ask again later
+		delete fresh;
+		old->askedAt = wsNow();
+		return;
+	}
+	if (old->populated) depopulate(old);
+	for (std::deque<Pending>::iterator it = m_createQueue.begin(); it != m_createQueue.end();) {
+		if (it->key.cx == key.cx && it->key.cy == key.cy) it = m_createQueue.erase(it);
+		else ++it;
+	}
+	delete old;
+	m_chunks[key] = fresh;				// not applied: logicUpdate places it this frame
 }
 
 /** Ask for every chunk of the window plus `ring` chunks around it that is neither here nor on its way, as rows
@@ -2164,6 +2221,10 @@ void GXWorldStream::logicUpdate()
 	}
 	if (m_treesDirty && now >= m_treesDue) rebuildTrees();
 	if (m_radarDirty && now - m_lastRadar >= kRadarInterval) refreshRadar();
+	if (now - m_lastRetry >= 1.0) {
+		m_lastRetry = now;
+		retryIncomplete();
+	}
 
 	Object *vehicle = findVehicle();
 	if (m_cameraFrames > 0 && --m_cameraFrames == 0 && TheTacticalView != nullptr) {
