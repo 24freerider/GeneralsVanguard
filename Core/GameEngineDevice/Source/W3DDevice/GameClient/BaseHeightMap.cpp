@@ -2707,7 +2707,7 @@ Int BaseHeightMapRenderObjClass::streamSetBridges(const W3DStreamBridge *bridges
 	for (Int i = 0; i < count; i++) {
 		const W3DStreamBridge &b = bridges[i];
 		m_bridgeBuffer->addBridge(Vector3(b.x1, b.y1, b.z1), Vector3(b.x2, b.y2, b.z2), AsciiString(b.name),
-			(W3DTerrainLogic *)TheTerrainLogic, &props);
+			(W3DTerrainLogic *)TheTerrainLogic, &props, b.width);
 	}
 	Int standing = 0;
 	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = bridge->getNext()) {

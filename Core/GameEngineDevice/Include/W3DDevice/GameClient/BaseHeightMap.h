@@ -47,6 +47,7 @@ struct W3DStreamBridge
 {
 	Real x1, y1, z1, x2, y2, z2;		///< the deck's two ends, world units of the current window
 	const char *name;								///< Roads.ini bridge, e.g. EuropeanBridgeAsphalt
+	Real width;											///< world units, the real bridge's (0 = as the model is)
 };
 class W3DBridgeBuffer;
 class W3DWaypointBuffer;

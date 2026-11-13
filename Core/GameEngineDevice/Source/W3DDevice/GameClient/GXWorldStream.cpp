@@ -234,6 +234,7 @@ struct ChunkLine
 {
 	unsigned short tmpl;
 	unsigned char flags;
+	Real width = 0.0f;				///< a bridge's deck width (world units), as the real one is
 	std::vector<Real> xyz;		///< x0 y0 z0 x1 y1 z1 ...
 	Int points() const { return (Int)(xyz.size() / 3); }
 };
@@ -265,6 +266,7 @@ struct RawRoad
 {
 	unsigned short tmpl;
 	unsigned char flags;
+	Real width;					///< world units (a bridge's is the real deck's)
 	std::vector<Real> xyz;
 };
 void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw);
@@ -301,7 +303,7 @@ Chunk *parseChunk(const std::string &payload)
 		road.tmpl = r.get<unsigned short>();
 		r.get<unsigned char>();	// rank
 		road.flags = r.get<unsigned char>();
-		r.get<float>();	// width: the game's Roads.ini width is what is drawn
+		road.width = r.get<float>();	// roads: the game's Roads.ini width is what is drawn; bridges: their own
 		const unsigned int points = r.get<unsigned int>();
 		if (points > 100000) { r.ok = false; break; }
 		const unsigned char *pts = r.raw((size_t)points * 28);
@@ -427,14 +429,16 @@ void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw)
 {
 	PointWelder welder;
 	std::vector<Real> z;
-	struct Line { unsigned short tmpl; unsigned char flags; Real eps; std::vector<Int> ids; };
+	struct Line { unsigned short tmpl; unsigned char flags; Real eps, width; std::vector<Int> ids; };
 	std::vector<Line> lines;
 	for (size_t k = 0; k < raw.size(); ++k) {
 		const RawRoad &road = raw[k];
 		Line line;
 		line.tmpl = road.tmpl;
 		line.flags = road.flags;
-		line.eps = (road.flags & 1) ? 30.0f : (isMinorRoad(c->strings[road.tmpl]) ? 10.0f : 5.0f);
+		line.width = road.width;
+		// a bridge keeps its points (its deck rises and falls along them: rebuildBridges cuts its spans)
+		line.eps = (road.flags & 1) ? 2.0f : (isMinorRoad(c->strings[road.tmpl]) ? 10.0f : 5.0f);
 		const size_t points = road.xyz.size() / 3;
 		for (size_t p = 0; p < points; ++p) {
 			const Int id = welder.add(road.xyz[3 * p], road.xyz[3 * p + 1]);
@@ -464,6 +468,7 @@ void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw)
 		ChunkLine out;
 		out.tmpl = lines[l].tmpl;
 		out.flags = lines[l].flags;
+		out.width = lines[l].width;
 		Int prev = 0;
 		out.xyz.push_back(welder.x[ids[0]]); out.xyz.push_back(welder.y[ids[0]]); out.xyz.push_back(z[ids[0]]);
 		for (Int i = 1; i < count; ++i) {
@@ -1291,7 +1296,7 @@ of bridges changed (the pathfinder must then classify its layers again). Unchang
 Bool GXWorldStream::rebuildBridges(Bool force)
 {
 	if (TheTerrainRenderObject == nullptr) return FALSE;
-	struct Piece { std::string name; std::vector<Int> ids; Bool used; };
+	struct Piece { std::string name; std::vector<Int> ids; Bool used; Real width; };
 	std::vector<Piece> pieces;
 	std::vector<Real> z;
 	PointWelder welder;
@@ -1307,6 +1312,7 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 				Piece piece;
 				piece.name = c->strings[line.tmpl];
 				piece.used = FALSE;
+				piece.width = line.width;
 				for (Int p = 0; p < line.points(); ++p) {
 					const Int id = welder.add(ox + line.xyz[3 * p], oy + line.xyz[3 * p + 1]);
 					if ((size_t)id >= z.size()) z.resize((size_t)id + 1, line.xyz[3 * p + 2]);
@@ -1325,6 +1331,7 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 		if (pieces[i].used) continue;
 		pieces[i].used = TRUE;
 		std::vector<Int> chain = pieces[i].ids;
+		Real width = pieces[i].width;
 		for (Bool grew = TRUE; grew;) {
 			grew = FALSE;
 			for (size_t j = 0; j < pieces.size(); ++j) {
@@ -1336,23 +1343,44 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 				else if (q.front() == chain.front() && ends[q.front()] == 2) chain.insert(chain.begin(), q.rbegin(), q.rend() - 1);
 				else continue;
 				pieces[j].used = TRUE;
+				if (pieces[j].width > width) width = pieces[j].width;
 				grew = TRUE;
 			}
 		}
-		// straight spans: the chain's bends (the chunk-edge joins in a straight bridge go away)
+		// straight spans: the chain's bends (the chunk-edge joins in a straight bridge go away) ...
 		std::vector<char> keep(chain.size(), 0);
 		keep.front() = keep.back() = 1;
 		simplifyRun(welder, chain, 0, (Int)chain.size() - 1, 30.0f, keep);
+		// ... and where the deck rises and falls (over a river, over a road): a span is straight in height too
+		for (Bool split = TRUE; split;) {
+			split = FALSE;
+			Int a = 0;
+			for (Int k = 1; k < (Int)chain.size(); ++k) {
+				if (!keep[k]) continue;
+				const Real x0 = welder.x[chain[a]], y0 = welder.y[chain[a]], x1 = welder.x[chain[k]], y1 = welder.y[chain[k]];
+				const Real len = sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
+				Int worst = -1;
+				Real worstDz = 6.0f;		// 1.5 m off the straight deck
+				for (Int m = a + 1; m < k && len > 160.0f; ++m) {
+					const Real t = sqrtf((welder.x[chain[m]] - x0) * (welder.x[chain[m]] - x0) + (welder.y[chain[m]] - y0) * (welder.y[chain[m]] - y0)) / len;
+					const Real dz = fabsf(z[chain[m]] - (z[chain[a]] + (z[chain[k]] - z[chain[a]]) * t));
+					if (dz > worstDz) { worstDz = dz; worst = m; }
+				}
+				if (worst >= 0) { keep[worst] = 1; split = TRUE; }
+				a = k;
+			}
+		}
 		Int prev = 0;
 		for (Int k = 1; k < (Int)chain.size(); ++k) {
 			if (!keep[k]) continue;
 			const Int a = chain[prev], b = chain[k];
 			const Real dx = welder.x[b] - welder.x[a], dy = welder.y[b] - welder.y[a];
-			if (dx * dx + dy * dy >= 40.0f * 40.0f) {
+			if (dx * dx + dy * dy >= 24.0f * 24.0f) {		// a footbridge over a brook is 6 m
 				W3DStreamBridge s;
 				s.x1 = welder.x[a]; s.y1 = welder.y[a]; s.z1 = z[a];
 				s.x2 = welder.x[b]; s.y2 = welder.y[b]; s.z2 = z[b];
 				s.name = nullptr;
+				s.width = width;
 				spans.push_back(s);
 				names.push_back(pieces[i].name);
 			}
@@ -1393,8 +1421,8 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
 	if (s_trace) {
 		for (size_t i = 0; i < chosen.size(); ++i) {
-			wsLog("bridge %s %.0f,%.0f,%.0f -> %.0f,%.0f,%.0f", chosenNames[i].c_str(), chosen[i].x1, chosen[i].y1, chosen[i].z1,
-				chosen[i].x2, chosen[i].y2, chosen[i].z2);
+			wsLog("bridge %s %.0f,%.0f,%.0f -> %.0f,%.0f,%.0f, %.1f m wide", chosenNames[i].c_str(), chosen[i].x1, chosen[i].y1, chosen[i].z1,
+				chosen[i].x2, chosen[i].y2, chosen[i].z2, chosen[i].width / 4.0f);
 		}
 	}
 	return TRUE;
