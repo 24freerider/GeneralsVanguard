@@ -42,6 +42,12 @@ class W3DTreeBuffer;
 class W3DBibBuffer;
 class W3DRoadBuffer;
 struct W3DRoadStreamSegment;
+/// GeneralsX @feature ZeroHourEarth: one streamed bridge (BaseHeightMapRenderObjClass::streamSetBridges)
+struct W3DStreamBridge
+{
+	Real x1, y1, z1, x2, y2, z2;		///< the deck's two ends, world units of the current window
+	const char *name;								///< Roads.ini bridge, e.g. EuropeanBridgeAsphalt
+};
 class W3DBridgeBuffer;
 class W3DWaypointBuffer;
 class W3DTerrainLogic;
@@ -132,6 +138,10 @@ public:
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed window's roads (W3DRoadBuffer::loadStreamRoads);
 	/// count < 0 = World Exploration ended, back to the map's own roads. Returns the road pieces now in the buffer.
 	Int streamSetRoads(const W3DRoadStreamSegment *segments, Int count);
+	void streamTranslateRoads(Real dx, Real dy);	///< the window slid: move the drawn roads with it
+	/// The streamed window's bridges: every bridge of the map is replaced by these (deck end points, Roads.ini bridge
+	/// names). Each is a real game bridge - model, GenericBridge object and pathfinder layer. Returns how many stand.
+	Int streamSetBridges(const W3DStreamBridge *bridges, Int count);
 #endif
 	Bool hasTerrainHeightChanges() const { return m_numDirtyRegions > 0; }
 	Int flushTerrainHeightChanges(RefRenderObjListIterator *pLightsIterator);	///< Client frame: rebuild them; returns the cells rebuilt.

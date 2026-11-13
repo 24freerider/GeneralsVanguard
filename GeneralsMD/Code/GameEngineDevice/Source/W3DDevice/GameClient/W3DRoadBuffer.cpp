@@ -327,6 +327,24 @@ void RoadSegment::SetIndexBuffer(UnsignedShort *ib, Int numIndex)
 }
 
 //=============================================================================
+// RoadSegment::translate
+//=============================================================================
+void RoadSegment::translate(Real dx, Real dy)
+{
+	const Vector2 d(dx, dy);
+	m_pt1.loc += d; m_pt1.top += d; m_pt1.bottom += d;
+	m_pt2.loc += d; m_pt2.top += d; m_pt2.bottom += d;
+	m_info.loc += d;
+	for (Int k = 0; k < NUM_CORNERS; k++) m_info.corners[k] += d;
+	for (Int i = 0; i < m_numVertex; i++) {
+		m_vb[i].x += dx;
+		m_vb[i].y += dy;
+	}
+	m_bounds.Center.X += dx;
+	m_bounds.Center.Y += dy;
+}
+
+//=============================================================================
 // RoadSegment::GetVertices
 //=============================================================================
 /** Copies vertex entries into destination_vb. */
@@ -3308,6 +3326,19 @@ void W3DRoadBuffer::loadStreamRoads(const W3DRoadStreamSegment *segments, Int co
 		m_streamSegments.push_back(none);
 	}
 	buildStreamRoads();
+}
+
+void W3DRoadBuffer::translateStreamRoads(Real dx, Real dy)
+{
+	for (size_t k = 0; k < m_streamSegments.size(); ++k) {
+		m_streamSegments[k].x1 += dx; m_streamSegments[k].y1 += dy;
+		m_streamSegments[k].x2 += dx; m_streamSegments[k].y2 += dy;
+	}
+	if (m_roads == nullptr) return;
+	for (Int i = 0; i < m_numRoads; i++) {
+		m_roads[i].translate(dx, dy);
+	}
+	m_updateBuffers = true;
 }
 
 void W3DRoadBuffer::clearStreamRoads()

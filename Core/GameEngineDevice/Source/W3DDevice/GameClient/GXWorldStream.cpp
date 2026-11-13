@@ -33,10 +33,22 @@
 // the default), or the test vehicle while the camera follows it. Leaving the middle chunk by more
 // than a tenth of a chunk shifts the window one chunk that way.
 //
-// ROADS. Every chunk brings its road ribbons. The window's roads are rebuilt whole into the terrain's
-// road buffer (W3DRoadBuffer::loadStreamRoads) at the start, after every shift and - at most four times a
-// second - after late chunks: centre lines, end points welded, junction points kept, straight runs
-// reduced to their corners. The buffer links pieces only where their points are exactly equal.
+// PRELOAD. The window plus kPrefetchRing chunks around it is kept downloaded (the server also reads ahead
+// in the direction of travel), and a chunk is parsed and its roads prepared on the network thread when it
+// arrives: a shift only places what is ready. What a shift still costs in the game thread is the ground
+// itself, the pathfinder (its terrain classes are cached and moved, only the strip is classified again) and
+// the radar picture.
+//
+// ROADS. Every chunk brings its road ribbons, reduced on arrival (prepareChunkLines). The window's roads
+// are rebuilt whole into the terrain's road buffer (W3DRoadBuffer::loadStreamRoads) at the start and after
+// late chunks (at most four times a second); a shift moves the drawn roads at once and rebuilds them a
+// moment later. The buffer links pieces only where their points are exactly equal.
+//
+// BRIDGES. A road the map data calls a bridge comes as a Roads.ini bridge with its deck height; its pieces
+// are joined across chunk edges, cut into straight spans and built as real game bridges (rebuildBridges).
+//
+// RADAR AND HORIZON. The minimap is drawn enlarged and centred on the camera (Radar::setStreamView), so it
+// scrolls instead of jumping a chunk; past the window the sky shows a distant land in the window's colours.
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #if RTS_ZEROHOUR	// the interface and the menu are Zero Hour's; this file is listed for both games
@@ -112,6 +124,9 @@ const Real kShiftHysteresis = 0.1f;			// of a chunk: the centre must be this far
 const double kRoadDebounce = 0.25;			// s between road rebuilds for late chunks
 const double kRadarInterval = 0.25;			// s between radar rebuilds for late chunks (at most 4 a second)
 const Real kFreeCameraMaxHeight = 8000.0f;
+const Int kMaxBridges = 12;							// the pathfinder has 13 bridge layers (LAYER_GROUND+1 .. LAYER_WALL-1)
+const double kShiftRoadDelay = 0.15;		// s after a shift before the roads are rebuilt (they are moved at once)
+const Int kPrefetchRing = 2;						// chunks around the window kept downloaded and prepared
 
 enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
@@ -178,11 +193,14 @@ struct Reader
 	}
 };
 
+struct Chunk;
+
 struct Message
 {
 	unsigned short type;
 	unsigned int rid;
 	std::string body;
+	Chunk *chunk = nullptr;		///< R_CHUNK: parsed (and its roads prepared) on the network thread
 };
 
 // ---------------------------------------------------------------------------------------------- chunks
@@ -201,12 +219,14 @@ struct ChunkObject
 	ObjectID created;				///< the game object while it exists, else INVALID_ID
 };
 
-/// One road ribbon of a chunk, as its centre line (chunk-relative world units).
-struct ChunkRoad
+/// One road of a chunk, ready to draw: its centre line reduced to the points that matter (ends, junctions inside the
+/// chunk, bends), chunk-relative world units. A bridge keeps its deck height in z; its type is a Roads.ini bridge.
+struct ChunkLine
 {
 	unsigned short tmpl;
-	unsigned char rank, flags;
-	std::vector<Real> xy;		///< x0 y0 x1 y1 ...
+	unsigned char flags;
+	std::vector<Real> xyz;		///< x0 y0 z0 x1 y1 z1 ...
+	Int points() const { return (Int)(xyz.size() / 3); }
 };
 
 struct Chunk
@@ -215,14 +235,24 @@ struct Chunk
 	std::vector<std::string> strings;
 	std::vector<Real> heights;					///< n * n world z, rows south to north
 	std::vector<UnsignedByte> ground;		///< n * n ground classes
-	std::vector<ChunkRoad> roads;
+	std::vector<ChunkLine> lines;
 	std::vector<ChunkObject> objects;
 	Bool applied;												///< its ground is in the window, at the window's current place
 	Bool populated;											///< its objects were queued / created
 	Chunk() : cx(0), cy(0), n(0), applied(FALSE), populated(FALSE) {}
 };
 
+/// A road as it comes: the centre of every ribbon point and its height.
+struct RawRoad
+{
+	unsigned short tmpl;
+	unsigned char flags;
+	std::vector<Real> xyz;
+};
+void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw);
+
 /// worldserver/chunkgen.py's payload. Water is skipped for now (the terrain already carries its bed).
+/// Runs on the network thread: nothing here touches the game.
 Chunk *parseChunk(const std::string &payload)
 {
 	Reader r(payload);
@@ -247,26 +277,29 @@ Chunk *parseChunk(const std::string &payload)
 	c->ground.assign(g, g + cells);
 	const unsigned int numRoads = r.get<unsigned int>();
 	if (numRoads > 100000) { delete c; return nullptr; }
-	c->roads.reserve(numRoads);
+	std::vector<RawRoad> raw;
+	raw.reserve(numRoads);
 	for (unsigned int i = 0; i < numRoads && r.ok; ++i) {
-		ChunkRoad road;
+		RawRoad road;
 		road.tmpl = r.get<unsigned short>();
-		road.rank = r.get<unsigned char>();
+		r.get<unsigned char>();	// rank
 		road.flags = r.get<unsigned char>();
 		r.get<float>();	// width: the game's Roads.ini width is what is drawn
 		const unsigned int points = r.get<unsigned int>();
 		if (points > 100000) { r.ok = false; break; }
 		const unsigned char *pts = r.raw((size_t)points * 28);
 		if (pts == nullptr) break;
-		road.xy.resize((size_t)points * 2);
+		road.xyz.resize((size_t)points * 3);
 		for (unsigned int k = 0; k < points; ++k) {
 			float rec[7];	// lx ly lz rx ry rz s
 			memcpy(rec, pts + (size_t)k * 28, sizeof(rec));
-			road.xy[2 * k] = 0.5f * (rec[0] + rec[3]);
-			road.xy[2 * k + 1] = 0.5f * (rec[1] + rec[4]);
+			road.xyz[3 * k] = 0.5f * (rec[0] + rec[3]);
+			road.xyz[3 * k + 1] = 0.5f * (rec[1] + rec[4]);
+			road.xyz[3 * k + 2] = 0.5f * (rec[2] + rec[5]);
 		}
-		if (points >= 2 && road.tmpl < c->strings.size()) c->roads.push_back(road);
+		if (points >= 2 && road.tmpl < c->strings.size()) raw.push_back(road);
 	}
+	if (r.ok) prepareChunkLines(c, raw);
 	const unsigned int numObjects = r.get<unsigned int>();
 	if (!r.ok || numObjects > 200000) { delete c; return nullptr; }
 	c->objects.reserve(numObjects);
@@ -346,6 +379,65 @@ Bool isMinorRoad(const std::string &name)
 		name.find("Sidewalk") != std::string::npos;
 }
 
+/** The chunk's roads reduced to what the road buffer needs, once, when the chunk arrives (network thread): points a
+hair apart welded, a point two roads share (a junction) or a road's end kept exactly, straight runs cut down to their
+bends (RDP, 5 units, 10 for tracks and paths), no piece under 4 units unless a junction asks for it. Doing it per chunk
+is exact: a junction lies in one chunk, and both roads that meet there are cut by that chunk's edges; the cut points are
+ends, so they are kept. A bridge is reduced harder (its spans are straight bridge models). */
+void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw)
+{
+	PointWelder welder;
+	std::vector<Real> z;
+	struct Line { unsigned short tmpl; unsigned char flags; Real eps; std::vector<Int> ids; };
+	std::vector<Line> lines;
+	for (size_t k = 0; k < raw.size(); ++k) {
+		const RawRoad &road = raw[k];
+		Line line;
+		line.tmpl = road.tmpl;
+		line.flags = road.flags;
+		line.eps = (road.flags & 1) ? 30.0f : (isMinorRoad(c->strings[road.tmpl]) ? 10.0f : 5.0f);
+		const size_t points = road.xyz.size() / 3;
+		for (size_t p = 0; p < points; ++p) {
+			const Int id = welder.add(road.xyz[3 * p], road.xyz[3 * p + 1]);
+			if ((size_t)id >= z.size()) z.resize((size_t)id + 1, road.xyz[3 * p + 2]);
+			if (line.ids.empty() || line.ids.back() != id) line.ids.push_back(id);
+		}
+		if (line.ids.size() >= 2) lines.push_back(line);
+	}
+	std::vector<Int> uses(welder.x.size(), 0);
+	for (size_t l = 0; l < lines.size(); ++l) {
+		const std::vector<Int> &ids = lines[l].ids;
+		for (size_t i = 0; i < ids.size(); ++i) uses[ids[i]] += (i == 0 || i + 1 == ids.size()) ? 2 : 1;
+	}
+	for (size_t l = 0; l < lines.size(); ++l) {
+		const std::vector<Int> &ids = lines[l].ids;
+		const Int count = (Int)ids.size();
+		std::vector<char> keep(count, 0);
+		for (Int i = 0; i < count; ++i) keep[i] = (i == 0 || i == count - 1 || uses[ids[i]] >= 2) ? 1 : 0;
+		const std::vector<char> pinned(keep);
+		Int start = 0;
+		for (Int i = 1; i < count; ++i) {
+			if (pinned[i]) {
+				simplifyRun(welder, ids, start, i, lines[l].eps, keep);
+				start = i;
+			}
+		}
+		ChunkLine out;
+		out.tmpl = lines[l].tmpl;
+		out.flags = lines[l].flags;
+		Int prev = 0;
+		out.xyz.push_back(welder.x[ids[0]]); out.xyz.push_back(welder.y[ids[0]]); out.xyz.push_back(z[ids[0]]);
+		for (Int i = 1; i < count; ++i) {
+			if (!keep[i]) continue;
+			const Real dx = welder.x[ids[i]] - welder.x[ids[prev]], dy = welder.y[ids[i]] - welder.y[ids[prev]];
+			if (!pinned[i] && dx * dx + dy * dy < 16.0f) continue;
+			out.xyz.push_back(welder.x[ids[i]]); out.xyz.push_back(welder.y[ids[i]]); out.xyz.push_back(z[ids[i]]);
+			prev = i;
+		}
+		if (out.points() >= 2) c->lines.push_back(out);
+	}
+}
+
 } // namespace
 
 // ================================================================================================
@@ -401,6 +493,7 @@ private:
 	Object *spawnUnit(const char *templateName, Real heading);
 	Bool focusPoint(Coord3D *pos, Real *heading);
 	void rebuildRoads();
+	Bool rebuildBridges(Bool force);
 	void refreshRadar();
 	void setFreeCamera(Bool on);
 	void handleKeys();
@@ -449,6 +542,11 @@ private:
 	double m_lastRoadBuild = 0.0;
 	Int m_roadPieces = 0, m_roadSegments = 0;
 	double m_lastRoadMs = 0.0;
+	double m_lastVisualMs = 0.0, m_lastPathMs = 0.0, m_lastRoadPrepMs = 0.0;
+	double m_roadDue = 0.0;								///< a rebuild of the roads is wanted at this time (after a shift: soon, not now)
+	std::string m_bridgeSignature;				///< the bridges standing now, so an unchanged set is not rebuilt
+	Int m_bridges = 0, m_bridgeCandidates = 0;
+	Coord3D m_firstBridge;								///< the middle of the bridge nearest the window centre (ZHE_LOOKBRIDGE)
 	Bool m_radarDirty = FALSE;
 	double m_lastRadar = 0.0;
 	Coord3D m_lastFocus;
@@ -465,6 +563,10 @@ private:
 };
 
 GXWorldStreamInterface *TheWorldStream = nullptr;
+
+// Water/W3DWater.cpp: the land the always-on sky shows below the horizon (0 = the stock black)
+extern UnsignedInt g_gxHorizonHaze;
+extern UnsignedInt g_gxHorizonGround;
 
 void GXWorldStreamInstall()
 {
@@ -493,6 +595,7 @@ GXWorldStream::~GXWorldStream()
 	if (m_thread.joinable()) {
 		m_thread.join();
 	}
+	for (size_t i = 0; i < m_incoming.size(); ++i) delete m_incoming[i].chunk;
 	dropChunks();
 }
 
@@ -566,6 +669,9 @@ void GXWorldStream::threadMain()
 				if (rawSize == 0 || rawSize > (64u << 20)) break;
 				m.body.resize(rawSize);
 				if (!GXWorldInflate((const unsigned char *)frame.data() + 18, length - 18, (unsigned char *)&m.body[0], rawSize)) break;
+				// parse and prepare its roads here too: the game thread only places what is ready
+				m.chunk = parseChunk(m.body);
+				std::string().swap(m.body);
 			} else {
 				m.body.assign(frame.data() + 6, length - 6);
 			}
@@ -702,7 +808,7 @@ void GXWorldStream::handle(const Message &m)
 	}
 
 	case R_CHUNK: {
-		Chunk *c = parseChunk(m.body);
+		Chunk *c = m.chunk;
 		if (c == nullptr) { wsLog("a damaged chunk was dropped"); break; }
 		if (c->n != m_n || !m_hasSession) { delete c; break; }
 		const ChunkKey key = { c->cx, c->cy };
@@ -843,12 +949,16 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 void GXWorldStream::terrainChanged(Bool rebuildPaths)
 {
 	m_terrainDirty = FALSE;
+	const double t0 = wsNow();
 	if (TheTerrainRenderObject != nullptr) {
 		TheTerrainRenderObject->streamTerrainChanged();
 	}
+	const double t1 = wsNow();
 	if (rebuildPaths && TheAI != nullptr && TheAI->pathfinder() != nullptr) {
 		TheAI->pathfinder()->rebuildAfterWorldShift();
 	}
+	m_lastVisualMs = (t1 - t0) * 1000.0;
+	m_lastPathMs = (wsNow() - t1) * 1000.0;
 }
 
 /** Every road of the chunks in the window, into the terrain's road buffer (see ROADS at the top). */
@@ -860,8 +970,8 @@ void GXWorldStream::rebuildRoads()
 	const double t0 = wsNow();
 	std::vector<W3DRoadStreamSegment> segments;
 	if (m_settings.roads) {
-		struct Line { TerrainRoadType *type; Real eps; std::vector<Int> ids; };
-		std::vector<Line> lines;
+		// the lines were prepared when their chunks arrived: here they are only placed, and the points where a road
+		// leaves one chunk and enters the next are welded into one (the buffer links pieces by equal points)
 		PointWelder welder;
 		const Real chunkUnits = m_n * MAP_XY_FACTOR;
 		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
@@ -870,62 +980,149 @@ void GXWorldStream::rebuildRoads()
 			const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
 			std::vector<TerrainRoadType *> types(c->strings.size(), nullptr);
 			std::vector<char> looked(c->strings.size(), 0);
-			for (size_t k = 0; k < c->roads.size(); ++k) {
-				const ChunkRoad &road = c->roads[k];
-				if (road.flags & ROAD_FLAG_BRIDGE) continue;		// a bridge would be draped down into its valley
-				if (!looked[road.tmpl]) {
-					looked[road.tmpl] = 1;
-					types[road.tmpl] = TheTerrainRoads->findRoad(AsciiString(c->strings[road.tmpl].c_str()));
+			for (size_t k = 0; k < c->lines.size(); ++k) {
+				const ChunkLine &line = c->lines[k];
+				if (line.flags & ROAD_FLAG_BRIDGE) continue;		// bridges are models of their own (rebuildBridges)
+				if (!looked[line.tmpl]) {
+					looked[line.tmpl] = 1;
+					types[line.tmpl] = TheTerrainRoads->findRoad(AsciiString(c->strings[line.tmpl].c_str()));
 				}
-				if (types[road.tmpl] == nullptr) continue;
-				Line line;
-				line.type = types[road.tmpl];
-				line.eps = isMinorRoad(c->strings[road.tmpl]) ? 10.0f : 5.0f;
-				const size_t points = road.xy.size() / 2;
-				for (size_t p = 0; p < points; ++p) {
-					const Int id = welder.add(ox + road.xy[2 * p], oy + road.xy[2 * p + 1]);
-					if (line.ids.empty() || line.ids.back() != id) line.ids.push_back(id);
+				if (types[line.tmpl] == nullptr) continue;
+				Int prev = welder.add(ox + line.xyz[0], oy + line.xyz[1]);
+				for (Int p = 1; p < line.points(); ++p) {
+					const Int id = welder.add(ox + line.xyz[3 * p], oy + line.xyz[3 * p + 1]);
+					if (id == prev) continue;
+					W3DRoadStreamSegment s;
+					s.x1 = welder.x[prev]; s.y1 = welder.y[prev];
+					s.x2 = welder.x[id]; s.y2 = welder.y[id];
+					s.type = types[line.tmpl];
+					segments.push_back(s);
+					prev = id;
 				}
-				if (line.ids.size() >= 2) lines.push_back(line);
-			}
-		}
-		// junctions: a point two lines share, or any line's end - those are kept exactly
-		std::vector<Int> uses(welder.x.size(), 0);
-		for (size_t l = 0; l < lines.size(); ++l) {
-			const std::vector<Int> &ids = lines[l].ids;
-			for (size_t i = 0; i < ids.size(); ++i) uses[ids[i]] += (i == 0 || i + 1 == ids.size()) ? 2 : 1;
-		}
-		for (size_t l = 0; l < lines.size(); ++l) {
-			const std::vector<Int> &ids = lines[l].ids;
-			const Int count = (Int)ids.size();
-			std::vector<char> keep(count, 0);
-			for (Int i = 0; i < count; ++i) keep[i] = (i == 0 || i == count - 1 || uses[ids[i]] >= 2) ? 1 : 0;
-			std::vector<char> pinned(keep);
-			Int start = 0;
-			for (Int i = 1; i < count; ++i) {
-				if (pinned[i]) {
-					simplifyRun(welder, ids, start, i, lines[l].eps, keep);
-					start = i;
-				}
-			}
-			// no piece shorter than 4 units, except next to a junction
-			Int prev = 0;
-			for (Int i = 1; i < count; ++i) {
-				if (!keep[i]) continue;
-				const Real dx = welder.x[ids[i]] - welder.x[ids[prev]], dy = welder.y[ids[i]] - welder.y[ids[prev]];
-				if (!pinned[i] && dx * dx + dy * dy < 16.0f) continue;
-				W3DRoadStreamSegment s;
-				s.x1 = welder.x[ids[prev]]; s.y1 = welder.y[ids[prev]];
-				s.x2 = welder.x[ids[i]]; s.y2 = welder.y[ids[i]];
-				s.type = lines[l].type;
-				segments.push_back(s);
-				prev = i;
 			}
 		}
 	}
 	m_roadPieces = (Int)segments.size();
+	const double tPrep = wsNow();
 	m_roadSegments = TheTerrainRenderObject->streamSetRoads(segments.empty() ? nullptr : segments.data(), (Int)segments.size());
 	m_lastRoadMs = (wsNow() - t0) * 1000.0;
+	m_lastRoadPrepMs = (tPrep - t0) * 1000.0;
+}
+
+/** The window's bridges as real game bridges (model, GenericBridge object, pathfinder layer). The pieces a chunk edge
+cut apart are joined again, each run is cut into straight spans (a bridge model is straight), and the spans nearest the
+middle of the window are built - the pathfinder has a layer for at most kMaxBridges of them. Returns TRUE when the set
+of bridges changed (the pathfinder must then classify its layers again). Unchanged and `force` FALSE: nothing is done. */
+Bool GXWorldStream::rebuildBridges(Bool force)
+{
+	if (TheTerrainRenderObject == nullptr) return FALSE;
+	struct Piece { std::string name; std::vector<Int> ids; Bool used; };
+	std::vector<Piece> pieces;
+	std::vector<Real> z;
+	PointWelder welder;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	if (m_settings.roads) {
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			Chunk *c = it->second;
+			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+			const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+			for (size_t k = 0; k < c->lines.size(); ++k) {
+				const ChunkLine &line = c->lines[k];
+				if (!(line.flags & ROAD_FLAG_BRIDGE)) continue;
+				Piece piece;
+				piece.name = c->strings[line.tmpl];
+				piece.used = FALSE;
+				for (Int p = 0; p < line.points(); ++p) {
+					const Int id = welder.add(ox + line.xyz[3 * p], oy + line.xyz[3 * p + 1]);
+					if ((size_t)id >= z.size()) z.resize((size_t)id + 1, line.xyz[3 * p + 2]);
+					if (piece.ids.empty() || piece.ids.back() != id) piece.ids.push_back(id);
+				}
+				if (piece.ids.size() >= 2) pieces.push_back(piece);
+			}
+		}
+	}
+	// join the pieces that meet end to end (a bridge cut by a chunk edge), one bridge name at a time
+	std::vector<Int> ends(welder.x.size(), 0);
+	for (size_t i = 0; i < pieces.size(); ++i) { ends[pieces[i].ids.front()]++; ends[pieces[i].ids.back()]++; }
+	std::vector<W3DStreamBridge> spans;
+	std::vector<std::string> names;
+	for (size_t i = 0; i < pieces.size(); ++i) {
+		if (pieces[i].used) continue;
+		pieces[i].used = TRUE;
+		std::vector<Int> chain = pieces[i].ids;
+		for (Bool grew = TRUE; grew;) {
+			grew = FALSE;
+			for (size_t j = 0; j < pieces.size(); ++j) {
+				if (pieces[j].used || pieces[j].name != pieces[i].name) continue;
+				const std::vector<Int> &q = pieces[j].ids;
+				if (q.front() == chain.back() && ends[q.front()] == 2) chain.insert(chain.end(), q.begin() + 1, q.end());
+				else if (q.back() == chain.back() && ends[q.back()] == 2) chain.insert(chain.end(), q.rbegin() + 1, q.rend());
+				else if (q.back() == chain.front() && ends[q.back()] == 2) chain.insert(chain.begin(), q.begin(), q.end() - 1);
+				else if (q.front() == chain.front() && ends[q.front()] == 2) chain.insert(chain.begin(), q.rbegin(), q.rend() - 1);
+				else continue;
+				pieces[j].used = TRUE;
+				grew = TRUE;
+			}
+		}
+		// straight spans: the chain's bends (the chunk-edge joins in a straight bridge go away)
+		std::vector<char> keep(chain.size(), 0);
+		keep.front() = keep.back() = 1;
+		simplifyRun(welder, chain, 0, (Int)chain.size() - 1, 30.0f, keep);
+		Int prev = 0;
+		for (Int k = 1; k < (Int)chain.size(); ++k) {
+			if (!keep[k]) continue;
+			const Int a = chain[prev], b = chain[k];
+			const Real dx = welder.x[b] - welder.x[a], dy = welder.y[b] - welder.y[a];
+			if (dx * dx + dy * dy >= 40.0f * 40.0f) {
+				W3DStreamBridge s;
+				s.x1 = welder.x[a]; s.y1 = welder.y[a]; s.z1 = z[a];
+				s.x2 = welder.x[b]; s.y2 = welder.y[b]; s.z2 = z[b];
+				s.name = nullptr;
+				spans.push_back(s);
+				names.push_back(pieces[i].name);
+			}
+			prev = k;
+		}
+	}
+	// the nearest to the middle of the window first
+	const Real mid = 0.5f * m_window * chunkUnits;
+	std::vector<size_t> order(spans.size());
+	for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+		const Real da = fabsf(0.5f * (spans[a].x1 + spans[a].x2) - mid) + fabsf(0.5f * (spans[a].y1 + spans[a].y2) - mid);
+		const Real db = fabsf(0.5f * (spans[b].x1 + spans[b].x2) - mid) + fabsf(0.5f * (spans[b].y1 + spans[b].y2) - mid);
+		return da < db;
+	});
+	if (order.size() > (size_t)kMaxBridges) order.resize(kMaxBridges);
+	std::vector<W3DStreamBridge> chosen;
+	std::vector<std::string> chosenNames;
+	std::string signature;
+	for (size_t i = 0; i < order.size(); ++i) {
+		chosen.push_back(spans[order[i]]);
+		chosenNames.push_back(names[order[i]]);
+		char key[96];
+		snprintf(key, sizeof(key), "%.0f,%.0f,%.0f,%.0f;", spans[order[i]].x1, spans[order[i]].y1, spans[order[i]].x2, spans[order[i]].y2);
+		signature += key + names[order[i]];
+	}
+	if (!force && signature == m_bridgeSignature) return FALSE;
+	m_bridgeSignature = signature;
+	for (size_t i = 0; i < chosen.size(); ++i) chosen[i].name = chosenNames[i].c_str();
+	m_bridges = TheTerrainRenderObject->streamSetBridges(chosen.empty() ? nullptr : chosen.data(), (Int)chosen.size());
+	m_bridgeCandidates = (Int)spans.size();
+	m_firstBridge.zero();
+	if (!chosen.empty()) {
+		m_firstBridge.x = 0.5f * (chosen[0].x1 + chosen[0].x2);
+		m_firstBridge.y = 0.5f * (chosen[0].y1 + chosen[0].y2);
+		m_firstBridge.z = 0.5f * (chosen[0].z1 + chosen[0].z2);
+	}
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	if (s_trace) {
+		for (size_t i = 0; i < chosen.size(); ++i) {
+			wsLog("bridge %s %.0f,%.0f,%.0f -> %.0f,%.0f,%.0f", chosenNames[i].c_str(), chosen[i].x1, chosen[i].y1, chosen[i].z1,
+				chosen[i].x2, chosen[i].y2, chosen[i].z2);
+		}
+	}
+	return TRUE;
 }
 
 /** The radar shows the window as it is now: height range (float heights around ZBASE), shading and colours. */
@@ -940,6 +1137,32 @@ void GXWorldStream::refreshRadar()
 	if (TheRadar != nullptr && TheTerrainLogic != nullptr) {
 		TheRadar->refreshTerrainRange(TheTerrainLogic);
 		TheRadar->refreshTerrain(TheTerrainLogic);
+		TheRadar->refreshObjects();		// the units' dots moved with the shift too: not 6 frames late
+	}
+	// the horizon past the window: the window's own ground, a little darker, and a haze between it and the sky
+	if (TheTerrainVisual != nullptr) {
+		const Real size = m_window * m_n * MAP_XY_FACTOR;
+		Real r = 0, g = 0, b = 0;
+		Int samples = 0;
+		for (Int j = 0; j < 12; ++j) {
+			for (Int i = 0; i < 12; ++i) {
+				RGBColor c;
+				TheTerrainVisual->getTerrainColorAt((i + 0.5f) * size / 12.0f, (j + 0.5f) * size / 12.0f, &c);
+				r += c.red; g += c.green; b += c.blue;
+				++samples;
+			}
+		}
+		if (samples > 0) {
+			r /= samples; g /= samples; b /= samples;
+			auto pack = [](Real cr, Real cg, Real cb) {
+				const Int ir = REAL_TO_INT(cr * 255.0f), ig = REAL_TO_INT(cg * 255.0f), ib = REAL_TO_INT(cb * 255.0f);
+				return (UnsignedInt)(((ir < 0 ? 0 : ir > 255 ? 255 : ir) << 16) | ((ig < 0 ? 0 : ig > 255 ? 255 : ig) << 8) | (ib < 0 ? 0 : ib > 255 ? 255 : ib));
+			};
+			const Real k = 0.8f;					// the far land is a shade darker than the ground underfoot
+			const Real h = 0.6f;					// how much of the sky is in the haze
+			g_gxHorizonGround = pack(r * k, g * k, b * k) | 0xFF000000;
+			g_gxHorizonHaze = pack(r * (1 - h) + 0.66f * h, g * (1 - h) + 0.73f * h, b * (1 - h) + 0.80f * h) | 0xFF000000;
+		}
 	}
 }
 
@@ -1149,6 +1372,9 @@ void GXWorldStream::onMapLoaded()
 		}
 	}
 	map->recomputeSampleRange();
+	if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->invalidateTerrainCache(nullptr);
+	m_bridgeSignature.clear();
+	rebuildBridges(TRUE);		// before the pathfinder: each bridge is a layer of it
 	terrainChanged(TRUE);
 	if (ThePartitionManager != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
 		ThePartitionManager->revealMapForPlayerPermanently(ThePlayerList->getLocalPlayer()->getPlayerIndex());
@@ -1156,6 +1382,8 @@ void GXWorldStream::onMapLoaded()
 	// a sandbox has no radar building: the minimap is on regardless
 	if (TheRadar != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
 		TheRadar->forceOn(ThePlayerList->getLocalPlayer()->getPlayerIndex(), TRUE);
+		// the minimap follows the camera (a window a chunk and a half smaller than the streamed one: always inside it)
+		TheRadar->setStreamView((Real)m_window / ((Real)m_window - 1.4f));
 	}
 	m_active = TRUE;
 	m_state = STATE_RUNNING;
@@ -1202,9 +1430,9 @@ void GXWorldStream::onMapLoaded()
 	}
 	const Int queued = (Int)m_createQueue.size();
 	createQueued(1 << 30);
-	requestAround(1);
-	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %s mode, %.0f ms (terrain %.0f, roads %.0f, radar %.0f)",
-		applied, queued, m_roadPieces, m_roadSegments, m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE ? "vehicle" : "free camera",
+	requestAround(kPrefetchRing);
+	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %d/%d bridges, %s mode, %.0f ms (terrain %.0f, roads %.0f, radar %.0f)",
+		applied, queued, m_roadPieces, m_roadSegments, m_bridges, m_bridgeCandidates, m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE ? "vehicle" : "free camera",
 		(wsNow() - t0) * 1000.0, (tTerrain - t0) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
 }
 
@@ -1231,6 +1459,8 @@ void GXWorldStream::onGameEnded()
 	if (TheRadar != nullptr && ThePlayerList != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
 		TheRadar->forceOn(ThePlayerList->getLocalPlayer()->getPlayerIndex(), FALSE);
 	}
+	if (TheRadar != nullptr) TheRadar->setStreamView(1.0f);
+	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
 	if (TheTacticalView != nullptr) {
 		TheTacticalView->setCameraAreaConstraintsEnabled(TRUE);
 		if (m_settings.wireframe) TheTacticalView->set3DWireFrameMode(FALSE);
@@ -1262,6 +1492,8 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 
 	// 1. the ground: slide it, then write the strip that came in from the chunks already in memory
 	map->streamScroll(dcx * m_n, dcy * m_n);
+	if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->shiftTerrainCache(dcx * m_n, dcy * m_n);
+	const double tScroll = wsNow();
 	m_winCx += dcx;
 	m_winCy += dcy;
 	Int written = 0, missing = 0;
@@ -1276,6 +1508,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		}
 	}
 	missing = m_window * m_window - windowChunksPresent();
+	const double tStrip = wsNow();
 
 	// 2. everything that has a position
 	Object *vehicle = findVehicle();
@@ -1306,7 +1539,11 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		m_lastFocus.y -= dy;
 	}
 
-	// 3. the terrain picture and the pathfinder (cells moved under every object), the roads, the radar
+	// 3. the bridges (their logic does not move with the objects: they are built again where they are now), the
+	// terrain picture and the pathfinder (cells moved under every object), the roads, the radar
+	const double tObjects = wsNow();
+	rebuildBridges(TRUE);
+	const double tBridges = wsNow();
 	terrainChanged(TRUE);
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		if (it->second->applied && !it->second->populated) populate(it->second);
@@ -1316,8 +1553,11 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		goal.y -= dy;
 		vehicle->getAIUpdateInterface()->aiMoveToPosition(&goal, CMD_FROM_AI);
 	}
+	// the drawn roads move with the ground now; the strip that came in gets its roads a moment later
 	const double tTerrain = wsNow();
-	rebuildRoads();
+	if (TheTerrainRenderObject != nullptr) TheTerrainRenderObject->streamTranslateRoads(-dx, -dy);
+	m_roadsDirty = TRUE;
+	m_roadDue = tTerrain + kShiftRoadDelay;
 	const double tRoads = wsNow();
 	refreshRadar();
 	const double tRadar = wsNow();
@@ -1332,11 +1572,13 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 			++it;
 		}
 	}
-	requestAround(1);
+	requestAround(kPrefetchRing);
 	++m_shifts;
-	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d road pieces, %.1f ms (terrain %.1f, roads %.1f, radar %.1f)",
-		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_roadPieces, (wsNow() - t0) * 1000.0,
-		(tTerrain - t0) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
+	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d bridge(s), %.1f ms "
+		"(scroll %.1f, strip %.1f, objects %.1f, bridges %.1f, visual %.1f, paths %.1f, roads moved %.1f, radar %.1f)",
+		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_bridges, (wsNow() - t0) * 1000.0,
+		(tScroll - t0) * 1000.0, (tStrip - tScroll) * 1000.0, (tObjects - tStrip) * 1000.0, (tBridges - tObjects) * 1000.0,
+		m_lastVisualMs, m_lastPathMs, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
 }
 
 void GXWorldStream::logicUpdate()
@@ -1355,17 +1597,27 @@ void GXWorldStream::logicUpdate()
 			applyTerrain(c, map);
 			populate(c);
 			late = TRUE;
+			if (TheAI != nullptr && TheAI->pathfinder() != nullptr) {
+				IRegion2D cells;
+				cells.lo.x = (c->cx - m_winCx) * m_n; cells.hi.x = cells.lo.x + m_n - 1;
+				cells.lo.y = (c->cy - m_winCy) * m_n; cells.hi.y = cells.lo.y + m_n - 1;
+				TheAI->pathfinder()->invalidateTerrainCache(&cells);
+			}
 		}
+	}
+	if (late) {
+		rebuildBridges(FALSE);		// a bridge may have come with the chunk; before the pathfinder classifies again
 	}
 	if (late || m_terrainDirty) {
 		terrainChanged(late);
 	}
+	const double now = wsNow();
 	if (late) {
+		if (!m_roadsDirty) m_roadDue = m_lastRoadBuild + kRoadDebounce;
 		m_roadsDirty = TRUE;
 		m_radarDirty = TRUE;
 	}
-	const double now = wsNow();
-	if (m_roadsDirty && now - m_lastRoadBuild >= kRoadDebounce) rebuildRoads();
+	if (m_roadsDirty && now >= m_roadDue) rebuildRoads();
 	if (m_radarDirty && now - m_lastRadar >= kRadarInterval) refreshRadar();
 
 	Object *vehicle = findVehicle();
@@ -1381,6 +1633,26 @@ void GXWorldStream::logicUpdate()
 		if (follow) TheTacticalView->setCameraLock(vehicle->getID());
 		static const char *s_free = getenv("ZHE_FREECAM");
 		if (s_free != nullptr && s_free[0] == '1') setFreeCamera(TRUE);
+		// ZHE_CAMHEIGHT=<units> / ZHE_CAMPITCH=<degrees>: test aids - a far, flat look at the window's edge
+		static const char *s_camHeight = getenv("ZHE_CAMHEIGHT");
+		if (s_camHeight != nullptr && atof(s_camHeight) > 0.0) {
+			const Real wanted = (Real)atof(s_camHeight);
+			TheTacticalView->setHeightAboveGround(wanted);
+			const Real maxH = TheTacticalView->getMaxHeightAboveGround();
+			if (maxH > 1.0f) TheTacticalView->setZoom((wanted < maxH ? wanted : maxH) / maxH);
+		}
+		static const char *s_camPitch = getenv("ZHE_CAMPITCH");
+		if (s_camPitch != nullptr && atof(s_camPitch) > 0.0) TheTacticalView->setPitch((Real)atof(s_camPitch) * 3.14159265f / 180.0f);
+		// ZHE_LOOKBRIDGE=1: a test aid - the camera starts over the bridge nearest the middle of the window
+		static const char *s_lookBridge = getenv("ZHE_LOOKBRIDGE");
+		if (s_lookBridge != nullptr && s_lookBridge[0] == '1' && m_bridges > 0 && !follow) {
+			Coord3D at = m_firstBridge;
+			at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
+			TheTacticalView->lookAt(&at);
+			TheTacticalView->setHeightAboveGround(450.0f);
+			const Real maxH = TheTacticalView->getMaxHeightAboveGround();
+			if (maxH > 1.0f) TheTacticalView->setZoom(450.0f / maxH);
+		}
 	}
 
 	// ZHE_AUTOPAN=<degrees>: the camera glides that way (0 = east, 90 = north) at about 40 m/s - a test aid: the
@@ -1427,7 +1699,7 @@ void GXWorldStream::logicUpdate()
 			w.put<double>((double)m_winCy * chunkUnits + focus.y);
 			w.put<float>(heading);
 			sendMessage(M_POSITION, w.b);
-			requestAround(1);
+			requestAround(kPrefetchRing);
 
 			static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
 			if (s_trace) {
@@ -1502,8 +1774,9 @@ void GXWorldStream::drawOverlay()
 	text[0].format(L"WORLD EXPLORATION  %ls", place.c_str());
 	text[1].format(L"GPS %.5f%lc %.5f%lc   window %dx%d at chunk %d,%d   shifts %d", fabs(lat), lat >= 0 ? L'N' : L'S',
 		fabs(lon), lon >= 0 ? L'E' : L'W', m_window, m_window, m_winCx + mid, m_winCy + mid, m_shifts);
-	text[2].format(L"chunks %d/%d in window, %d in memory   buildings %d   road pieces %d (%d segments, %.0f ms)",
-		chunksPresent, m_window * m_window, (Int)m_chunks.size(), buildings, m_roadPieces, m_roadSegments, m_lastRoadMs);
+	text[2].format(L"chunks %d/%d in window, %d in memory   buildings %d   road pieces %d (%d segments, %.0f ms)   bridges %d/%d",
+		chunksPresent, m_window * m_window, (Int)m_chunks.size(), buildings, m_roadPieces, m_roadSegments, m_lastRoadMs,
+		m_bridges, m_bridgeCandidates);
 	const Bool following = findVehicle() != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
 	text[3].format(L"camera height %.0f  pitch %.0f deg   %ls%ls", TheTacticalView->getHeightAboveGround(),
 		TheTacticalView->getPitch() * 180.0f / 3.14159265f, m_freeCamera ? L"FREE CAMERA (Page Up/Down tilt)" : L"RTS camera",

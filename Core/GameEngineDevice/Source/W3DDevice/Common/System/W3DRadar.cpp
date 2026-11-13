@@ -1607,13 +1607,25 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 	Int scaledWidth = lr.x - ul.x;
 	Int scaledHeight = lr.y - ul.y;
 
+	// GeneralsX @feature ZeroHourEarth: the stream view - an enlarged map image slid under the window, so everything
+	// below is clipped to the window, and there are no margins to fill
+	const Bool streamView = isStreamView();
+	const Bool wasClipping = TheDisplay->isClippingEnabled();
+	if( streamView )
+	{
+		IRegion2D clip;
+		clip.lo.x = pixelX; clip.lo.y = pixelY;
+		clip.hi.x = pixelX + width; clip.hi.y = pixelY + height;
+		TheDisplay->setClipRegion( &clip );
+	}
+
 	// draw black border areas where we need map
 	// GeneralsX: ...unless the border image can fill them: the map's own out-of-bounds terrain,
 	// dimmed, at the map image's scale.
 	// The thin line still marks where the playable map ends.
 	// GeneralsX: Not in the legacy look: there the radar is retail's again, black margins included
 	//
-	const Bool border = !gxRadarRetailMargins && m_borderImage != nullptr && (scaledWidth < width - 1 || scaledHeight < height - 1);
+	const Bool border = !streamView && !gxRadarRetailMargins && m_borderImage != nullptr && (scaledWidth < width - 1 || scaledHeight < height - 1);
 	if( border )
 	{
 		if( m_borderW != width || m_borderH != height )
@@ -1622,7 +1634,11 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 	}
 	Color fillColor = GameMakeColor( 0, 0, 0, 255 );
 	Color lineColor = GameMakeColor( 50, 50, 50, 255 );
-	if( m_mapExtent.width()/width >= m_mapExtent.height()/height )
+	if( streamView )
+	{
+		// no margins: the map image covers the window
+	}
+	else if( m_mapExtent.width()/width >= m_mapExtent.height()/height )
 	{
 
 		// draw horizontal bars at top and bottom
@@ -1684,6 +1700,9 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 
 	// draw the view region on top of the radar reconstructing if necessary
 	drawViewBox( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	if( streamView )
+		TheDisplay->enableClipping( wasClipping );
 
 }
 

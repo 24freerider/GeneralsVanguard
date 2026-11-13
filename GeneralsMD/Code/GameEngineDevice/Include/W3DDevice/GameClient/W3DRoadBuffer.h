@@ -148,6 +148,8 @@ public:
 	void updateSegLighting();
 	/// GeneralsX @feature ZeroHourEarth: forget (without freeing) the vertex / index copies, after a shallow copy took them.
 	void detachBuffers() { m_vb = nullptr; m_numVertex = 0; m_ib = nullptr; m_numIndex = 0; }
+	/// GeneralsX @feature ZeroHourEarth: move the piece and its draw data (the streamed window slid under it).
+	void translate(Real dx, Real dy);
 } ;
 
 class TerrainRoadType;
@@ -233,6 +235,8 @@ public:
 	/// They are kept: a device reset (loadRoads) builds them again instead of the base map's (empty) road list.
 	void loadStreamRoads(const W3DRoadStreamSegment *segments, Int count);
 	void clearStreamRoads();		///< back to the map's own roads (World Exploration ended)
+	/// The window slid: every streamed road moves by (dx, dy) as it is, without the rebuild (which may follow later).
+	void translateStreamRoads(Real dx, Real dy);
 	Int getNumRoadSegments() const { return m_numRoads; }
 
 protected:

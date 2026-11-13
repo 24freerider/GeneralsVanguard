@@ -100,6 +100,11 @@
 #include "GameClient/GXLookGovernor.h"
 #include "GameClient/GXWaterLive.h"	// GeneralsX @feature live water: the foam rescans changed ground (flushTerrainHeightChanges)
 #include "GameClient/GXWaterRA3.h"	// GeneralsX @feature RA3 water: the depth LUT's shape and the shore tiles' tint pass
+#if RTS_ZEROHOUR
+#include "Common/Dict.h"							// GeneralsX @feature ZeroHourEarth: streamSetBridges
+#include "GameLogic/AI.h"
+#include "W3DDevice/GameLogic/W3DTerrainLogic.h"
+#endif
 
 // GeneralsX: RA3 water: the shape key each depth LUT was last filled for (gxWaterRA3LutKey; 0 = retail),
 // per TEXTURE: HeightMap and FlatHeightMap each keep their own m_destAlphaTexture and adjustTerrainLOD swaps between them, so
@@ -2619,6 +2624,38 @@ Int BaseHeightMapRenderObjClass::streamSetRoads(const W3DRoadStreamSegment *segm
 	}
 	m_roadBuffer->loadStreamRoads(segments, count);
 	return m_roadBuffer->getNumRoadSegments();
+}
+
+void BaseHeightMapRenderObjClass::streamTranslateRoads(Real dx, Real dy)
+{
+	if (m_roadBuffer != nullptr) {
+		m_roadBuffer->translateStreamRoads(dx, dy);
+	}
+}
+
+Int BaseHeightMapRenderObjClass::streamSetBridges(const W3DStreamBridge *bridges, Int count)
+{
+	if (m_bridgeBuffer == nullptr || TheTerrainLogic == nullptr || TheAI == nullptr || TheAI->pathfinder() == nullptr) {
+		return 0;
+	}
+	// the old ones: logic (and its GenericBridge object), pathfinder layer, model
+	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = TheTerrainLogic->getFirstBridge()) {
+		const PathfindLayerEnum layer = bridge->getLayer();
+		TheTerrainLogic->deleteBridge(bridge);
+		TheAI->pathfinder()->releaseBridgeLayer(layer);
+	}
+	m_bridgeBuffer->clearAllBridges();
+	Dict props;
+	for (Int i = 0; i < count; i++) {
+		const W3DStreamBridge &b = bridges[i];
+		m_bridgeBuffer->addBridge(Vector3(b.x1, b.y1, b.z1), Vector3(b.x2, b.y2, b.z2), AsciiString(b.name),
+			(W3DTerrainLogic *)TheTerrainLogic, &props);
+	}
+	Int standing = 0;
+	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = bridge->getNext()) {
+		++standing;
+	}
+	return standing;
 }
 #endif
 

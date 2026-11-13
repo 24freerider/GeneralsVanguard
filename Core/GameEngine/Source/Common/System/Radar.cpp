@@ -55,6 +55,8 @@
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameClient/SaveLoadFeedback.h"	// notePreventedLoadCrash
 
+#include "GameClient/View.h"	// GeneralsX @feature ZeroHourEarth: the stream view follows TheTacticalView
+
 #include <algorithm>
 #include <vector>
 
@@ -662,6 +664,16 @@ Bool Radar::localPixelToRadar( const ICoord2D *pixel, ICoord2D *radar )
 	Int scaledWidth = lr.x - ul.x;
 	Int scaledHeight = lr.y - ul.y;
 
+	// GeneralsX @feature ZeroHourEarth: the stream view - the window shows part of an enlarged, slid map image
+	if( m_gxStreamZoom > 1.0f )
+	{
+		if( pixel->x < 0 || pixel->x > size.x || pixel->y < 0 || pixel->y > size.y || scaledWidth <= 0 || scaledHeight <= 0 )
+			return FALSE;
+		radar->x = (pixel->x - ul.x) * RADAR_CELL_WIDTH / scaledWidth;
+		radar->y = (lr.y - pixel->y) * RADAR_CELL_HEIGHT / scaledHeight;
+		return TRUE;
+	}
+
 	// if the pixel is outsize of the adjusted radar area there are no logical coords
 	if( pixel->x < ul.x || pixel->x > lr.x ||
 			pixel->y < ul.y || pixel->y > lr.y )
@@ -911,6 +923,24 @@ void Radar::findDrawPositions( Int startX, Int startY, Int width, Int height,
 	ul->y += startY;
 	lr->x += startX;
 	lr->y += startY;
+
+	// GeneralsX @feature ZeroHourEarth: the stream view - the map image enlarged and slid so the point the camera looks
+	// at is in the middle of the radar window, kept inside the map (the caller clips to the window)
+	if( m_gxStreamZoom > 1.0f && TheTacticalView != nullptr && m_mapExtent.width() > 0.0f && m_mapExtent.height() > 0.0f )
+	{
+		const Real sw = (lr->x - ul->x) * m_gxStreamZoom, sh = (lr->y - ul->y) * m_gxStreamZoom;
+		const Coord3D &look = TheTacticalView->getPosition();
+		const Real half = 0.5f / m_gxStreamZoom;
+		Real fx = (look.x - m_mapExtent.lo.x) / m_mapExtent.width();
+		Real fy = (look.y - m_mapExtent.lo.y) / m_mapExtent.height();
+		fx = fx < half ? half : (fx > 1.0f - half ? 1.0f - half : fx);
+		fy = fy < half ? half : (fy > 1.0f - half ? 1.0f - half : fy);
+		const Real cx = startX + 0.5f * width, cy = startY + 0.5f * height;
+		ul->x = REAL_TO_INT_FLOOR( cx - fx * sw );
+		ul->y = REAL_TO_INT_FLOOR( cy - (1.0f - fy) * sh );
+		lr->x = REAL_TO_INT_FLOOR( ul->x + sw );
+		lr->y = REAL_TO_INT_FLOOR( ul->y + sh );
+	}
 
 }
 

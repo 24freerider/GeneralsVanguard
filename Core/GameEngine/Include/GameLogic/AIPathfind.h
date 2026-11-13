@@ -35,6 +35,8 @@
 #include "GameLogic/LocomotorSet.h"
 #include "GameLogic/GameLogic.h"
 
+#include <vector>
+
 class Bridge;
 class Object;
 class Weapon;
@@ -771,6 +773,11 @@ public:
 	/// forget what each cell was (obstacles and unit positions included), classify the terrain again and put every
 	/// object's footprint back where the object is now.
 	void rebuildAfterWorldShift();
+	/// The terrain classes of the cells (water / cliff / pinched) are cached; a shift moves the cache with the ground
+	/// (new cell i = old cell i + dx) and only the cells that came in, plus a margin, are classified again.
+	void shiftTerrainCache( Int dxCells, Int dyCells );
+	void invalidateTerrainCache( const IRegion2D *cells );	///< nullptr: all of it (a new map, a late chunk anywhere)
+	void releaseBridgeLayer( PathfindLayerEnum layer );			///< the bridge on it was deleted: the layer is free again
 
 	/** Returns an aircraft path to the goal.  */
 	Path *getAircraftPath( const Object *obj, const Coord3D *to);
@@ -998,6 +1005,11 @@ private:
 	PathfindCellList m_closedList;								///< Cells already explored
 
 	Bool m_isMapReady;														///< True if all cells of map have been classified
+	// GeneralsX @feature ZeroHourEarth: rebuildAfterWorldShift's terrain cache (see shiftTerrainCache)
+	std::vector<UnsignedByte> m_gxTerrain;				///< per cell: CellType (low 3 bits) | 8 = pinched; x-major like m_map
+	Int m_gxTerrainW = 0, m_gxTerrainH = 0;
+	std::vector<IRegion2D> m_gxTerrainDirty;			///< cells to classify again; a region of lo > hi = everything
+	void gxClassifyTerrainRegion( const IRegion2D &cells );
 	Bool m_isTunneling;														///< True if path started in an obstacle
 
 	Int m_frameToShowObstacles;										///< Time to redraw obstacles.  For debug output.

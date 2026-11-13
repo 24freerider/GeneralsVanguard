@@ -320,8 +320,71 @@ static Bool skyDrawIsDeferred(RenderObjClass *r)
 // the last SKY_BLACK_DEG toward the horizon - ground infinitely far away, seen only by a camera tilted up to the horizon.
 #define SKY_BLACK_DEG		3.0f
 #define SKY_BLACK_SIDES	32
+
+// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration's horizon. The streamed window ends a few hundred metres
+// past the camera and a free camera sees past it: black there reads as a hole in the world. While these are set (ARGB, 0 =
+// off; GXWorldStream sets them from the window's own ground) the cap below eye level is a distant land instead - haze at
+// the horizon fading into the land's colour, which then fills everything below it out to the box.
+UnsignedInt g_gxHorizonHaze = 0;
+UnsignedInt g_gxHorizonGround = 0;
+#define SKY_HAZE_DEG		1.5f
+#define SKY_GROUND_DEG	9.0f
+static void skyBelowHorizonLand(const Vector3 &eye, Real radius)
+{
+	const Real hazeDrop = radius * tanf(DEG_TO_RADF(SKY_HAZE_DEG));
+	const Real groundDrop = radius * tanf(DEG_TO_RADF(SKY_GROUND_DEG));
+	const Int N = SKY_BLACK_SIDES;
+	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, 3 * N + 1);
+	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8, 15 * N);
+	{
+		DynamicVBAccessClass::WriteLockClass lock(&vb_access);
+		DynamicIBAccessClass::WriteLockClass lockib(&ib_access);
+		VertexFormatXYZNDUV2 *v = lock.Get_Formatted_Vertex_Array();
+		UnsignedShort *ib = lockib.Get_Index_Array();
+		if (!v || !ib)
+			return;
+		memset(v, 0, sizeof(VertexFormatXYZNDUV2) * (3 * N + 1));
+		for (Int i = 0; i < N; ++i)
+		{
+			const Real a = 2.0f * PI * i / N;
+			const Real x = radius * cosf(a), y = radius * sinf(a);
+			v[3 * i].x = x;			v[3 * i].y = y;			v[3 * i].z = 0.0f;				v[3 * i].diffuse = g_gxHorizonHaze & 0x00FFFFFF;	// eye level: clear
+			v[3 * i + 1].x = x;	v[3 * i + 1].y = y;	v[3 * i + 1].z = -hazeDrop;	v[3 * i + 1].diffuse = g_gxHorizonHaze | 0xFF000000;	// haze
+			v[3 * i + 2].x = x;	v[3 * i + 2].y = y;	v[3 * i + 2].z = -groundDrop;	v[3 * i + 2].diffuse = g_gxHorizonGround | 0xFF000000;	// land
+			const Int j = (i + 1) % N;
+			UnsignedShort *t = ib + 15 * i;
+			t[0] = 3 * i;			t[1] = 3 * j;			t[2] = 3 * i + 1;
+			t[3] = 3 * i + 1;		t[4] = 3 * j;			t[5] = 3 * j + 1;
+			t[6] = 3 * i + 1;		t[7] = 3 * j + 1;		t[8] = 3 * i + 2;
+			t[9] = 3 * i + 2;		t[10] = 3 * j + 1;	t[11] = 3 * j + 2;
+			t[12] = 3 * i + 2;	t[13] = 3 * j + 2;	t[14] = 3 * N;
+		}
+		v[3 * N].z = -groundDrop * 4.0f;	// the disc's centre, straight down
+		v[3 * N].diffuse = g_gxHorizonGround | 0xFF000000;
+	}
+	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
+	DX8Wrapper::Set_Material(vmat);
+	REF_PTR_RELEASE(vmat);
+	ShaderClass shader = ShaderClass::_PresetAlphaShader;	// LEQUAL, no depth write, vertex alpha blend, no fog
+	shader.Set_Texturing(ShaderClass::TEXTURING_DISABLE);
+	shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
+	DX8Wrapper::Set_Shader(shader);
+	DX8Wrapper::Set_Texture(0, nullptr);
+	DX8Wrapper::Set_Index_Buffer(ib_access, 0);
+	DX8Wrapper::Set_Vertex_Buffer(vb_access);
+	Matrix3D tm(1);
+	tm.Set_Translation(eye);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD, tm);
+	DX8Wrapper::Draw_Triangles(0, 5 * N, 0, 3 * N + 1);
+}
+
 static void skyBelowHorizonBlack(const Vector3 &eye, Real radius)
 {
+	if (g_gxHorizonGround != 0)
+	{
+		skyBelowHorizonLand(eye, radius);
+		return;
+	}
 	const Real drop = radius * tanf(DEG_TO_RADF(SKY_BLACK_DEG));
 	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, 2 * SKY_BLACK_SIDES + 1);
 	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8, 9 * SKY_BLACK_SIDES);

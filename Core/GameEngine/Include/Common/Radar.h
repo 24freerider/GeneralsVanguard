@@ -210,6 +210,12 @@ public:
 		* rest into a single colour. Call refreshTerrain() after it to redraw. */
 	void refreshTerrainRange( TerrainLogic *terrain );
 
+	/** GeneralsX @feature ZeroHourEarth: zoom > 1 shows the map image that much larger, centred on the point the
+		* camera looks at (kept inside the map) and clipped to the radar window, so the minimap scrolls with the camera
+		* instead of jumping a chunk when the streamed window shifts. 1 = the stock radar. */
+	void setStreamView( Real zoom ) { m_gxStreamZoom = zoom; }
+	Bool isStreamView() const { return m_gxStreamZoom > 1.0f; }
+
 	/// refresh the radar when the state of world objects changes drastically
 	virtual void refreshObjects() {};
 
@@ -297,6 +303,7 @@ protected:
 	GameWindow *m_radarWindow;						///< window we display the radar in
 
 	Region3D m_mapExtent;									///< extents of the current map
+	Real m_gxStreamZoom = 1.0f;						///< GeneralsX @feature ZeroHourEarth: setStreamView
 
 	UnsignedInt m_queueTerrainRefreshFrame;  ///< frame we requested the last terrain refresh on
 
