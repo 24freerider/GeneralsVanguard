@@ -271,6 +271,9 @@ public:
 
 	Bool updateCameraMovements();
 	virtual void forceCameraAreaConstraintRecalc() override { m_cameraAreaConstraintsValid = false; }
+	virtual void setFreeCamera( Bool on ) override { m_gxFreeCamera = on; }	///< GeneralsX @feature ZeroHourEarth
+	virtual Bool isFreeCamera() const override { return m_gxFreeCamera; }
+	virtual void setCameraAreaConstraintsEnabled( Bool on ) override { m_gxNoAreaConstraints = !on; m_cameraAreaConstraintsValid = false; }
 
 	virtual void setGuardBandBias( const Coord2D *gb ) override { m_guardBandBias.x = gb->x; m_guardBandBias.y = gb->y; }
 
@@ -316,6 +319,8 @@ private:
 	Region2D m_cameraAreaConstraints; ///< Camera should be constrained to be within this area
 	Bool m_cameraAreaConstraintsValid; ///< If false, recalculates the camera area constraints in the next render update
 	Bool m_recalcCameraConstraintsAfterScrolling; ///< Recalculates the camera area constraints after the user has moved the camera
+	Bool m_gxFreeCamera = FALSE;					///< GeneralsX @feature ZeroHourEarth: no height settling (setFreeCamera)
+	Bool m_gxNoAreaConstraints = FALSE;		///< GeneralsX @feature ZeroHourEarth: the camera may leave the map
 	Bool m_recalcCamera; ///< Recalculates the camera transform in the next render update
 
 	Real getHeightAroundPos(Real x, Real y, Real terrainSampleSize = TERRAIN_SAMPLE_SIZE) const;

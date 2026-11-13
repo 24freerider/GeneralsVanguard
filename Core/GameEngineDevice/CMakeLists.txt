@@ -197,6 +197,10 @@ set(GAMEENGINEDEVICE_SRC
     Source/W3DDevice/GameClient/W3DTerrainBackground.cpp
     Source/W3DDevice/GameClient/W3DTerrainTracks.cpp
     Source/W3DDevice/GameClient/W3DTerrainVisual.cpp
+    # GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: the streaming window and its socket
+    Include/W3DDevice/GameClient/GXWorldStreamNet.h
+    Source/W3DDevice/GameClient/GXWorldStreamNet.cpp
+    Source/W3DDevice/GameClient/GXWorldStream.cpp
     Source/W3DDevice/GameClient/W3DTreeBuffer.cpp
     Source/W3DDevice/GameClient/W3DVideoBuffer.cpp
     Source/W3DDevice/GameClient/W3DView.cpp

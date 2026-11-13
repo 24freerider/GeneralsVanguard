@@ -60,6 +60,7 @@ public:
 	virtual Real getLayerHeight(Real x, Real y, PathfindLayerEnum layer, Coord3D* normal = nullptr, Bool clip = true) const override;
 
 	virtual void getExtent( Region3D *extent ) const override ;					///< Get the 3D extent of the terrain in world coordinates
+	virtual void setStreamHeightRange( Real minZ, Real maxZ ) override { m_mapMinZ = minZ; m_mapMaxZ = maxZ > minZ ? maxZ : minZ + 1.0f; }
 
 	virtual void getMaximumPathfindExtent( Region3D *extent ) const override;
 

@@ -59,6 +59,7 @@
 #include "Lib/BaseType.h"
 #include "Common/GameType.h"
 #include "Common/AsciiString.h"
+#include <vector>
 
 //-----------------------------------------------------------------------------
 //           Forward References
@@ -145,7 +146,18 @@ public:
 	Int GetVertices(VertexFormatXYZDUV1 *destination_vb, Int numToCopy);
 	Int GetIndices(UnsignedShort *destination_ib, Int numToCopy, Int offset);
 	void updateSegLighting();
+	/// GeneralsX @feature ZeroHourEarth: forget (without freeing) the vertex / index copies, after a shallow copy took them.
+	void detachBuffers() { m_vb = nullptr; m_numVertex = 0; m_ib = nullptr; m_numIndex = 0; }
 } ;
+
+class TerrainRoadType;
+/// GeneralsX @feature ZeroHourEarth 13/11/2026 One straight piece of a streamed road (World Exploration), in world
+/// units of the current window. Pieces of one road share their end points exactly, so the buffer links them.
+struct W3DRoadStreamSegment
+{
+	Real x1, y1, x2, y2;
+	TerrainRoadType *type;	///< Roads.ini entry: texture, width (its getters are not const)
+};
 
 class RoadType {
 public:
@@ -172,6 +184,13 @@ public:
 	Int getUniqueID() {return m_uniqueID;};
 	DX8VertexBufferClass	*getVB() {return m_vertexRoad;};
 	DX8IndexBufferClass		*getIB() {return m_indexRoad;}
+	void resizeBuffers(Int numVertices, Int numIndices);	///< GeneralsX @feature ZeroHourEarth: bigger draw buffers
+	Int getMaxVertices() const {return m_maxVertices;}		///< what m_vertexRoad holds
+	Int getMaxIndices() const {return m_maxIndices;}		///< what m_indexRoad holds
+protected:
+	Int m_maxVertices;
+	Int m_maxIndices;
+public:
 	Int getNumVertices() {return m_numRoadVertices;}
 	void setNumIndices(Int num) {m_numRoadIndices=num;}
 	void setNumVertices(Int num) {m_numRoadVertices=num;}
@@ -209,6 +228,12 @@ public:
 	void updateLighting();
 	/// Notifies that the camera moved.
 	void updateCenter();
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 Replace every road with these streamed pieces (World Exploration).
+	/// The same pipeline as loadRoads() (links, tees, curves, joins), with no limit on the number of segments.
+	/// They are kept: a device reset (loadRoads) builds them again instead of the base map's (empty) road list.
+	void loadStreamRoads(const W3DRoadStreamSegment *segments, Int count);
+	void clearStreamRoads();		///< back to the map's own roads (World Exploration ended)
+	Int getNumRoadSegments() const { return m_numRoads; }
 
 protected:
 	RoadType *m_roadTypes;	///<Roads texture
@@ -232,9 +257,13 @@ protected:
 	Int			m_curNumRoadIndices;	///<Number of indices used in current road type;
 
 	Bool m_updateBuffers; ///< If true, update the vertex buffers.
+	std::vector<W3DRoadStreamSegment> m_streamSegments;	///< GeneralsX: the streamed roads, while World Exploration runs
+	void buildStreamRoads();
 
 	void addMapObjects();
 	void addMapObject(RoadSegment *pRoad, Bool updateTheCounts);
+	void reserveRoads(Int count);	///< GeneralsX: grow m_roads (only between insertions: callees hold pointers into it)
+	void finishLoadRoads();				///< tees, curves, joins, draw data: the tail of loadRoads()
 	void adjustStacking(Int topUniqueID, Int bottomUniqueID);
 	Int findCrossTypeJoinVector(Vector2 loc, Vector2 *joinVector, Int uniqueID);
 	void flipTheRoad(RoadSegment *pRoad) {TRoadPt tmp=pRoad->m_pt1; pRoad->m_pt1 = pRoad->m_pt2; pRoad->m_pt2 = tmp;}; ///< Flips the loc1 and loc2 info.

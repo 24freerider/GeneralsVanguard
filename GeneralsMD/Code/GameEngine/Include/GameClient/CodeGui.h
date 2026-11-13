@@ -301,6 +301,11 @@ GameWindow *CodeGuiCheckboxLike( GameWindow *tmpl, const char *tmplName, const c
 																 Int x, Int y, Int width,
 																 const WideChar *label, const WideChar *tooltip );
 
+/// GeneralsX @feature ZeroHourEarth 13/11/2026 One more push button that looks and animates exactly like
+/// the authored button `tmpl` (window name `tmplName`), created under tmpl's parent at parent-relative (x, y).
+GameWindow *CodeGuiButtonLike( GameWindow *tmpl, const char *tmplName, const char *idName,
+															 Int x, Int y, Int width, Int height, const WideChar *label );
+
 //-------------------------------------------------------------------------------------------------
 // Off-stack layout lifecycle. Mirrors Shell::getOptionsLayout / destroyOptionsLayout (Shell.cpp),
 // which is the engine's own pattern for a screen that is deliberately NOT on m_screenStack. A

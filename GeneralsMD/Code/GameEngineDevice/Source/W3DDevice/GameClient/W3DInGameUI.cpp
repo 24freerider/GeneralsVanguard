@@ -41,6 +41,7 @@
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetSlider.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/GXWorldStream.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DGUICallbacks.h"
 #include "W3DDevice/GameClient/W3DInGameUI.h"
@@ -435,6 +436,10 @@ void W3DInGameUI::draw()
 #endif
 
 	postDraw();
+
+	// GeneralsX @feature ZeroHourEarth: World Exploration's debug overlay (chunk borders, position, counts)
+	if (TheWorldStream != nullptr && TheWorldStream->isActive())
+		TheWorldStream->drawOverlay();
 
 	TheWindowManager->winRepaint();
 

@@ -2583,6 +2583,46 @@ void BaseHeightMapRenderObjClass::staticLightingChanged()
 }
 
 //=============================================================================
+// BaseHeightMapRenderObjClass::streamTerrainChanged
+//=============================================================================
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration rewrote the height map (GXWorldStream.cpp): the
+window scrolled by a chunk, or a streamed chunk was written into it. The height range every box around "all of the
+terrain" is built from follows the map, pending dirty rectangles describe cells that have moved, and the drawn
+terrain is rebuilt whole on the next frame (the draw window is a few hundred cells a side: one frame's work). */
+//=============================================================================
+void BaseHeightMapRenderObjClass::streamTerrainChanged()
+{
+	if (m_map == nullptr) {
+		return;
+	}
+	m_minHeight = m_map->getMinSample() * MAP_HEIGHT_SCALE;
+	m_maxHeight = m_map->getMaxSample() * MAP_HEIGHT_SCALE;
+	m_numDirtyRegions = 0;
+	staticLightingChanged();
+	if (TheTacticalView) {
+		TheTacticalView->onHeightMapChanged();
+	}
+}
+
+#if RTS_ZEROHOUR
+//=============================================================================
+// BaseHeightMapRenderObjClass::streamSetRoads
+//=============================================================================
+Int BaseHeightMapRenderObjClass::streamSetRoads(const W3DRoadStreamSegment *segments, Int count)
+{
+	if (m_roadBuffer == nullptr) {
+		return 0;
+	}
+	if (count < 0) {
+		m_roadBuffer->clearStreamRoads();
+		return 0;
+	}
+	m_roadBuffer->loadStreamRoads(segments, count);
+	return m_roadBuffer->getNumRoadSegments();
+}
+#endif
+
+//=============================================================================
 // BaseHeightMapRenderObjClass::terrainHeightChanged
 //=============================================================================
 /** GeneralsX: One cell was lowered - a building foundation flattening its footprint

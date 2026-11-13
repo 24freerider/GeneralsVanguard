@@ -49,6 +49,9 @@
 
 #include "W3DDevice/GameClient/W3DScene.h"
 #include "W3DDevice/GameClient/W3DTerrainVisual.h"
+#if RTS_ZEROHOUR
+#include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration
+#endif
 #include "GameClient/MapUtil.h"
 #include "GameClient/TerrainRoads.h"
 #include "W3DDevice/GameClient/W3DBridgeBuffer.h"
@@ -218,6 +221,12 @@ void W3DTerrainVisual::init()
 	m_terrainRenderObject = NEW_REF( HeightMapRenderObjClass, () );
 	m_terrainRenderObject->Set_Collision_Type( PICK_TYPE_TERRAIN );
 	TheTerrainRenderObject = m_terrainRenderObject;
+
+#if RTS_ZEROHOUR
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration streams into this terrain (GXWorldStream.cpp)
+	if (!TheGlobalData->m_headless)
+		GXWorldStreamInstall();
+#endif
 
 	if (!TheGlobalData->m_headless)
 	{

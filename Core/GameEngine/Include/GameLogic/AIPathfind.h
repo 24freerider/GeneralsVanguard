@@ -767,6 +767,10 @@ public:
 	void gxXferQueue( Xfer *xfer );	///< GeneralsX: saves/loads the queue (CHUNK_GXPathfindQueue, AIPathfind.cpp)
 	void processPathfindQueue(); ///< Process some or all of the queued pathfinds.
 	void forceMapRecalculation();	///< Force pathfind map recomputation. If region is given, only that area is recomputed
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration moved the ground and every object by a chunk:
+	/// forget what each cell was (obstacles and unit positions included), classify the terrain again and put every
+	/// object's footprint back where the object is now.
+	void rebuildAfterWorldShift();
 
 	/** Returns an aircraft path to the goal.  */
 	Path *getAircraftPath( const Object *obj, const Coord3D *to);

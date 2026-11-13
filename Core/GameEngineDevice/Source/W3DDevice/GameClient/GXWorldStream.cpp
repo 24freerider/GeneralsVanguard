@@ -1,0 +1,1529 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// FILE: GXWorldStream.cpp ////////////////////////////////////////////////////////////////////////
+// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: the streaming window.
+// The design is in GameClient/GXWorldStream.h; the wire format is worldserver/server.py's.
+//
+// THREADS. One network thread only RECEIVES: it reads a frame, inflates a chunk if it is one, and
+// queues the message. Everything else - sending, parsing, every touch of the game - happens on the
+// game thread, in pump(). A game frame never waits for the network.
+//
+// COORDINATES. The world server speaks in chunks (cx, cy) of a grid anchored near where the session
+// was opened. The window's south-west chunk is (m_winCx, m_winCy); a chunk's corner in the game is
+// ((cx - m_winCx) * n * 10, (cy - m_winCy) * n * 10). When the window moves by a chunk, m_winCx
+// changes and everything in the game is moved the other way by n * 10 units (shiftWorld).
+//
+// THE CENTRE. What keeps the window where it is: the point the camera looks at (RTS / free camera,
+// the default), or the test vehicle while the camera follows it. Leaving the middle chunk by more
+// than a tenth of a chunk shifts the window one chunk that way.
+//
+// ROADS. Every chunk brings its road ribbons. The window's roads are rebuilt whole into the terrain's
+// road buffer (W3DRoadBuffer::loadStreamRoads) at the start, after every shift and - at most four times a
+// second - after late chunks: centre lines, end points welded, junction points kept, straight runs
+// reduced to their corners. The buffer links pieces only where their points are exactly equal.
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+#if RTS_ZEROHOUR	// the interface and the menu are Zero Hour's; this file is listed for both games
+
+#include "GameClient/GXWorldStream.h"
+
+#include "W3DDevice/GameClient/GXWorldStreamNet.h"
+#include "W3DDevice/GameClient/WorldHeightMap.h"
+#include "W3DDevice/GameClient/BaseHeightMap.h"
+
+#include "Common/GameCommon.h"
+#include "Common/GlobalData.h"
+#include "Common/MapObject.h"
+#include "Common/NameKeyGenerator.h"
+#include "Common/Player.h"
+#include "Common/PlayerList.h"
+#include "Common/Radar.h"
+#include "Common/Team.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
+#include "GameClient/Display.h"
+#include "GameClient/DisplayString.h"
+#include "GameClient/DisplayStringManager.h"
+#include "GameClient/Drawable.h"
+#include "GameClient/GameFont.h"
+#include "GameClient/TerrainRoads.h"
+#include "GameClient/TerrainVisual.h"
+#include "GameClient/View.h"
+#include "GameLogic/AI.h"
+#include "GameLogic/AIPathfind.h"
+#include "GameLogic/GameLogic.h"
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/CreateModule.h"
+#include "GameLogic/Object.h"
+#include "GameLogic/PartitionManager.h"
+#include "GameLogic/TerrainLogic.h"
+// last: it #defines MAX_LINKS, which Waypoint (GameLogic/TerrainLogic.h) has as an enum
+#include "W3DDevice/GameClient/W3DRoadBuffer.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace
+{
+
+enum
+{
+	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7,
+	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_ERROR = 199
+};
+
+const int kPort = 47800;
+const unsigned int kProtocol = 2;
+const char *const kVehicle = "AmericaVehicleHumvee";
+const char *const kScout = "AmericaInfantryRanger";
+const Real kStartCameraHeight = 560.0f;	// world units above the ground (1 unit = 0.25 m at 1:1): driving
+const Real kRtsCameraHeight = 900.0f;		// the RTS / free camera's start
+const Real kShiftHysteresis = 0.1f;			// of a chunk: the centre must be this far past the middle chunk's edge
+const double kRoadDebounce = 0.25;			// s between road rebuilds for late chunks
+const double kRadarInterval = 0.25;			// s between radar rebuilds for late chunks (at most 4 a second)
+const Real kFreeCameraMaxHeight = 8000.0f;
+
+enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
+enum { OBJECT_FLAG_DESTROYED = 1 };
+enum { ROAD_FLAG_BRIDGE = 1 };
+enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4 };
+
+void wsLog(const char *format, ...)
+{
+	va_list args;
+	va_start(args, format);
+	fputs("[WORLD] ", stderr);
+	vfprintf(stderr, format, args);
+	fputc('\n', stderr);
+	fflush(stderr);
+	va_end(args);
+}
+
+double wsNow()
+{
+	using namespace std::chrono;
+	return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
+// ---------------------------------------------------------------------------------------------- bytes
+struct Writer
+{
+	std::string b;
+	template <typename T> void put(T v) { b.append((const char *)&v, sizeof(T)); }
+	void str(const std::string &s)
+	{
+		const unsigned short n = (unsigned short)(s.size() > 65000 ? 65000 : s.size());
+		put(n);
+		b.append(s.data(), n);
+	}
+};
+
+struct Reader
+{
+	const unsigned char *p, *end;
+	bool ok;
+	Reader(const std::string &s) : p((const unsigned char *)s.data()), end((const unsigned char *)s.data() + s.size()), ok(true) {}
+	template <typename T> T get()
+	{
+		T v = T();
+		if ((size_t)(end - p) < sizeof(T)) { ok = false; p = end; return v; }
+		memcpy(&v, p, sizeof(T));
+		p += sizeof(T);
+		return v;
+	}
+	std::string str()
+	{
+		const unsigned short n = get<unsigned short>();
+		if ((size_t)(end - p) < n) { ok = false; p = end; return std::string(); }
+		std::string s((const char *)p, n);
+		p += n;
+		return s;
+	}
+	const unsigned char *raw(size_t n)
+	{
+		if ((size_t)(end - p) < n) { ok = false; p = end; return nullptr; }
+		const unsigned char *r = p;
+		p += n;
+		return r;
+	}
+};
+
+struct Message
+{
+	unsigned short type;
+	unsigned int rid;
+	std::string body;
+};
+
+// ---------------------------------------------------------------------------------------------- chunks
+struct ChunkKey
+{
+	Int cx, cy;
+	bool operator<(const ChunkKey &o) const { return cy != o.cy ? cy < o.cy : cx < o.cx; }
+};
+
+struct ChunkObject
+{
+	unsigned short tmpl;
+	unsigned char kind, flags;
+	Real x, y, z, angle, scale;
+	unsigned long long id;
+	ObjectID created;				///< the game object while it exists, else INVALID_ID
+};
+
+/// One road ribbon of a chunk, as its centre line (chunk-relative world units).
+struct ChunkRoad
+{
+	unsigned short tmpl;
+	unsigned char rank, flags;
+	std::vector<Real> xy;		///< x0 y0 x1 y1 ...
+};
+
+struct Chunk
+{
+	Int cx, cy, n;
+	std::vector<std::string> strings;
+	std::vector<Real> heights;					///< n * n world z, rows south to north
+	std::vector<UnsignedByte> ground;		///< n * n ground classes
+	std::vector<ChunkRoad> roads;
+	std::vector<ChunkObject> objects;
+	Bool applied;												///< its ground is in the window, at the window's current place
+	Bool populated;											///< its objects were queued / created
+	Chunk() : cx(0), cy(0), n(0), applied(FALSE), populated(FALSE) {}
+};
+
+/// worldserver/chunkgen.py's payload. Water is skipped for now (the terrain already carries its bed).
+Chunk *parseChunk(const std::string &payload)
+{
+	Reader r(payload);
+	if (r.get<unsigned int>() != 0x4B435847u) return nullptr;	// 'GXCK'
+	const unsigned short version = r.get<unsigned short>();
+	r.get<unsigned short>();	// flags
+	Chunk *c = new Chunk;
+	c->cx = r.get<int>();
+	c->cy = r.get<int>();
+	c->n = r.get<unsigned short>();
+	r.get<unsigned short>();
+	if (version != 1 || c->n < 8 || c->n > 256) { delete c; return nullptr; }
+	const unsigned int numStrings = r.get<unsigned int>();
+	if (numStrings > 4096) { delete c; return nullptr; }
+	for (unsigned int i = 0; i < numStrings && r.ok; ++i) c->strings.push_back(r.str());
+	const size_t cells = (size_t)c->n * c->n;
+	const unsigned char *h = r.raw(cells * 4);
+	const unsigned char *g = r.raw(cells);
+	if (!r.ok) { delete c; return nullptr; }
+	c->heights.resize(cells);
+	memcpy(c->heights.data(), h, cells * 4);
+	c->ground.assign(g, g + cells);
+	const unsigned int numRoads = r.get<unsigned int>();
+	if (numRoads > 100000) { delete c; return nullptr; }
+	c->roads.reserve(numRoads);
+	for (unsigned int i = 0; i < numRoads && r.ok; ++i) {
+		ChunkRoad road;
+		road.tmpl = r.get<unsigned short>();
+		road.rank = r.get<unsigned char>();
+		road.flags = r.get<unsigned char>();
+		r.get<float>();	// width: the game's Roads.ini width is what is drawn
+		const unsigned int points = r.get<unsigned int>();
+		if (points > 100000) { r.ok = false; break; }
+		const unsigned char *pts = r.raw((size_t)points * 28);
+		if (pts == nullptr) break;
+		road.xy.resize((size_t)points * 2);
+		for (unsigned int k = 0; k < points; ++k) {
+			float rec[7];	// lx ly lz rx ry rz s
+			memcpy(rec, pts + (size_t)k * 28, sizeof(rec));
+			road.xy[2 * k] = 0.5f * (rec[0] + rec[3]);
+			road.xy[2 * k + 1] = 0.5f * (rec[1] + rec[4]);
+		}
+		if (points >= 2 && road.tmpl < c->strings.size()) c->roads.push_back(road);
+	}
+	const unsigned int numObjects = r.get<unsigned int>();
+	if (!r.ok || numObjects > 200000) { delete c; return nullptr; }
+	c->objects.reserve(numObjects);
+	for (unsigned int i = 0; i < numObjects && r.ok; ++i) {
+		ChunkObject o;
+		o.tmpl = r.get<unsigned short>();
+		o.kind = r.get<unsigned char>();
+		o.flags = r.get<unsigned char>();
+		o.x = r.get<float>(); o.y = r.get<float>(); o.z = r.get<float>();
+		o.angle = r.get<float>(); o.scale = r.get<float>();
+		o.id = r.get<unsigned long long>();
+		o.created = INVALID_ID;
+		if (r.ok && o.tmpl < c->strings.size()) c->objects.push_back(o);
+	}
+	if (!r.ok) { delete c; return nullptr; }
+	return c;
+}
+
+// ---------------------------------------------------------------------------------------------- road lines
+/** Points closer than kWeld units are one point: the same junction reached by two roads, or a road leaving one chunk
+and entering the next, comes out of the server a hair apart (each ribbon has its own rounding). */
+class PointWelder
+{
+public:
+	static constexpr Real kCell = 2.0f;
+	static constexpr Real kWeld = 1.0f;
+	std::vector<Real> x, y;
+	Int add(Real px, Real py)
+	{
+		const Int ix = (Int)floorf(px / kCell), iy = (Int)floorf(py / kCell);
+		for (Int j = iy - 1; j <= iy + 1; ++j) {
+			for (Int i = ix - 1; i <= ix + 1; ++i) {
+				std::unordered_map<long long, std::vector<Int> >::const_iterator it = m_cells.find(key(i, j));
+				if (it == m_cells.end()) continue;
+				for (size_t k = 0; k < it->second.size(); ++k) {
+					const Int id = it->second[k];
+					const Real dx = x[id] - px, dy = y[id] - py;
+					if (dx * dx + dy * dy <= kWeld * kWeld) return id;
+				}
+			}
+		}
+		const Int id = (Int)x.size();
+		x.push_back(px);
+		y.push_back(py);
+		m_cells[key(ix, iy)].push_back(id);
+		return id;
+	}
+private:
+	static long long key(Int i, Int j) { return ((long long)i << 32) ^ (unsigned int)j; }
+	std::unordered_map<long long, std::vector<Int> > m_cells;
+};
+
+/// Ramer-Douglas-Peucker on ids[a..b] (both kept): marks keep[] for the points that stay.
+void simplifyRun(const PointWelder &w, const std::vector<Int> &ids, Int a, Int b, Real eps, std::vector<char> &keep)
+{
+	if (b - a < 2) return;
+	const Real ax = w.x[ids[a]], ay = w.y[ids[a]], bx = w.x[ids[b]], by = w.y[ids[b]];
+	const Real dx = bx - ax, dy = by - ay;
+	const Real len = sqrtf(dx * dx + dy * dy);
+	Real worst = -1.0f;
+	Int at = -1;
+	for (Int i = a + 1; i < b; ++i) {
+		const Real px = w.x[ids[i]] - ax, py = w.y[ids[i]] - ay;
+		const Real d = len > 1e-4f ? fabsf(px * dy - py * dx) / len : sqrtf(px * px + py * py);
+		if (d > worst) { worst = d; at = i; }
+	}
+	if (worst > eps && at > a) {
+		keep[at] = 1;
+		simplifyRun(w, ids, a, at, eps, keep);
+		simplifyRun(w, ids, at, b, eps, keep);
+	}
+}
+
+Bool isMinorRoad(const std::string &name)
+{
+	return name.find("Dirt") != std::string::npos || name.find("Gravel") != std::string::npos ||
+		name.find("Sidewalk") != std::string::npos;
+}
+
+} // namespace
+
+// ================================================================================================
+class GXWorldStream : public GXWorldStreamInterface
+{
+public:
+	GXWorldStream();
+	virtual ~GXWorldStream() override;
+
+	virtual void connect() override;
+	virtual State getState() const override { const_cast<GXWorldStream *>(this)->pump(); return m_state; }
+	virtual UnicodeString getStatusText() const override { return m_status; }
+	virtual void search(const UnicodeString &query) override;
+	virtual Int getSearchSerial() const override { return m_searchSerial; }
+	virtual Int getPlaceCount() const override { return (Int)m_places.size(); }
+	virtual const GXWorldPlace *getPlace(Int index) const override { return (index >= 0 && index < (Int)m_places.size()) ? &m_places[index] : nullptr; }
+	virtual void open(Int placeIndex) override;
+	virtual void cancel() override;
+	virtual Real getOpenProgress() const override;
+	virtual AsciiString getBaseMapPath() const override;
+	virtual void setSettings(const GXWorldSettings &settings) override;
+	virtual const GXWorldSettings &getSettings() const override { return m_settings; }
+
+	virtual void onMapLoaded() override;
+	virtual void logicUpdate() override;
+	virtual void onGameEnded() override;
+	virtual Bool isActive() const override { return m_active; }
+	virtual void drawOverlay() override;
+
+private:
+	// ---- network
+	void threadMain();
+	unsigned int sendMessage(unsigned short type, const std::string &body);
+	void pump();
+	void handle(const Message &m);
+	void setStatus(const wchar_t *text) { m_status = UnicodeString(text); }
+
+	// ---- session and window
+	void requestBlock(Int cx0, Int cy0, Int nx, Int ny);
+	void requestAround(Int ring);
+	Bool inWindow(Int cx, Int cy) const { return cx >= m_winCx && cx < m_winCx + m_window && cy >= m_winCy && cy < m_winCy + m_window; }
+	Int windowChunksPresent() const;
+	void dropChunks();
+
+	// ---- game
+	void applyTerrain(Chunk *c, WorldHeightMap *map);
+	void terrainChanged(Bool rebuildPaths);
+	void populate(Chunk *c);
+	void depopulate(Chunk *c);
+	void createQueued(Int budget);
+	void shiftWorld(Int dcx, Int dcy);
+	Object *findVehicle();
+	Object *spawnUnit(const char *templateName, Real heading);
+	Bool focusPoint(Coord3D *pos, Real *heading);
+	void rebuildRoads();
+	void refreshRadar();
+	void setFreeCamera(Bool on);
+	void handleKeys();
+	void latLonAt(Real x, Real y, double *lat, double *lon) const;
+
+	GXWorldSocket m_socket;
+	std::thread m_thread;
+	std::mutex m_lock;					///< m_incoming, m_connected, m_helloed
+	std::mutex m_sendLock;
+	std::deque<Message> m_incoming;
+	std::atomic<bool> m_quit;
+	std::atomic<bool> m_connected;
+	Bool m_threadStarted;
+	unsigned int m_nextRid;
+
+	State m_state;
+	UnicodeString m_status;
+	std::vector<GXWorldPlace> m_places;
+	Int m_searchSerial;
+	unsigned int m_searchRid, m_openRid;
+	GXWorldSettings m_settings;
+
+	// session
+	Bool m_hasSession;
+	double m_anchorLat, m_anchorLon, m_spawnX, m_spawnY;
+	Real m_mpc, m_spawnZ, m_spawnHeading, m_zBase;
+	Int m_n, m_window, m_winCx, m_winCy;
+	std::vector<std::string> m_groundClasses;
+	std::vector<Int> m_classToTexture;
+	std::string m_placeName;
+	GXWorldPlace m_openPlace;
+
+	std::map<ChunkKey, Chunk *> m_chunks;
+	std::set<ChunkKey> m_requested;
+
+	// game
+	Bool m_active;
+	ObjectID m_vehicleID;
+	struct Pending { ChunkKey key; size_t index; };
+	std::deque<Pending> m_createQueue;
+	Bool m_terrainDirty;
+	UnsignedInt m_lastPositionFrame;
+	Int m_shifts;
+	Int m_cameraFrames = 0;				///< logic frames until the start camera is set (0 = done)
+	Bool m_roadsDirty = FALSE;
+	double m_lastRoadBuild = 0.0;
+	Int m_roadPieces = 0, m_roadSegments = 0;
+	double m_lastRoadMs = 0.0;
+	Bool m_radarDirty = FALSE;
+	double m_lastRadar = 0.0;
+	Coord3D m_lastFocus;
+	Bool m_haveLastFocus = FALSE;
+	Real m_focusHeading = 0.0f;
+	// free camera
+	Bool m_freeCamera = FALSE;
+	Real m_savedMaxCameraHeight = 0.0f;
+	Bool m_savedEnforceMaxHeight = TRUE;
+	Bool m_savedZoomLimited = TRUE;
+	Bool m_keyFreeCam = FALSE, m_keyOverlay = FALSE;
+	// overlay
+	std::vector<DisplayString *> m_overlayLines;
+};
+
+GXWorldStreamInterface *TheWorldStream = nullptr;
+
+void GXWorldStreamInstall()
+{
+	if (TheWorldStream == nullptr) {
+		TheWorldStream = new GXWorldStream;
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+GXWorldStream::GXWorldStream() :
+	m_quit(false), m_connected(false), m_threadStarted(FALSE), m_nextRid(1),
+	m_state(STATE_OFFLINE), m_searchSerial(0), m_searchRid(0), m_openRid(0),
+	m_hasSession(FALSE), m_anchorLat(0), m_anchorLon(0), m_spawnX(0), m_spawnY(0),
+	m_mpc(2.5f), m_spawnZ(0), m_spawnHeading(0), m_zBase(0),
+	m_n(64), m_window(7), m_winCx(0), m_winCy(0),
+	m_active(FALSE), m_vehicleID(INVALID_ID), m_terrainDirty(FALSE), m_lastPositionFrame(0), m_shifts(0)
+{
+	m_lastFocus.zero();
+	setStatus(L"The world server is not running.");
+}
+
+GXWorldStream::~GXWorldStream()
+{
+	m_quit = true;
+	m_socket.close();
+	if (m_thread.joinable()) {
+		m_thread.join();
+	}
+	dropChunks();
+}
+
+void GXWorldStream::dropChunks()
+{
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		delete it->second;
+	}
+	m_chunks.clear();
+	m_requested.clear();
+	m_createQueue.clear();
+}
+
+void GXWorldStream::setSettings(const GXWorldSettings &settings)
+{
+	m_settings = settings;
+	if (m_settings.window < 3) m_settings.window = 3;
+	if (m_settings.window > 15) m_settings.window = 15;
+	if (!(m_settings.window & 1)) ++m_settings.window;
+}
+
+AsciiString GXWorldStream::getBaseMapPath() const
+{
+	// worldserver/worldmap.py: the 7 x 7 window keeps its old name, every other size has its own map
+	const Int window = m_hasSession ? m_window : m_settings.window;
+	AsciiString path;
+	if (window == 7) {
+		path = "Maps\\WorldExploration\\WorldExploration.map";
+	} else {
+		path.format("Maps\\WorldExploration%d\\WorldExploration%d.map", window, window);
+	}
+	return path;
+}
+
+// ------------------------------------------------------------------------------------------------ network
+void GXWorldStream::connect()
+{
+	if (!m_threadStarted) {
+		m_threadStarted = TRUE;
+		m_thread = std::thread(&GXWorldStream::threadMain, this);
+	}
+}
+
+void GXWorldStream::threadMain()
+{
+	while (!m_quit) {
+		if (!m_socket.open("127.0.0.1", kPort)) {
+			for (int i = 0; i < 10 && !m_quit; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			continue;
+		}
+		{
+			// the hello goes out from here so the game thread never sees a half-open connection
+			Writer w;
+			w.put<unsigned int>(6 + 4); w.put<unsigned short>(M_HELLO); w.put<unsigned int>(0); w.put<unsigned int>(kProtocol);
+			std::lock_guard<std::mutex> guard(m_sendLock);
+			m_socket.sendAll(w.b.data(), w.b.size());
+		}
+		m_connected = true;
+		for (;;) {
+			unsigned int length = 0;
+			if (!m_socket.recvAll(&length, 4) || length < 6 || length > (64u << 20)) break;
+			std::string frame(length, '\0');
+			if (!m_socket.recvAll(&frame[0], length)) break;
+			Message m;
+			memcpy(&m.type, frame.data(), 2);
+			memcpy(&m.rid, frame.data() + 2, 4);
+			if (m.type == R_CHUNK && length >= 6 + 12) {
+				// inflate here, off the game thread: body = the raw chunk payload
+				unsigned int rawSize = 0;
+				memcpy(&rawSize, frame.data() + 6 + 8, 4);
+				if (rawSize == 0 || rawSize > (64u << 20)) break;
+				m.body.resize(rawSize);
+				if (!GXWorldInflate((const unsigned char *)frame.data() + 18, length - 18, (unsigned char *)&m.body[0], rawSize)) break;
+			} else {
+				m.body.assign(frame.data() + 6, length - 6);
+			}
+			std::lock_guard<std::mutex> guard(m_lock);
+			m_incoming.push_back(std::move(m));
+		}
+		m_connected = false;
+		m_socket.close();
+		{
+			Message lost;
+			lost.type = 0;		// "the connection was lost"
+			lost.rid = 0;
+			std::lock_guard<std::mutex> guard(m_lock);
+			m_incoming.push_back(lost);
+		}
+	}
+}
+
+unsigned int GXWorldStream::sendMessage(unsigned short type, const std::string &body)
+{
+	const unsigned int rid = m_nextRid++;
+	if (!m_connected) {
+		return rid;
+	}
+	Writer w;
+	w.put<unsigned int>((unsigned int)(6 + body.size()));
+	w.put<unsigned short>(type);
+	w.put<unsigned int>(rid);
+	w.b += body;
+	std::lock_guard<std::mutex> guard(m_sendLock);
+	m_socket.sendAll(w.b.data(), w.b.size());
+	return rid;
+}
+
+void GXWorldStream::pump()
+{
+	std::deque<Message> batch;
+	{
+		std::lock_guard<std::mutex> guard(m_lock);
+		batch.swap(m_incoming);
+	}
+	for (size_t i = 0; i < batch.size(); ++i) {
+		handle(batch[i]);
+	}
+	if (!m_connected && !m_active && m_state != STATE_OFFLINE) {
+		m_state = STATE_OFFLINE;
+		setStatus(L"The world server is not running.");
+	}
+}
+
+void GXWorldStream::handle(const Message &m)
+{
+	Reader r(m.body);
+	switch (m.type) {
+	case 0:	// connection lost
+		m_requested.clear();
+		if (!m_active) {
+			m_state = STATE_OFFLINE;
+			m_hasSession = FALSE;
+			setStatus(L"The world server is not running.");
+		} else {
+			wsLog("the world server went away; carrying on with what is loaded");
+		}
+		break;
+
+	case R_HELLO_OK:
+		wsLog("connected to the world server");
+		if (m_active && m_hasSession) {
+			// the server restarted under a running game: open the same place again, the grid is the same
+			Writer w;
+			w.put<double>(m_openPlace.lat); w.put<double>(m_openPlace.lon); w.str(m_placeName);
+			w.put<unsigned short>((unsigned short)m_window);
+			w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0)));
+			m_openRid = sendMessage(M_OPEN, w.b);
+		} else if (m_state == STATE_OFFLINE) {
+			m_state = STATE_READY;
+			setStatus(L"Type a place and press Search.");
+		}
+		break;
+
+	case R_PLACES: {
+		if (m.rid != m_searchRid) break;
+		m_places.clear();
+		const unsigned short count = r.get<unsigned short>();
+		for (unsigned short i = 0; i < count && r.ok; ++i) {
+			GXWorldPlace p;
+			p.lat = r.get<double>();
+			p.lon = r.get<double>();
+			const std::wstring name = GXWorldUtf8ToWide(r.str());
+			p.name = UnicodeString(name.c_str());
+			p.kind = AsciiString(r.str().c_str());
+			if (r.ok) m_places.push_back(p);
+		}
+		++m_searchSerial;
+		if (m_state == STATE_SEARCHING) m_state = STATE_READY;
+		setStatus(m_places.empty() ? L"No such place was found." : L"Pick a place and press Start.");
+		break;
+	}
+
+	case R_OPENED: {
+		if (m.rid != m_openRid) break;
+		m_anchorLat = r.get<double>(); m_anchorLon = r.get<double>();
+		m_mpc = r.get<float>();
+		const Int n = r.get<unsigned short>();
+		const Int window = r.get<unsigned short>();
+		const Int spawnCx = r.get<int>(), spawnCy = r.get<int>();
+		m_spawnX = r.get<double>(); m_spawnY = r.get<double>();
+		m_spawnZ = r.get<float>(); m_spawnHeading = r.get<float>(); m_zBase = r.get<float>();
+		const unsigned short classes = r.get<unsigned short>();
+		std::vector<std::string> names;
+		for (unsigned short i = 0; i < classes && r.ok; ++i) names.push_back(r.str());
+		const std::string place = r.str();
+		if (!r.ok || n < 8 || window < 3 || !(window & 1)) {
+			setStatus(L"The world server sent a session this game does not understand.");
+			m_state = STATE_READY;
+			break;
+		}
+		if (m_active) {
+			// a reconnect during play: same grid, just ask again for what is missing
+			m_requested.clear();
+			break;
+		}
+		dropChunks();
+		m_n = n; m_window = window;
+		m_groundClasses = names;
+		m_placeName = place;
+		m_winCx = spawnCx - window / 2;
+		m_winCy = spawnCy - window / 2;
+		m_hasSession = TRUE;
+		wsLog("session at %.4f,%.4f: chunk %d cells, window %d, spawn chunk %d,%d", m_anchorLat, m_anchorLon, n, window, spawnCx, spawnCy);
+		requestBlock(m_winCx, m_winCy, window, window);
+		setStatus(L"Downloading the world around the spawn point...");
+		break;
+	}
+
+	case R_CHUNK: {
+		Chunk *c = parseChunk(m.body);
+		if (c == nullptr) { wsLog("a damaged chunk was dropped"); break; }
+		if (c->n != m_n || !m_hasSession) { delete c; break; }
+		const ChunkKey key = { c->cx, c->cy };
+		std::map<ChunkKey, Chunk *>::iterator it = m_chunks.find(key);
+		if (it != m_chunks.end()) { delete c; break; }	// already have it
+		m_chunks[key] = c;
+		if (m_state == STATE_OPENING && windowChunksPresent() == m_window * m_window) {
+			m_state = STATE_SESSION_READY;
+			setStatus(L"Ready.");
+		}
+		break;
+	}
+
+	case R_DONE:
+		break;
+
+	case R_ERROR: {
+		const std::wstring text = GXWorldUtf8ToWide(r.str());
+		wsLog("server error: %ls", text.c_str());
+		if (!m_active) {
+			m_status = UnicodeString(text.c_str());
+			if (m_state == STATE_SEARCHING || m_state == STATE_OPENING) m_state = STATE_READY;
+		}
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ menu
+void GXWorldStream::search(const UnicodeString &query)
+{
+	pump();
+	if (m_state != STATE_READY && m_state != STATE_SESSION_READY) return;
+	Writer w;
+	w.str(GXWorldWideToUtf8(std::wstring(query.str())));
+	m_searchRid = sendMessage(M_SEARCH, w.b);
+	m_state = STATE_SEARCHING;
+	m_hasSession = FALSE;
+	setStatus(L"Searching...");
+}
+
+void GXWorldStream::open(Int placeIndex)
+{
+	pump();
+	const GXWorldPlace *p = getPlace(placeIndex);
+	if (p == nullptr || (m_state != STATE_READY && m_state != STATE_SESSION_READY)) return;
+	m_openPlace = *p;
+	Writer w;
+	w.put<double>(p->lat); w.put<double>(p->lon);
+	w.str(GXWorldWideToUtf8(std::wstring(p->name.str())));
+	// protocol 2: the window the player chose and the layers to generate (the server writes the base map to match)
+	w.put<unsigned short>((unsigned short)m_settings.window);
+	w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0)));
+	m_hasSession = FALSE;
+	m_openRid = sendMessage(M_OPEN, w.b);
+	m_state = STATE_OPENING;
+	setStatus(L"Opening the place...");
+}
+
+void GXWorldStream::cancel()
+{
+	if (m_active) return;
+	if (m_hasSession) sendMessage(M_CLOSE, std::string());
+	m_hasSession = FALSE;
+	dropChunks();
+	if (m_state == STATE_OPENING || m_state == STATE_SESSION_READY || m_state == STATE_SEARCHING) {
+		m_state = m_connected ? STATE_READY : STATE_OFFLINE;
+	}
+}
+
+Int GXWorldStream::windowChunksPresent() const
+{
+	Int present = 0;
+	for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		if (inWindow(it->first.cx, it->first.cy)) ++present;
+	}
+	return present;
+}
+
+Real GXWorldStream::getOpenProgress() const
+{
+	if (!m_hasSession) return 0.0f;
+	return (Real)windowChunksPresent() / (Real)(m_window * m_window);
+}
+
+void GXWorldStream::requestBlock(Int cx0, Int cy0, Int nx, Int ny)
+{
+	Bool any = FALSE;
+	for (Int j = 0; j < ny; ++j) {
+		for (Int i = 0; i < nx; ++i) {
+			const ChunkKey key = { cx0 + i, cy0 + j };
+			if (m_chunks.find(key) == m_chunks.end() && m_requested.insert(key).second) any = TRUE;
+		}
+	}
+	if (!any) return;
+	Writer w;
+	w.put<int>(cx0); w.put<int>(cy0); w.put<unsigned short>((unsigned short)nx); w.put<unsigned short>((unsigned short)ny);
+	sendMessage(M_CHUNKS, w.b);
+}
+
+/** Ask for every chunk of the window plus `ring` chunks around it that is neither here nor on its way, as rows
+(one request per run of missing chunks), so the strip a shift brings in is already in memory when it happens. */
+void GXWorldStream::requestAround(Int ring)
+{
+	if (!m_connected) return;
+	for (Int cy = m_winCy - ring; cy < m_winCy + m_window + ring; ++cy) {
+		Int runStart = 0, runLen = 0;
+		for (Int cx = m_winCx - ring; cx <= m_winCx + m_window + ring; ++cx) {
+			const ChunkKey key = { cx, cy };
+			const Bool missing = cx < m_winCx + m_window + ring && m_chunks.find(key) == m_chunks.end() && m_requested.find(key) == m_requested.end();
+			if (missing) {
+				if (runLen == 0) runStart = cx;
+				++runLen;
+			} else if (runLen > 0) {
+				requestBlock(runStart, cy, runLen, 1);
+				runLen = 0;
+			}
+		}
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ game
+void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
+{
+	const Int x0 = (c->cx - m_winCx) * m_n, y0 = (c->cy - m_winCy) * m_n;
+	map->streamWriteHeights(x0, y0, m_n, m_n, c->heights.data());
+	if (!m_classToTexture.empty()) {
+		map->streamWriteGround(x0, y0, m_n, m_n, c->ground.data(), m_classToTexture.data(), (Int)m_classToTexture.size());
+	}
+	map->streamRecomputeCliffs(x0 - 1, y0 - 1, x0 + m_n, y0 + m_n);
+	c->applied = TRUE;
+	m_terrainDirty = TRUE;
+}
+
+/** The ground of the window changed: redraw it, and (after a shift) rebuild what the pathfinder knows of it. */
+void GXWorldStream::terrainChanged(Bool rebuildPaths)
+{
+	m_terrainDirty = FALSE;
+	if (TheTerrainRenderObject != nullptr) {
+		TheTerrainRenderObject->streamTerrainChanged();
+	}
+	if (rebuildPaths && TheAI != nullptr && TheAI->pathfinder() != nullptr) {
+		TheAI->pathfinder()->rebuildAfterWorldShift();
+	}
+}
+
+/** Every road of the chunks in the window, into the terrain's road buffer (see ROADS at the top). */
+void GXWorldStream::rebuildRoads()
+{
+	m_roadsDirty = FALSE;
+	m_lastRoadBuild = wsNow();
+	if (TheTerrainRenderObject == nullptr || TheTerrainRoads == nullptr) return;
+	const double t0 = wsNow();
+	std::vector<W3DRoadStreamSegment> segments;
+	if (m_settings.roads) {
+		struct Line { TerrainRoadType *type; Real eps; std::vector<Int> ids; };
+		std::vector<Line> lines;
+		PointWelder welder;
+		const Real chunkUnits = m_n * MAP_XY_FACTOR;
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			Chunk *c = it->second;
+			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+			const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+			std::vector<TerrainRoadType *> types(c->strings.size(), nullptr);
+			std::vector<char> looked(c->strings.size(), 0);
+			for (size_t k = 0; k < c->roads.size(); ++k) {
+				const ChunkRoad &road = c->roads[k];
+				if (road.flags & ROAD_FLAG_BRIDGE) continue;		// a bridge would be draped down into its valley
+				if (!looked[road.tmpl]) {
+					looked[road.tmpl] = 1;
+					types[road.tmpl] = TheTerrainRoads->findRoad(AsciiString(c->strings[road.tmpl].c_str()));
+				}
+				if (types[road.tmpl] == nullptr) continue;
+				Line line;
+				line.type = types[road.tmpl];
+				line.eps = isMinorRoad(c->strings[road.tmpl]) ? 10.0f : 5.0f;
+				const size_t points = road.xy.size() / 2;
+				for (size_t p = 0; p < points; ++p) {
+					const Int id = welder.add(ox + road.xy[2 * p], oy + road.xy[2 * p + 1]);
+					if (line.ids.empty() || line.ids.back() != id) line.ids.push_back(id);
+				}
+				if (line.ids.size() >= 2) lines.push_back(line);
+			}
+		}
+		// junctions: a point two lines share, or any line's end - those are kept exactly
+		std::vector<Int> uses(welder.x.size(), 0);
+		for (size_t l = 0; l < lines.size(); ++l) {
+			const std::vector<Int> &ids = lines[l].ids;
+			for (size_t i = 0; i < ids.size(); ++i) uses[ids[i]] += (i == 0 || i + 1 == ids.size()) ? 2 : 1;
+		}
+		for (size_t l = 0; l < lines.size(); ++l) {
+			const std::vector<Int> &ids = lines[l].ids;
+			const Int count = (Int)ids.size();
+			std::vector<char> keep(count, 0);
+			for (Int i = 0; i < count; ++i) keep[i] = (i == 0 || i == count - 1 || uses[ids[i]] >= 2) ? 1 : 0;
+			std::vector<char> pinned(keep);
+			Int start = 0;
+			for (Int i = 1; i < count; ++i) {
+				if (pinned[i]) {
+					simplifyRun(welder, ids, start, i, lines[l].eps, keep);
+					start = i;
+				}
+			}
+			// no piece shorter than 4 units, except next to a junction
+			Int prev = 0;
+			for (Int i = 1; i < count; ++i) {
+				if (!keep[i]) continue;
+				const Real dx = welder.x[ids[i]] - welder.x[ids[prev]], dy = welder.y[ids[i]] - welder.y[ids[prev]];
+				if (!pinned[i] && dx * dx + dy * dy < 16.0f) continue;
+				W3DRoadStreamSegment s;
+				s.x1 = welder.x[ids[prev]]; s.y1 = welder.y[ids[prev]];
+				s.x2 = welder.x[ids[i]]; s.y2 = welder.y[ids[i]];
+				s.type = lines[l].type;
+				segments.push_back(s);
+				prev = i;
+			}
+		}
+	}
+	m_roadPieces = (Int)segments.size();
+	m_roadSegments = TheTerrainRenderObject->streamSetRoads(segments.empty() ? nullptr : segments.data(), (Int)segments.size());
+	m_lastRoadMs = (wsNow() - t0) * 1000.0;
+}
+
+/** The radar shows the window as it is now: height range (float heights around ZBASE), shading and colours. */
+void GXWorldStream::refreshRadar()
+{
+	m_radarDirty = FALSE;
+	m_lastRadar = wsNow();
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	if (map != nullptr && TheTerrainLogic != nullptr) {
+		TheTerrainLogic->setStreamHeightRange(map->getMinSample() * MAP_HEIGHT_SCALE, map->getMaxSample() * MAP_HEIGHT_SCALE);
+	}
+	if (TheRadar != nullptr && TheTerrainLogic != nullptr) {
+		TheRadar->refreshTerrainRange(TheTerrainLogic);
+		TheRadar->refreshTerrain(TheTerrainLogic);
+	}
+}
+
+void GXWorldStream::populate(Chunk *c)
+{
+	if (c->populated) return;
+	c->populated = TRUE;
+	if (!m_settings.buildings) return;
+	const ChunkKey key = { c->cx, c->cy };
+	for (size_t i = 0; i < c->objects.size(); ++i) {
+		const ChunkObject &o = c->objects[i];
+		if (o.kind != KIND_BUILDING || (o.flags & OBJECT_FLAG_DESTROYED) || o.created != INVALID_ID) continue;
+		Pending p = { key, i };
+		m_createQueue.push_back(p);
+	}
+}
+
+/** Remove the chunk's objects from the game (it left the window). An object that is already gone was destroyed
+by the player: the world server is told, and it stays gone. */
+void GXWorldStream::depopulate(Chunk *c)
+{
+	for (size_t i = 0; i < c->objects.size(); ++i) {
+		ChunkObject &o = c->objects[i];
+		if (o.created == INVALID_ID) continue;
+		Object *obj = TheGameLogic->findObjectByID(o.created);
+		if (obj == nullptr || obj->isEffectivelyDead()) {
+			o.flags |= OBJECT_FLAG_DESTROYED;
+			Writer w;
+			w.put<unsigned long long>(o.id);
+			sendMessage(M_DESTROYED, w.b);
+		}
+		if (obj != nullptr) {
+			TheGameLogic->destroyObject(obj);
+		}
+		o.created = INVALID_ID;
+	}
+	c->populated = FALSE;
+}
+
+/** Create up to `budget` queued objects this frame, so a new strip of town appears over a few frames instead of
+stalling one. */
+void GXWorldStream::createQueued(Int budget)
+{
+	Player *civ = ThePlayerList->findPlayerWithNameKey(NAMEKEY("PlyrCivilian"));
+	if (civ == nullptr) civ = ThePlayerList->getNeutralPlayer();
+	Team *team = civ->getDefaultTeam();
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	while (budget > 0 && !m_createQueue.empty()) {
+		const Pending p = m_createQueue.front();
+		m_createQueue.pop_front();
+		std::map<ChunkKey, Chunk *>::iterator it = m_chunks.find(p.key);
+		if (it == m_chunks.end()) continue;
+		Chunk *c = it->second;
+		if (!c->populated || !inWindow(c->cx, c->cy) || p.index >= c->objects.size()) continue;
+		ChunkObject &o = c->objects[p.index];
+		if (o.created != INVALID_ID || (o.flags & OBJECT_FLAG_DESTROYED)) continue;
+		const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(c->strings[o.tmpl].c_str()), FALSE);
+		if (tmpl == nullptr) continue;
+		Object *obj = TheThingFactory->newObject(tmpl, team);
+		if (obj == nullptr) continue;
+		Coord3D pos;
+		pos.x = (c->cx - m_winCx) * chunkUnits + o.x;
+		pos.y = (c->cy - m_winCy) * chunkUnits + o.y;
+		pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
+		obj->setOrientation(o.angle);
+		obj->setPosition(&pos);
+		for (BehaviorModule **mod = obj->getBehaviorModules(); *mod; ++mod) {
+			CreateModuleInterface *create = (*mod)->getCreate();
+			if (create != nullptr) create->onBuildComplete();
+		}
+		team->setActive();
+		TheAI->pathfinder()->addObjectToPathfindMap(obj);
+		o.created = obj->getID();
+		--budget;
+	}
+}
+
+Object *GXWorldStream::findVehicle()
+{
+	Object *obj = m_vehicleID != INVALID_ID ? TheGameLogic->findObjectByID(m_vehicleID) : nullptr;
+	if (obj != nullptr && !obj->isEffectivelyDead()) return obj;
+	return nullptr;
+}
+
+/** A unit of the local player at the spawn point (on the nearest road), selected. */
+Object *GXWorldStream::spawnUnit(const char *templateName, Real heading)
+{
+	const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(templateName), FALSE);
+	Player *player = ThePlayerList->getLocalPlayer();
+	if (tmpl == nullptr || player == nullptr) { wsLog("no %s template or no local player", templateName); return nullptr; }
+	Object *obj = TheThingFactory->newObject(tmpl, player->getDefaultTeam());
+	if (obj == nullptr) return nullptr;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	Coord3D pos;
+	pos.x = (Real)(m_spawnX - (double)m_winCx * chunkUnits);
+	pos.y = (Real)(m_spawnY - (double)m_winCy * chunkUnits);
+	pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
+	obj->setOrientation(heading);
+	obj->setPosition(&pos);
+	player->getDefaultTeam()->setActive();
+	TheGameLogic->selectObject(obj, TRUE, player->getPlayerMask(), TRUE);
+	wsLog("%s at %.0f,%.0f,%.0f", templateName, pos.x, pos.y, pos.z);
+	return obj;
+}
+
+/** The centre of attention: the followed vehicle, else the point the camera looks at. */
+Bool GXWorldStream::focusPoint(Coord3D *pos, Real *heading)
+{
+	Object *vehicle = findVehicle();
+	if (vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera) {
+		*pos = *vehicle->getPosition();
+		*heading = vehicle->getOrientation();
+		return TRUE;
+	}
+	if (TheTacticalView == nullptr) return FALSE;
+	*pos = TheTacticalView->getPosition();
+	*heading = m_focusHeading;
+	return TRUE;
+}
+
+void GXWorldStream::latLonAt(Real x, Real y, double *lat, double *lon) const
+{
+	// worldserver/worldgrid.py: metres per degree on the WGS84 ellipsoid at the anchor latitude
+	const double phi = m_anchorLat * 3.14159265358979 / 180.0;
+	const double ky = 111132.92 - 559.82 * cos(2 * phi) + 1.175 * cos(4 * phi);
+	const double kx = 111412.84 * cos(phi) - 93.5 * cos(3 * phi) + 0.118 * cos(5 * phi);
+	const double upm = MAP_XY_FACTOR / m_mpc;
+	const double chunkUnits = m_n * MAP_XY_FACTOR;
+	const double wx = m_winCx * chunkUnits + x, wy = m_winCy * chunkUnits + y;
+	*lat = m_anchorLat + wy / (ky * upm);
+	*lon = m_anchorLon + wx / (kx * upm);
+}
+
+/** Ctrl+F9: the free camera. No ceiling on the height, no settling towards the ground, Page Up / Down tilt it
+anywhere from straight down to the horizon. Off: the game's own camera limits again. */
+void GXWorldStream::setFreeCamera(Bool on)
+{
+	if (on == m_freeCamera || TheTacticalView == nullptr) return;
+	m_freeCamera = on;
+	if (on) {
+		m_savedMaxCameraHeight = TheGlobalData->m_maxCameraHeight;
+		m_savedEnforceMaxHeight = TheGlobalData->m_enforceMaxCameraHeight;
+		m_savedZoomLimited = TheTacticalView->isZoomLimited();
+		TheWritableGlobalData->m_maxCameraHeight = kFreeCameraMaxHeight;
+		TheWritableGlobalData->m_enforceMaxCameraHeight = FALSE;
+		TheTacticalView->setZoomLimited(FALSE);
+	} else {
+		TheWritableGlobalData->m_maxCameraHeight = m_savedMaxCameraHeight;
+		TheWritableGlobalData->m_enforceMaxCameraHeight = m_savedEnforceMaxHeight;
+		TheTacticalView->setZoomLimited(m_savedZoomLimited);
+		TheTacticalView->setPitchToDefault();
+	}
+	TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
+	TheTacticalView->setFreeCamera(on);
+	wsLog("free camera %s", on ? "ON" : "off");
+}
+
+void GXWorldStream::handleKeys()
+{
+	const Bool ctrl = GXWorldKeyDown(GXKEY_CTRL);
+	const Bool f9 = ctrl && GXWorldKeyDown(GXKEY_F9);
+	const Bool f10 = ctrl && GXWorldKeyDown(GXKEY_F10);
+	if (f9 && !m_keyFreeCam) setFreeCamera(!m_freeCamera);
+	if (f10 && !m_keyOverlay) {
+		m_settings.debugOverlay = !m_settings.debugOverlay;
+		wsLog("debug overlay %s", m_settings.debugOverlay ? "ON" : "off");
+	}
+	m_keyFreeCam = f9;
+	m_keyOverlay = f10;
+	if (m_freeCamera && TheTacticalView != nullptr && !ctrl) {
+		const Real step = 1.5f * 3.14159265f / 180.0f;
+		if (GXWorldKeyDown(GXKEY_PAGE_UP)) TheTacticalView->setPitch(TheTacticalView->getPitch() + step);
+		if (GXWorldKeyDown(GXKEY_PAGE_DOWN)) TheTacticalView->setPitch(TheTacticalView->getPitch() - step);
+	}
+}
+
+void GXWorldStream::onMapLoaded()
+{
+	pump();
+	m_active = FALSE;
+	if (m_state != STATE_SESSION_READY || !m_hasSession) return;
+	if (strstr(TheGlobalData->m_mapName.str(), "WorldExploration") == nullptr &&
+			strstr(TheGlobalData->m_mapName.str(), "worldexploration") == nullptr) return;
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	if (map == nullptr || map->getXExtent() != m_window * m_n || map->getYExtent() != m_window * m_n) {
+		wsLog("the base map is %dx%d, the session needs %dx%d (run worldserver/worldmap.py --window %d)",
+			map != nullptr ? map->getXExtent() : 0, map != nullptr ? map->getYExtent() : 0, m_window * m_n, m_window * m_n, m_window);
+		return;
+	}
+	const double t0 = wsNow();
+	m_classToTexture.clear();
+	for (size_t i = 0; i < m_groundClasses.size(); ++i) {
+		const Int tex = map->streamFindTextureClass(m_groundClasses[i].c_str());
+		if (tex < 0) wsLog("ground texture %s is not in the base map", m_groundClasses[i].c_str());
+		m_classToTexture.push_back(tex);
+	}
+	m_createQueue.clear();
+	Int applied = 0;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		c->applied = FALSE;
+		c->populated = FALSE;
+		for (size_t i = 0; i < c->objects.size(); ++i) c->objects[i].created = INVALID_ID;
+		if (inWindow(c->cx, c->cy)) {
+			applyTerrain(c, map);
+			++applied;
+		}
+	}
+	map->recomputeSampleRange();
+	terrainChanged(TRUE);
+	if (ThePartitionManager != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
+		ThePartitionManager->revealMapForPlayerPermanently(ThePlayerList->getLocalPlayer()->getPlayerIndex());
+	}
+	// a sandbox has no radar building: the minimap is on regardless
+	if (TheRadar != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
+		TheRadar->forceOn(ThePlayerList->getLocalPlayer()->getPlayerIndex(), TRUE);
+	}
+	m_active = TRUE;
+	m_state = STATE_RUNNING;
+	m_shifts = 0;
+	m_lastPositionFrame = 0;
+	m_haveLastFocus = FALSE;
+	m_focusHeading = m_spawnHeading;
+	const double tTerrain = wsNow();
+	rebuildRoads();
+	const double tRoads = wsNow();
+	refreshRadar();
+	const double tRadar = wsNow();
+
+	// the camera: the window moves under it, so it may go anywhere
+	if (TheTacticalView != nullptr) {
+		TheTacticalView->setCameraAreaConstraintsEnabled(FALSE);
+		if (m_settings.wireframe) TheTacticalView->set3DWireFrameMode(TRUE);
+	}
+	m_vehicleID = INVALID_ID;
+	Object *unit = nullptr;
+	if (m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE) {
+		unit = spawnUnit(kVehicle, m_spawnHeading);
+		if (unit != nullptr) m_vehicleID = unit->getID();
+	} else {
+		unit = spawnUnit(kScout, m_spawnHeading);
+	}
+	if (TheTacticalView != nullptr && unit != nullptr) {
+		TheTacticalView->lookAt(unit->getPosition());
+		if (m_vehicleID != INVALID_ID && m_settings.followCamera) TheTacticalView->setCameraLock(m_vehicleID);
+	}
+	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
+	// limit): a few frames into the game it is brought down to the spawn, once.
+	m_cameraFrames = 5;
+
+	// the town: nearest chunks first, all of it before the load screen lifts
+	const Int mid = m_window / 2;
+	for (Int ring = 0; ring <= mid; ++ring) {
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			Chunk *c = it->second;
+			const Int dx = c->cx - (m_winCx + mid), dy = c->cy - (m_winCy + mid);
+			const Int d = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+			if (d == ring && c->applied) populate(c);
+		}
+	}
+	const Int queued = (Int)m_createQueue.size();
+	createQueued(1 << 30);
+	requestAround(1);
+	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %s mode, %.0f ms (terrain %.0f, roads %.0f, radar %.0f)",
+		applied, queued, m_roadPieces, m_roadSegments, m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE ? "vehicle" : "free camera",
+		(wsNow() - t0) * 1000.0, (tTerrain - t0) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
+}
+
+void GXWorldStream::onGameEnded()
+{
+	if (!m_active) return;
+	// what the player destroyed stays destroyed: report before the objects are torn down with the game
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			ChunkObject &o = c->objects[i];
+			if (o.created == INVALID_ID) continue;
+			Object *obj = TheGameLogic->findObjectByID(o.created);
+			if (obj == nullptr || obj->isEffectivelyDead()) {
+				Writer w;
+				w.put<unsigned long long>(o.id);
+				sendMessage(M_DESTROYED, w.b);
+			}
+			o.created = INVALID_ID;
+		}
+	}
+	wsLog("world exploration ended after %d shift(s)", m_shifts);
+	setFreeCamera(FALSE);
+	if (TheRadar != nullptr && ThePlayerList != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
+		TheRadar->forceOn(ThePlayerList->getLocalPlayer()->getPlayerIndex(), FALSE);
+	}
+	if (TheTacticalView != nullptr) {
+		TheTacticalView->setCameraAreaConstraintsEnabled(TRUE);
+		if (m_settings.wireframe) TheTacticalView->set3DWireFrameMode(FALSE);
+	}
+	if (TheTerrainRenderObject != nullptr) {
+		TheTerrainRenderObject->streamSetRoads(nullptr, -1);	// the next map draws its own roads
+	}
+	for (size_t i = 0; i < m_overlayLines.size(); ++i) {
+		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_overlayLines[i]);
+	}
+	m_overlayLines.clear();
+	m_active = FALSE;
+	m_vehicleID = INVALID_ID;
+	sendMessage(M_CLOSE, std::string());
+	m_hasSession = FALSE;
+	dropChunks();
+	m_state = m_connected ? STATE_READY : STATE_OFFLINE;
+	setStatus(m_connected ? L"Type a place and press Search." : L"The world server is not running.");
+}
+
+/** Move the window by one chunk (dcx, dcy each -1, 0 or 1) and everything in the game the opposite way, in one
+logic frame. Afterwards the centre of attention is in the middle chunk again. */
+void GXWorldStream::shiftWorld(Int dcx, Int dcy)
+{
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	if (map == nullptr) return;
+	const double t0 = wsNow();
+	const Real dx = dcx * m_n * MAP_XY_FACTOR, dy = dcy * m_n * MAP_XY_FACTOR;
+
+	// 1. the ground: slide it, then write the strip that came in from the chunks already in memory
+	map->streamScroll(dcx * m_n, dcy * m_n);
+	m_winCx += dcx;
+	m_winCy += dcy;
+	Int written = 0, missing = 0;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!inWindow(c->cx, c->cy)) {
+			if (c->populated) depopulate(c);
+			c->applied = FALSE;
+		} else if (!c->applied) {
+			applyTerrain(c, map);
+			++written;
+		}
+	}
+	missing = m_window * m_window - windowChunksPresent();
+
+	// 2. everything that has a position
+	Object *vehicle = findVehicle();
+	Coord3D goal;
+	Bool moving = FALSE;
+	if (vehicle != nullptr && vehicle->getAIUpdateInterface() != nullptr && vehicle->getAIUpdateInterface()->isMoving()) {
+		goal = *vehicle->getAIUpdateInterface()->getGoalPosition();
+		moving = TRUE;
+	}
+	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
+		Coord3D pos = *obj->getPosition();
+		pos.x -= dx;
+		pos.y -= dy;
+		obj->setPosition(&pos);
+	}
+	if (TheTacticalView != nullptr) {
+		Coord3D look = TheTacticalView->getPosition();
+		look.x -= dx;
+		look.y -= dy;
+		look.z = TheTerrainLogic->getGroundHeight(look.x, look.y);
+		TheTacticalView->lookAt(&look);
+		if (vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera) {
+			TheTacticalView->setCameraLock(vehicle->getID());
+		}
+	}
+	if (m_haveLastFocus) {
+		m_lastFocus.x -= dx;
+		m_lastFocus.y -= dy;
+	}
+
+	// 3. the terrain picture and the pathfinder (cells moved under every object), the roads, the radar
+	terrainChanged(TRUE);
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		if (it->second->applied && !it->second->populated) populate(it->second);
+	}
+	if (moving) {
+		goal.x -= dx;
+		goal.y -= dy;
+		vehicle->getAIUpdateInterface()->aiMoveToPosition(&goal, CMD_FROM_AI);
+	}
+	const double tTerrain = wsNow();
+	rebuildRoads();
+	const double tRoads = wsNow();
+	refreshRadar();
+	const double tRadar = wsNow();
+
+	// 4. forget what is far behind, ask for what is ahead
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end();) {
+		Chunk *c = it->second;
+		if (c->cx < m_winCx - 3 || c->cx >= m_winCx + m_window + 3 || c->cy < m_winCy - 3 || c->cy >= m_winCy + m_window + 3) {
+			delete c;
+			it = m_chunks.erase(it);
+		} else {
+			++it;
+		}
+	}
+	requestAround(1);
+	++m_shifts;
+	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d road pieces, %.1f ms (terrain %.1f, roads %.1f, radar %.1f)",
+		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_roadPieces, (wsNow() - t0) * 1000.0,
+		(tTerrain - t0) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
+}
+
+void GXWorldStream::logicUpdate()
+{
+	pump();
+	if (!m_active) return;
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	if (map == nullptr) return;
+	handleKeys();
+
+	// chunks that arrived after their place came into the window
+	Bool late = FALSE;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->applied && inWindow(c->cx, c->cy)) {
+			applyTerrain(c, map);
+			populate(c);
+			late = TRUE;
+		}
+	}
+	if (late || m_terrainDirty) {
+		terrainChanged(late);
+	}
+	if (late) {
+		m_roadsDirty = TRUE;
+		m_radarDirty = TRUE;
+	}
+	const double now = wsNow();
+	if (m_roadsDirty && now - m_lastRoadBuild >= kRoadDebounce) rebuildRoads();
+	if (m_radarDirty && now - m_lastRadar >= kRadarInterval) refreshRadar();
+
+	Object *vehicle = findVehicle();
+	if (m_cameraFrames > 0 && --m_cameraFrames == 0 && TheTacticalView != nullptr) {
+		const Bool follow = vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
+		if (vehicle != nullptr) TheTacticalView->lookAt(vehicle->getPosition());
+		// the wanted height AND the zoom itself: a locked camera counts as scripted movement, and the view then takes
+		// its current height (the game start's maximum) as the wanted one - it would never come down
+		const Real height = vehicle != nullptr ? kStartCameraHeight : kRtsCameraHeight;
+		TheTacticalView->setHeightAboveGround(height);
+		const Real maxHeight = TheTacticalView->getMaxHeightAboveGround();
+		if (maxHeight > 1.0f) TheTacticalView->setZoom((height < maxHeight ? height : maxHeight) / maxHeight);
+		if (follow) TheTacticalView->setCameraLock(vehicle->getID());
+		static const char *s_free = getenv("ZHE_FREECAM");
+		if (s_free != nullptr && s_free[0] == '1') setFreeCamera(TRUE);
+	}
+
+	// ZHE_AUTOPAN=<degrees>: the camera glides that way (0 = east, 90 = north) at about 40 m/s - a test aid: the
+	// window must follow the camera with nobody at the mouse.
+	static const char *s_pan = getenv("ZHE_AUTOPAN");
+	if (s_pan != nullptr && s_pan[0] != '\0' && TheTacticalView != nullptr && m_cameraFrames == 0 &&
+			!(vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera)) {
+		const Real heading = (Real)atof(s_pan) * 3.14159265f / 180.0f;
+		const Real speed = 160.0f / (Real)(Int)LOGICFRAMES_PER_SECOND;	// units per logic frame (4 units = 1 m)
+		Coord3D look = TheTacticalView->getPosition();
+		look.x += cosf(heading) * speed;
+		look.y += sinf(heading) * speed;
+		look.z = TheTerrainLogic->getGroundHeight(look.x, look.y);
+		TheTacticalView->lookAt(&look);
+	}
+
+	Coord3D focus;
+	Real heading = 0.0f;
+	if (focusPoint(&focus, &heading)) {
+		const Real chunkUnits = m_n * MAP_XY_FACTOR;
+		const Int mid = m_window / 2;
+		const Real lo = (mid - kShiftHysteresis) * chunkUnits, hi = (mid + 1 + kShiftHysteresis) * chunkUnits;
+		const Int dcx = focus.x > hi ? 1 : focus.x < lo ? -1 : 0;
+		const Int dcy = focus.y > hi ? 1 : focus.y < lo ? -1 : 0;
+		if (dcx != 0 || dcy != 0) {
+			shiftWorld(dcx, dcy);
+			focusPoint(&focus, &heading);
+		}
+		// tell the server where we are and where we are heading, about once a second, so it downloads ahead
+		const UnsignedInt frame = TheGameLogic->getFrame();
+		if (frame - m_lastPositionFrame >= (UnsignedInt)LOGICFRAMES_PER_SECOND) {
+			m_lastPositionFrame = frame;
+			if (m_haveLastFocus) {
+				const Real mx = focus.x - m_lastFocus.x, my = focus.y - m_lastFocus.y;
+				if (mx * mx + my * my > 100.0f) m_focusHeading = atan2f(my, mx);
+			}
+			if (!(vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera)) {
+				heading = m_focusHeading;
+			}
+			m_lastFocus = focus;
+			m_haveLastFocus = TRUE;
+			Writer w;
+			w.put<double>((double)m_winCx * chunkUnits + focus.x);
+			w.put<double>((double)m_winCy * chunkUnits + focus.y);
+			w.put<float>(heading);
+			sendMessage(M_POSITION, w.b);
+			requestAround(1);
+
+			static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+			if (s_trace) {
+				double lat = 0, lon = 0;
+				latLonAt(focus.x, focus.y, &lat, &lon);
+				wsLog("trace: focus %.0f,%.0f (%.5f, %.5f) camera height %.0f pitch %.1f free=%d | vehicle %s | roads %d/%d (%.0f ms)",
+					focus.x, focus.y, lat, lon, TheTacticalView != nullptr ? TheTacticalView->getHeightAboveGround() : 0.0f,
+					TheTacticalView != nullptr ? TheTacticalView->getPitch() * 180.0f / 3.14159265f : 0.0f, (Int)m_freeCamera,
+					vehicle != nullptr ? "yes" : "no", m_roadPieces, m_roadSegments, m_lastRoadMs);
+			}
+
+			// ZHE_AUTODRIVE=<degrees>: keep driving the test vehicle on that heading (0 = east, 90 = north). A test
+			// aid: the window must keep sliding with nobody at the mouse.
+			static const char *s_drive = getenv("ZHE_AUTODRIVE");
+			if (s_drive != nullptr && s_drive[0] != '\0' && vehicle != nullptr && vehicle->getAIUpdateInterface() != nullptr) {
+				const Coord3D *p = vehicle->getPosition();
+				const Real driveHeading = (Real)atof(s_drive) * 3.14159265f / 180.0f;
+				Coord3D goal = *p;
+				goal.x += cosf(driveHeading) * chunkUnits * 1.6f;
+				goal.y += sinf(driveHeading) * chunkUnits * 1.6f;
+				goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
+				vehicle->getAIUpdateInterface()->aiMoveToPosition(&goal, CMD_FROM_AI);
+			}
+		}
+	}
+	createQueued(24);
+}
+
+// ------------------------------------------------------------------------------------------------ overlay
+/** Ctrl+F10 (or the menu's Debug overlay): the chunk borders on the ground - the middle chunk yellow - and a few
+lines of text: where the camera looks (GPS), the window, and what is loaded. */
+void GXWorldStream::drawOverlay()
+{
+	if (!m_settings.debugOverlay || TheTacticalView == nullptr || TheDisplay == nullptr || TheTerrainLogic == nullptr) return;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	const Real size = m_window * chunkUnits;
+	const Int mid = m_window / 2;
+	const Real step = 4.0f * MAP_XY_FACTOR;
+	for (Int axis = 0; axis < 2; ++axis) {
+		for (Int k = 0; k <= m_window; ++k) {
+			const Real c = k * chunkUnits;
+			const Bool middle = (k == mid || k == mid + 1);
+			for (Real t = 0.0f; t < size; t += step) {
+				Coord3D a, b;
+				if (axis == 0) { a.x = c; a.y = t; b.x = c; b.y = t + step; }
+				else { a.x = t; a.y = c; b.x = t + step; b.y = c; }
+				a.z = TheTerrainLogic->getGroundHeight(a.x, a.y) + 2.0f;
+				b.z = TheTerrainLogic->getGroundHeight(b.x, b.y) + 2.0f;
+				ICoord2D sa, sb;
+				if (TheTacticalView->worldToScreenTriReturn(&a, &sa) != View::WTS_INSIDE_FRUSTUM) continue;
+				if (TheTacticalView->worldToScreenTriReturn(&b, &sb) != View::WTS_INSIDE_FRUSTUM) continue;
+				const Real along = axis == 0 ? (t + 0.5f * step) : (t + 0.5f * step);
+				const Bool onMiddle = middle && along >= mid * chunkUnits && along <= (mid + 1) * chunkUnits;
+				TheDisplay->drawLine(sa.x, sa.y, sb.x, sb.y, onMiddle ? 2.0f : 1.0f, onMiddle ? 0xE0FFD000 : 0x9000E0FF);
+			}
+		}
+	}
+
+	if (TheDisplayStringManager == nullptr || TheFontLibrary == nullptr) return;
+	Coord3D focus;
+	Real heading = 0.0f;
+	if (!focusPoint(&focus, &heading)) return;
+	double lat = 0, lon = 0;
+	latLonAt(focus.x, focus.y, &lat, &lon);
+	Int buildings = 0, chunksPresent = windowChunksPresent();
+	for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		const Chunk *c = it->second;
+		for (size_t i = 0; i < c->objects.size(); ++i) if (c->objects[i].created != INVALID_ID) ++buildings;
+	}
+	UnicodeString text[5];
+	const std::wstring place = GXWorldUtf8ToWide(m_placeName);
+	text[0].format(L"WORLD EXPLORATION  %ls", place.c_str());
+	text[1].format(L"GPS %.5f%lc %.5f%lc   window %dx%d at chunk %d,%d   shifts %d", fabs(lat), lat >= 0 ? L'N' : L'S',
+		fabs(lon), lon >= 0 ? L'E' : L'W', m_window, m_window, m_winCx + mid, m_winCy + mid, m_shifts);
+	text[2].format(L"chunks %d/%d in window, %d in memory   buildings %d   road pieces %d (%d segments, %.0f ms)",
+		chunksPresent, m_window * m_window, (Int)m_chunks.size(), buildings, m_roadPieces, m_roadSegments, m_lastRoadMs);
+	const Bool following = findVehicle() != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
+	text[3].format(L"camera height %.0f  pitch %.0f deg   %ls%ls", TheTacticalView->getHeightAboveGround(),
+		TheTacticalView->getPitch() * 180.0f / 3.14159265f, m_freeCamera ? L"FREE CAMERA (Page Up/Down tilt)" : L"RTS camera",
+		following ? L", following the vehicle" : L", the window follows the camera");
+	text[4] = UnicodeString(L"Ctrl+F9 free camera   Ctrl+F10 this overlay");
+	if (m_overlayLines.empty()) {
+		GameFont *font = TheFontLibrary->getFont(AsciiString("Arial"), 12, FALSE);
+		for (Int i = 0; i < 5; ++i) {
+			DisplayString *s = TheDisplayStringManager->newDisplayString();
+			if (s == nullptr) break;
+			s->setFont(font);
+			m_overlayLines.push_back(s);
+		}
+	}
+	Int y = 40;
+	for (size_t i = 0; i < m_overlayLines.size(); ++i) {
+		m_overlayLines[i]->setText(text[i]);
+		m_overlayLines[i]->draw(12, y, 0xFFFFFFFF, 0xFF000000);
+		y += 18;
+	}
+}
+
+#endif // RTS_ZEROHOUR

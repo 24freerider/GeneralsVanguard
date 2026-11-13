@@ -135,7 +135,9 @@ m_roadTexture(nullptr),
 m_vertexRoad(nullptr),
 m_indexRoad(nullptr),
 m_stackingOrder(0),
-m_uniqueID(-1)
+m_uniqueID(-1),
+m_maxVertices(0),
+m_maxIndices(0)
 {
 }
 
@@ -187,11 +189,31 @@ void RoadType::loadTexture(AsciiString path, Int ID)
 	m_indexRoad=NEW_REF(DX8IndexBufferClass,(TheGlobalData->m_maxRoadIndex+4, (s_dynamic?DX8IndexBufferClass::USAGE_DYNAMIC:DX8IndexBufferClass::USAGE_DEFAULT)));
 	m_numRoadVertices=0;
 	m_numRoadIndices=0;
+	m_maxVertices = TheGlobalData->m_maxRoadVertex;
+	m_maxIndices = TheGlobalData->m_maxRoadIndex;
 
 #ifdef LOAD_TEST_ASSETS
 	m_texturePath = path;
 #endif
 	m_uniqueID = ID;
+}
+
+//=============================================================================
+// RoadType resizeBuffers
+//=============================================================================
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 New, bigger draw buffers for this road type (the streamed world
+draws thousands of segments of one type where a stock map draws a few hundred). Up to the 16-bit index ceiling. */
+//=============================================================================
+void RoadType::resizeBuffers(Int numVertices, Int numIndices)
+{
+	REF_PTR_RELEASE(m_vertexRoad);
+	REF_PTR_RELEASE(m_indexRoad);
+	m_vertexRoad=NEW_REF(DX8VertexBufferClass,(DX8_FVF_XYZDUV1,numVertices+4, (s_dynamic?DX8VertexBufferClass::USAGE_DYNAMIC:DX8VertexBufferClass::USAGE_DEFAULT)));
+	m_indexRoad=NEW_REF(DX8IndexBufferClass,(numIndices+4, (s_dynamic?DX8IndexBufferClass::USAGE_DYNAMIC:DX8IndexBufferClass::USAGE_DEFAULT)));
+	m_numRoadVertices=0;
+	m_numRoadIndices=0;
+	m_maxVertices = numVertices;
+	m_maxIndices = numIndices;
 }
 
 #ifdef LOAD_TEST_ASSETS
@@ -942,7 +964,7 @@ void W3DRoadBuffer::loadLit4PtSection(RoadSegment *pRoad, UnsignedShort *ib, Ver
 								break;
 							}
 				Real U, V;
-				if (m_curNumRoadVertices >= m_maxRoadVertex) {
+				if (m_curNumRoadVertices >= m_roadTypes[m_curRoadType].getMaxVertices()) {
 					break;
 				}
 				curVector.Set(curColumn.vtx[j].X - info.loc.X, curColumn.vtx[j].Y - info.loc.Y);
@@ -1031,7 +1053,7 @@ void W3DRoadBuffer::loadLit4PtSection(RoadSegment *pRoad, UnsignedShort *ib, Ver
 				j = 0;
 				k = 0;
 				while (j<vCount-1 && k<vCount-1) {
-					if (m_curNumRoadIndices >= m_maxRoadIndex) {
+					if (m_curNumRoadIndices >= m_roadTypes[m_curRoadType].getMaxIndices()) {
 						break;
 					}
 					UnsignedShort *curIb = ib+m_curNumRoadIndices;
@@ -1370,8 +1392,8 @@ void W3DRoadBuffer::loadRoadSegment(UnsignedShort *ib, VertexFormatXYZDUV1 *vb, 
 		return;
 	}
 	Int curVertex = m_curNumRoadVertices;
-	if (curVertex+pRoad->GetNumVertex() >= m_maxRoadVertex) return;
-	if (m_curNumRoadIndices+pRoad->GetNumIndex() >= m_maxRoadIndex) return;
+	if (curVertex+pRoad->GetNumVertex() >= m_roadTypes[m_curRoadType].getMaxVertices()) return;
+	if (m_curNumRoadIndices+pRoad->GetNumIndex() >= m_roadTypes[m_curRoadType].getMaxIndices()) return;
 	m_curNumRoadVertices += pRoad->GetVertices(vb+curVertex, pRoad->GetNumVertex());
 	m_curNumRoadIndices += pRoad->GetIndices(ib+m_curNumRoadIndices, pRoad->GetNumIndex(), curVertex);
 
@@ -1542,6 +1564,7 @@ void W3DRoadBuffer::addMapObject(RoadSegment *pRoad, Bool updateTheCounts)
 		updateCounts(&cur);
 	}
 
+	reserveRoads(m_numRoads + 1);	// GeneralsX: no MaxRoadSegments limit (cur is a copy: growing is safe here)
 	CHECK_SEGMENTS;
 	Int i;
 	Bool flip = false;
@@ -1614,9 +1637,7 @@ void W3DRoadBuffer::addMapObjects()
 	MapObject *pMapObj;
 	MapObject *pMapObj2;
 	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext()) {
-		if (m_numRoads >= m_maxRoadSegments) {
-			break;
-		}
+		// GeneralsX @feature ZeroHourEarth: MaxRoadSegments no longer cuts the map's roads off; m_roads grows
 		if (pMapObj->getFlag(FLAG_ROAD_POINT1)) {
 			pMapObj2 = pMapObj->getNext();
 #ifdef RTS_DEBUG
@@ -2610,6 +2631,7 @@ void W3DRoadBuffer::insertTeeIntersections()
 		if (m_roads[i].m_type != SEGMENT) {
 			continue;
 		}
+		reserveRoads(m_numRoads + 16);	// GeneralsX: room for this segment's junctions (insert* hold pointers into m_roads)
 		if (m_roads[i].m_pt1.count==2) {
 			insertTee(m_roads[i].m_pt1.loc, i, m_roads[i].m_scale);
 		}
@@ -2637,6 +2659,7 @@ void W3DRoadBuffer::insertCurveSegments()
 	Int i;
 	Int segmentStartIndex = -1;
 	for (i=0; i<numRoadSegments; i++) {
+		reserveRoads(m_numRoads + 16);	// GeneralsX: a curve adds at most 8 pieces
 		if (i<numRoadSegments-1 && m_roads[i].m_pt1.loc == m_roads[i+1].m_pt2.loc) {
 			if (m_roads[i+1].m_pt2.count==1 && m_roads[i].m_pt1.count==1) {
 				insertCurveSegmentAt(i, i+1);
@@ -2755,6 +2778,7 @@ void W3DRoadBuffer::insertCrossTypeJoins()
 	Int numRoadSegments = m_numRoads;
 	Int i;
 	for (i=0; i<numRoadSegments; i++) {
+		reserveRoads(m_numRoads + 4);	// GeneralsX: one join piece
 		Vector2 loc1, loc2;
 		Bool isPt1 = false;
 		if ((m_roads[i].m_pt2.count==0 && m_roads[i].m_pt2.isJoin)) {
@@ -3215,20 +3239,131 @@ void W3DRoadBuffer::loadRoads()
 	if (!m_initialized) {
 		return;
 	}
+	if (!m_streamSegments.empty()) {
+		buildStreamRoads();		// GeneralsX: World Exploration's roads survive a device reset
+		return;
+	}
 	// Free any existing road segments.
 	clearAllRoads();
-	//Int ticks = ::GetTickCount();
 	addMapObjects();
+	finishLoadRoads();
+}
+
+//=============================================================================
+// W3DRoadBuffer::finishLoadRoads
+//=============================================================================
+/** The segments are in m_roads: link them into junctions, curves and joins, and build their draw data. */
+//=============================================================================
+void W3DRoadBuffer::finishLoadRoads()
+{
 	updateCountsAndFlags();
 	insertTeeIntersections();
 	insertCurveSegments();
 	insertCrossTypeJoins();
 	preloadRoadsInVertexAndIndexBuffers();
 	m_updateBuffers = true;
-	//ticks = ::GetTickCount() - ticks;
-	//char buf[256];
-	//sprintf(buf, "%d road segs, %d milisec.\n", m_numRoads, ticks);
-	//::OutputDebugString(buf);
+}
+
+//=============================================================================
+// W3DRoadBuffer::reserveRoads
+//=============================================================================
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 MaxRoadSegments (GameData.ini) used to be a hard cap: every road
+past it was silently left out. Now it is only the starting size and m_roads grows. Called only where no pointer into
+m_roads is held (the insert* helpers keep some for the length of one call). The segments are copied shallow - which
+is how this class moves them everywhere - and the old slots let go of their draw data, so nothing is freed twice. */
+//=============================================================================
+void W3DRoadBuffer::reserveRoads(Int count)
+{
+	if (m_roads != nullptr && count <= m_maxRoadSegments) {
+		return;
+	}
+	Int capacity = m_maxRoadSegments * 2;
+	if (capacity < count) capacity = count;
+	if (capacity < 512) capacity = 512;
+	RoadSegment *grown = MSGNEW("RoadBuffer") RoadSegment[capacity];
+	if (m_roads != nullptr) {
+		for (Int i = 0; i < m_maxRoadSegments; i++) {
+			grown[i] = m_roads[i];
+			m_roads[i].detachBuffers();
+		}
+		delete[] m_roads;
+	}
+	m_roads = grown;
+	m_maxRoadSegments = capacity;
+}
+
+//=============================================================================
+// W3DRoadBuffer::loadStreamRoads
+//=============================================================================
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration (GXWorldStream.cpp): every road of the streamed
+window, as straight pieces whose shared end points are exactly equal. They go through the same pipeline as a map's
+road objects. The road types in use get draw buffers up to the 16-bit index ceiling (a town of 7 x 7 chunks draws
+far more than GameData.ini's MaxRoadVertex of a stock map). */
+//=============================================================================
+void W3DRoadBuffer::loadStreamRoads(const W3DRoadStreamSegment *segments, Int count)
+{
+	m_streamSegments.assign(segments, segments + count);
+	if (m_streamSegments.empty()) {
+		W3DRoadStreamSegment none = { 0, 0, 0, 0, nullptr };	// "streaming, no roads": still not the map's own
+		m_streamSegments.push_back(none);
+	}
+	buildStreamRoads();
+}
+
+void W3DRoadBuffer::clearStreamRoads()
+{
+	m_streamSegments.clear();
+	clearAllRoads();
+}
+
+void W3DRoadBuffer::buildStreamRoads()
+{
+	if (!m_initialized) {
+		return;
+	}
+	const W3DRoadStreamSegment *segments = m_streamSegments.data();
+	const Int count = (Int)m_streamSegments.size();
+	clearAllRoads();
+	const Int kStreamVertices = 65535 - 4, kStreamIndices = 65535 - 4;
+	for (Int t = 0; t < m_maxRoadTypes; t++) {
+		if (m_roadTypes[t].getIB() == nullptr || m_roadTypes[t].getMaxVertices() >= kStreamVertices) {
+			continue;
+		}
+		for (Int k = 0; k < count; k++) {
+			if (segments[k].type != nullptr && segments[k].type->getID() == m_roadTypes[t].getUniqueID()) {
+				m_roadTypes[t].resizeBuffers(kStreamVertices, kStreamIndices);
+				break;
+			}
+		}
+	}
+	reserveRoads(count + 64);
+	for (Int k = 0; k < count; k++) {
+		const W3DRoadStreamSegment &s = segments[k];
+		if (s.type == nullptr) continue;
+		Vector2 loc1(s.x1, s.y1), loc2(s.x2, s.y2);
+		if (loc1.X == loc2.X && loc1.Y == loc2.Y) continue;
+		RoadSegment curRoad;
+		curRoad.m_scale = s.type->getRoadWidth();
+		curRoad.m_widthInTexture = s.type->getRoadWidthInTexture();
+		curRoad.m_uniqueID = s.type->getID();
+		curRoad.m_pt1.loc = loc1;
+		curRoad.m_pt1.isAngled = false;
+		curRoad.m_pt1.isJoin = false;
+		curRoad.m_pt2.loc = loc2;
+		curRoad.m_pt2.isAngled = false;
+		curRoad.m_pt2.isJoin = false;
+		curRoad.m_type = SEGMENT;
+		curRoad.m_curveRadius = CORNER_RADIUS;
+		addMapObject(&curRoad, true);
+	}
+	// the second pass of addMapObjects: chain them again now that every count is known
+	const Int curCount = m_numRoads;
+	m_numRoads = 0;
+	for (Int i = 0; i < curCount; i++) {
+		RoadSegment curRoad = m_roads[i];
+		addMapObject(&curRoad, false);
+	}
+	finishLoadRoads();
 }
 
 //=============================================================================

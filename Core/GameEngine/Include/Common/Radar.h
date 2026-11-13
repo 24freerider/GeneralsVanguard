@@ -204,6 +204,12 @@ public:
 	/// refresh the water values for the radar
 	virtual void refreshTerrain( TerrainLogic *terrain );
 
+	/** GeneralsX @feature ZeroHourEarth 13/11/2026 The terrain changed under the radar without a new map (World
+		* Exploration streams its ground into the loaded one): take the extent and the average height again. The height
+		* range used for shading is the 2nd..98th percentile of the ground, so one peak or one pit does not wash the
+		* rest into a single colour. Call refreshTerrain() after it to redraw. */
+	void refreshTerrainRange( TerrainLogic *terrain );
+
 	/// refresh the radar when the state of world objects changes drastically
 	virtual void refreshObjects() {};
 

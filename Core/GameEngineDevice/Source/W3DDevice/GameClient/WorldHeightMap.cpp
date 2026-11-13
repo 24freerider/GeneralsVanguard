@@ -2605,6 +2605,137 @@ void WorldHeightMap::setCellCliffFlagFromHeights(Int xIndex, Int yIndex)
 
 }
 
+// GeneralsX @feature ZeroHourEarth 13/11/2026 The streaming window - see WorldHeightMap.h.
+//=============================================================================
+Int WorldHeightMap::streamFindTextureClass(const char *name) const
+{
+	for (Int i = 0; i < m_numTextureClasses; i++) {
+		if (m_textureClasses[i].firstTile >= 0 && m_textureClasses[i].name.compareNoCase(name) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/** One per-cell array of the map, slid by (dx, dy) in place. Rows and columns are walked in the order that
+never reads a cell already overwritten; cells with no source take the nearest cell that has one. */
+template <typename T>
+static void streamScrollArray(T *a, Int width, Int height, Int dx, Int dy)
+{
+	if (a == nullptr || (dx == 0 && dy == 0)) {
+		return;
+	}
+	const Int yStart = dy >= 0 ? 0 : height - 1;
+	const Int yEnd = dy >= 0 ? height : -1;
+	const Int yStep = dy >= 0 ? 1 : -1;
+	for (Int y = yStart; y != yEnd; y += yStep) {
+		Int sy = y + dy;
+		if (sy < 0) sy = 0;
+		if (sy > height - 1) sy = height - 1;
+		// a clamped source row that lies "behind" y in walk order has already been overwritten with the very
+		// value wanted (the nearest valid row), so copying from it is still right
+		T *dst = a + (size_t)y * width;
+		const T *src = a + (size_t)sy * width;
+		if (dx >= 0) {
+			for (Int x = 0; x < width; x++) {
+				Int sx = x + dx;
+				if (sx > width - 1) sx = width - 1;
+				dst[x] = src[sx];
+			}
+		} else {
+			for (Int x = width - 1; x >= 0; x--) {
+				Int sx = x + dx;
+				if (sx < 0) sx = 0;
+				dst[x] = src[sx];
+			}
+		}
+	}
+}
+
+void WorldHeightMap::streamScroll(Int dx, Int dy)
+{
+	if (m_data == nullptr || (dx == 0 && dy == 0)) {
+		return;
+	}
+	streamScrollArray(m_data, m_width, m_height, dx, dy);
+	streamScrollArray(m_tileNdxes, m_width, m_height, dx, dy);
+	streamScrollArray(m_blendTileNdxes, m_width, m_height, dx, dy);
+	streamScrollArray(m_extraBlendTileNdxes, m_width, m_height, dx, dy);
+	streamScrollArray(m_cliffInfoNdxes, m_width, m_height, dx, dy);
+	// The flip and cliff flags are bit-packed: rebuilt rather than slid. Streamed ground is never flipped.
+	clearFlipStates();
+	if (m_cellCliffState != nullptr) {
+		initCliffFlagsFromHeights();
+	}
+	recomputeSampleRange();
+}
+
+void WorldHeightMap::streamWriteHeights(Int x0, Int y0, Int w, Int h, const Real *worldZ)
+{
+	if (m_data == nullptr || worldZ == nullptr) {
+		return;
+	}
+	const Real toSample = 1.0f / MAP_HEIGHT_SCALE;
+	for (Int j = 0; j < h; j++) {
+		const Int y = y0 + j;
+		if (y < 0 || y >= m_height) continue;
+		for (Int i = 0; i < w; i++) {
+			const Int x = x0 + i;
+			if (x < 0 || x >= m_width) continue;
+			Real z = worldZ[j * w + i];
+			if (!(z > -1.0e7f && z < 1.0e7f)) z = 0.0f;	// never NaN into the terrain
+			const HeightSample v = z * toSample;
+			m_data[y * m_width + x] = v;
+			if (v < m_minSample) m_minSample = v;
+			if (v > m_maxSample) m_maxSample = v;
+		}
+	}
+}
+
+void WorldHeightMap::streamWriteGround(Int x0, Int y0, Int w, Int h, const UnsignedByte *cls, const Int *classToTexture, Int numClasses)
+{
+	if (m_tileNdxes == nullptr || cls == nullptr || classToTexture == nullptr) {
+		return;
+	}
+	for (Int j = 0; j < h; j++) {
+		const Int y = y0 + j;
+		if (y < 0 || y >= m_height) continue;
+		for (Int i = 0; i < w; i++) {
+			const Int x = x0 + i;
+			if (x < 0 || x >= m_width) continue;
+			const Int c = cls[j * w + i];
+			const Int tex = c < numClasses ? classToTexture[c] : -1;
+			if (tex < 0 || tex >= m_numTextureClasses) continue;
+			const TXTextureClass &tc = m_textureClasses[tex];
+			if (tc.firstTile < 0 || tc.width <= 0) continue;
+			// The tile of a texture class at a cell, as World Builder lays a texture out: the class is a
+			// width x width grid of tiles, each tile covers 2 x 2 cells.
+			const Int tile = tc.firstTile + ((x >> 1) % tc.width) + tc.width * ((y >> 1) % tc.width);
+			const Int ndx = y * m_width + x;
+			m_tileNdxes[ndx] = (Short)((tile << 2) + 2 * (y & 1) + (x & 1));
+			m_blendTileNdxes[ndx] = 0;
+			m_extraBlendTileNdxes[ndx] = 0;
+			m_cliffInfoNdxes[ndx] = 0;
+		}
+	}
+}
+
+void WorldHeightMap::streamRecomputeCliffs(Int x0, Int y0, Int x1, Int y1)
+{
+	if (m_cellCliffState == nullptr) {
+		return;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > m_width - 2) x1 = m_width - 2;
+	if (y1 > m_height - 2) y1 = m_height - 2;
+	for (Int y = y0; y <= y1; y++) {
+		for (Int x = x0; x <= x1; x++) {
+			setCellCliffFlagFromHeights(x, y);
+		}
+	}
+}
+
 /** Gets global texture class. */
 Int WorldHeightMap::getTextureClassFromNdx(Int tileNdx)
 {

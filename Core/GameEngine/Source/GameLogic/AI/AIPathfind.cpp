@@ -5970,6 +5970,28 @@ void Pathfinder::forceMapRecalculation()
 }
 
 /**
+ * GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration (GXWorldStream.cpp) slid the height map under the
+ * objects and moved the objects with it. classifyMap() alone keeps a cell an obstacle if it was one, which is now
+ * the wrong cell; so every cell is reset first, the terrain is classified, and each object's footprint is put
+ * back at its new place - what newMap() does for a map that has just been loaded.
+ */
+void Pathfinder::rebuildAfterWorldShift()
+{
+	if (m_map == nullptr || !m_isMapReady) {
+		return;
+	}
+	for (Int j = m_extent.lo.y; j <= m_extent.hi.y; j++) {
+		for (Int i = m_extent.lo.x; i <= m_extent.hi.x; i++) {
+			m_map[i][j].reset();
+		}
+	}
+	classifyMap();
+	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
+		classifyObjectFootprint(obj, true);
+	}
+}
+
+/**
  * Show all cells touched in the last search
  */
 void Pathfinder::debugShowSearch(  Bool pathFound  )

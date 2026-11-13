@@ -670,6 +670,8 @@ void W3DView::updateCameraAreaConstraints()
 	if (!TheGlobalData->m_useCameraConstraints)
 		return;
 #endif
+	if (m_gxNoAreaConstraints)		// GeneralsX @feature ZeroHourEarth: the streamed window moves instead
+		return;
 
 	if (!m_cameraAreaConstraintsValid)
 	{
@@ -2214,7 +2216,7 @@ void W3DView::update()
 		// if not scrolling, settle toward desired height above ground
 		const Bool adjustZoomWhenNotScrolling = !isScrolling && !didScriptedMovement;
 
-		if (adjustZoomWhenScrolling || adjustZoomWhenNotScrolling)
+		if ((adjustZoomWhenScrolling || adjustZoomWhenNotScrolling) && !m_gxFreeCamera)	// GeneralsX: a free camera stays put
 		{
 			// TheSuperHackers @info The camera zoom has two modes:
 			// 1. Zoom by scaling the distance of the camera origin to the look-at target.

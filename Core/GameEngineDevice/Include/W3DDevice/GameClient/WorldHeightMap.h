@@ -277,6 +277,26 @@ public:  // height map info.
 	HeightSample getMaxSample() const {return m_maxSample;}
 	void recomputeSampleRange();
 
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 THE STREAMING WINDOW (World Exploration, GXWorldStream.cpp).
+	//
+	// In an open world this height map is a window that slides over the planet: the map keeps its size, its
+	// content scrolls as the player drives, and the strip that scrolled in is written from a chunk the world
+	// server sent. All coordinates are array cells (border included); nothing here touches render resources -
+	// the caller tells the terrain render object afterwards.
+	//
+	/// Index of the texture class named `name` in this map's palette (BlendTileData), or -1.
+	Int streamFindTextureClass(const char *name) const;
+	/// Slide the content: afterwards cell (x, y) holds what (x + dx, y + dy) held. Cells that scrolled in from
+	/// outside repeat the nearest old edge until their chunk is written, so the ground never shows a hole.
+	void streamScroll(Int dx, Int dy);
+	/// Write world-space heights (z in world units, row by row from y0 up) into the w * h block at (x0, y0).
+	void streamWriteHeights(Int x0, Int y0, Int w, Int h, const Real *worldZ);
+	/// Texture the w * h block of cells at (x0, y0): cls[] indexes classToTexture[] (a streamFindTextureClass
+	/// result per ground class; -1 = leave the cell as it is). No blends: one base tile per cell.
+	void streamWriteGround(Int x0, Int y0, Int w, Int h, const UnsignedByte *cls, const Int *classToTexture, Int numClasses);
+	/// Recompute the cliff flags of the cells in [x0, x1] x [y0, y1] from the heights (after writing them).
+	void streamRecomputeCliffs(Int x0, Int y0, Int x1, Int y1);
+
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 Reads the dataSize samples of a HeightMapData chunk of any version,
 	/// from just after its dataSize field, into a new[] array. The caller has checked dataSize against the map size.
 	static HeightSample *readHeightSamples(DataChunkInput &file, DataChunkInfo *info, Int dataSize);
