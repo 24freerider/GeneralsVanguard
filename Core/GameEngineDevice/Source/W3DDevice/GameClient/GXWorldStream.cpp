@@ -2213,25 +2213,35 @@ void GXWorldStream::driveWithKeys()
 		}
 		m_driveWasSelected = selected;
 	}
-	// THE TURRET: no AI order moves the car, so nothing picks targets for the turret; it is given the nearest living
-	// enemy in its weapon's reach every third of a second (a turret aims and fires on its own while the hull drives)
+	// THE TURRET: no AI order moves the car, so the Humvee is given the game's own attack order on the nearest living
+	// enemy in its weapon's reach - the order a click gives, which turns the turret and fires (a target set on the
+	// turret alone fired, but the turret was never drawn turned). The order stands while the target lives and is in
+	// reach (a new order every time would restart the aiming); out of reach or dead, the next one, or none.
 	if (frame - m_turretAimFrame >= 10 && ThePartitionManager != nullptr) {
 		m_turretAimFrame = frame;
 		const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
 		const Weapon *weapon = vehicle->getCurrentWeapon();
-		if (tur != TURRET_INVALID && weapon != nullptr) {
-			// the nearest one, given again every time (as in 164bf14, where it worked: holding on to one target left the
-			// turret stuck once its aiming had given that target up)
-			PartitionFilterRelationship enemies(vehicle, PartitionFilterRelationship::ALLOW_ENEMIES);
-			PartitionFilterAlive living;
-			PartitionFilter *filters[] = { &enemies, &living, nullptr };
-			Object *target = ThePartitionManager->getClosestObject(vehicle, weapon->getAttackRange(vehicle), FROM_CENTER_2D, filters);
-			m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
-			ai->setTurretTargetObject(tur, target, FALSE);
-			// ... and the AI woken: its update runs the turret, and it sleeps while the arrows drive (in 164bf14 the
-			// forced re-selection woke it as a side effect - that is why the turret turned there)
-			if (target != nullptr) ai->gxWakeUp();
-			static const Bool s_turretTrace = getenv("ZHE_TURRETTRACE") != nullptr;
+		if (weapon != nullptr) {
+			const Real range = weapon->getAttackRange(vehicle);
+			Object *current = TheGameLogic->findObjectByID(m_turretTarget);
+			Bool keep = FALSE;
+			if (current != nullptr && !current->isEffectivelyDead()) {
+				const Real dx = current->getPosition()->x - vehicle->getPosition()->x, dy = current->getPosition()->y - vehicle->getPosition()->y;
+				keep = dx * dx + dy * dy <= range * range;
+			}
+			if (!keep) {
+				PartitionFilterRelationship enemies(vehicle, PartitionFilterRelationship::ALLOW_ENEMIES);
+				PartitionFilterAlive living;
+				PartitionFilter *filters[] = { &enemies, &living, nullptr };
+				Object *target = ThePartitionManager->getClosestObject(vehicle, range, FROM_CENTER_2D, filters);
+				if (target != nullptr) {
+					ai->aiAttackObject(target, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+				} else if (m_turretTarget != INVALID_ID) {
+					ai->aiIdle(CMD_FROM_AI);		// nothing in reach: the attack is called off
+				}
+				m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
+			}
+			static const Bool s_turretTrace = tur != TURRET_INVALID && getenv("ZHE_TURRETTRACE") != nullptr;
 			if (s_turretTrace && frame % 30 == 0) {
 				Real ta = 0.0f, tp = 0.0f;
 				ai->getTurretRotAndPitch(tur, &ta, &tp);
