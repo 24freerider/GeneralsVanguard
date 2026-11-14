@@ -90,7 +90,9 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CreateModule.h"
+#include "GameLogic/Module/NeutronMissileSlowDeathUpdate.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/ObjectIter.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/TerrainLogic.h"
@@ -287,7 +289,8 @@ struct Chunk
 	UnsignedInt parkedAt;								///< when it was parked (a serial), for dropping the oldest
 	Bool incomplete;										///< the server lacked some map data (asked again: retryIncomplete)
 	double askedAt;											///< when it came, or was last asked for again
-	Chunk() : cx(0), cy(0), n(0), applied(FALSE), populated(FALSE), parkedAt(0), incomplete(FALSE), askedAt(0.0) {}
+	size_t cratersDone = 0;							///< the nuke craters (m_craters) already dug into its heights and ground
+	Chunk() :cx(0), cy(0), n(0), applied(FALSE), populated(FALSE), parkedAt(0), incomplete(FALSE), askedAt(0.0) {}
 };
 
 /// A road as it comes: the centre of every ribbon point and its height.
@@ -718,6 +721,16 @@ private:
 		Int zombie;						///< its record in m_zombies, or -1
 	};
 	std::vector<ParkedUnit> m_parkedUnits;
+	// NUKE CRATERS: where a nuke went off (world units from the grid's origin), for the rest of the run. Dug into the
+	// chunks' own heights and ground (applyTerrain), so a chunk that comes again - from memory or the server - has it too.
+	struct Crater { double ax, ay; Real radius, depth; };
+	std::vector<Crater> m_craters;
+	static void nukeDetonated(const Coord3D *groundPos, Real blastRadius);	///< g_gxNukeDetonated
+	void addCrater(const Coord3D &pos, Real blastRadius);
+	void craterChunk(Chunk *c);						///< the craters this chunk has not had yet, into its heights and ground
+	void addCraterScorches(const Crater &k);	///< its black, at its place in the window now
+	void redrawCraterScorches();					///< after a shift: the scorches (which do not move) laid again
+	Bool insideCrater(double ax, double ay) const;
 	// trees: drawn by the terrain's tree buffer, not game objects
 	Bool m_treesDirty = FALSE;
 	double m_treesDue = 0.0;
@@ -1352,6 +1365,7 @@ void GXWorldStream::requestAround(Int ring)
 // ------------------------------------------------------------------------------------------------ game
 void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 {
+	craterChunk(c);
 	const Int x0 = (c->cx - m_winCx) * m_n, y0 = (c->cy - m_winCy) * m_n;
 	map->streamWriteHeights(x0, y0, m_n, m_n, c->heights.data());
 	if (!m_classToTexture.empty()) {
@@ -1365,6 +1379,137 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 	c->applied = TRUE;
 	m_terrainDirty = TRUE;
 	m_waterDirty = TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------ nuke craters
+// The crater of a nuke: a bowl of radius kCraterShare of the blast's (about 50 m for the zombie run's 420), as deep as a
+// quarter of its radius in the middle, its walls easing out to the old ground (cos²), a low rim up to kCraterRim radii,
+// bare rock inside, and the game's black scorch marks over it.
+static const Real kCraterShare = 0.48f;
+static const Real kCraterRim = 1.3f;
+
+void GXWorldStream::nukeDetonated(const Coord3D *groundPos, Real blastRadius)
+{
+	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || !self->m_active || groundPos == nullptr) return;
+	self->addCrater(*groundPos, blastRadius);
+}
+
+Bool GXWorldStream::insideCrater(double ax, double ay) const
+{
+	for (size_t k = 0; k < m_craters.size(); ++k) {
+		const double dx = ax - m_craters[k].ax, dy = ay - m_craters[k].ay, r = m_craters[k].radius * kCraterRim;
+		if (dx * dx + dy * dy < r * r) return TRUE;
+	}
+	return FALSE;
+}
+
+void GXWorldStream::craterChunk(Chunk *c)
+{
+	if (c->cratersDone >= m_craters.size()) return;
+	const double cu = (double)m_n * MAP_XY_FACTOR;
+	const double cx0 = c->cx * cu, cy0 = c->cy * cu;
+	Int rock = -1;
+	for (size_t i = 0; i < m_groundClasses.size(); ++i) {
+		if (m_groundClasses[i] == "RocksMediumType1") rock = (Int)i;
+	}
+	const Int n = c->n;
+	const Bool hasGround = c->ground.size() >= (size_t)n * n;
+	for (size_t k = c->cratersDone; k < m_craters.size(); ++k) {
+		const Crater &cr = m_craters[k];
+		const double reach = cr.radius * kCraterRim;
+		if (cr.ax + reach < cx0 || cr.ax - reach > cx0 + cu || cr.ay + reach < cy0 || cr.ay - reach > cy0 + cu) continue;
+		for (Int j = 0; j < n; ++j) {
+			for (Int i = 0; i < n; ++i) {
+				const double dx = cx0 + i * MAP_XY_FACTOR - cr.ax, dy = cy0 + j * MAP_XY_FACTOR - cr.ay;
+				const Real r = (Real)(sqrt(dx * dx + dy * dy) / cr.radius);
+				if (r >= kCraterRim) continue;
+				Real &z = c->heights[(size_t)j * n + i];
+				if (r < 1.0f) {
+					const Real s = cosf(r * 3.14159265f * 0.5f);
+					z -= cr.depth * s * s;
+				} else {
+					z += cr.depth * 0.15f * sinf((r - 1.0f) / (kCraterRim - 1.0f) * 3.14159265f);
+				}
+				if (rock >= 0 && hasGround && r < 1.08f) c->ground[(size_t)j * n + i] = (UnsignedByte)rock;
+			}
+		}
+	}
+	c->cratersDone = m_craters.size();
+}
+
+void GXWorldStream::addCraterScorches(const Crater &k)
+{
+	if (TheTerrainRenderObject == nullptr || TheTerrainLogic == nullptr) return;
+	const double cu = (double)m_n * MAP_XY_FACTOR;
+	const Real x = (Real)(k.ax - m_winCx * cu), y = (Real)(k.ay - m_winCy * cu);
+	const Real extent = (Real)(m_window * cu);
+	if (x < -k.radius * 2.0f || y < -k.radius * 2.0f || x > extent + k.radius * 2.0f || y > extent + k.radius * 2.0f) return;
+	const Vector3 at(x, y, TheTerrainLogic->getGroundHeight(x, y));
+	// layered (each its own type, so none is taken for a duplicate): black in the middle, burnt out to past the rim
+	TheTerrainRenderObject->addScorch(at, k.radius * 1.45f, SCORCH_1);
+	TheTerrainRenderObject->addScorch(at, k.radius * 1.1f, SCORCH_2);
+	TheTerrainRenderObject->addScorch(at, k.radius * 0.8f, SCORCH_3);
+	TheTerrainRenderObject->addScorch(at, k.radius * 0.5f, SCORCH_4);
+}
+
+void GXWorldStream::redrawCraterScorches()
+{
+	if (m_craters.empty() || TheTerrainRenderObject == nullptr) return;
+	TheTerrainRenderObject->clearAllScorches();		// they stay where they were drawn: a shift would leave them behind
+	for (size_t k = 0; k < m_craters.size(); ++k) addCraterScorches(m_craters[k]);
+}
+
+void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
+{
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	if (map == nullptr) return;
+	const double cu = (double)m_n * MAP_XY_FACTOR;
+	Crater k;
+	k.ax = pos.x + m_winCx * cu;
+	k.ay = pos.y + m_winCy * cu;
+	k.radius = blastRadius * kCraterShare > 80.0f ? blastRadius * kCraterShare : 80.0f;
+	k.depth = k.radius * 0.25f;
+	m_craters.push_back(k);
+	// the chunks of the window under it are written again (applyTerrain digs it in first)
+	const double reach = k.radius * kCraterRim;
+	Int written = 0;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		const double cx0 = c->cx * cu, cy0 = c->cy * cu;
+		if (k.ax + reach < cx0 || k.ax - reach > cx0 + cu || k.ay + reach < cy0 || k.ay - reach > cy0 + cu) continue;
+		if (!c->applied || !inWindow(c->cx, c->cy)) { craterChunk(c); continue; }
+		applyTerrain(c, map);
+		++written;
+		if (TheAI != nullptr && TheAI->pathfinder() != nullptr) {
+			IRegion2D cells;
+			cells.lo.x = (c->cx - m_winCx) * m_n; cells.hi.x = cells.lo.x + m_n - 1;
+			cells.lo.y = (c->cy - m_winCy) * m_n; cells.hi.y = cells.lo.y + m_n - 1;
+			TheAI->pathfinder()->invalidateTerrainCache(&cells);
+		}
+	}
+	if (written > 0) {
+		map->recomputeSampleRange();
+		terrainChanged(FALSE);
+		if (!m_pathsDirty) m_pathsDue = wsNow();
+		m_pathsDirty = TRUE;
+	}
+	// what stands on the ground there goes down with it (aircraft and missiles stay where they fly)
+	if (ThePartitionManager != nullptr) {
+		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&pos, (Real)reach, FROM_CENTER_2D, nullptr);
+		MemoryPoolObjectHolder hold(iter);
+		for (Object *obj = iter->first(); obj != nullptr; obj = iter->next()) {
+			if (obj->isKindOf(KINDOF_AIRCRAFT) || obj->isKindOf(KINDOF_PROJECTILE) || obj->isAirborneTarget()) continue;
+			Coord3D p = *obj->getPosition();
+			p.z = TheTerrainLogic->getGroundHeight(p.x, p.y);
+			obj->setPosition(&p);
+		}
+	}
+	addCraterScorches(k);
+	if (!m_treesDirty) m_treesDue = wsNow();
+	m_treesDirty = TRUE;
+	m_radarDirty = TRUE;
+	wsLog("nuke crater at %.0f,%.0f: radius %.0f, depth %.0f, %d chunk(s) written", pos.x, pos.y, k.radius, k.depth, written);
 }
 
 /** WATER. Each chunk brings its water as rectangles at the level the elevation data measured there; the ground
@@ -1812,6 +1957,7 @@ void GXWorldStream::rebuildTrees()
 		for (size_t i = 0; i < c->objects.size(); ++i) {
 			const ChunkObject &o = c->objects[i];
 			if (o.kind != KIND_TREE || (o.flags & OBJECT_FLAG_DESTROYED)) continue;
+			if (!m_craters.empty() && insideCrater(c->cx * (double)chunkUnits + o.x, c->cy * (double)chunkUnits + o.y)) continue;
 			++m_treesInWindow;
 			if (!looked[o.tmpl]) {
 				looked[o.tmpl] = 1;
@@ -2241,13 +2387,17 @@ void GXWorldStream::driveWithKeys()
 				}
 				m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
 			}
-			static const Bool s_turretTrace = tur != TURRET_INVALID && getenv("ZHE_TURRETTRACE") != nullptr;
-			if (s_turretTrace && frame % 30 == 0) {
+			// [TURRET] once a second while arrow-driving: the turret in logic (W3DModelDraw's [TURRETDRAW] has it as drawn)
+			if (frame % 30 == 0) {
 				Real ta = 0.0f, tp = 0.0f;
-				ai->getTurretRotAndPitch(tur, &ta, &tp);
-				Object *now = ai->getTurretTargetObject(tur, FALSE);
-				wsLog("turret: ours %u, turret's %u, angle %.2f, speed %.2f", (UnsignedInt)m_turretTarget,
-					now != nullptr ? (UnsignedInt)now->getID() : 0u, ta, v);
+				Object *now = nullptr;
+				if (tur != TURRET_INVALID) {
+					ai->getTurretRotAndPitch(tur, &ta, &tp);
+					now = ai->getTurretTargetObject(tur, FALSE);
+				}
+				wsLog("[TURRET] frame %u: slot %d, ours %u, turret's %u, logic angle %.2f, hull %.2f, speed %.2f, ai state %d",
+					frame, (Int)tur, (UnsignedInt)m_turretTarget, now != nullptr ? (UnsignedInt)now->getID() : 0u, ta,
+					vehicle->getOrientation(), v, (Int)ai->getAIStateType());
 			}
 		}
 	}
@@ -2365,6 +2515,7 @@ void GXWorldStream::onMapLoaded()
 		TheRadar->setStreamView(bigWindow() ? (Real)m_window / 12.0f : (Real)m_window / ((Real)m_window - 1.4f));
 	}
 	m_active = TRUE;
+	g_gxNukeDetonated = &GXWorldStream::nukeDetonated;		// a nuke leaves a crater (addCrater)
 	m_state = STATE_RUNNING;
 	m_shifts = 0;
 	m_lastPositionFrame = 0;
@@ -2910,6 +3061,8 @@ void GXWorldStream::onGameEnded()
 	restoreLighting();
 	zombieEnd();
 	clearWater();
+	g_gxNukeDetonated = nullptr;
+	m_craters.clear();					// the chunks they were dug into go with dropChunks below
 	if (TheTacticalView != nullptr) {
 		TheTacticalView->setCameraAreaConstraintsEnabled(TRUE);
 		TheTacticalView->setStreamLimit(nullptr);
@@ -3049,6 +3202,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	const double tTerrain = wsNow();
 	if (TheTerrainRenderObject != nullptr) TheTerrainRenderObject->streamTranslateRoads(-dx, -dy);
 	rebuildTrees();			// they moved with the ground, and the far ones are thinned around the new middle
+	redrawCraterScorches();	// scorch marks do not move with the ground: laid again where the craters are now
 	m_roadsDirty = TRUE;
 	m_roadDue = tTerrain + kShiftRoadDelay;
 	const double tRoads = wsNow();
