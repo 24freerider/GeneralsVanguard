@@ -75,6 +75,7 @@
 #include "GameClient/Drawable.h"
 #include "Common/MessageStream.h"
 #include "GameClient/GameFont.h"
+#include "GameClient/InGameUI.h"
 #include "GameClient/TerrainRoads.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/View.h"
@@ -575,6 +576,8 @@ private:
 	void updateObjectRing();									///< the town's objects near the camera in the game, the far ones out
 	Int m_focusCx = -1, m_focusCy = -1;				///< the focus chunk the rings were last laid around
 	Bool followingVehicle();									///< the camera is locked on the test vehicle: it, not the camera, is the centre
+	void checkVehicleSelection();							///< the screen and the simulation agree whether the test vehicle is selected
+	Int m_selectionMismatch = 0;
 	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
 	double m_pathsDue = 0.0;
 
@@ -1834,6 +1837,46 @@ Bool GXWorldStream::followingVehicle()
 	return TheTacticalView != nullptr && TheTacticalView->getCameraLock() == vehicle->getID();
 }
 
+/** The test vehicle selected on the screen (health bar, command bar) but not in the simulation's selection (orders
+go to the simulation's group: it would not obey), or the other way round, for two checks in a row (the simulation
+takes a selection a few frames after the screen): both are made to hold it, as a click on it does - the screen
+selects the drawable, and a select message makes the simulation's group and lets the command translator give orders. */
+void GXWorldStream::checkVehicleSelection()
+{
+	Object *vehicle = findVehicle();
+	Player *local = ThePlayerList != nullptr ? ThePlayerList->getLocalPlayer() : nullptr;
+	if (vehicle == nullptr || local == nullptr || vehicle->getControllingPlayer() != local || vehicle->getDrawable() == nullptr ||
+			TheAI == nullptr || TheInGameUI == nullptr) {
+		m_selectionMismatch = 0;
+		return;
+	}
+	Drawable *draw = vehicle->getDrawable();
+	const Bool onScreen = draw->isSelected();
+	AIGroupPtr group = TheAI->createGroup();
+#if RETAIL_COMPATIBLE_AIGROUP
+	local->getCurrentSelectionAsAIGroup(group);
+#else
+	local->getCurrentSelectionAsAIGroup(group.Peek());
+#endif
+	const Bool inLogic = group->isMember(vehicle);
+#if RETAIL_COMPATIBLE_AIGROUP
+	TheAI->destroyGroup(group);
+#else
+	group->removeAll();
+#endif
+	if (onScreen == inLogic) {
+		m_selectionMismatch = 0;
+		return;
+	}
+	if (++m_selectionMismatch < 2) return;
+	m_selectionMismatch = 0;
+	wsLog("the test vehicle was selected %s only: selected again in both", onScreen ? "on the screen" : "in the simulation");
+	if (!onScreen) TheInGameUI->selectDrawable(draw);
+	GameMessage *sel = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
+	sel->appendBooleanArgument(FALSE);
+	sel->appendObjectIDArgument(vehicle->getID());
+}
+
 /** A unit of the local player at the spawn point (on the nearest road), selected. */
 Object *GXWorldStream::spawnUnit(const char *templateName, Real heading)
 {
@@ -2548,6 +2591,7 @@ void GXWorldStream::logicUpdate()
 			w.put<float>(heading);
 			sendMessage(M_POSITION, w.b);
 			requestAround(kPrefetchRing);
+			checkVehicleSelection();
 			parkUnitsOutside();		// a unit that drove off the window's edge by itself
 			restoreParkedUnits();
 
