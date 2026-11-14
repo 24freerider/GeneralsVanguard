@@ -579,6 +579,10 @@ private:
 	Int m_focusCx = -1, m_focusCy = -1;				///< the focus chunk the rings were last laid around
 	Bool followingVehicle();									///< the camera is locked on the test vehicle: it, not the camera, is the centre
 	void checkVehicleSelection();							///< the screen and the simulation agree whether the test vehicle is selected
+	void driveWithKeys();											///< the arrows drive the followed Humvee (car-game style)
+	Bool m_keyDriving = FALSE;
+	Int m_driveKeys = 0;											///< the arrows held at the last order (bits)
+	UnsignedInt m_driveOrderFrame = 0;
 	// ---- the world's look: darkness and the fog (GXWorldSettings::darkness / worldView)
 	void applyWorldLook();										///< at the start: the lighting dimmed, the map revealed / fogged / black
 	void restoreLighting();										///< at the end: the map's own lighting again
@@ -2119,6 +2123,49 @@ void GXWorldStream::setFreeCamera(Bool on)
 	wsLog("free camera %s", on ? "ON" : "off");
 }
 
+/** DRIVING WITH THE ARROWS (the camera locked on the Humvee), relative to the car as in a racing game, not to the
+screen: Up drives on ahead, Left / Right steer (the goal swings that way off the car's own heading), Down brakes to a
+stop; Left / Right alone turn it on the spot. The order is a move to a point a little ahead, given again every few
+frames while a key is held, so the pathfinder still takes it round what is in the way. Letting go stops the car;
+the mouse orders as before when no arrow is held. */
+void GXWorldStream::driveWithKeys()
+{
+	Object *vehicle = findVehicle();
+	if (vehicle == nullptr || !followingVehicle() || vehicle->getAIUpdateInterface() == nullptr) {
+		m_keyDriving = FALSE;
+		return;
+	}
+	const Bool up = GXWorldKeyDown(GXKEY_UP), down = GXWorldKeyDown(GXKEY_DOWN);
+	const Bool left = GXWorldKeyDown(GXKEY_LEFT), right = GXWorldKeyDown(GXKEY_RIGHT);
+	const Int keys = (up ? 1 : 0) | (down ? 2 : 0) | (left ? 4 : 0) | (right ? 8 : 0);
+	AIUpdateInterface *ai = vehicle->getAIUpdateInterface();
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if (keys == 0) {
+		if (m_keyDriving) ai->aiIdle(CMD_FROM_PLAYER);		// let go: the car stops
+		m_keyDriving = FALSE;
+		m_driveKeys = 0;
+		return;
+	}
+	if (down && !up) {
+		if (!m_keyDriving || m_driveKeys != keys) ai->aiIdle(CMD_FROM_PLAYER);		// the brake
+		m_keyDriving = TRUE;
+		m_driveKeys = keys;
+		return;
+	}
+	if (m_keyDriving && keys == m_driveKeys && frame - m_driveOrderFrame < 6) return;
+	const Real steer = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
+	const Real heading = vehicle->getOrientation() + steer * (up ? 0.6f : 1.2f);		// ~35 deg driving, ~70 on the spot
+	const Real reach = up ? 160.0f : 50.0f;
+	Coord3D goal = *vehicle->getPosition();
+	goal.x += cosf(heading) * reach;
+	goal.y += sinf(heading) * reach;
+	goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
+	ai->aiMoveToPosition(&goal, CMD_FROM_PLAYER);
+	m_keyDriving = TRUE;
+	m_driveKeys = keys;
+	m_driveOrderFrame = frame;
+}
+
 void GXWorldStream::handleKeys()
 {
 	const Bool ctrl = GXWorldKeyDown(GXKEY_CTRL);
@@ -2885,6 +2932,7 @@ void GXWorldStream::logicUpdate()
 	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
 	if (map == nullptr) return;
 	handleKeys();
+	driveWithKeys();
 
 	// chunks that arrived after their place came into the window (the big window: a few a frame, nearest the camera
 	// first - it fills in while the game runs)
