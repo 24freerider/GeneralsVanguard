@@ -281,7 +281,7 @@ UpdateSleepTime NeutronMissileSlowDeathBehavior::update()
 				{
 					Coord3D ground = *getObject()->getPosition();
 					ground.z = TheTerrainLogic->getGroundHeight( ground.x, ground.y );
-					g_gxNukeDetonated( getObject(), &ground, modData->m_blastInfo[ i ].outerRadius );
+					g_gxNukeDetonated( &ground, modData->m_blastInfo[ i ].outerRadius );
 				}
 			}
 

@@ -49,25 +49,6 @@
 #include "Common/AsciiString.h"
 #include "Common/UnicodeString.h"
 
-/// NUKE CONFIG: one of the zombie run's nukes (applied when a run starts: GXWorldStream::applyNukeConfig). Metres on
-/// the ground (4 world units a metre), the damage of the blast's middle (its rim gets 300/3500 of it, as the game's).
-struct GXNukeConfig
-{
-	Int damage;						///< 1000..50000
-	Int blastMeters;			///< the blast's reach, 20..400 m
-	Int craterMeters;			///< the crater's radius, 0 (none)..250 m
-	Int craterDepthMeters;	///< 1..80 m
-	Int reloadMinutes;		///< 1..30
-	Bool readyAtStart;
-	GXNukeConfig(Int d = 7000, Int b = 105, Int c = 50, Int z = 12, Int r = 6, Bool ready = TRUE) :
-		damage(d), blastMeters(b), craterMeters(c), craterDepthMeters(z), reloadMinutes(r), readyAtStart(ready) {}
-};
-enum { GX_NUKE = 0, GX_MEGA_NUKE = 1, GX_NUKE_COUNT = 2 };
-inline GXNukeConfig gxDefaultNuke(Int which)
-{
-	return which == GX_MEGA_NUKE ? GXNukeConfig(14000, 210, 100, 25, 10, TRUE) : GXNukeConfig();
-}
-
 /// The World Exploration screen's dev / sandbox settings (sent with the session, applied when the game starts).
 struct GXWorldSettings
 {
@@ -92,13 +73,9 @@ struct GXWorldSettings
 	Bool zombieMode;			///< SPAWN_VEHICLE only: the zombie run (GXWorldZombies; the base map's "Z" variant)
 	Int zombieCap;				///< the zombies alive at once in the whole run, parked ones too (50..3000)
 	Bool keyDriving;			///< SPAWN_VEHICLE, camera locked on it: the arrows drive it (racing-game style, with reverse)
-	GXNukeConfig nuke[GX_NUKE_COUNT];	///< NUKE CONFIG: the zombie run's nuke and mega nuke
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
-		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE)
-	{
-		for (Int i = 0; i < GX_NUKE_COUNT; ++i) nuke[i] = gxDefaultNuke(i);
-	}
+		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE) {}
 	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE; }
 };
 

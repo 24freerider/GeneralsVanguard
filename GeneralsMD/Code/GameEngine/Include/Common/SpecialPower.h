@@ -124,15 +124,6 @@ public:
 	Bool isShortcutPower() const { return getFO()->m_shortcutPower; }
 	AcademyClassificationType getAcademyClassificationType() const { return m_academyClassificationType; }
 
-	/// GeneralsX @feature ZeroHourEarth 14/11/2026: World Exploration's NUKE CONFIG sets the zombie run's nukes' reload
-	/// (frames) and cursor radius when a run starts (on the final override: what every reader gets)
-	void gxSetReloadAndCursor(UnsignedInt reloadFrames, Real cursorRadius)
-	{
-		SpecialPowerTemplate *fo = const_cast<SpecialPowerTemplate *>(getFO());
-		fo->m_reloadTime = reloadFrames;
-		fo->m_radiusCursorRadius = cursorRadius;
-	}
-
 private:
 
 	const SpecialPowerTemplate* getFO() const { return (const SpecialPowerTemplate*)friend_getFinalOverride(); }

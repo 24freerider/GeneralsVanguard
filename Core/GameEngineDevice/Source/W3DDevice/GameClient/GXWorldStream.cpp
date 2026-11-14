@@ -91,8 +91,6 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/NeutronMissileSlowDeathUpdate.h"
-#include "GameLogic/Module/SpecialPowerModule.h"
-#include "Common/SpecialPower.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectIter.h"
 #include "GameLogic/PartitionManager.h"
@@ -727,10 +725,8 @@ private:
 	// chunks' own heights and ground (applyTerrain), so a chunk that comes again - from memory or the server - has it too.
 	struct Crater { double ax, ay; Real radius, depth; };
 	std::vector<Crater> m_craters;
-	static void nukeDetonated(const Object *missile, const Coord3D *groundPos, Real blastRadius);	///< g_gxNukeDetonated
-	void addCrater(const Coord3D &pos, Int which);	///< which: GX_NUKE / GX_MEGA_NUKE (NUKE CONFIG's crater)
-	void applyNukeConfig();								///< NUKE CONFIG into the missiles' blasts and the powers (before the Humvee)
-	void nukeReadiness(Object *humvee);		///< NUKE CONFIG's "ready at start" on the Humvee's two powers
+	static void nukeDetonated(const Coord3D *groundPos, Real blastRadius);	///< g_gxNukeDetonated
+	void addCrater(const Coord3D &pos, Real blastRadius);
 	void craterChunk(Chunk *c);						///< the craters this chunk has not had yet, into its heights and ground
 	void addCraterScorches(const Crater &k);	///< its black, at its place in the window now
 	void redrawCraterScorches();					///< after a shift: the scorches (which do not move) laid again
@@ -1386,83 +1382,17 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 }
 
 // ------------------------------------------------------------------------------------------------ nuke craters
-// The crater of a nuke: a bowl of NUKE CONFIG's radius and depth (in the middle), its walls easing out to the old ground
-// (cos²), a low rim up to kCraterRim radii, bare rock inside, and the game's black scorch marks over it.
+// The crater of a nuke: a bowl of radius kCraterShare of the blast's (about 50 m for the zombie run's 420), as deep as a
+// quarter of its radius in the middle, its walls easing out to the old ground (cos²), a low rim up to kCraterRim radii,
+// bare rock inside, and the game's black scorch marks over it.
+static const Real kCraterShare = 0.48f;
 static const Real kCraterRim = 1.3f;
 
-// NUKE CONFIG: the zombie run's two nukes (worldserver/zombie/humvee_shop.ini), their missiles and their powers
-static const char *const kNukeMissile[GX_NUKE_COUNT] = { "NeutronMissile", "EARTH_MegaNukeMissile" };
-static const char *const kNukePower[GX_NUKE_COUNT] = { "SuperweaponNeutronMissile", "EARTH_SuperweaponMegaNuke" };
-static const Real kUnitsPerMeter = 4.0f;		// a chunk: 64 cells of 10 units, 160 m
-
-void GXWorldStream::nukeDetonated(const Object *missile, const Coord3D *groundPos, Real blastRadius)
+void GXWorldStream::nukeDetonated(const Coord3D *groundPos, Real blastRadius)
 {
-	(void)blastRadius;
 	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
 	if (self == nullptr || !self->m_active || groundPos == nullptr) return;
-	const Bool mega = missile != nullptr && missile->getTemplate() != nullptr &&
-		missile->getTemplate()->getName().compareNoCase(kNukeMissile[GX_MEGA_NUKE]) == 0;
-	self->addCrater(*groundPos, mega ? GX_MEGA_NUKE : GX_NUKE);
-}
-
-void GXWorldStream::applyNukeConfig()
-{
-	if (!m_settings.zombies() || TheThingFactory == nullptr || TheSpecialPowerStore == nullptr) return;
-	// only on the zombie map (its map.ini overrides go with it): never the game's own nuke of the next skirmish
-	if (ThePlayerList == nullptr || ThePlayerList->findPlayerWithNameKey(NAMEKEY("Zombies")) == nullptr) {
-		wsLog("NUKE CONFIG: not the zombie map, the nukes are left as they are");
-		return;
-	}
-	// the game's nuke blast by blast (Community Patch, as retail): radii for its reach of 210; the sixth blast does
-	// the damage (3500 in the middle, at least 300 out to the rim), scorch 320
-	static const Real kInner[MAX_NEUTRON_BLASTS] = { 60, 90, 120, 150, 180, 60, 0, 0, 0 };
-	static const Real kOuter[MAX_NEUTRON_BLASTS] = { 60, 90, 120, 150, 180, 210, 210, 210, 210 };
-	for (Int n = 0; n < GX_NUKE_COUNT; ++n) {
-		const GXNukeConfig &cfg = m_settings.nuke[n];
-		const Real reach = cfg.blastMeters * kUnitsPerMeter, scale = reach / 210.0f;
-		const ThingTemplate *master = TheThingFactory->findTemplate(AsciiString(kNukeMissile[n]), FALSE);
-		Bool done = FALSE;
-		// the game's nuke: its map.ini override only (the master is every other map's)
-		if (master != nullptr && (n != GX_NUKE || master->getFinalOverride() != master)) {
-			const ThingTemplate *tmpl = (const ThingTemplate *)master->getFinalOverride();
-			const ModuleInfo &mi = tmpl->getBehaviorModuleInfo();
-			for (Int m = 0; m < mi.getCount(); ++m) {
-				if (mi.getNthName(m).compareNoCase("NeutronMissileSlowDeathBehavior") != 0) continue;
-				NeutronMissileSlowDeathBehaviorModuleData *md =
-					const_cast<NeutronMissileSlowDeathBehaviorModuleData *>((const NeutronMissileSlowDeathBehaviorModuleData *)mi.getNthData(m));
-				for (Int b = 0; b < MAX_NEUTRON_BLASTS; ++b) {
-					md->m_blastInfo[b].innerRadius = kInner[b] * scale;
-					md->m_blastInfo[b].outerRadius = kOuter[b] * scale;
-					if (b == NEUTRON_BLAST_6) {
-						md->m_blastInfo[b].maxDamage = (Real)cfg.damage;
-						md->m_blastInfo[b].minDamage = cfg.damage * 300.0f / 3500.0f;
-					}
-				}
-				md->m_scorchSize = 320.0f * scale;
-				done = TRUE;
-			}
-		}
-		const SpecialPowerTemplate *power = TheSpecialPowerStore->findSpecialPowerTemplate(AsciiString(kNukePower[n]));
-		if (power != nullptr) {
-			const_cast<SpecialPowerTemplate *>(power)->gxSetReloadAndCursor(
-				(UnsignedInt)cfg.reloadMinutes * 60u * LOGICFRAMES_PER_SECOND, reach);
-		}
-		wsLog("nuke %d (%s): damage %d, reach %d m, crater %d m x %d m deep, reload %d min, %s%s%s", n, kNukeMissile[n],
-			cfg.damage, cfg.blastMeters, cfg.craterMeters, cfg.craterDepthMeters, cfg.reloadMinutes,
-			cfg.readyAtStart ? "ready at start" : "charging at start", done ? "" : " - NO MISSILE TEMPLATE", power ? "" : " - NO POWER");
-	}
-}
-
-void GXWorldStream::nukeReadiness(Object *humvee)
-{
-	if (humvee == nullptr || !m_settings.zombies() || TheSpecialPowerStore == nullptr) return;
-	const UnsignedInt now = TheGameLogic->getFrame();
-	for (Int n = 0; n < GX_NUKE_COUNT; ++n) {
-		const SpecialPowerTemplate *power = TheSpecialPowerStore->findSpecialPowerTemplate(AsciiString(kNukePower[n]));
-		SpecialPowerModuleInterface *module = power != nullptr ? humvee->getSpecialPowerModule(power) : nullptr;
-		if (module == nullptr) continue;
-		module->setReadyFrame(m_settings.nuke[n].readyAtStart ? now : now + power->getReloadTime());
-	}
+	self->addCrater(*groundPos, blastRadius);
 }
 
 Bool GXWorldStream::insideCrater(double ax, double ay) const
@@ -1530,21 +1460,16 @@ void GXWorldStream::redrawCraterScorches()
 	for (size_t k = 0; k < m_craters.size(); ++k) addCraterScorches(m_craters[k]);
 }
 
-void GXWorldStream::addCrater(const Coord3D &pos, Int which)
+void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
 {
 	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
-	if (map == nullptr || which < 0 || which >= GX_NUKE_COUNT) return;
-	const GXNukeConfig &cfg = m_settings.nuke[which];
-	if (cfg.craterMeters <= 0) {
-		wsLog("nuke %d went off at %.0f,%.0f: no crater (NUKE CONFIG)", which, pos.x, pos.y);
-		return;
-	}
+	if (map == nullptr) return;
 	const double cu = (double)m_n * MAP_XY_FACTOR;
 	Crater k;
 	k.ax = pos.x + m_winCx * cu;
 	k.ay = pos.y + m_winCy * cu;
-	k.radius = cfg.craterMeters * kUnitsPerMeter;
-	k.depth = cfg.craterDepthMeters * kUnitsPerMeter;
+	k.radius = blastRadius * kCraterShare > 80.0f ? blastRadius * kCraterShare : 80.0f;
+	k.depth = k.radius * 0.25f;
 	m_craters.push_back(k);
 	// the chunks of the window under it are written again (applyTerrain digs it in first)
 	const double reach = k.radius * kCraterRim;
@@ -2610,10 +2535,8 @@ void GXWorldStream::onMapLoaded()
 	m_vehicleID = INVALID_ID;
 	Object *unit = nullptr;
 	if (m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE) {
-		applyNukeConfig();			// before the Humvee: its powers start charging with the reload set here
 		unit = spawnUnit(kVehicle, m_spawnHeading);
 		if (unit != nullptr) m_vehicleID = unit->getID();
-		nukeReadiness(unit);
 	} else {
 		unit = spawnUnit(kScout, m_spawnHeading);
 	}

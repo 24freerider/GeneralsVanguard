@@ -31,7 +31,6 @@
 #include "GameClient/GXWorldStream.h"
 
 #include "Common/GameCommon.h"
-#include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
 #include "GameClient/CodeGui.h"
 #include "GameClient/Color.h"
@@ -44,9 +43,6 @@
 #include "GameClient/GadgetTextEntry.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
-
-#include <cstdio>
-#include <cstring>
 
 // MainMenu.cpp: fade the menu out and start `mapName` as a single player game
 extern void setupGameStart(AsciiString mapName, GameDifficulty diff);
@@ -95,28 +91,6 @@ static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25 };		// 25: the 4 km world 
 
 static void closeScreen();
 static void showSliderLabels();
-
-// NUKE CONFIG: a panel of its own over the screen, the zombie run's nuke and mega nuke; kept in the user data folder
-// (WorldExplorationNuke.ini) from one start of the game to the next
-enum { NK_DAMAGE, NK_BLAST, NK_CRATER, NK_DEPTH, NK_RELOAD, NK_FIELDS };
-static const struct { const WideChar *name; Int min, max, step; } kNukeField[NK_FIELDS] =
-{
-	{ L"Damage", 1000, 50000, 500 },
-	{ L"Blast reach", 20, 400, 5 },
-	{ L"Crater radius", 0, 250, 5 },
-	{ L"Crater depth", 1, 80, 1 },
-	{ L"Reload", 1, 30, 1 },
-};
-static const char *const kNukeKey[NK_FIELDS] = { "damage", "blast", "crater", "depth", "reload" };
-static GameWindow *s_nukeButton = nullptr;		///< the screen's NUKE CONFIG
-static GameWindow *s_nukePanel = nullptr;
-static GameWindow *s_nukeDefaults = nullptr;
-static GameWindow *s_nukeBack = nullptr;
-static GameWindow *s_nukeLabel[GX_NUKE_COUNT][NK_FIELDS];
-static GameWindow *s_nukeSlider[GX_NUKE_COUNT][NK_FIELDS];
-static GameWindow *s_nukeReady[GX_NUKE_COUNT];
-static Bool s_nukeLoaded = FALSE;
-static void closeNukePanel();
 
 //-------------------------------------------------------------------------------------------------
 static void showSettings()
@@ -181,233 +155,6 @@ static void readSettings()
 	if (s_capSlider) s_settings.zombieCap = GadgetSliderGetPosition(s_capSlider) * kCapStep;
 	if (s_settings.zombieCap < kCapMin) s_settings.zombieCap = kCapMin;
 	if (s_settings.zombieCap > kCapMax) s_settings.zombieCap = kCapMax;
-}
-
-//-------------------------------------------------------------------------------------------------
-// NUKE CONFIG
-static Int &nukeField(GXNukeConfig &c, Int f)
-{
-	switch (f)
-	{
-		case NK_DAMAGE: return c.damage;
-		case NK_BLAST: return c.blastMeters;
-		case NK_CRATER: return c.craterMeters;
-		case NK_DEPTH: return c.craterDepthMeters;
-		default: return c.reloadMinutes;
-	}
-}
-
-static void clampNuke(GXNukeConfig &c)
-{
-	for (Int f = 0; f < NK_FIELDS; ++f)
-	{
-		Int &v = nukeField(c, f);
-		if (v < kNukeField[f].min) v = kNukeField[f].min;
-		if (v > kNukeField[f].max) v = kNukeField[f].max;
-	}
-}
-
-static AsciiString nukeFilePath()
-{
-	AsciiString path = TheGlobalData != nullptr ? TheGlobalData->getPath_UserData() : AsciiString::TheEmptyString;
-	if (path.isNotEmpty() && path.getCharAt(path.getLength() - 1) != '\\' && path.getCharAt(path.getLength() - 1) != '/')
-		path.concat('\\');
-	path.concat("WorldExplorationNuke.ini");
-	return path;
-}
-
-/** nuke0.damage = 7000 ... nuke1.ready = 1: what is not in the file keeps its default */
-static void loadNukeConfig()
-{
-	FILE *f = fopen(nukeFilePath().str(), "r");
-	if (f == nullptr)
-		return;
-	char line[256];
-	while (fgets(line, sizeof(line), f) != nullptr)
-	{
-		Int n = -1, value = 0;
-		char key[64] = { 0 };
-		if (sscanf(line, " nuke%d.%63[a-z] = %d", &n, key, &value) != 3 || n < 0 || n >= GX_NUKE_COUNT)
-			continue;
-		GXNukeConfig &c = s_settings.nuke[n];
-		if (strcmp(key, "ready") == 0)
-			c.readyAtStart = value != 0;
-		for (Int k = 0; k < NK_FIELDS; ++k)
-			if (strcmp(key, kNukeKey[k]) == 0)
-				nukeField(c, k) = value;
-		clampNuke(c);
-	}
-	fclose(f);
-}
-
-static void saveNukeConfig()
-{
-	FILE *f = fopen(nukeFilePath().str(), "w");
-	if (f == nullptr)
-		return;
-	fprintf(f, "; World Exploration, NUKE CONFIG (zombie run): nuke0 = the nuke, nuke1 = the mega nuke\n");
-	fprintf(f, "; damage in the middle, blast / crater / depth in metres, reload in minutes, ready = ready at the start\n");
-	for (Int n = 0; n < GX_NUKE_COUNT; ++n)
-	{
-		GXNukeConfig &c = s_settings.nuke[n];
-		for (Int k = 0; k < NK_FIELDS; ++k)
-			fprintf(f, "nuke%d.%s = %d\n", n, kNukeKey[k], nukeField(c, k));
-		fprintf(f, "nuke%d.ready = %d\n", n, c.readyAtStart ? 1 : 0);
-	}
-	fclose(f);
-}
-
-static void showNukeLabels()
-{
-	static const WideChar *const kUnit[NK_FIELDS] = { L"", L" m", L" m", L" m", L" min" };
-	for (Int n = 0; n < GX_NUKE_COUNT; ++n)
-	{
-		for (Int k = 0; k < NK_FIELDS; ++k)
-		{
-			if (s_nukeLabel[n][k] == nullptr)
-				continue;
-			const Int v = nukeField(s_settings.nuke[n], k);
-			UnicodeString text;
-			if (k == NK_CRATER && v == 0)
-				text.format(L"%ls: none", kNukeField[k].name);
-			else
-				text.format(L"%ls: %d%ls", kNukeField[k].name, v, kUnit[k]);
-			GadgetStaticTextSetText(s_nukeLabel[n][k], text);
-		}
-	}
-}
-
-/** the panel's controls into s_settings.nuke */
-static void readNukePanel()
-{
-	for (Int n = 0; n < GX_NUKE_COUNT; ++n)
-	{
-		for (Int k = 0; k < NK_FIELDS; ++k)
-			if (s_nukeSlider[n][k] != nullptr)
-				nukeField(s_settings.nuke[n], k) = GadgetSliderGetPosition(s_nukeSlider[n][k]) * kNukeField[k].step;
-		if (s_nukeReady[n] != nullptr)
-			s_settings.nuke[n].readyAtStart = GadgetCheckBoxIsChecked(s_nukeReady[n]);
-		clampNuke(s_settings.nuke[n]);
-	}
-}
-
-/** s_settings.nuke into the panel's controls */
-static void showNukePanel()
-{
-	for (Int n = 0; n < GX_NUKE_COUNT; ++n)
-	{
-		for (Int k = 0; k < NK_FIELDS; ++k)
-			if (s_nukeSlider[n][k] != nullptr)
-				GadgetSliderSetPosition(s_nukeSlider[n][k], nukeField(s_settings.nuke[n], k) / kNukeField[k].step);
-		if (s_nukeReady[n] != nullptr)
-			GadgetCheckBoxSetChecked(s_nukeReady[n], s_settings.nuke[n].readyAtStart);
-	}
-	showNukeLabels();
-}
-
-static WindowMsgHandledType nukeSystem(GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2)
-{
-	switch (msg)
-	{
-		case GWM_INPUT_FOCUS:
-			if (mData1 == TRUE)
-				*(Bool *)mData2 = TRUE;
-			return MSG_HANDLED;
-
-		case GBM_SELECTED:
-		{
-			GameWindow *control = (GameWindow *)mData1;
-			if (control == s_nukeBack)
-				closeNukePanel();
-			else if (control == s_nukeDefaults)
-			{
-				for (Int n = 0; n < GX_NUKE_COUNT; ++n)
-					s_settings.nuke[n] = gxDefaultNuke(n);
-				showNukePanel();
-			}
-			else
-				readNukePanel();		// a check box
-			return MSG_HANDLED;
-		}
-
-		default:
-			break;
-	}
-	return MSG_IGNORED;
-}
-
-static void openNukePanel()
-{
-	if (s_nukePanel != nullptr || s_screen == nullptr)
-		return;
-	const Int w = CodeGuiScaleX(560), h = CodeGuiScaleY(470);
-	const Int x = (CodeGuiScreenW() - w) / 2, y = (CodeGuiScreenH() - h) / 2;
-	s_nukePanel = CodeGuiPanel(nullptr, x, y, w, h, nukeSystem, "GXWorldExplore:NukePanel", WIN_STATUS_ABOVE);
-	if (s_nukePanel == nullptr)
-		return;
-	const Int pad = CodeGuiScaleX(16);
-	const Int row = CodeGuiAtLeast(CodeGuiScaleY(26), 22);
-	Int cy = CodeGuiScaleY(12);
-	CodeGuiLabel(s_nukePanel, pad, cy, w - 2 * pad, row, nullptr, L"NUKE CONFIG", TRUE, 16, TRUE);
-	cy += row + CodeGuiScaleY(4);
-	CodeGuiLabel(s_nukePanel, pad, cy, w - 2 * pad, row, nullptr,
-		L"Zombie run: the Humvee's nuke (bottom button) and mega nuke (above it). Used from the next run.", FALSE, 11);
-	cy += row + CodeGuiScaleY(6);
-	const Int colW = (w - 3 * pad) / 2;
-	static const WideChar *const kTitle[GX_NUKE_COUNT] = { L"NUKE", L"MEGA NUKE" };
-	static const char *const kIds[GX_NUKE_COUNT][NK_FIELDS][2] =
-	{
-		{ { "GXNuke:L00", "GXNuke:S00" }, { "GXNuke:L01", "GXNuke:S01" }, { "GXNuke:L02", "GXNuke:S02" },
-			{ "GXNuke:L03", "GXNuke:S03" }, { "GXNuke:L04", "GXNuke:S04" } },
-		{ { "GXNuke:L10", "GXNuke:S10" }, { "GXNuke:L11", "GXNuke:S11" }, { "GXNuke:L12", "GXNuke:S12" },
-			{ "GXNuke:L13", "GXNuke:S13" }, { "GXNuke:L14", "GXNuke:S14" } },
-	};
-	Int bottom = cy;
-	for (Int n = 0; n < GX_NUKE_COUNT; ++n)
-	{
-		const Int x0 = pad + n * (colW + pad);
-		Int ry = cy;
-		CodeGuiLabel(s_nukePanel, x0, ry, colW, row, nullptr, kTitle[n], FALSE, 12, TRUE);
-		ry += row + CodeGuiScaleY(2);
-		for (Int k = 0; k < NK_FIELDS; ++k)
-		{
-			s_nukeLabel[n][k] = CodeGuiLabel(s_nukePanel, x0, ry, colW, row, kIds[n][k][0], L"", FALSE, 11);
-			ry += row;
-			s_nukeSlider[n][k] = CodeGuiHSlider(s_nukePanel, x0, ry, colW, row, kIds[n][k][1],
-				kNukeField[k].min / kNukeField[k].step, kNukeField[k].max / kNukeField[k].step);
-			ry += row + CodeGuiScaleY(4);
-		}
-		s_nukeReady[n] = CodeGuiCheckbox(s_nukePanel, x0, ry, colW, row, n == 0 ? "GXNuke:Ready0" : "GXNuke:Ready1",
-			L"Ready at the start", s_settings.nuke[n].readyAtStart);
-		ry += row;
-		if (ry > bottom) bottom = ry;
-	}
-	cy = bottom + CodeGuiScaleY(12);
-	const Int btnW = CodeGuiScaleX(150);
-	s_nukeDefaults = CodeGuiButton(s_nukePanel, pad, cy, btnW, row, "GXNuke:Defaults", L"DEFAULTS",
-		L"Nuke: twice the game's. Mega nuke: four times the game's.");
-	s_nukeBack = CodeGuiButton(s_nukePanel, w - pad - btnW, cy, btnW, row, "GXNuke:Back", L"BACK");
-	showNukePanel();
-	TheWindowManager->winSetModal(s_nukePanel);
-}
-
-static void closeNukePanel()
-{
-	if (s_nukePanel == nullptr)
-		return;
-	readNukePanel();
-	saveNukeConfig();
-	TheWindowManager->winUnsetModal(s_nukePanel);
-	TheWindowManager->winDestroy(s_nukePanel);
-	s_nukePanel = s_nukeDefaults = s_nukeBack = nullptr;
-	for (Int n = 0; n < GX_NUKE_COUNT; ++n)
-	{
-		s_nukeReady[n] = nullptr;
-		for (Int k = 0; k < NK_FIELDS; ++k)
-			s_nukeLabel[n][k] = s_nukeSlider[n][k] = nullptr;
-	}
-	if (s_screen != nullptr)
-		TheWindowManager->winSetFocus(s_screen);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -539,11 +286,6 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				s_settings.worldView = (s_settings.worldView + 1) % 3;
 				showSettings();
 			}
-			else if (control == s_nukeButton)
-			{
-				readSettings();
-				openNukePanel();
-			}
 			else if (control == s_back)
 			{
 				if (TheWorldStream != nullptr)
@@ -575,11 +317,6 @@ static void openScreen()
 	if (s_screen != nullptr || TheWorldStream == nullptr)
 		return;
 	TheWorldStream->connect();
-	if (!s_nukeLoaded)
-	{
-		loadNukeConfig();		// NUKE CONFIG as it was left last time
-		s_nukeLoaded = TRUE;
-	}
 
 	const Int w = CodeGuiScaleX(560), h = CodeGuiScaleY(590);
 	const Int x = (CodeGuiScreenW() - w) / 2, y = (CodeGuiScreenH() - h) / 2;
@@ -643,8 +380,6 @@ static void openScreen()
 	cy += row + CodeGuiScaleY(6);
 	const Int btnW = CodeGuiScaleX(150);
 	s_back = CodeGuiButton(s_screen, pad, cy, btnW, row, "GXWorldExplore:Back", L"BACK");
-	s_nukeButton = CodeGuiButton(s_screen, (w - btnW) / 2, cy, btnW, row, "GXWorldExplore:Nuke", L"NUKE CONFIG",
-		L"The zombie run's nuke and mega nuke: damage, blast reach, crater, reload.");
 	s_start = CodeGuiButton(s_screen, w - pad - btnW, cy, btnW, row, "GXWorldExplore:Start", L"START");
 
 	s_shownSerial = -1;
@@ -661,8 +396,6 @@ static void closeScreen()
 {
 	if (s_screen == nullptr)
 		return;
-	closeNukePanel();
-	s_nukeButton = nullptr;
 	TheWindowManager->winUnsetModal(s_screen);
 	TheWindowManager->winDestroy(s_screen);
 	s_screen = s_entry = s_list = s_status = s_search = s_start = s_back = nullptr;
@@ -800,11 +533,6 @@ void GXWorldExploreMenuUpdate()
 	{
 		readSettings();			// the sliders' labels follow them as they are dragged
 		showSliderLabels();
-	}
-	if (s_nukePanel != nullptr)
-	{
-		readNukePanel();
-		showNukeLabels();
 	}
 	const Bool idle = state == GXWorldStreamInterface::STATE_READY || state == GXWorldStreamInterface::STATE_SESSION_READY;
 	if (s_search != nullptr) s_search->winEnable(idle && !s_starting);
