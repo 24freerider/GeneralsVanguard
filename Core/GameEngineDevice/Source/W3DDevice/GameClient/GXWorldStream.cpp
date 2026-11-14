@@ -2166,8 +2166,15 @@ void GXWorldStream::driveWithKeys()
 		m_driveSpeed = 0.0f;
 		return;
 	}
-	const Bool up = GXWorldKeyDown(GXKEY_UP), down = GXWorldKeyDown(GXKEY_DOWN);
-	const Bool left = GXWorldKeyDown(GXKEY_LEFT), right = GXWorldKeyDown(GXKEY_RIGHT);
+	Bool up = GXWorldKeyDown(GXKEY_UP), down = GXWorldKeyDown(GXKEY_DOWN);
+	Bool left = GXWorldKeyDown(GXKEY_LEFT), right = GXWorldKeyDown(GXKEY_RIGHT);
+	// ZHE_TESTARROWS=1: a test aid - Up held from 22 s to 34 s of the game, Left too from 27 s to 29 s (nobody at the keys)
+	static const Bool s_testArrows = getenv("ZHE_TESTARROWS") != nullptr && getenv("ZHE_TESTARROWS")[0] == '1';
+	if (s_testArrows) {
+		const UnsignedInt s = TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND;
+		up = up || (s >= 22 && s < 34);
+		left = left || (s >= 27 && s < 29);
+	}
 	const Int keys = (up ? 1 : 0) | (down ? 2 : 0) | (left ? 4 : 0) | (right ? 8 : 0);
 	AIUpdateInterface *ai = vehicle->getAIUpdateInterface();
 	const UnsignedInt frame = TheGameLogic->getFrame();
@@ -2213,25 +2220,22 @@ void GXWorldStream::driveWithKeys()
 		const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
 		const Weapon *weapon = vehicle->getCurrentWeapon();
 		if (tur != TURRET_INVALID && weapon != nullptr) {
-			// keep the target while it lives and is in reach (a new one every time made the turret jerk about)
-			const Real range = weapon->getAttackRange(vehicle);
-			Object *current = TheGameLogic->findObjectByID(m_turretTarget);
-			Bool keep = FALSE;
-			if (current != nullptr && !current->isEffectivelyDead()) {
-				const Real dx = current->getPosition()->x - vehicle->getPosition()->x, dy = current->getPosition()->y - vehicle->getPosition()->y;
-				keep = dx * dx + dy * dy <= range * range;
+			// the nearest one, given again every time (as in 164bf14, where it worked: holding on to one target left the
+			// turret stuck once its aiming had given that target up)
+			PartitionFilterRelationship enemies(vehicle, PartitionFilterRelationship::ALLOW_ENEMIES);
+			PartitionFilterAlive living;
+			PartitionFilter *filters[] = { &enemies, &living, nullptr };
+			Object *target = ThePartitionManager->getClosestObject(vehicle, weapon->getAttackRange(vehicle), FROM_CENTER_2D, filters);
+			m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
+			ai->setTurretTargetObject(tur, target, FALSE);
+			static const Bool s_turretTrace = getenv("ZHE_TURRETTRACE") != nullptr;
+			if (s_turretTrace && frame % 30 == 0) {
+				Real ta = 0.0f, tp = 0.0f;
+				ai->getTurretRotAndPitch(tur, &ta, &tp);
+				Object *now = ai->getTurretTargetObject(tur, FALSE);
+				wsLog("turret: ours %u, turret's %u, angle %.2f, speed %.2f", (UnsignedInt)m_turretTarget,
+					now != nullptr ? (UnsignedInt)now->getID() : 0u, ta, v);
 			}
-			if (!keep) {
-				PartitionFilterRelationship enemies(vehicle, PartitionFilterRelationship::ALLOW_ENEMIES);
-				PartitionFilterAlive living;
-				PartitionFilter *filters[] = { &enemies, &living, nullptr };
-				Object *target = ThePartitionManager->getClosestObject(vehicle, range, FROM_CENTER_2D, filters);
-				m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
-				ai->setTurretTargetObject(tur, target, FALSE);
-			}
-			// the turret is updated by the AI's own update, which sleeps while the AI is idle (and it is, while the arrows
-			// drive): without this the turret had its target and never turned to it
-			if (m_turretTarget != INVALID_ID) ai->gxWakeUp();
 		}
 	}
 	// steering: a car turns as it rolls (reversing, the other way round); standing, a slow turn on the spot
