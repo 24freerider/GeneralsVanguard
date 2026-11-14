@@ -238,13 +238,21 @@ static Bool ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, void *userD
 	// map a start would refuse as damaged is not offered at all. This returned before dataSize, and an unreachable copy of
 	// the loader's old unchecked allocation followed; a mismatched size was listed and refused only when a match started.
 	// GeneralsX @feature Version 5 stores the height scale multiplier k before dataSize (WorldHeightMap.cpp's readers).
+	// GeneralsX @feature ZeroHourEarth Zero Hour Earth's version 5 layout puts dataSize there instead (always more than
+	// any k) and follows it with a format, a scale and an offset (WorldHeightMap::readHeightHeader tells them apart too).
+	Bool zheLayout = FALSE;
 	if (info->version >= K_HEIGHT_MAP_VERSION_5) {
-		const Int heightScaleK = file.readInt();
-		if (heightScaleK < 1 || heightScaleK > MAP_HEIGHT_SCALE_K_MAX) {
+		const Int first = file.readInt();
+		if (first > MAP_HEIGHT_SCALE_K_MAX) {
+			zheLayout = TRUE;
+			m_dataSize = first;
+		} else if (first < 1) {
 			throw ERROR_CORRUPT_FILE_FORMAT;
 		}
 	}
-	m_dataSize = file.readInt();
+	if (!zheLayout) {
+		m_dataSize = file.readInt();
+	}
 	const Int minSide = info->version == K_HEIGHT_MAP_VERSION_1 ? 3 : 2;	// as heightMapSizeFits: two samples a side once loaded
 	if (m_width < minSide || m_height < minSide || m_dataSize <= 0 || m_dataSize > (Int)file.getChunkDataSizeLeft()
 		|| (Int64)m_width * (Int64)m_height != (Int64)m_dataSize

@@ -594,7 +594,7 @@ Vector3 *W3DShadowGeometryHeightmapMesh::GetVertex (int dwVertId, Vector3 *pvVer
 	Int row=dwVertId/m_width;
 	Int column=dwVertId-row*m_width;
 
-	UnsignedByte *data=map->getDataPtr();
+	const HeightSample *data=map->getDataPtr();
 	pvVertex->X=(m_patchOriginX+column)*MAP_XY_FACTOR;
 	pvVertex->Y=(m_patchOriginY+row)*MAP_XY_FACTOR;
 	pvVertex->Z=(Real)data[(m_patchOriginX+column)+(m_patchOriginY+row)*map->getXExtent()]*map->getHeightScale();

@@ -66,6 +66,11 @@ struct BlastInfo
 	Real pushForceMag;		///< magnitude of the physics force to push objects
 };
 
+/// GeneralsX @feature ZeroHourEarth 14/11/2026: World Exploration's nuke crater. Called once per missile, when its first
+/// damaging blast goes off, with the point on the ground under it and that blast's outer radius (nullptr: nobody listens).
+typedef void (*GXNukeDetonatedFn)(const Coord3D *groundPos, Real blastRadius);
+extern GXNukeDetonatedFn g_gxNukeDetonated;
+
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
 class NeutronMissileSlowDeathBehaviorModuleData : public SlowDeathBehaviorModuleData

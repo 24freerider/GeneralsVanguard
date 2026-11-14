@@ -52,6 +52,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/Shadow.h"
+#include "GameClient/View.h"			// GeneralsX: [TURRETDRAW] TheTacticalView's camera lock
 #include "GameLogic/GameLogic.h"		// for real-time frame
 #include "GameLogic/Object.h"
 #include "GameLogic/WeaponSet.h"
@@ -2850,6 +2851,21 @@ static void gxControlBoneIfChanged(RenderObjClass* robj, Int bone, const Matrix3
 */
 void W3DModelDraw::handleClientTurretPositioning() const
 {
+	// GeneralsX @debug ZeroHourEarth 14/11/2026: [TURRETDRAW] the camera-locked unit's turret as drawn, once a second
+	// (World Exploration's arrow driving: is the turret still in logic, or only on screen?). Read-only, client side.
+	Bool gxTrace = FALSE;
+	{
+		static UnsignedInt s_gxLastFrame = 0xffffffff;
+		const Object *o = getDrawable()->getObject();
+		const UnsignedInt f = TheGameLogic != nullptr ? TheGameLogic->getFrame() : 0;
+		if (o != nullptr && TheTacticalView != nullptr && TheTacticalView->getCameraLock() == o->getID()
+				&& f % 30 == 0 && f != s_gxLastFrame) {
+			s_gxLastFrame = f;
+			gxTrace = TRUE;
+			if (!m_curState || !(m_curState->m_validStuff & ModelConditionInfo::TURRETS_VALID))
+				fprintf(stderr, "[TURRETDRAW] frame %u: no turret in this model state (state %p)\n", f, (const void *)m_curState);
+		}
+	}
 	if (!m_curState || !(m_curState->m_validStuff & ModelConditionInfo::TURRETS_VALID))
 		return;
 
@@ -2882,6 +2898,23 @@ void W3DModelDraw::handleClientTurretPositioning() const
 				if (m_renderObject)
 				{
 					gxControlBoneIfChanged(m_renderObject, tur.m_turretAngleBone, turretXfrm);
+				}
+				if (gxTrace && m_renderObject)
+				{
+					// the turret bone as the render object will pose it: its control matrix and its world transform
+					Matrix3D ctl(1);
+					const HTreeClass *ht = m_renderObject->Get_HTree();
+					if (ht != nullptr)
+						ht->Get_Bone_Control(tur.m_turretAngleBone, ctl);
+					const Matrix3D bone = m_renderObject->Get_Bone_Transform(tur.m_turretAngleBone);
+					const Matrix3D &hull = m_renderObject->Get_Transform();
+					fprintf(stderr, "[TURRETDRAW] frame %u: slot %d bone %d, drawn angle %.2f (art %.2f), control %.2f, "
+						"bone yaw %.2f - hull yaw %.2f = %.2f, captured %d, hidden %d\n",
+						TheGameLogic->getFrame(), tslot, tur.m_turretAngleBone, turretAngle, tur.m_turretArtAngle,
+						ctl.Get_Z_Rotation(), bone.Get_Z_Rotation(), hull.Get_Z_Rotation(),
+						WWMath::Normalize_Angle(bone.Get_Z_Rotation() - hull.Get_Z_Rotation()),
+						ht != nullptr ? (Int)ht->Is_Bone_Captured(tur.m_turretAngleBone) : -1,
+						(Int)m_renderObject->Is_Hidden());
 				}
 			}
 

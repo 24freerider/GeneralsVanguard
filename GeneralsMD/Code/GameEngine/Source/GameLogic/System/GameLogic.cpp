@@ -111,6 +111,7 @@
 #include "GameLogic/VictoryConditions.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/GhostObject.h"
+#include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration
 
 #include "Common/DataChunk.h"
 #include "GameLogic/Scripts.h"
@@ -488,7 +489,12 @@ void GameLogic::init()
 //-------------------------------------------------------------------------------------------------
 void GameLogic::reset()
 {
-	gxCheatResetRevealState();	// GeneralsX: a load restores it from its save block, or finds it cleared
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: the game is being torn down. While its
+	// objects still exist, note which of them the player destroyed (they stay destroyed), then drop the session.
+	if (TheWorldStream != nullptr)
+		TheWorldStream->onGameEnded();
+
+	gxCheatResetRevealState();	// GeneralsX @bugfix a load restores it from its save block, or finds it cleared
 
 	m_thingTemplateBuildableOverrides.clear();
 	m_controlBarOverrides.clear();
@@ -3005,6 +3011,11 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		}
 	}
 
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: the base map is loaded; put the streamed
+	// world into it (terrain, town, the player's vehicle) before the load screen lifts. GXWorldStream.cpp.
+	if (!loadingSaveGame && TheWorldStream != nullptr)
+		TheWorldStream->onMapLoaded();
+
 	updateLoadProgress(LOAD_PROGRESS_END);
 
 	if(isInMultiplayerGame() && TheNetwork)
@@ -4556,6 +4567,11 @@ void GameLogic::update()
 	DEBUG_LOG(("%s", Buf));
 	#endif
 	}
+
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: take chunks that arrived, slide the window
+	// when the player left its middle chunk. Before anything else this frame, so the whole tick sees one world.
+	if (TheWorldStream != nullptr)
+		TheWorldStream->logicUpdate();
 
 	// send the current time to the GameClient
 	UnsignedInt now = getFrame();

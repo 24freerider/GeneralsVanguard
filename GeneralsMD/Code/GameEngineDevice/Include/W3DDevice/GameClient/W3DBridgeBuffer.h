@@ -85,6 +85,7 @@ protected:
 	Vector3 m_start;						///< Drawing location
 	Vector3 m_end;							///< Drawing location
 	Real		m_scale;						///< Width scale.
+	Real		m_widthScale = 1.0f;	///< GeneralsX @feature ZeroHourEarth: the width only (a bridge as wide as the real one)
 	Real		m_length;
 	TBridgeType	m_bridgeType;		///< Type of bridge.  Currently only 2 supported.
 	SphereClass m_bounds;				///< Bounding sphere for culling to set the visible flag.
@@ -125,6 +126,8 @@ public:
 	~W3DBridge();
 
 	void init(Vector3 fromLoc, Vector3 toLoc, AsciiString name);
+	/// GeneralsX @feature ZeroHourEarth: make the loaded model `width` units wide (its height is left as it is)
+	void setWidth(Real width);
 	AsciiString getTemplateName() {return m_templateName;}
 	const Vector3* getStart() const {return &m_start;}
 	const Vector3* getEnd() const { return &m_end;}
@@ -178,7 +181,8 @@ protected:
 	Bool		m_updateVis;			///< True if the camera moved, and we need to recalculate visibility.
 	Bool		m_anythingChanged;	///< Set to true if visibility changed.
 	/// Add a bridge at location.  Name is the gdf item name.
-	void addBridge(Vector3 fromLoc, Vector3 toLoc, AsciiString name, W3DTerrainLogic *pTerrainLogic, Dict *props);
+	/// width: GeneralsX @feature ZeroHourEarth - the bridge as wide as this (world units); 0 = as the model is
+	void addBridge(Vector3 fromLoc, Vector3 toLoc, AsciiString name, W3DTerrainLogic *pTerrainLogic, Dict *props, Real width = 0.0f);
 	void loadBridgesInVertexAndIndexBuffers(RefRenderObjListIterator *pLightsIterator); ///< Fills the index and vertex buffers for drawing.
 	void allocateBridgeBuffers();							 ///< Allocates the buffers.
 	void cull(CameraClass * camera);						 ///< Culls the bridges.

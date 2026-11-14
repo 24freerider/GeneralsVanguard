@@ -1301,6 +1301,19 @@ void W3DTreeBuffer::clearAllTrees()
 	m_numTreeTypes = 0;
 }
 
+void W3DTreeBuffer::streamClearTrees()
+{
+	m_numTrees = 0;
+	for (Int b = 0; b < MAX_BUFFERS; b++) {
+		m_curNumTreeIndices[b] = 0;
+	}
+	m_anythingChanged = true;
+	m_updateAllKeys = true;
+	for (Int i = 0; i < PARTITION_WIDTH_HEIGHT*PARTITION_WIDTH_HEIGHT; i++) {
+		m_areaPartition[i] = END_OF_PARTITION;
+	}
+}
+
 //=============================================================================
 // W3DTreeBuffer::removeTree
 //=============================================================================
@@ -1423,6 +1436,13 @@ void W3DTreeBuffer::addTree(DrawableID id, Coord3D location, Real scale, Real an
 	}
 	Int treeType = DELETED_TREE_TYPE;
 	Int i;
+	for (i=0; i<m_numTreeTypes; i++) {
+		if (m_treeTypes[i].m_data == data) {		// GeneralsX @performance: the same template's data, no string compares
+			treeType = i;
+			break;
+		}
+	}
+	if (treeType < 0)
 	for (i=0; i<m_numTreeTypes; i++) {
 		if (m_treeTypes[i].m_data->m_modelName.compareNoCase(data->m_modelName)==0 &&
 				m_treeTypes[i].m_data->m_textureName.compareNoCase(data->m_textureName)==0) {

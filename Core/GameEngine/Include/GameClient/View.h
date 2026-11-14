@@ -184,6 +184,15 @@ public:
 	virtual void forceRedraw() = 0;
 	virtual void onHeightMapChanged() {}
 	virtual void onBridgeChanged() {}
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration's camera. Free: no settling of the height above
+	/// the ground and no pivot-to-ground (the camera stays exactly where it is put). Area constraints off: the camera
+	/// may leave the map (the streamed window moves under it instead).
+	virtual void setFreeCamera( Bool on ) {}
+	virtual Bool isFreeCamera() const { return FALSE; }
+	virtual void setCameraAreaConstraintsEnabled( Bool on ) {}
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed world's edge where it is not downloaded yet: the look-at
+	/// point slows down as it nears it and stops there (nullptr = no limit; also forgets the last position, for a jump).
+	virtual void setStreamLimit( const Region2D *limit ) {}
 
 	virtual void lookAt( const Coord3D *o );														///< Center the view on the given coordinate
 	virtual void initHeightForMap() {};														///< Init the camera height for the map at the current position.

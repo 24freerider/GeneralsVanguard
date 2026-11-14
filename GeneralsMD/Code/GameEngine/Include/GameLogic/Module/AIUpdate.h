@@ -578,6 +578,10 @@ public:
 	// This function is used to notify the unit that it may have a target of opportunity to attack.
 	void wakeUpAndAttemptToTarget();
 
+	/// GeneralsX @feature ZeroHourEarth: wake the AI's update now - World Exploration drives the Humvee with no AI order
+	/// (the AI idles, and its update sleeps), but gives its turret targets, which only that update turns the turret to
+	void gxWakeUp() { wakeUpNow(); }
+
 	void resetNextMoodCheckTime();
 
 	//Specifically set a frame to check next mood time -- added for the purpose of ordering a stealth combat unit that can't

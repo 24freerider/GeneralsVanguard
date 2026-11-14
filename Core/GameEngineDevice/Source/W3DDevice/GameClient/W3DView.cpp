@@ -669,12 +669,77 @@ Bool W3DView::movePivotToGround()
 	return false;
 }
 
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed world's edge where the next chunks have not come yet.
+void W3DView::setStreamLimit( const Region2D *limit )
+{
+	if (limit == nullptr)
+	{
+		m_gxLimitOn = FALSE;
+		m_gxLimitPrevValid = FALSE;
+		return;
+	}
+	m_gxLimit = *limit;
+	m_gxLimitOn = TRUE;
+}
+
+/** Moving out toward a limit, the look-at point keeps less and less of each step over the last kSoft units (down to
+a crawl), then stops at the limit; moving back in is never slowed. */
+void W3DView::applyStreamLimit()
+{
+	if (!m_gxLimitOn)
+	{
+		m_gxLimitPrevValid = FALSE;
+		return;
+	}
+	const Real kSoft = 320.0f;		// half a chunk
+	const Real kCrawl = 0.08f;
+	Coord2D pos = getPosition2D();
+	const Coord2D before = pos;
+	if (m_gxLimitPrevValid)
+	{
+		const Coord2D prev = m_gxLimitPrev;
+		Real *p[2] = { &pos.x, &pos.y };
+		const Real q[2] = { prev.x, prev.y };
+		const Real lo[2] = { m_gxLimit.lo.x, m_gxLimit.lo.y };
+		const Real hi[2] = { m_gxLimit.hi.x, m_gxLimit.hi.y };
+		for (Int a = 0; a < 2; ++a)
+		{
+			const Real step = *p[a] - q[a];
+			Real room = 0.0f;
+			if (step > 0.0f) room = hi[a] - q[a];
+			else if (step < 0.0f) room = q[a] - lo[a];
+			else continue;
+			if (room >= kSoft) continue;
+			Real keep = room / kSoft;
+			if (keep < kCrawl) keep = kCrawl;
+			*p[a] = q[a] + step * keep;
+		}
+	}
+	if (pos.x > m_gxLimit.hi.x) pos.x = m_gxLimit.hi.x;
+	if (pos.x < m_gxLimit.lo.x) pos.x = m_gxLimit.lo.x;
+	if (pos.y > m_gxLimit.hi.y) pos.y = m_gxLimit.hi.y;
+	if (pos.y < m_gxLimit.lo.y) pos.y = m_gxLimit.lo.y;
+	if (pos.x != before.x || pos.y != before.y)
+	{
+		setPosition2D(pos);
+		m_recalcCamera = true;
+	}
+	m_gxLimitPrev = pos;
+	m_gxLimitPrevValid = TRUE;
+}
+
 void W3DView::updateCameraAreaConstraints()
 {
 #if defined(RTS_DEBUG)
 	if (!TheGlobalData->m_useCameraConstraints)
 		return;
 #endif
+	if (m_gxNoAreaConstraints)		// GeneralsX @feature ZeroHourEarth: the streamed window moves instead
+	{
+		applyStreamLimit();
+		return;
+	}
 
 	if (!m_cameraAreaConstraintsValid)
 	{
@@ -2087,7 +2152,12 @@ void W3DView::update()
 					m_snapImmediate = FALSE;
 
 				m_pos.z = objpos.z;
-				didScriptedMovement = true;
+				// GeneralsX @bugfix ZeroHourEarth 14/11/2026: a lock counted as scripted movement, which makes the view
+				// take its current height as the wanted one every frame - a wheel zoom on a locked unit (World
+				// Exploration's Humvee) was undone at once. Only a script's camera does that now; a lock the player has
+				// (user controlled, no scripted camera) settles to the height the wheel asks for, as a free view does.
+				if (!m_isUserControlled || isDoingScriptedCamera())
+					didScriptedMovement = true;
 				m_recalcCamera = true;
 			}
 		}
@@ -2173,7 +2243,7 @@ void W3DView::update()
 		// if not scrolling, settle toward desired height above ground
 		const Bool adjustZoomWhenNotScrolling = !isScrolling && !didScriptedMovement;
 
-		if (adjustZoomWhenScrolling || adjustZoomWhenNotScrolling)
+		if ((adjustZoomWhenScrolling || adjustZoomWhenNotScrolling) && !m_gxFreeCamera)	// GeneralsX: a free camera stays put
 		{
 			// TheSuperHackers @info The camera zoom has two modes:
 			// 1. Zoom by scaling the distance of the camera origin to the look-at target.
@@ -2489,7 +2559,10 @@ void W3DView::draw()
 	{
 		// Most likely will redirect rendering to a texture.
 		preRenderResult=W3DShaderManager::filterPreRender(m_viewFilter, skipRender, customScenePassMode);
-		if (!skipRender && getCameraLock())
+		// GeneralsX @bugfix ZeroHourEarth 14/11/2026: the locked unit is kept out of a real effect's pass (a motion blur)
+		// and drawn sharp after it - not under the default view, which is on all the time: hiding it every frame
+		// deselected it (Drawable::updateHiddenStatus), dropped its health bar and made it unclickable.
+		if (!skipRender && getCameraLock() && m_viewFilter != FT_VIEW_DEFAULT)
 		{
 			Object* cameraLockObj = TheGameLogic->findObjectByID(getCameraLock());
 			if (cameraLockObj)
@@ -2565,7 +2638,7 @@ void W3DView::draw()
 		Bool continueTheEffect = false;
 		if (preRenderResult)	//if prerender passed, do the post render.
 			continueTheEffect = W3DShaderManager::filterPostRender(m_viewFilter, m_viewFilterMode, deltaScroll,doExtraRender);
-		if (!skipRender && getCameraLock())
+		if (!skipRender && getCameraLock() && m_viewFilter != FT_VIEW_DEFAULT)	// as above: only a real effect hid it
 		{
 			Object* cameraLockObj = TheGameLogic->findObjectByID(getCameraLock());
 			if (cameraLockObj)

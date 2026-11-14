@@ -98,8 +98,13 @@
 #include "W3DDevice/GameClient/W3DSmudge.h"
 #include "W3DDevice/GameClient/W3DSnow.h"
 #include "GameClient/GXLookGovernor.h"
-#include "GameClient/GXWaterLive.h"	// GeneralsX: live water: the foam rescans changed ground (flushTerrainHeightChanges)
-#include "GameClient/GXWaterRA3.h"	// GeneralsX: RA3 water: the depth LUT's shape and the shore tiles' tint pass
+#include "GameClient/GXWaterLive.h"	// GeneralsX @feature live water: the foam rescans changed ground (flushTerrainHeightChanges)
+#include "GameClient/GXWaterRA3.h"	// GeneralsX @feature RA3 water: the depth LUT's shape and the shore tiles' tint pass
+#if RTS_ZEROHOUR
+#include "Common/Dict.h"							// GeneralsX @feature ZeroHourEarth: streamSetBridges
+#include "GameLogic/AI.h"
+#include "W3DDevice/GameLogic/W3DTerrainLogic.h"
+#endif
 
 // GeneralsX: RA3 water: the shape key each depth LUT was last filled for (gxWaterRA3LutKey; 0 = retail),
 // per TEXTURE: HeightMap and FlatHeightMap each keep their own m_destAlphaTexture and adjustTerrainLOD swaps between them, so
@@ -290,7 +295,7 @@ BaseHeightMapRenderObjClass::BaseHeightMapRenderObjClass()
 	m_updating = false;
 	//Set height to the maximum value that can be stored.
 	//We should refine this with actual value.
-	m_maxHeight=(pow(256.0, sizeof(HeightSampleType))-1.0)*MAP_HEIGHT_SCALE;
+	m_maxHeight=K_MAX_HEIGHT*MAP_HEIGHT_SCALE;	// a byte maps range, until a map is loaded
 	m_minHeight=0;
 	m_shoreLineTilePositions=nullptr;
 	m_numShoreLineTiles=0;
@@ -764,8 +769,8 @@ bool BaseHeightMapRenderObjClass::Cast_Ray(RayCollisionTestClass & raytest)
 	const Int overhang = 2*VERTEX_BUFFER_TILE_LENGTH + borderSize; // Allow picking past the edge for scrolling & objects.
 
 	// The initial hit boxes are very rough and are only meant to narrow the search before the triangle intersection.
-	const Real mapMinHeight = heightScale * m_map->getMinHeightValue();
-	const Real mapMaxHeight = heightScale * m_map->getMaxHeightValue();
+	const Real mapMinHeight = MAP_HEIGHT_SCALE * (m_map->getMinSample() - 1.0f);
+	const Real mapMaxHeight = MAP_HEIGHT_SCALE * (m_map->getMaxSample() + 1.0f);
 	const Vector3 minPt(MAP_XY_FACTOR*(-overhang), MAP_XY_FACTOR*(-overhang), mapMinHeight);
 	const Vector3 maxPt(MAP_XY_FACTOR*(m_map->getXExtent()+overhang), MAP_XY_FACTOR*(m_map->getYExtent()+overhang), mapMaxHeight);
 	const MinMaxAABoxClass mmbox(minPt, maxPt);
@@ -828,14 +833,13 @@ bool BaseHeightMapRenderObjClass::Cast_Ray(RayCollisionTestClass & raytest)
 		if (terrainIntersectionIteration == 2)
 			break;
 
-		Int i, j, minHt, maxHt;
-
-		minHt = m_map->getMaxHeightValue();
-		maxHt = 0;
+		Int i, j;
+		Real minHt = K_HEIGHT_SAMPLE_CEILING;
+		Real maxHt = -K_HEIGHT_SAMPLE_CEILING;
 
 		for (j=startCellY; j<=endCellY; j++) {
 			for (i=startCellX; i<=endCellX; i++) {
-				Short cur = getClipHeight(i+borderSize,j+borderSize);
+				Real cur = getClipHeight(i+borderSize,j+borderSize);
 				if (cur<minHt) minHt = cur;
 				if (maxHt<cur) maxHt = cur;
 			}
@@ -993,7 +997,7 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
 		return getClipHeight(ix, iy) * heightScale;
 	}
 
-	const UnsignedByte* data = logicHeightMap->getDataPtr();
+	const HeightSample* data = logicHeightMap->getDataPtr();
 	int idx = ix + iy*xExtent;
 	float p0 = data[idx];
 	float p2 = data[idx + xExtent + 1];
@@ -1026,7 +1030,7 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
  		int idx0 = ix + iy*xExtent;
  		int idx3 = ix + iy*xExtent+xExtent;
 		int idx9 = ix + (iy+2)*xExtent;
-		UnsignedByte d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11;
+		HeightSample d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11;
 		d0 = data[idx0];
 		d1 = data[idx0+1];
 		d2 = data[idx3+1];
@@ -1158,7 +1162,7 @@ Bool BaseHeightMapRenderObjClass::isClearLineOfSight(const Coord3D& pos, const C
 	Real zinc = dz * nsInv;
 
 	Bool result = true;
-	const UnsignedByte* data = logicHeightMap->getDataPtr();
+	const HeightSample* data = logicHeightMap->getDataPtr();
 	Int xExtent = logicHeightMap->getXExtent();
 	Int yExtent = logicHeightMap->getYExtent();
 	for (Int curpixel = 0; curpixel < numpixels; curpixel++)
@@ -1307,11 +1311,11 @@ Real BaseHeightMapRenderObjClass::getMaxCellHeight(Real x, Real y) const
 	if (iY >= (logicHeightMap->getYExtent()-1)) {
 		iY = logicHeightMap->getYExtent()-2;
 	}
-	UnsignedByte *data = logicHeightMap->getDataPtr();
-	p0=data[iX+iY*logicHeightMap->getXExtent()]*logicHeightMap->getHeightScale();
-	p1=data[(iX+offset)+iY*logicHeightMap->getXExtent()]*logicHeightMap->getHeightScale();
-	p2=data[(iX+offset)+(iY+offset)*logicHeightMap->getXExtent()]*logicHeightMap->getHeightScale();
-	p3=data[iX+(iY+offset)*logicHeightMap->getXExtent()]*logicHeightMap->getHeightScale();
+	const HeightSample *data = logicHeightMap->getDataPtr();
+	p0=data[iX+iY*logicHeightMap->getXExtent()]*MAP_HEIGHT_SCALE;
+	p1=data[(iX+offset)+iY*logicHeightMap->getXExtent()]*MAP_HEIGHT_SCALE;
+	p2=data[(iX+offset)+(iY+offset)*logicHeightMap->getXExtent()]*MAP_HEIGHT_SCALE;
+	p3=data[iX+(iY+offset)*logicHeightMap->getXExtent()]*MAP_HEIGHT_SCALE;
 
 	height=p0;
 	// GeneralsX: Replace __max with MAX (fighter19 pattern)
@@ -1383,7 +1387,7 @@ Bool BaseHeightMapRenderObjClass::evaluateAsVisibleCliff(Int xIndex, Int yIndex,
 
 	// Note: getHeight will protect us from going out of bounds by returning 0 if we give it
 	// a value outside of its bounds.
-	UnsignedByte bytes[4] =
+	HeightSample bytes[4] =
 	{
 		m_map->getHeight(xIndex + 0, yIndex + 0),
 		m_map->getHeight(xIndex + 1, yIndex + 0),
@@ -1926,14 +1930,13 @@ Int BaseHeightMapRenderObjClass::initHeightData(Int x, Int y, WorldHeightMap *pM
 			//Find min/max values for all terrain heights, useful for rendering optimization
 			Int m_mapDX=pMap->getXExtent();
 			Int m_mapDY=pMap->getYExtent();
-			Int i, j, minHt, maxHt;
-
-			minHt = pMap->getMaxHeightValue();
-			maxHt = 0;
+			Int i, j;
+			Real minHt = K_HEIGHT_SAMPLE_CEILING;
+			Real maxHt = -K_HEIGHT_SAMPLE_CEILING;
 
 			for (j=0; j<m_mapDY; j++) {
 				for (i=0; i<m_mapDX; i++) {
-					Short cur = pMap->getHeight(i,j);
+					Real cur = pMap->getHeight(i,j);
 					if (cur<minHt) minHt = cur;
 					if (maxHt<cur) maxHt = cur;
 				}
@@ -2424,6 +2427,18 @@ void BaseHeightMapRenderObjClass::removeAllTrees()
 	}
 };
 
+void BaseHeightMapRenderObjClass::streamClearTrees()
+{
+	if (m_treeBuffer) {
+		m_treeBuffer->streamClearTrees();
+	}
+}
+
+Int BaseHeightMapRenderObjClass::streamTreeCount() const
+{
+	return m_treeBuffer ? m_treeBuffer->getNumTrees() : 0;
+}
+
 //=============================================================================
 // BaseHeightMapRenderObjClass::updateTreePosition
 //=============================================================================
@@ -2577,6 +2592,124 @@ void BaseHeightMapRenderObjClass::staticLightingChanged()
 		m_roadBuffer->updateLighting();
 
 }
+
+//=============================================================================
+// BaseHeightMapRenderObjClass::streamTerrainChanged
+//=============================================================================
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration rewrote the height map (GXWorldStream.cpp): the
+window scrolled by a chunk, or a streamed chunk was written into it. The height range every box around "all of the
+terrain" is built from follows the map, pending dirty rectangles describe cells that have moved, and the drawn
+terrain is rebuilt whole on the next frame (the draw window is a few hundred cells a side: one frame's work). */
+//=============================================================================
+void BaseHeightMapRenderObjClass::streamTerrainChanged()
+{
+	if (m_map == nullptr) {
+		return;
+	}
+	m_minHeight = m_map->getMinSample() * MAP_HEIGHT_SCALE;
+	m_maxHeight = m_map->getMaxSample() * MAP_HEIGHT_SCALE;
+	m_numDirtyRegions = 0;
+	staticLightingChanged();
+	if (TheTacticalView) {
+		TheTacticalView->onHeightMapChanged();
+	}
+}
+
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed water areas were made again (a shift, a chunk that
+came): the terrain tiles that blend softly into the water are found again - only under the water areas (`boxes`:
+x0 y0 x1 y1 world units each), a whole-map scan is ~330,000 tiles. */
+void BaseHeightMapRenderObjClass::streamWaterChanged(const Int *boxes, Int count)
+{
+	if (m_map == nullptr) {
+		return;
+	}
+	m_numShoreLineTiles = 0;
+	if (!m_shoreLineTilePositions) {
+		m_shoreLineTilePositions = NEW shoreLineTileInfo[DEFAULT_MAX_MAP_SHORELINE_TILES];
+		m_shoreLineTilePositionsSize = DEFAULT_MAX_MAP_SHORELINE_TILES;
+	}
+	if (count > 0 && TheWaterTransparency->m_transparentWaterDepth != 0 && TheGlobalData->m_showSoftWaterEdge) {
+		// every tile under a box once (boxes of neighbouring brooks overlap), then one sort, as a full scan leaves them
+		const Int border = m_map->getBorderSizeInline();
+		const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
+		std::vector<UnsignedByte> seen((size_t)(w * h), 0);
+		for (Int k = 0; k < count; k++) {
+			const Int *b = boxes + 4 * k;
+			const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
+			const Int j0 = std::max((Int)(b[1] / MAP_XY_FACTOR) + border - 1, 0), j1 = std::min((Int)(b[3] / MAP_XY_FACTOR) + border + 2, h);
+			for (Int j = j0; j < j1; j++) {
+				for (Int i = i0; i < i1; i++) {
+					UnsignedByte &s = seen[(size_t)(j * w + i)];
+					if (s) continue;
+					s = 1;
+					updateShorelineTile(i, j, border, m_map);
+				}
+			}
+		}
+		const Bool xMajor = (m_map->getXExtent() - 1) > (m_map->getYExtent() - 1);
+		if (xMajor)
+			std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+				[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) {
+					const UnsignedInt ka = ((a.m_xy & 0xffff) << 16) | ((UnsignedInt)a.m_xy >> 16);
+					const UnsignedInt kb = ((b.m_xy & 0xffff) << 16) | ((UnsignedInt)b.m_xy >> 16);
+					return ka < kb;
+				});
+		else
+			std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+				[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) { return (UnsignedInt)a.m_xy < (UnsignedInt)b.m_xy; });
+	}
+	recordShoreLineSortInfos();
+}
+
+#if RTS_ZEROHOUR
+//=============================================================================
+// BaseHeightMapRenderObjClass::streamSetRoads
+//=============================================================================
+Int BaseHeightMapRenderObjClass::streamSetRoads(const W3DRoadStreamSegment *segments, Int count)
+{
+	if (m_roadBuffer == nullptr) {
+		return 0;
+	}
+	if (count < 0) {
+		m_roadBuffer->clearStreamRoads();
+		return 0;
+	}
+	m_roadBuffer->loadStreamRoads(segments, count);
+	return m_roadBuffer->getNumRoadSegments();
+}
+
+void BaseHeightMapRenderObjClass::streamTranslateRoads(Real dx, Real dy)
+{
+	if (m_roadBuffer != nullptr) {
+		m_roadBuffer->translateStreamRoads(dx, dy);
+	}
+}
+
+Int BaseHeightMapRenderObjClass::streamSetBridges(const W3DStreamBridge *bridges, Int count)
+{
+	if (m_bridgeBuffer == nullptr || TheTerrainLogic == nullptr || TheAI == nullptr || TheAI->pathfinder() == nullptr) {
+		return 0;
+	}
+	// the old ones: logic (and its GenericBridge object), pathfinder layer, model
+	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = TheTerrainLogic->getFirstBridge()) {
+		const PathfindLayerEnum layer = bridge->getLayer();
+		TheTerrainLogic->deleteBridge(bridge);
+		TheAI->pathfinder()->releaseBridgeLayer(layer);
+	}
+	m_bridgeBuffer->clearAllBridges();
+	Dict props;
+	for (Int i = 0; i < count; i++) {
+		const W3DStreamBridge &b = bridges[i];
+		m_bridgeBuffer->addBridge(Vector3(b.x1, b.y1, b.z1), Vector3(b.x2, b.y2, b.z2), AsciiString(b.name),
+			(W3DTerrainLogic *)TheTerrainLogic, &props, b.width);
+	}
+	Int standing = 0;
+	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = bridge->getNext()) {
+		++standing;
+	}
+	return standing;
+}
+#endif
 
 //=============================================================================
 // BaseHeightMapRenderObjClass::terrainHeightChanged

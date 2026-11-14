@@ -245,6 +245,18 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			if (TheShell && TheShell->isShellActive())
 				break;
 
+			// GeneralsX @feature ZeroHourEarth: with the camera locked on a unit the arrows do not scroll - World
+			// Exploration drives the followed Humvee with them (GXWorldStream::driveWithKeys)
+			if (TheTacticalView != nullptr && TheTacticalView->getCameraLock() != INVALID_ID &&
+					(key == KEY_UP || key == KEY_DOWN || key == KEY_LEFT || key == KEY_RIGHT))
+			{
+				for (Int i = 0; i < 4; ++i)
+					scrollDir[i] = false;
+				if (m_isScrolling && m_scrollType == SCROLL_KEY)
+					stopScrolling();
+				break;
+			}
+
 			switch (key)
 			{
 			case KEY_UP:

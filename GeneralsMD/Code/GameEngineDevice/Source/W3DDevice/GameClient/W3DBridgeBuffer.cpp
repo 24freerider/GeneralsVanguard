@@ -202,6 +202,7 @@ void W3DBridge::init(Vector3 fromLoc, Vector3 toLoc, AsciiString bridgeTemplateN
 	m_end = toLoc;
 	m_templateName = bridgeTemplateName;
 	m_enabled = true;
+	m_widthScale = 1.0f;
 
 	// A slot must describe itself before load() runs: addBridge hands the bridge to the logic even when load() finds no
 	// W3D model, so getBridgeInfo() can be asked about a slot whose meshes never arrived, and m_bridges is reused across
@@ -393,8 +394,21 @@ Bool W3DBridge::load(BodyDamageType curDamageState)
 /** Gets the location info for the bridge.  */
 //=============================================================================
 // GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
+void W3DBridge::setWidth(Real width)
+{
+	const Real modelWidth = (m_maxY - m_minY) * m_scale;
+	if (modelWidth > 0.01f && width > 0.0f) {
+		Real k = width / modelWidth;
+		if (k < 0.15f) k = 0.15f;
+		if (k > 5.0f) k = 5.0f;
+		m_widthScale = k;
+	}
+}
+
 void W3DBridge::getBridgeInfo(BridgeInfo *pInfo)
 {
+	// GeneralsX @feature ZeroHourEarth: m_widthScale - 1 except for World Exploration's bridges, sized as the real ones
+	const Real m_scale = this->m_scale * m_widthScale;
 
 	pInfo->from.x = m_start.X;
 	pInfo->from.y = m_start.Y;
@@ -535,7 +549,7 @@ Int W3DBridge::getModelVerticesFixed(VertexFormatXYZNDUV1 *destination_vb, Int c
 	Real deltaX = sqrt(1.0 - deltaZ*deltaZ);
 	Vector3 vecZ(-deltaZ, 0, deltaX);
 	vec /= m_length;
-	vecNormal *= m_scale;
+	vecNormal *= m_scale * m_widthScale;		// GeneralsX @feature ZeroHourEarth: the width alone
 	vecZ *= m_scale;
 	Real xOffset = -m_leftMinX;
 	return(getModelVertices(destination_vb, curVertex, xOffset, vec, vecNormal, vecZ, m_start, mtx, pMesh, pLightsIterator));
@@ -592,7 +606,7 @@ void W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatX
 
 	Vector3 vecNormal(-vec.Y, vec.X, 0);
 	vecNormal.Normalize();
-	vecNormal *= m_scale;
+	vecNormal *= m_scale * m_widthScale;		// GeneralsX @feature ZeroHourEarth: the width alone
 
 	// Rotate along the y axis to get the appropriate Z height adjustment.
 	Real deltaZ = m_end.Z - m_start.Z;
@@ -1140,7 +1154,7 @@ static Bool liveGameWithAnotherHuman()
 /** Adds a bridge.  Name is the GDF object name. */
 //=============================================================================
 // GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
-void W3DBridgeBuffer::addBridge(Vector3 fromLoc, Vector3 toLoc, AsciiString name, W3DTerrainLogic *pTerrainLogic, Dict *props)
+void W3DBridgeBuffer::addBridge(Vector3 fromLoc, Vector3 toLoc, AsciiString name, W3DTerrainLogic *pTerrainLogic, Dict *props, Real width)
 {
 	if (m_numBridges >= MAX_BRIDGES) {
 		return;
@@ -1191,6 +1205,9 @@ void W3DBridgeBuffer::addBridge(Vector3 fromLoc, Vector3 toLoc, AsciiString name
 	}
 
 	W3DBridge *pBridge = m_bridges+m_numBridges;
+	if (width > 0.0f) {
+		pBridge->setWidth(width);		// before the logic reads its footprint
+	}
 	if (pTerrainLogic) {
 		BridgeInfo info;
 		pBridge->getBridgeInfo(&info);

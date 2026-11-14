@@ -194,6 +194,10 @@ public:
 	void setTextureLOD(Int lod);	///<used to adjust maximum mip level sent to hardware.
 	/// Empties the tree buffer.
 	void clearAllTrees();
+	/// GeneralsX @feature ZeroHourEarth: removes every tree but keeps the tree types (their models and the texture
+	/// they share): the streamed world puts its trees back after each shift.
+	void streamClearTrees();
+	Int getNumTrees() const { return m_numTrees; }
 	/// Empties the tree buffer.
 	void setBounds(const Region2D &bounds) {m_bounds = bounds;}
 	/// Draws the trees.  Uses camera for culling.
@@ -210,9 +214,11 @@ public:
 	void freeTreeBuffers();									 ///< Frees the index and vertex buffers.
 
 private:
+	// GeneralsX @feature ZeroHourEarth: MAX_TREES was 4000 - a streamed forest has tens of thousands. The area
+	// partition holds tree indices in a Short, so 32,000 is the most it can be.
 	enum { MAX_TREE_VERTEX=30000,
 					MAX_TREE_INDEX=60000,
-					MAX_TREES=4000};
+					MAX_TREES=32000};
 	enum {MAX_TYPES = 64,
 				MAX_TILES = 512,
 				NUM_SWAY_ENTRIES = 100,
@@ -220,7 +226,7 @@ private:
 				// GeneralsX: Was 1: one 30000-vertex buffer holds roughly 730 trees, and the fill
 				// loop silently stopped drawing every visible tree past that. The draw and update loops already walk
 				// every buffer (Reforged 477a661 made the same change).
-				MAX_BUFFERS = 4,
+				MAX_BUFFERS = 12,	// GeneralsX @feature ZeroHourEarth: was 4 (~2,900 visible trees)
 				SORT_ITERATIONS_PER_FRAME=10};
 	enum {PARTITION_WIDTH_HEIGHT = 100};
 	DX8VertexBufferClass	*m_vertexTree[MAX_BUFFERS];	///<Tree vertex buffer.

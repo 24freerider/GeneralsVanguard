@@ -1698,8 +1698,8 @@ static Bool check(const FrustumClass & frustum, WorldHeightMap *pMap, Int x, Int
 	if (x >= visMinX && y >= visMinY && x <=visMaxX && y <= visMaxY) {
 		return(true);
 	}
-	Int height = pMap->getHeight(x, y);
-	Vector3 loc((x-pMap->getBorderSizeInline())*MAP_XY_FACTOR, (y-pMap->getBorderSizeInline())*MAP_XY_FACTOR, height*pMap->getHeightScale());
+	Real height = pMap->getHeight(x, y);
+	Vector3 loc((x-pMap->getBorderSizeInline())*MAP_XY_FACTOR, (y-pMap->getBorderSizeInline())*MAP_XY_FACTOR, height*MAP_HEIGHT_SCALE);
 	if (CollisionMath::Overlap_Test(frustum,loc) == CollisionMath::INSIDE) {
 		if (x<visMinX) visMinX=x;
 		if (x>visMaxX) visMaxX=x;
@@ -1829,13 +1829,14 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 		rayLocation = camera_location;
 		// determine the location of the screen coordinate in camera-model space
 		const ViewportClass &viewport = camera->Get_Viewport();
-		Int i, j, minHt;
+		Int i, j;
+		Real minHt = K_HEIGHT_SAMPLE_CEILING;
 
 		Real intersectionZ;
-		minHt = m_map->getMaxHeightValue();
+		
 		for (j=0; j<m_y; j+=4) {
 			for (i=0; i<m_x; i+=4) {
-				Short cur = m_map->getDisplayHeight(i,j);
+				Real cur = m_map->getDisplayHeight(i,j);
 				if (cur<minHt) minHt = cur;
 			}
 		}
@@ -2394,7 +2395,7 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
 
 		if (!vb || !ib) return;
 
-		const UnsignedByte* data = m_map->getDataPtr();
+		const HeightSample* data = m_map->getDataPtr();
 
 		//Loop over visible terrain and extract all the tiles that need extra blend
 		Int drawEdgeY=m_map->getDrawOrgY()+m_map->getDrawHeight()-1;

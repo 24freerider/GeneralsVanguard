@@ -290,9 +290,9 @@ namespace
 		if (hm != s_scan.map || GxShadowMapTerrainChanged || ++s_scan.age >= 256)
 		{
 			GxShadowMapTerrainChanged = false;
-			const UnsignedByte *d = hm->getDataPtr();
+			const HeightSample *d = hm->getDataPtr();
 			const size_t n = size_t(hm->getXExtent()) * size_t(hm->getYExtent());
-			UnsignedByte mn = 255, mx = 0;
+			HeightSample mn = K_HEIGHT_SAMPLE_CEILING, mx = -K_HEIGHT_SAMPLE_CEILING;
 			for (size_t i = 0; i < n; ++i)
 			{
 				mn = d[i] < mn ? d[i] : mn;

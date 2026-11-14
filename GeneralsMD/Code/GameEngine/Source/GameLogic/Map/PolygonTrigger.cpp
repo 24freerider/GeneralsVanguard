@@ -39,6 +39,8 @@
 PolygonTrigger *PolygonTrigger::ThePolygonTriggerListPtr = nullptr;
 Int PolygonTrigger::s_currentID = 1;
 UnsignedInt PolygonTrigger::s_gxListGeneration = 1;
+GXStreamWaterLookupFn g_gxStreamWaterLookup = nullptr;	// GeneralsX @feature ZeroHourEarth (PolygonTrigger.h)
+PolygonTrigger *g_gxStreamWaterFirst = nullptr;
 /**
  PolygonTrigger - Constructor.
 */
