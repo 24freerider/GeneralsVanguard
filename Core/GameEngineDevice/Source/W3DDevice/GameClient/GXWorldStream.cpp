@@ -592,10 +592,6 @@ private:
 	Real m_reverseSpeed = 0.0f;
 	Real m_driveSpeed = 0.0f;								///< arrow driving: units per frame along the heading (< 0 reversing)
 	UnsignedInt m_turretAimFrame = 0;					///< arrow driving: the turret's target was picked then
-	Int m_nitroCharges = 0;										///< nitro: one per 50 kills (the zombie run)
-	Int m_nitroKillsUsed = 0;									///< kills already turned into charges
-	UnsignedInt m_nitroUntil = 0;							///< nitro burning until this logic frame
-	Bool m_keyNitro = FALSE;
 	Real m_driveHeading = 0.0f;								///< the heading of the last order's goal
 	Int m_driveKeys = 0;											///< the arrows held at the last order (bits)
 	UnsignedInt m_driveOrderFrame = 0;
@@ -641,6 +637,8 @@ private:
 	Int zombieReward(const std::string &tmpl);
 	HouseBudget &houseBudget(unsigned long long id);
 	Int m_selectionMismatch = 0;
+	Int m_nothingSelected = 0;
+	void selectVehicle(Object *vehicle);
 	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
 	double m_pathsDue = 0.0;
 
@@ -1918,6 +1916,17 @@ void GXWorldStream::checkVehicleSelection()
 		return;
 	}
 	Drawable *draw = vehicle->getDrawable();
+	// the zombie run: with nothing selected at all (two checks in a row) the Humvee is selected again - it is the shop,
+	// and its command bar must not just go away
+	if (m_settings.zombies() && TheInGameUI->getSelectCount() == 0) {
+		if (++m_nothingSelected >= 2) {
+			m_nothingSelected = 0;
+			wsLog("nothing was selected: the Humvee (the shop) is selected again");
+			selectVehicle(vehicle);
+		}
+		return;
+	}
+	m_nothingSelected = 0;
 	const Bool onScreen = draw->isSelected();
 	AIGroupPtr group = TheAI->createGroup();
 #if RETAIL_COMPATIBLE_AIGROUP
@@ -1939,6 +1948,17 @@ void GXWorldStream::checkVehicleSelection()
 	m_selectionMismatch = 0;
 	wsLog("the test vehicle was selected %s only: selected again in both", onScreen ? "on the screen" : "in the simulation");
 	if (!onScreen) TheInGameUI->selectDrawable(draw);
+	GameMessage *sel = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
+	sel->appendBooleanArgument(FALSE);
+	sel->appendObjectIDArgument(vehicle->getID());
+}
+
+/** The test vehicle selected as a click selects it: on the screen, and the simulation's group by a select message
+(the command translator gives orders only to a group it has seen made). Added to what is selected. */
+void GXWorldStream::selectVehicle(Object *vehicle)
+{
+	if (vehicle == nullptr || vehicle->getDrawable() == nullptr || TheInGameUI == nullptr) return;
+	TheInGameUI->selectDrawable(vehicle->getDrawable());
 	GameMessage *sel = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP_NO_SOUND);
 	sel->appendBooleanArgument(FALSE);
 	sel->appendObjectIDArgument(vehicle->getID());
@@ -2126,16 +2146,12 @@ void GXWorldStream::setFreeCamera(Bool on)
 	}
 	TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
 	TheTacticalView->setFreeCamera(on);
-	// the test vehicle: the free camera lets it go (the window then goes with the camera, followingVehicle); off, the
-	// camera is back on the vehicle
+	// the test vehicle: the free camera stays locked on it (free height and tilt around the car); turned off, the camera
+	// is put back on the car too. (Scrolling away still lets it go: the window then follows the camera.)
 	Object *vehicle = findVehicle();
 	if (vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera) {
-		if (on) {
-			TheTacticalView->setCameraLock(INVALID_ID);
-		} else {
-			TheTacticalView->lookAt(vehicle->getPosition());
-			TheTacticalView->setCameraLock(vehicle->getID());
-		}
+		TheTacticalView->lookAt(vehicle->getPosition());
+		TheTacticalView->setCameraLock(vehicle->getID());
 	}
 	wsLog("free camera %s", on ? "ON" : "off");
 }
@@ -2159,31 +2175,16 @@ void GXWorldStream::driveWithKeys()
 	const Int keys = (up ? 1 : 0) | (down ? 2 : 0) | (left ? 4 : 0) | (right ? 8 : 0);
 	AIUpdateInterface *ai = vehicle->getAIUpdateInterface();
 	const UnsignedInt frame = TheGameLogic->getFrame();
-	// NITRO (Shift): a charge for every 50 kills of the zombie run; a charge burns kNitroFrames at ~70 km/h. Without
-	// it the car keeps the Humvee's own top speed (its locomotor's).
-	const Int kNitroKills = 50;
-	const UnsignedInt kNitroFrames = 4 * LOGICFRAMES_PER_SECOND;
-	while (m_zKills - m_nitroKillsUsed >= kNitroKills) {
-		m_nitroKillsUsed += kNitroKills;
-		++m_nitroCharges;
-	}
-	const Bool shift = GXWorldKeyDown(GXKEY_SHIFT);
-	if (shift && !m_keyNitro && m_nitroCharges > 0 && frame >= m_nitroUntil) {
-		--m_nitroCharges;
-		m_nitroUntil = frame + kNitroFrames;
-		wsLog("nitro: %d charge(s) left", m_nitroCharges);
-	}
-	m_keyNitro = shift;
-	const Bool nitro = frame < m_nitroUntil;
+	// the car keeps the Humvee's own top speed (its locomotor's)
 	Real ownTop = 1.6f;
 	if (ai->getCurLocomotor() != nullptr) {
 		const Real s = ai->getCurLocomotor()->getMaxSpeedForCondition(BODY_PRISTINE);
 		if (s > 0.1f) ownTop = s > 10.0f ? s / LOGICFRAMES_PER_SECOND : s;		// per frame (the INI's per second, read)
 	}
 	// a car of its own: speed along the heading, gas / brake / reverse, coasting, steering that bites with speed
-	const Real kTop = nitro ? 2.6f : ownTop;								// units per logic frame (nitro: ~70 km/h)
+	const Real kTop = ownTop;																// units per logic frame
 	const Real kReverseTop = ownTop * 0.5f;
-	const Real kGas = nitro ? 0.14f : 0.07f, kBrake = 0.16f, kDrag = 0.035f;			// per frame
+	const Real kGas = 0.07f, kBrake = 0.16f, kDrag = 0.035f;			// per frame
 	const Real kTurn = 0.055f;															// rad per frame at full speed
 	const Real steer = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
 	Real v = m_driveSpeed;
@@ -2198,8 +2199,13 @@ void GXWorldStream::driveWithKeys()
 	if (up && !down) v = v < 0.0f ? v + kBrake : v + kGas;
 	else if (down && !up) v = v > 0.0f ? v - kBrake : v - kGas * 0.7f;
 	else v = v > 0.0f ? (v - kDrag > 0.0f ? v - kDrag : 0.0f) : (v + kDrag < 0.0f ? v + kDrag : 0.0f);
-	if (v > kTop) v = v - kBrake > kTop ? v - kBrake : kTop;		// after the nitro: back down, not at once
+	if (v > kTop) v = kTop;
 	if (v < -kReverseTop) v = -kReverseTop;
+	// driving keeps the Humvee selected: its command bar (the shop) stays (a deselection is logged, to be found)
+	if (frame % 15 == 0 && vehicle->getDrawable() != nullptr && !vehicle->getDrawable()->isSelected()) {
+		wsLog("the Humvee was deselected while driving: selected again");
+		selectVehicle(vehicle);
+	}
 	// THE TURRET: no AI order moves the car, so nothing picks targets for the turret; it is given the nearest living
 	// enemy in its weapon's reach every third of a second (a turret aims and fires on its own while the hull drives)
 	if (frame - m_turretAimFrame >= 10 && ThePartitionManager != nullptr) {
@@ -2222,14 +2228,16 @@ void GXWorldStream::driveWithKeys()
 	Coord3D next = pos;
 	next.x += cosf(angle) * v;
 	next.y += sinf(angle) * v;
-	// whatever is a bumper's length ahead (or behind) must be passable: a wall, a house, deep water stops the car
+	// whatever is a bumper's length ahead (or behind) must be passable: a wall, a house, deep water stops the car -
+	// a slope does not, however steep (the pathfinder's cliffs are hills the Humvee climbs)
 	if (fabsf(v) > 0.001f) {
 		const Real dir = v > 0.0f ? 1.0f : -1.0f;
 		Coord3D probe = next;
 		probe.x += cosf(angle) * 22.0f * dir;
 		probe.y += sinf(angle) * 22.0f * dir;
 		PathfindCell *cell = TheAI != nullptr && TheAI->pathfinder() != nullptr ? TheAI->pathfinder()->getClippedCell(LAYER_GROUND, &probe) : nullptr;
-		if (cell == nullptr || (cell->getType() != PathfindCell::CELL_CLEAR && cell->getType() != PathfindCell::CELL_RUBBLE)) {
+		const Int type = cell != nullptr ? (Int)cell->getType() : -1;
+		if (type != PathfindCell::CELL_CLEAR && type != PathfindCell::CELL_RUBBLE && type != PathfindCell::CELL_CLIFF) {
 			v = 0.0f;
 			next = pos;
 		}
@@ -2528,8 +2536,6 @@ void GXWorldStream::zombieStart()
 	m_zPhase = m_zTrucks = m_zKills = m_zMoney = m_zAlive = 0;
 	m_zNearLeft = m_zNearHouses = 0;
 	m_zEndFrame = 0;
-	m_nitroCharges = m_nitroKillsUsed = 0;
-	m_nitroUntil = 0;
 	if (!m_settings.zombies()) return;
 	Player *zombies = ThePlayerList->findPlayerWithNameKey(NAMEKEY("Zombies"));
 	Player *local = ThePlayerList->getLocalPlayer();
@@ -2825,14 +2831,7 @@ void GXWorldStream::drawZombieHud()
 	} else {
 		text[0].format(L"ZOMBIE RUN   phase %d   time %d:%02d   kills %d   earned $%d", m_zPhase, seconds / 60, seconds % 60, m_zKills, m_zMoney);
 	}
-	const UnsignedInt now = TheGameLogic->getFrame();
-	if (now < m_nitroUntil) {
-		text[1].format(L"Zombies alive: %d / %d   NITRO BURNING", m_zAlive, m_settings.zombieCap);
-	} else if (m_nitroCharges > 0) {
-		text[1].format(L"Zombies alive: %d / %d   NITRO READY x%d (Shift)", m_zAlive, m_settings.zombieCap, m_nitroCharges);
-	} else {
-		text[1].format(L"Zombies alive: %d / %d   nitro in %d kills", m_zAlive, m_settings.zombieCap, 50 - (m_zKills - m_nitroKillsUsed));
-	}
+	text[1].format(L"Zombies alive: %d / %d", m_zAlive, m_settings.zombieCap);
 	text[2].format(L"Left in the houses within 1 km: %d (in %d houses)", m_zNearLeft, m_zNearHouses);
 	if (m_zOver) text[2].format(L"THE HUMVEE IS DESTROYED - the run is over: %d kills, phase %d, %d:%02d", m_zKills, m_zPhase, seconds / 60, seconds % 60);
 	if (m_hudLines.empty()) {
