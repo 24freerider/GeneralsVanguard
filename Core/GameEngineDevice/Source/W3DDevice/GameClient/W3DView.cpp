@@ -2596,7 +2596,10 @@ void W3DView::draw()
 	{
 		// Most likely will redirect rendering to a texture.
 		preRenderResult=W3DShaderManager::filterPreRender(m_viewFilter, skipRender, customScenePassMode);
-		if (!skipRender && getCameraLock())
+		// GeneralsX @bugfix ZeroHourEarth 14/11/2026: the locked unit is kept out of a real effect's pass (a motion blur)
+		// and drawn sharp after it - not under the default view, which is on all the time: hiding it every frame
+		// deselected it (Drawable::updateHiddenStatus), dropped its health bar and made it unclickable.
+		if (!skipRender && getCameraLock() && m_viewFilter != FT_VIEW_DEFAULT)
 		{
 			Object* cameraLockObj = TheGameLogic->findObjectByID(getCameraLock());
 			if (cameraLockObj)
@@ -2672,7 +2675,7 @@ void W3DView::draw()
 		Bool continueTheEffect = false;
 		if (preRenderResult)	//if prerender passed, do the post render.
 			continueTheEffect = W3DShaderManager::filterPostRender(m_viewFilter, m_viewFilterMode, deltaScroll,doExtraRender);
-		if (!skipRender && getCameraLock())
+		if (!skipRender && getCameraLock() && m_viewFilter != FT_VIEW_DEFAULT)	// as above: only a real effect hid it
 		{
 			Object* cameraLockObj = TheGameLogic->findObjectByID(getCameraLock());
 			if (cameraLockObj)
