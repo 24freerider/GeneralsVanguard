@@ -143,7 +143,7 @@ const Real kEdgeSlack = 0.5f;						// of a chunk: how far past the shift point t
 // roads are drawn within kRoadRing, the game starts once kStartRing chunks around the spawn are in, and the rest of the
 // window comes in a few chunks a frame (kLatePerFrame) with the pathfinder rebuilt at most every kPathDelay seconds.
 const Int kBigWindow = 17;
-const Int kEdgeMargin = 5;
+const Int kEdgeMargin = 3;
 const Int kObjectRing = 5;
 const Int kObjectKeep = 6;
 const Int kRoadRing = 7;
@@ -574,7 +574,7 @@ private:
 	Bool coreReady() const;										///< the chunks the game needs to start are in memory
 	void updateObjectRing();									///< the town's objects near the camera in the game, the far ones out
 	Int m_focusCx = -1, m_focusCy = -1;				///< the focus chunk the rings were last laid around
-	Bool m_vehicleHeld = FALSE;								///< the followed vehicle was stopped at an edge that has not come yet
+	Bool followingVehicle();									///< the camera is locked on the test vehicle: it, not the camera, is the centre
 	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
 	double m_pathsDue = 0.0;
 
@@ -648,6 +648,8 @@ private:
 		double ax, ay;				///< world units from the grid's origin (not the window's)
 		Real angle, health;
 		Int veterancy;
+		Bool selected;				///< it was selected: it is again when it comes back (else the player has lost it)
+		Bool vehicle;					///< it was the test vehicle (m_vehicleID follows it)
 	};
 	std::vector<ParkedUnit> m_parkedUnits;
 	// trees: drawn by the terrain's tree buffer, not game objects
@@ -814,8 +816,8 @@ void GXWorldStream::updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Boo
 {
 	if (TheTacticalView == nullptr) return;
 	Object *vehicle = findVehicle();
-	const Bool follow = vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
-	if (follow || (readyE && readyW && readyN && readyS)) {
+	(void)vehicle;
+	if (followingVehicle() || (readyE && readyW && readyN && readyS)) {
 		if (m_limitSet) TheTacticalView->setStreamLimit(nullptr);
 		m_limitSet = FALSE;
 		return;
@@ -1821,6 +1823,17 @@ Object *GXWorldStream::findVehicle()
 	return nullptr;
 }
 
+/** The test vehicle is the centre only while the camera is locked on it. The player who lets the camera go (free
+camera, scrolling away) takes the window along with the camera, like the RTS mode: else the camera could fly past the
+window's end, where nothing can be ordered. Locked again: Ctrl+F9 off. */
+Bool GXWorldStream::followingVehicle()
+{
+	Object *vehicle = findVehicle();
+	if (vehicle == nullptr || m_settings.spawnMode != GXWorldSettings::SPAWN_VEHICLE || !m_settings.followCamera) return FALSE;
+	if (m_cameraFrames > 0) return TRUE;		// the start: the lock is set a few frames in
+	return TheTacticalView != nullptr && TheTacticalView->getCameraLock() == vehicle->getID();
+}
+
 /** A unit of the local player at the spawn point (on the nearest road), selected. */
 Object *GXWorldStream::spawnUnit(const char *templateName, Real heading)
 {
@@ -1884,6 +1897,8 @@ void GXWorldStream::parkUnitsOutside()
 		BodyModuleInterface *body = obj->getBodyModule();
 		u.health = body != nullptr ? body->getHealth() : 0.0f;
 		u.veterancy = obj->getExperienceTracker() != nullptr ? (Int)obj->getExperienceTracker()->getVeterancyLevel() : 0;
+		u.selected = obj->getDrawable() != nullptr && obj->getDrawable()->isSelected();
+		u.vehicle = obj->getID() == m_vehicleID;
 		m_parkedUnits.push_back(u);
 		++m_unitsParked;
 		wsLog("unit parked: %s of player %d at %.0f,%.0f, health %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health);
@@ -1897,6 +1912,7 @@ void GXWorldStream::restoreParkedUnits()
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	const Real extent = m_window * chunkUnits;
 	const Real inset = 0.5f * chunkUnits;		// well inside, so it is not parked again at once
+	std::vector<Object *> reselect;
 	for (size_t i = 0; i < m_parkedUnits.size();) {
 		const ParkedUnit &u = m_parkedUnits[i];
 		Coord3D pos;
@@ -1916,10 +1932,24 @@ void GXWorldStream::restoreParkedUnits()
 				obj->getExperienceTracker()->setVeterancyLevel((VeterancyLevel)u.veterancy, FALSE);
 			}
 			++m_unitsRestored;
-			wsLog("unit restored: %s of player %d at %.0f,%.0f, health %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health);
+			if (u.vehicle) m_vehicleID = obj->getID();
+			if (u.selected && player == ThePlayerList->getLocalPlayer()) reselect.push_back(obj);
+			wsLog("unit restored: %s of player %d at %.0f,%.0f, health %.0f%s", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health,
+				u.vehicle ? " (the test vehicle)" : "");
 		}
 		m_parkedUnits[i] = m_parkedUnits.back();
 		m_parkedUnits.pop_back();
+	}
+	// selected again - added to what is selected now - and through the message stream, as spawnUnit does (a move order
+	// goes only to a group the command translator has seen made)
+	if (!reselect.empty()) {
+		Player *local = ThePlayerList->getLocalPlayer();
+		GameMessage *sel = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP);
+		sel->appendBooleanArgument(FALSE);
+		for (size_t k = 0; k < reselect.size(); ++k) {
+			TheGameLogic->selectObject(reselect[k], FALSE, local->getPlayerMask(), TRUE);
+			sel->appendObjectIDArgument(reselect[k]->getID());
+		}
 	}
 }
 
@@ -1927,7 +1957,7 @@ void GXWorldStream::restoreParkedUnits()
 Bool GXWorldStream::focusPoint(Coord3D *pos, Real *heading)
 {
 	Object *vehicle = findVehicle();
-	if (vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera) {
+	if (vehicle != nullptr && followingVehicle()) {
 		*pos = *vehicle->getPosition();
 		*heading = vehicle->getOrientation();
 		return TRUE;
@@ -1972,6 +2002,17 @@ void GXWorldStream::setFreeCamera(Bool on)
 	}
 	TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
 	TheTacticalView->setFreeCamera(on);
+	// the test vehicle: the free camera lets it go (the window then goes with the camera, followingVehicle); off, the
+	// camera is back on the vehicle
+	Object *vehicle = findVehicle();
+	if (vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera) {
+		if (on) {
+			TheTacticalView->setCameraLock(INVALID_ID);
+		} else {
+			TheTacticalView->lookAt(vehicle->getPosition());
+			TheTacticalView->setCameraLock(vehicle->getID());
+		}
+	}
 	wsLog("free camera %s", on ? "ON" : "off");
 }
 
@@ -2193,6 +2234,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 
 	// 2. everything that has a position
 	Object *vehicle = findVehicle();
+	const Bool wasFollowing = followingVehicle();
 	// every unit on its way somewhere: its goal is a point of the window, which moves with the ground too (else it
 	// would keep heading for the old spot - the same place on screen, the middle of the camera)
 	std::vector<std::pair<ObjectID, Coord3D> > goals;
@@ -2216,7 +2258,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		look.y -= dy;
 		look.z = TheTerrainLogic->getGroundHeight(look.x, look.y);
 		TheTacticalView->lookAt(&look);
-		if (vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera) {
+		if (vehicle != nullptr && wasFollowing) {		// locked again only if it was (the player may have let it go)
 			TheTacticalView->setCameraLock(vehicle->getID());
 		}
 	}
@@ -2400,7 +2442,7 @@ void GXWorldStream::logicUpdate()
 	// window must follow the camera with nobody at the mouse.
 	static const char *s_pan = getenv("ZHE_AUTOPAN");
 	if (s_pan != nullptr && s_pan[0] != '\0' && TheTacticalView != nullptr && m_cameraFrames == 0 &&
-			!(vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera)) {
+			!followingVehicle()) {
 		// ZHE_AUTOPANSPEED=<units/s> (default 160); ZHE_AUTOPANBACK=<s>: turn round after that long (the way back
 		// must find the world it left)
 		static const char *s_panSpeed = getenv("ZHE_AUTOPANSPEED");
@@ -2453,19 +2495,6 @@ void GXWorldStream::logicUpdate()
 			focusPoint(&focus, &heading);
 		} else {
 			updateCameraLimit(readyE, readyW, readyN, readyS);
-			// the followed vehicle of the big window has no camera limit to hold it: two chunks from an edge whose
-			// strip has not come, it stops (it would drive off the map's end); it may be ordered on once the strip is in
-			if (bigWindow() && vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE &&
-					m_settings.followCamera && vehicle->getAIUpdateInterface() != nullptr) {
-				const Real lo2 = 2.0f * chunkUnits, hi2 = (m_window - 2) * chunkUnits;
-				const Coord3D *p = vehicle->getPosition();
-				const Bool atEdge = (!readyE && p->x > hi2) || (!readyW && p->x < lo2) || (!readyN && p->y > hi2) || (!readyS && p->y < lo2);
-				if (atEdge && !m_vehicleHeld) {
-					vehicle->getAIUpdateInterface()->aiIdle(CMD_FROM_AI);
-					wsLog("vehicle held at the window's edge: its chunks have not come yet");
-				}
-				m_vehicleHeld = atEdge;
-			}
 		}
 		// tell the server where we are and where we are heading, about once a second, so it downloads ahead
 		const UnsignedInt frame = TheGameLogic->getFrame();
@@ -2484,7 +2513,7 @@ void GXWorldStream::logicUpdate()
 			// like the camera, so its strip is wanted earlier), the chunks that shift will bring are asked for
 			if (bigWindow()) {
 				const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
-				const Bool followed = vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
+				const Bool followed = followingVehicle();
 				const Int ahead = followed ? 6 : 3;
 				const Int east = m_window - kEdgeMargin - mid, west = kEdgeMargin - 1 - mid;
 				const Int sx = fx >= m_window - kEdgeMargin - ahead ? east : fx < kEdgeMargin + ahead ? west : 0;
@@ -2508,7 +2537,7 @@ void GXWorldStream::logicUpdate()
 					for (Int d = 0; d < depth; ++d) requestBlock(m_winCx - r0, cy0 + d, m_window + 2 * r0, 1);
 				}
 			}
-			if (!(vehicle != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera)) {
+			if (!followingVehicle()) {
 				heading = m_focusHeading;
 			}
 			m_lastFocus = focus;
@@ -2637,7 +2666,7 @@ void GXWorldStream::drawOverlay()
 		chunksPresent, m_window * m_window, (Int)m_chunks.size(), (Int)m_parked.size(), (Int)m_requested.size(),
 		m_edgeBlocked ? L"  [EDGE: waiting for chunks]" : L"", buildings, m_roadPieces, m_roadSegments, m_lastRoadMs,
 		m_bridges, m_bridgeCandidates);
-	const Bool following = findVehicle() != nullptr && m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE && m_settings.followCamera;
+	const Bool following = followingVehicle();
 	text[3].format(L"camera height %.0f  pitch %.0f deg   %ls%ls", TheTacticalView->getHeightAboveGround(),
 		TheTacticalView->getPitch() * 180.0f / 3.14159265f, m_freeCamera ? L"FREE CAMERA (Page Up/Down tilt)" : L"RTS camera",
 		following ? L", following the vehicle" : L", the window follows the camera");
