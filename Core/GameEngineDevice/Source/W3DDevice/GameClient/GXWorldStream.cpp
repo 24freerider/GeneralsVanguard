@@ -121,7 +121,7 @@ enum
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 2;
+const unsigned int kProtocol = 3;				// 3: the zombie layer flag, POPULATION (worldserver/server.py)
 const char *const kVehicle = "AmericaVehicleHumvee";
 const char *const kScout = "AmericaVehicleDozer";		// the RTS / free camera mode's unit
 const Real kStartCameraHeight = 560.0f;	// world units above the ground (1 unit = 0.25 m at 1:1): driving
@@ -157,7 +157,7 @@ enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
 enum { ROAD_FLAG_BRIDGE = 1 };
 enum { WATER_FLAG_RIVER = 1, WATER_FLAG_FORD = 2 };
-enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4 };
+enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4, LAYER_ZOMBIES = 8 };	// 8: the zombie base map (protocol 3)
 
 void wsLog(const char *format, ...)
 {
@@ -577,6 +577,13 @@ private:
 	Int m_focusCx = -1, m_focusCy = -1;				///< the focus chunk the rings were last laid around
 	Bool followingVehicle();									///< the camera is locked on the test vehicle: it, not the camera, is the centre
 	void checkVehicleSelection();							///< the screen and the simulation agree whether the test vehicle is selected
+	// ---- the world's look: darkness and the fog (GXWorldSettings::darkness / worldView)
+	void applyWorldLook();										///< at the start: the lighting dimmed, the map revealed / fogged / black
+	void restoreLighting();										///< at the end: the map's own lighting again
+	GlobalData::TerrainLighting m_savedTerrainLight[MAX_GLOBAL_LIGHTS];
+	GlobalData::TerrainLighting m_savedObjectLight[MAX_GLOBAL_LIGHTS];
+	Bool m_lightSaved = FALSE;
+	UnsignedInt m_shroudReapplyAt[2] = { 0, 0 };	///< logic frames after a shift when the black world's fog is laid again
 	Int m_selectionMismatch = 0;
 	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
 	double m_pathsDue = 0.0;
@@ -852,8 +859,11 @@ AsciiString GXWorldStream::getBaseMapPath() const
 {
 	// worldserver/worldmap.py: the 7 x 7 window keeps its old name, every other size has its own map
 	const Int window = m_hasSession ? m_window : m_settings.window;
+	// the zombie run: its own variant ("Z": the Zombies side and the map.ini of the shop and the zombie types)
 	AsciiString path;
-	if (window == 7) {
+	if (m_settings.zombies()) {
+		path.format("Maps\\WorldExploration%dZ\\WorldExploration%dZ.map", window, window);
+	} else if (window == 7) {
 		path = "Maps\\WorldExploration\\WorldExploration.map";
 	} else {
 		path.format("Maps\\WorldExploration%d\\WorldExploration%d.map", window, window);
@@ -975,7 +985,7 @@ void GXWorldStream::handle(const Message &m)
 			Writer w;
 			w.put<double>(m_openPlace.lat); w.put<double>(m_openPlace.lon); w.str(m_placeName);
 			w.put<unsigned short>((unsigned short)m_window);
-			w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0)));
+			w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0) | (m_settings.zombies() ? LAYER_ZOMBIES : 0)));
 			m_openRid = sendMessage(M_OPEN, w.b);
 		} else if (m_state == STATE_OFFLINE) {
 			m_state = STATE_READY;
@@ -1100,7 +1110,7 @@ void GXWorldStream::open(Int placeIndex)
 	w.str(GXWorldWideToUtf8(std::wstring(p->name.str())));
 	// protocol 2: the window the player chose and the layers to generate (the server writes the base map to match)
 	w.put<unsigned short>((unsigned short)m_settings.window);
-	w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0)));
+	w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0) | (m_settings.zombies() ? LAYER_ZOMBIES : 0)));
 	m_hasSession = FALSE;
 	m_openRid = sendMessage(M_OPEN, w.b);
 	m_state = STATE_OPENING;
@@ -2129,9 +2139,7 @@ void GXWorldStream::onMapLoaded()
 	m_bridgeSignature.clear();
 	rebuildBridges(TRUE);		// before the pathfinder: each bridge is a layer of it
 	terrainChanged(TRUE);
-	if (ThePartitionManager != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
-		ThePartitionManager->revealMapForPlayerPermanently(ThePlayerList->getLocalPlayer()->getPlayerIndex());
-	}
+	applyWorldLook();
 	// a sandbox has no radar building: the minimap is on regardless
 	if (TheRadar != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
 		TheRadar->forceOn(ThePlayerList->getLocalPlayer()->getPlayerIndex(), TRUE);
@@ -2197,6 +2205,57 @@ void GXWorldStream::onMapLoaded()
 		(wsNow() - t0) * 1000.0, (tTerrain - t0) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
 }
 
+/** DARKNESS. The scene's lights (terrain and objects, the map's time of day) are scaled down, from as they are at 0
+to a readable dusk at 100 - a quarter of the light, a little blue. The terrain is lit from these lights whenever it is
+drawn again, so the chunks that come later are as dark; the HUD has its own light and keeps it.
+THE FOG. Revealed: the whole map for good (the old way). Grey: every cell fogged once - the player sees units only near
+his own, the ground everywhere. Black: the game's own shroud - never seen is black, seen before is fogged; a shift
+slides what was explored with the ground (PartitionManager::gxShiftShroud). */
+void GXWorldStream::applyWorldLook()
+{
+	Player *local = ThePlayerList != nullptr ? ThePlayerList->getLocalPlayer() : nullptr;
+	if (ThePartitionManager != nullptr && local != nullptr) {
+		const Int p = local->getPlayerIndex();
+		if (m_settings.worldView == GXWorldSettings::VIEW_GREY) ThePartitionManager->revealMapForPlayer(p);
+		else if (m_settings.worldView == GXWorldSettings::VIEW_BLACK) ThePartitionManager->shroudMapForPlayer(p);
+		else ThePartitionManager->revealMapForPlayerPermanently(p);
+	}
+	m_lightSaved = FALSE;
+	if (m_settings.darkness <= 0 || TheWritableGlobalData == nullptr) return;
+	const TimeOfDay tod = TheGlobalData->m_timeOfDay;
+	const Real d = (Real)(m_settings.darkness > 100 ? 100 : m_settings.darkness) / 100.0f;
+	const Real k = 1.0f - 0.75f * d;					// 100 %: a quarter of the light
+	const Real blue = 1.0f + 0.25f * d;				// ... a little bluer (moonlight)
+	for (Int i = 0; i < MAX_GLOBAL_LIGHTS; ++i) {
+		m_savedTerrainLight[i] = TheGlobalData->m_terrainLighting[tod][i];
+		m_savedObjectLight[i] = TheGlobalData->m_terrainObjectsLighting[tod][i];
+		GlobalData::TerrainLighting *ls[2] = { &TheWritableGlobalData->m_terrainLighting[tod][i], &TheWritableGlobalData->m_terrainObjectsLighting[tod][i] };
+		for (Int j = 0; j < 2; ++j) {
+			RGBColor *cs[2] = { &ls[j]->ambient, &ls[j]->diffuse };
+			for (Int c = 0; c < 2; ++c) {
+				cs[c]->red *= k;
+				cs[c]->green *= k;
+				cs[c]->blue = cs[c]->blue * k * blue > 1.0f ? 1.0f : cs[c]->blue * k * blue;
+			}
+		}
+	}
+	m_lightSaved = TRUE;
+	if (TheDisplay != nullptr) TheDisplay->setTimeOfDay(tod);
+	wsLog("darkness %d%%: the scene's light x%.2f", m_settings.darkness, k);
+}
+
+void GXWorldStream::restoreLighting()
+{
+	if (!m_lightSaved || TheWritableGlobalData == nullptr) return;
+	m_lightSaved = FALSE;
+	const TimeOfDay tod = TheGlobalData->m_timeOfDay;
+	for (Int i = 0; i < MAX_GLOBAL_LIGHTS; ++i) {
+		TheWritableGlobalData->m_terrainLighting[tod][i] = m_savedTerrainLight[i];
+		TheWritableGlobalData->m_terrainObjectsLighting[tod][i] = m_savedObjectLight[i];
+	}
+	if (TheDisplay != nullptr) TheDisplay->setTimeOfDay(tod);
+}
+
 void GXWorldStream::onGameEnded()
 {
 	if (!m_active) return;
@@ -2222,6 +2281,7 @@ void GXWorldStream::onGameEnded()
 	}
 	if (TheRadar != nullptr) TheRadar->setStreamView(1.0f);
 	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
+	restoreLighting();
 	clearWater();
 	if (TheTacticalView != nullptr) {
 		TheTacticalView->setCameraAreaConstraintsEnabled(TRUE);
@@ -2308,6 +2368,12 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	if (m_haveLastFocus) {
 		m_lastFocus.x -= dx;
 		m_lastFocus.y -= dy;
+	}
+	// the black world: what was explored slides with the ground; laid again when the objects' looks have moved too
+	if (m_settings.worldView == GXWorldSettings::VIEW_BLACK && ThePartitionManager != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
+		ThePartitionManager->gxShiftShroud(ThePlayerList->getLocalPlayer()->getPlayerIndex(), dx, dy);
+		m_shroudReapplyAt[0] = TheGameLogic->getFrame() + 2;
+		m_shroudReapplyAt[1] = TheGameLogic->getFrame() + 20;
 	}
 
 	// 3. the bridges (their logic does not move with the objects: they are built again where they are now), the
@@ -2444,6 +2510,14 @@ void GXWorldStream::logicUpdate()
 	if (now - m_lastRetry >= 1.0) {
 		m_lastRetry = now;
 		retryIncomplete();
+	}
+	for (Int k = 0; k < 2; ++k) {
+		if (m_shroudReapplyAt[k] != 0 && TheGameLogic->getFrame() >= m_shroudReapplyAt[k]) {
+			m_shroudReapplyAt[k] = 0;
+			if (ThePartitionManager != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
+				ThePartitionManager->gxReapplyShroud(ThePlayerList->getLocalPlayer()->getPlayerIndex());
+			}
+		}
 	}
 
 	Object *vehicle = findVehicle();

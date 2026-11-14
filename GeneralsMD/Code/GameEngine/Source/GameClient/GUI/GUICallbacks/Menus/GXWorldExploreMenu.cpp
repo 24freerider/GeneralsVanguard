@@ -38,6 +38,7 @@
 #include "GameClient/GadgetCheckBox.h"
 #include "GameClient/GadgetListBox.h"
 #include "GameClient/GadgetPushButton.h"
+#include "GameClient/GadgetSlider.h"
 #include "GameClient/GadgetStaticText.h"
 #include "GameClient/GadgetTextEntry.h"
 #include "GameClient/GameWindow.h"
@@ -77,9 +78,18 @@ static GameWindow *s_layerRoads = nullptr;
 static GameWindow *s_layerTrees = nullptr;
 static GameWindow *s_debugOverlay = nullptr;
 static GameWindow *s_wireframe = nullptr;
+static GameWindow *s_zombie = nullptr;				///< ZOMBIE MODE: OFF / ON (the Humvee only)
+static GameWindow *s_worldView = nullptr;			///< WORLD: REVEALED / GREY / BLACK
+static GameWindow *s_darkLabel = nullptr;
+static GameWindow *s_darkSlider = nullptr;		///< 0..100 % darker
+static GameWindow *s_capLabel = nullptr;
+static GameWindow *s_capSlider = nullptr;			///< the zombies alive at once, in steps of kCapStep
+static const Int kCapStep = 50;
+static const Int kCapMin = 50, kCapMax = 3000;
 static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25 };		// 25: the 4 km world (GXWorldStream.cpp, THE BIG WINDOW)
 
 static void closeScreen();
+static void showSliderLabels();
 
 //-------------------------------------------------------------------------------------------------
 static void showSettings()
@@ -98,6 +108,36 @@ static void showSettings()
 	if (s_layerTrees != nullptr)
 		GadgetButtonSetText(s_layerTrees, UnicodeString(s_settings.treeMode == GXWorldSettings::TREES_OFF ? L"TREES: OFF" :
 			s_settings.treeMode == GXWorldSettings::TREES_UNLIMITED ? L"TREES: UNLIMITED" : L"TREES: OPTIMIZED"));
+	const Bool vehicle = s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE;
+	if (s_zombie != nullptr)
+	{
+		GadgetButtonSetText(s_zombie, UnicodeString(!vehicle ? L"ZOMBIE MODE: HUMVEE ONLY" :
+			s_settings.zombieMode ? L"ZOMBIE MODE: ON" : L"ZOMBIE MODE: OFF"));
+		s_zombie->winEnable(vehicle);
+	}
+	if (s_worldView != nullptr)
+		GadgetButtonSetText(s_worldView, UnicodeString(s_settings.worldView == GXWorldSettings::VIEW_GREY ? L"WORLD: GREY (FOG)" :
+			s_settings.worldView == GXWorldSettings::VIEW_BLACK ? L"WORLD: BLACK (UNEXPLORED)" : L"WORLD: REVEALED"));
+	if (s_capSlider != nullptr)
+		s_capSlider->winEnable(vehicle && s_settings.zombieMode);
+	showSliderLabels();
+}
+
+//-------------------------------------------------------------------------------------------------
+static void showSliderLabels()
+{
+	if (s_darkLabel != nullptr)
+	{
+		UnicodeString text;
+		text.format(L"World darkness: %d%%", s_settings.darkness);
+		GadgetStaticTextSetText(s_darkLabel, text);
+	}
+	if (s_capLabel != nullptr)
+	{
+		UnicodeString text;
+		text.format(L"Zombie limit (alive at once): %d", s_settings.zombieCap);
+		GadgetStaticTextSetText(s_capLabel, text);
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -109,6 +149,10 @@ static void readSettings()
 	s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
 	if (s_debugOverlay) s_settings.debugOverlay = GadgetCheckBoxIsChecked(s_debugOverlay);
 	if (s_wireframe) s_settings.wireframe = GadgetCheckBoxIsChecked(s_wireframe);
+	if (s_darkSlider) s_settings.darkness = GadgetSliderGetPosition(s_darkSlider);
+	if (s_capSlider) s_settings.zombieCap = GadgetSliderGetPosition(s_capSlider) * kCapStep;
+	if (s_settings.zombieCap < kCapMin) s_settings.zombieCap = kCapMin;
+	if (s_settings.zombieCap > kCapMax) s_settings.zombieCap = kCapMax;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -134,6 +178,16 @@ static void settingsFromEnvironment()
 		s_settings.treeMode = (v[0] == 'o' && v[1] == 'f') ? GXWorldSettings::TREES_OFF :
 			(v[0] == 'u' || v[0] == 'U') ? GXWorldSettings::TREES_UNLIMITED : GXWorldSettings::TREES_OPTIMIZED;
 	s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
+	// ZHE_ZOMBIES=1  ZHE_WORLDVIEW=revealed|grey|black  ZHE_DARKNESS=<0..100>  ZHE_ZOMBIECAP=<n>
+	if ((v = getenv("ZHE_ZOMBIES")) != nullptr)
+		s_settings.zombieMode = v[0] == '1';
+	if ((v = getenv("ZHE_WORLDVIEW")) != nullptr && v[0] != '\0')
+		s_settings.worldView = (v[0] == 'g' || v[0] == 'G') ? GXWorldSettings::VIEW_GREY :
+			(v[0] == 'b' || v[0] == 'B') ? GXWorldSettings::VIEW_BLACK : GXWorldSettings::VIEW_REVEALED;
+	if ((v = getenv("ZHE_DARKNESS")) != nullptr && v[0] != '\0')
+		s_settings.darkness = atoi(v) < 0 ? 0 : atoi(v) > 100 ? 100 : atoi(v);
+	if ((v = getenv("ZHE_ZOMBIECAP")) != nullptr && atoi(v) > 0)
+		s_settings.zombieCap = atoi(v) < kCapMin ? kCapMin : atoi(v) > kCapMax ? kCapMax : atoi(v);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -220,6 +274,16 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 					GXWorldSettings::SPAWN_FREE_CAMERA : GXWorldSettings::SPAWN_VEHICLE;
 				showSettings();
 			}
+			else if (control == s_zombie)
+			{
+				s_settings.zombieMode = !s_settings.zombieMode;
+				showSettings();
+			}
+			else if (control == s_worldView)
+			{
+				s_settings.worldView = (s_settings.worldView + 1) % 3;
+				showSettings();
+			}
 			else if (control == s_back)
 			{
 				if (TheWorldStream != nullptr)
@@ -252,7 +316,7 @@ static void openScreen()
 		return;
 	TheWorldStream->connect();
 
-	const Int w = CodeGuiScaleX(560), h = CodeGuiScaleY(520);
+	const Int w = CodeGuiScaleX(560), h = CodeGuiScaleY(580);
 	const Int x = (CodeGuiScreenW() - w) / 2, y = (CodeGuiScreenH() - h) / 2;
 	s_screen = CodeGuiPanel(nullptr, x, y, w, h, screenSystem, "GXWorldExplore:Screen", WIN_STATUS_ABOVE);
 	if (s_screen == nullptr)
@@ -270,7 +334,7 @@ static void openScreen()
 	cy += row + CodeGuiScaleY(10);
 	CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"Spawn point:", FALSE, 11);
 	cy += row;
-	const Int settingsH = 4 * row + CodeGuiScaleY(4 * 6);
+	const Int settingsH = 7 * row + CodeGuiScaleY(7 * 6);
 	const Int listH = h - cy - 2 * row - settingsH - CodeGuiScaleY(34);
 	s_list = CodeGuiListbox(s_screen, pad, cy, w - 2 * pad, listH, "GXWorldExplore:Places", 12, FALSE, TRUE, 11);
 	cy += listH + CodeGuiScaleY(8);
@@ -292,6 +356,19 @@ static void openScreen()
 		L"Optimized: every tree near the camera, a third of them farther out. Unlimited: every tree and bush of the area (slower).");
 	s_debugOverlay = CodeGuiCheckbox(s_screen, pad + third, cy, third, row, "GXWorldExplore:Overlay", L"Debug overlay", s_settings.debugOverlay);
 	s_wireframe = CodeGuiCheckbox(s_screen, pad + 2 * third, cy, third, row, "GXWorldExplore:Wireframe", L"Wireframe", s_settings.wireframe);
+	cy += row + CodeGuiScaleY(6);
+	s_zombie = CodeGuiButton(s_screen, pad, cy, half, row, "GXWorldExplore:Zombie", L"ZOMBIE MODE",
+		L"Humvee only: zombies come out of the houses around you. Kill them for money, buy infantry and upgrades from the Humvee.");
+	s_worldView = CodeGuiButton(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:WorldView", L"WORLD",
+		L"Revealed: everything visible. Grey: fog everywhere but near your units. Black: what you have not explored yet is black.");
+	cy += row + CodeGuiScaleY(6);
+	s_darkLabel = CodeGuiLabel(s_screen, pad, cy, half, row, "GXWorldExplore:DarkLabel", L"", FALSE, 11);
+	s_capLabel = CodeGuiLabel(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:CapLabel", L"", FALSE, 11);
+	cy += row;
+	s_darkSlider = CodeGuiHSlider(s_screen, pad, cy, half, row, "GXWorldExplore:Dark", 0, 100);
+	s_capSlider = CodeGuiHSlider(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:Cap", kCapMin / kCapStep, kCapMax / kCapStep);
+	if (s_darkSlider != nullptr) GadgetSliderSetPosition(s_darkSlider, s_settings.darkness);
+	if (s_capSlider != nullptr) GadgetSliderSetPosition(s_capSlider, s_settings.zombieCap / kCapStep);
 	cy += row + CodeGuiScaleY(8);
 	showSettings();
 	s_status = CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, "GXWorldExplore:Status", L"", FALSE, 11);
@@ -318,6 +395,7 @@ static void closeScreen()
 	TheWindowManager->winDestroy(s_screen);
 	s_screen = s_entry = s_list = s_status = s_search = s_start = s_back = nullptr;
 	s_grid = s_mode = s_follow = s_layerBuildings = s_layerRoads = s_layerTrees = s_debugOverlay = s_wireframe = nullptr;
+	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = nullptr;
 	s_starting = FALSE;
 	if (s_mainParent != nullptr)
 		TheWindowManager->winSetFocus(s_mainParent);
@@ -445,6 +523,11 @@ void GXWorldExploreMenuUpdate()
 		else if (state == GXWorldStreamInterface::STATE_OPENING)
 			text.format(L"Downloading the world around the spawn point... %d%%", (Int)(TheWorldStream->getOpenProgress() * 100.0f));
 		GadgetStaticTextSetText(s_status, text);
+	}
+	if (s_darkSlider != nullptr || s_capSlider != nullptr)
+	{
+		readSettings();			// the sliders' labels follow them as they are dragged
+		showSliderLabels();
 	}
 	const Bool idle = state == GXWorldStreamInterface::STATE_READY || state == GXWorldStreamInterface::STATE_SESSION_READY;
 	if (s_search != nullptr) s_search->winEnable(idle && !s_starting);
