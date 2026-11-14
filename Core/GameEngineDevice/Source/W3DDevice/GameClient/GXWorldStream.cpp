@@ -2228,6 +2228,9 @@ void GXWorldStream::driveWithKeys()
 			Object *target = ThePartitionManager->getClosestObject(vehicle, weapon->getAttackRange(vehicle), FROM_CENTER_2D, filters);
 			m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
 			ai->setTurretTargetObject(tur, target, FALSE);
+			// ... and the AI woken: its update runs the turret, and it sleeps while the arrows drive (in 164bf14 the
+			// forced re-selection woke it as a side effect - that is why the turret turned there)
+			if (target != nullptr) ai->gxWakeUp();
 			static const Bool s_turretTrace = getenv("ZHE_TURRETTRACE") != nullptr;
 			if (s_turretTrace && frame % 30 == 0) {
 				Real ta = 0.0f, tp = 0.0f;
