@@ -81,6 +81,8 @@
 #include "GameClient/View.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameLogic/Damage.h"
+#include "Common/Money.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Module/AIUpdate.h"
@@ -584,6 +586,39 @@ private:
 	GlobalData::TerrainLighting m_savedObjectLight[MAX_GLOBAL_LIGHTS];
 	Bool m_lightSaved = FALSE;
 	UnsignedInt m_shroudReapplyAt[2] = { 0, 0 };	///< logic frames after a shift when the black world's fog is laid again
+
+	// ---- the zombie run (GXWorldSettings::zombies; see ZOMBIES below)
+	enum ZombieState { Z_ALIVE = 0, Z_PARKED = 1, Z_GONE = 2 };
+	struct Zombie
+	{
+		ObjectID obj;									///< while it is in the game
+		unsigned long long house;			///< the house (chunk object id) it came out of
+		std::string tmpl;
+		Int state;
+		Bool truck;
+		UnsignedInt bornFrame;				///< logic frame it came out
+		UnsignedInt farSince;					///< parked far from the Humvee since this frame (0: not far)
+	};
+	struct HouseBudget { Int left; UnsignedInt lastFrame; };
+	Bool m_zActive = FALSE;
+	Bool m_zOver = FALSE;							///< the Humvee is gone: the run is over
+	UnsignedInt m_zStartFrame = 0, m_zNextFrame = 0, m_zLastHunt = 0, m_zLastCount = 0;
+	Int m_zPhase = 0, m_zTrucks = 0, m_zKills = 0, m_zMoney = 0, m_zAlive = 0;
+	Int m_zNearLeft = 0, m_zNearHouses = 0;	///< zombies left in the houses within kZombieAreaRadius, and those houses
+	UnsignedInt m_zRoll = 0;
+	UnsignedInt m_zEndFrame = 0;
+	std::vector<Zombie> m_zombies;
+	std::map<ObjectID, Int> m_zByObject;	///< object -> index in m_zombies
+	std::map<unsigned long long, HouseBudget> m_houses;
+	std::vector<DisplayString *> m_hudLines;
+	void zombieStart();
+	void zombieUpdate();
+	Bool zombieSpawn(Bool truck);
+	void zombieCountNear();
+	void zombieEnd();
+	void drawZombieHud();
+	Int zombieReward(const std::string &tmpl);
+	HouseBudget &houseBudget(unsigned long long id);
 	Int m_selectionMismatch = 0;
 	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
 	double m_pathsDue = 0.0;
@@ -660,6 +695,7 @@ private:
 		Int veterancy;
 		Bool selected;				///< it was selected: it is again when it comes back (else the player has lost it)
 		Bool vehicle;					///< it was the test vehicle (m_vehicleID follows it)
+		Int zombie;						///< its record in m_zombies, or -1
 	};
 	std::vector<ParkedUnit> m_parkedUnits;
 	// trees: drawn by the terrain's tree buffer, not game objects
@@ -1952,6 +1988,15 @@ void GXWorldStream::parkUnitsOutside()
 		u.veterancy = obj->getExperienceTracker() != nullptr ? (Int)obj->getExperienceTracker()->getVeterancyLevel() : 0;
 		u.selected = obj->getDrawable() != nullptr && obj->getDrawable()->isSelected();
 		u.vehicle = obj->getID() == m_vehicleID;
+		u.zombie = -1;
+		std::map<ObjectID, Int>::iterator z = m_zByObject.find(obj->getID());
+		if (z != m_zByObject.end()) {		// a zombie: parked, still alive (it counts), not a kill
+			u.zombie = z->second;
+			m_zombies[(size_t)z->second].state = Z_PARKED;
+			m_zombies[(size_t)z->second].obj = INVALID_ID;
+			m_zombies[(size_t)z->second].farSince = 0;
+			m_zByObject.erase(z);
+		}
 		m_parkedUnits.push_back(u);
 		++m_unitsParked;
 		wsLog("unit parked: %s of player %d at %.0f,%.0f, health %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health);
@@ -1986,6 +2031,11 @@ void GXWorldStream::restoreParkedUnits()
 			}
 			++m_unitsRestored;
 			if (u.vehicle) m_vehicleID = obj->getID();
+			if (u.zombie >= 0 && u.zombie < (Int)m_zombies.size()) {		// the same zombie again, from its record
+				m_zombies[(size_t)u.zombie].state = Z_ALIVE;
+				m_zombies[(size_t)u.zombie].obj = obj->getID();
+				m_zByObject[obj->getID()] = u.zombie;
+			}
 			if (u.selected && player == ThePlayerList->getLocalPlayer()) reselect.push_back(obj);
 			wsLog("unit restored: %s of player %d at %.0f,%.0f, health %.0f%s", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health,
 				u.vehicle ? " (the test vehicle)" : "");
@@ -2176,6 +2226,7 @@ void GXWorldStream::onMapLoaded()
 		TheTacticalView->lookAt(unit->getPosition());
 		if (m_vehicleID != INVALID_ID && m_settings.followCamera) TheTacticalView->setCameraLock(m_vehicleID);
 	}
+	zombieStart();
 	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
 	// limit): a few frames into the game it is brought down to the spawn, once.
 	m_cameraFrames = 5;
@@ -2256,6 +2307,400 @@ void GXWorldStream::restoreLighting()
 	if (TheDisplay != nullptr) TheDisplay->setTimeOfDay(tod);
 }
 
+/* ZOMBIES. The zombie run (Zero Hour Earth's continuous zombie survival, continuous_rules.py, on the streamed world):
+	- the horde's pace: phase 0 is the preparation (11 s), then a phase every 45 s of simulation time; the gap between
+	  two zombies follows the original bands from phases 1, 3, 6, 10 and 16; the type is drawn by the phase's tier mix;
+	  Bomb Trucks are queued on entering phases 5, 10 ... 40 (1, 2, then 3) and take the same gate; infantry goes on
+	  past 40. One zombie at a time: a full limit or no place to come out of puts the gate off - it never catches up.
+	- they come out of houses: a house 40 to 120 m from the Humvee (game objects of the town, near the camera), on its
+	  side away from the Humvee, off the screen if any is; the point must be clear ground with a clear run out. A house
+	  holds 3 to 8 zombies (by its world id: always the same), and once it is empty it stays empty for the whole run -
+	  driving away and back does not fill it again. A house rests a few seconds between two zombies.
+	- every zombie has a record (house, type, alive / parked / gone): parked outside the window it still counts, and
+	  comes back as itself; one parked more than 3 km from the Humvee for a minute is taken away (no reward), and its
+	  house gets it back. The run's living zombies never pass GXWorldSettings::zombieCap.
+	- a kill is a zombie that dies by a hit of the player's (its last damage came from him): counted once, and paid -
+	  2 for an ordinary zombie (GLAInfantryTerrorist), the others by their build cost against it.
+	- the Humvee destroyed ends the run. */
+static const Real kZombieNear = 160.0f, kZombieFar = 480.0f;		// 40 to 120 m (4 units = 1 m)
+static const Real kZombieAreaRadius = 4000.0f;										// "in the area": 1 km around the Humvee
+static const Real kZombieRemoveDistance = 12000.0f;							// parked 3 km away ...
+static const UnsignedInt kZombieRemoveFrames = 60 * LOGICFRAMES_PER_SECOND;	// ... for a minute: taken away
+static const UnsignedInt kZombieHouseRest = 4 * LOGICFRAMES_PER_SECOND;
+static const UnsignedInt kZombieHuntFrames = 3 * LOGICFRAMES_PER_SECOND;	// the original TEAM_HUNT every 3 s
+static const UnsignedInt kZombieRunOut = 2 * LOGICFRAMES_PER_SECOND;			// out of the house first, then the hunt
+static const Int kZombieStartMoney = 500;
+static const char *const kZombieTypes[7] = { "Demo_GLAInfantryTerrorist", "GLAInfantryTerrorist", "Slth_GLAInfantryTerrorist",
+	"Chem_GLAInfantryTerrorist", "CINE_GLAInfantryTerrorist", "GC_Slth_GLAInfantryTerrorist", "GC_Chem_GLAInfantryTerrorist" };
+static const struct { Int phase; Int w[7]; } kZombieMix[6] = {
+	{ 1, { 100, 0, 0, 0, 0, 0, 0 } }, { 4, { 70, 30, 0, 0, 0, 0, 0 } }, { 7, { 50, 30, 20, 0, 0, 0, 0 } },
+	{ 10, { 40, 25, 20, 10, 5, 0, 0 } }, { 13, { 35, 25, 15, 12, 8, 5, 0 } }, { 16, { 30, 22, 15, 13, 10, 7, 3 } } };
+static const char *const kZombieTruck = "GLAVehicleBombTruck";
+static const char *const kZombieOrdinary = "GLAInfantryTerrorist";
+
+static Int zombiePhaseAt(Real seconds)
+{
+	const Real first = 11.0f;			// grace 10 s + the legacy first timer's second
+	return seconds < first ? 0 : 1 + (Int)((seconds - first) / 45.0f);
+}
+
+/// Logic frames between two zombies in this phase (continuous_rules.spawn_gap_ticks; 30 ticks a second, as the game).
+static UnsignedInt zombieGapFrames(Int phase)
+{
+	static const Int bands[5] = { 1, 3, 6, 10, 16 };
+	Int band = 1;
+	for (Int i = 0; i < 5; ++i) if (bands[i] <= phase) band = bands[i];
+	const Real size = 12.0f, growth = 6.0f, interval = 45.0f, rateLimit = 2.0f;
+	Real rate = (size + (band - 1) * (growth + size / 10.0f)) / interval;
+	if (rate < 0.2f) rate = 0.2f;
+	if (rate > rateLimit) rate = rateLimit;
+	return (UnsignedInt)ceilf(30.0f / rate);
+}
+
+static unsigned long long zombieHash(unsigned long long v)
+{
+	v ^= v >> 33; v *= 0xff51afd7ed558ccdULL; v ^= v >> 33; v *= 0xc4ceb9fe1a85ec53ULL; v ^= v >> 33;
+	return v;
+}
+
+GXWorldStream::HouseBudget &GXWorldStream::houseBudget(unsigned long long id)
+{
+	std::map<unsigned long long, HouseBudget>::iterator it = m_houses.find(id);
+	if (it == m_houses.end()) {
+		HouseBudget b;
+		b.left = 3 + (Int)(zombieHash(id) % 6ULL);		// 3 .. 8, the same for this house every time
+		b.lastFrame = 0;
+		it = m_houses.insert(std::make_pair(id, b)).first;
+	}
+	return it->second;
+}
+
+Int GXWorldStream::zombieReward(const std::string &tmpl)
+{
+	// 2 for the ordinary one; the others by their build cost against it (the original paid a share of the cost)
+	const ThingTemplate *t = TheThingFactory->findTemplate(AsciiString(tmpl.c_str()), FALSE);
+	const ThingTemplate *o = TheThingFactory->findTemplate(AsciiString(kZombieOrdinary), FALSE);
+	Player *zombies = ThePlayerList->findPlayerWithNameKey(NAMEKEY("Zombies"));
+	if (t == nullptr || o == nullptr || zombies == nullptr) return 2;
+	const Int ordinary = o->calcCostToBuild(zombies), cost = t->calcCostToBuild(zombies);
+	if (ordinary <= 0) return 2;
+	const Int r = (Int)floorf(2.0f * (Real)cost / (Real)ordinary + 0.5f);
+	return r < 1 ? 1 : r;
+}
+
+void GXWorldStream::zombieStart()
+{
+	m_zActive = FALSE;
+	m_zOver = FALSE;
+	m_zombies.clear();
+	m_zByObject.clear();
+	m_houses.clear();
+	m_zPhase = m_zTrucks = m_zKills = m_zMoney = m_zAlive = 0;
+	m_zNearLeft = m_zNearHouses = 0;
+	m_zEndFrame = 0;
+	if (!m_settings.zombies()) return;
+	Player *zombies = ThePlayerList->findPlayerWithNameKey(NAMEKEY("Zombies"));
+	Player *local = ThePlayerList->getLocalPlayer();
+	if (zombies == nullptr || local == nullptr) {
+		wsLog("zombie run: the base map has no Zombies side (it is not the Z variant): no zombies");
+		return;
+	}
+	// the run starts with 500 (the player buys infantry and upgrades from the Humvee)
+	Money *money = local->getMoney();
+	if (money != nullptr) {
+		money->withdraw(money->countMoney(), FALSE);
+		money->deposit(kZombieStartMoney, FALSE, FALSE);
+	}
+	m_zActive = TRUE;
+	m_zStartFrame = TheGameLogic->getFrame();
+	m_zNextFrame = m_zStartFrame;
+	m_zLastHunt = m_zLastCount = m_zStartFrame;
+	m_zRoll = (UnsignedInt)(zombieHash((unsigned long long)m_spawnX * 31ULL + (unsigned long long)m_spawnY) & 0xFFFFFFFFu);
+	wsLog("zombie run: started, limit %d alive, %d to start", m_settings.zombieCap, kZombieStartMoney);
+}
+
+/** One zombie (or a Bomb Truck) out of a house near the Humvee; FALSE when no house has a place now. */
+Bool GXWorldStream::zombieSpawn(Bool truck)
+{
+	Object *humvee = findVehicle();
+	Player *zombies = ThePlayerList->findPlayerWithNameKey(NAMEKEY("Zombies"));
+	if (humvee == nullptr || zombies == nullptr || TheAI == nullptr || TheAI->pathfinder() == nullptr) return FALSE;
+	// the type: the phase's mix (a pseudo-random roll, as the original's counter that jumps by 37 every frame)
+	std::string tmplName = truck ? kZombieTruck : kZombieOrdinary;
+	if (!truck) {
+		Int mix = 0;
+		for (Int i = 0; i < 6; ++i) if (kZombieMix[i].phase <= m_zPhase) mix = i;
+		m_zRoll = m_zRoll * 1664525u + 1013904223u;
+		Int roll = (Int)((m_zRoll >> 8) % 100u);
+		for (Int t = 0; t < 7; ++t) {
+			if (roll < kZombieMix[mix].w[t]) { tmplName = kZombieTypes[t]; break; }
+			roll -= kZombieMix[mix].w[t];
+		}
+	}
+	const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(tmplName.c_str()), FALSE);
+	if (tmpl == nullptr) {
+		tmplName = kZombieOrdinary;		// a type the build does not have
+		tmpl = TheThingFactory->findTemplate(AsciiString(tmplName.c_str()), FALSE);
+		if (tmpl == nullptr) return FALSE;
+	}
+	const Coord3D hp = *humvee->getPosition();
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	Pathfinder *pf = TheAI->pathfinder();
+	auto clearAt = [&](Real x, Real y) {
+		Coord3D p; p.x = x; p.y = y; p.z = 0.0f;
+		PathfindCell *cell = pf->getClippedCell(LAYER_GROUND, &p);
+		return cell != nullptr && cell->getType() == PathfindCell::CELL_CLEAR;
+	};
+	// the candidates: every face of every house in reach, scored (lower is better)
+	struct Cand { Real score; Coord3D at; Coord3D out; unsigned long long house; };
+	std::vector<Cand> cands;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->populated || !inWindow(c->cx, c->cy)) continue;
+		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+		if (ox + chunkUnits < hp.x - kZombieFar || ox > hp.x + kZombieFar || oy + chunkUnits < hp.y - kZombieFar || oy > hp.y + kZombieFar) continue;
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			const ChunkObject &o = c->objects[i];
+			if (o.kind != KIND_BUILDING || o.created == INVALID_ID) continue;
+			const Real dx = ox + o.x - hp.x, dy = oy + o.y - hp.y;
+			const Real d = sqrtf(dx * dx + dy * dy);
+			if (d < kZombieNear || d > kZombieFar) continue;
+			HouseBudget &b = houseBudget(o.id);
+			if (b.left <= 0 || (b.lastFrame != 0 && frame - b.lastFrame < kZombieHouseRest)) continue;
+			Object *house = TheGameLogic->findObjectByID(o.created);
+			if (house == nullptr || house->isEffectivelyDead() || !house->isKindOf(KINDOF_STRUCTURE)) continue;
+			const GeometryInfo &g = house->getGeometryInfo();
+			const Real a = house->getOrientation(), ca = cosf(a), sa = sinf(a);
+			const Real major = g.getMajorRadius(), minor = g.getGeomType() == GEOMETRY_BOX ? g.getMinorRadius() : g.getMajorRadius();
+			const Coord3D &c0 = *house->getPosition();
+			// the four faces: the middle of each, a step outside
+			const Real fx[4] = { ca, -ca, -sa, sa }, fy[4] = { sa, -sa, ca, -ca }, half[4] = { major, major, minor, minor };
+			const Bool onScreen = [&]() {
+				ICoord2D s;
+				return TheTacticalView != nullptr && TheTacticalView->worldToScreenTriReturn(&c0, &s) == View::WTS_INSIDE_FRUSTUM;
+			}();
+			for (Int f = 0; f < 4; ++f) {
+				const Real step = truck ? 30.0f : 12.0f;
+				Coord3D at;
+				at.x = c0.x + fx[f] * (half[f] + step);
+				at.y = c0.y + fy[f] * (half[f] + step);
+				// clear ground there and on the run out (a Bomb Truck: a road's width of it)
+				Bool ok = clearAt(at.x, at.y) && clearAt(at.x + fx[f] * 30.0f, at.y + fy[f] * 30.0f) && clearAt(at.x + fx[f] * 60.0f, at.y + fy[f] * 60.0f);
+				if (ok && truck) {
+					ok = clearAt(at.x - fy[f] * 15.0f, at.y + fx[f] * 15.0f) && clearAt(at.x + fy[f] * 15.0f, at.y - fx[f] * 15.0f) &&
+						clearAt(at.x + fx[f] * 90.0f, at.y + fy[f] * 90.0f);
+				}
+				if (!ok) continue;
+				// away from the Humvee is better (out of its sight behind the house), off the screen is better still
+				const Real facing = (fx[f] * dx + fy[f] * dy) / (d > 1.0f ? d : 1.0f);		// +1: the face looks away
+				Cand cand;
+				cand.score = (onScreen ? 400.0f : 0.0f) - facing * 150.0f + fabsf(d - 300.0f) * 0.5f +
+					(Real)((zombieHash(o.id ^ (unsigned long long)frame) & 63ULL));
+				cand.at = at;
+				cand.at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
+				cand.out.x = at.x + fx[f] * 80.0f;
+				cand.out.y = at.y + fy[f] * 80.0f;
+				cand.out.z = TheTerrainLogic->getGroundHeight(cand.out.x, cand.out.y);
+				cand.house = o.id;
+				cands.push_back(cand);
+			}
+		}
+	}
+	if (cands.empty()) return FALSE;
+	size_t best = 0;
+	for (size_t i = 1; i < cands.size(); ++i) if (cands[i].score < cands[best].score) best = i;
+	const Cand &c = cands[best];
+	Object *z = TheThingFactory->newObject(tmpl, zombies->getDefaultTeam());
+	if (z == nullptr) return FALSE;
+	z->setOrientation(atan2f(c.out.y - c.at.y, c.out.x - c.at.x));
+	z->setPosition(&c.at);
+	zombies->getDefaultTeam()->setActive();
+	if (z->getAIUpdateInterface() != nullptr) z->getAIUpdateInterface()->aiMoveToPosition(&c.out, CMD_FROM_AI);
+	HouseBudget &b = houseBudget(c.house);
+	--b.left;
+	b.lastFrame = frame;
+	Zombie rec;
+	rec.obj = z->getID();
+	rec.house = c.house;
+	rec.tmpl = tmplName;
+	rec.state = Z_ALIVE;
+	rec.truck = truck;
+	rec.bornFrame = frame;
+	rec.farSince = 0;
+	m_zByObject[rec.obj] = (Int)m_zombies.size();
+	m_zombies.push_back(rec);
+	return TRUE;
+}
+
+/** The houses within kZombieAreaRadius of the Humvee that are in the window, and the zombies they still hold (a house
+not asked yet counts with its full 3 .. 8). */
+void GXWorldStream::zombieCountNear()
+{
+	m_zNearLeft = m_zNearHouses = 0;
+	Object *humvee = findVehicle();
+	if (humvee == nullptr) return;
+	const Coord3D hp = *humvee->getPosition();
+	const Real chunkUnits = m_n * MAP_XY_FACTOR, r2 = kZombieAreaRadius * kZombieAreaRadius;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+		if (ox + chunkUnits < hp.x - kZombieAreaRadius || ox > hp.x + kZombieAreaRadius ||
+				oy + chunkUnits < hp.y - kZombieAreaRadius || oy > hp.y + kZombieAreaRadius) continue;
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			const ChunkObject &o = c->objects[i];
+			if (o.kind != KIND_BUILDING || (o.flags & OBJECT_FLAG_DESTROYED)) continue;
+			const Real dx = ox + o.x - hp.x, dy = oy + o.y - hp.y;
+			if (dx * dx + dy * dy > r2) continue;
+			const Int left = houseBudget(o.id).left;
+			m_zNearLeft += left;
+			if (left > 0) ++m_zNearHouses;
+		}
+	}
+}
+
+void GXWorldStream::zombieUpdate()
+{
+	if (!m_zActive) return;
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	Player *local = ThePlayerList->getLocalPlayer();
+	Object *humvee = findVehicle();
+	if (!m_zOver && humvee == nullptr) {
+		m_zOver = TRUE;
+		m_zEndFrame = frame;
+		wsLog("zombie run: the Humvee was destroyed - %d kills, phase %d, %.0f s", m_zKills, m_zPhase,
+			(Real)(frame - m_zStartFrame) / LOGICFRAMES_PER_SECOND);
+	}
+
+	// kills and deaths: a zombie in the game that is dead now (its death is seen before the object goes)
+	m_zAlive = 0;
+	for (size_t i = 0; i < m_zombies.size(); ++i) {
+		Zombie &z = m_zombies[i];
+		if (z.state == Z_PARKED) { ++m_zAlive; continue; }
+		if (z.state != Z_ALIVE) continue;
+		Object *obj = TheGameLogic->findObjectByID(z.obj);
+		if (obj != nullptr && !obj->isEffectivelyDead()) { ++m_zAlive; continue; }
+		Bool byPlayer = FALSE;
+		if (obj != nullptr && obj->getBodyModule() != nullptr && local != nullptr) {
+			const DamageInfo *last = obj->getBodyModule()->getLastDamageInfo();
+			if (last != nullptr) {
+				Object *src = TheGameLogic->findObjectByID(last->in.m_sourceID);
+				byPlayer = src != nullptr ? src->getControllingPlayer() == local :
+					(last->in.m_sourcePlayerMask & local->getPlayerMask()) != 0;
+			}
+		}
+		if (byPlayer && !m_zOver) {
+			++m_zKills;
+			const Int reward = zombieReward(z.tmpl);
+			m_zMoney += reward;
+			if (local->getMoney() != nullptr) local->getMoney()->deposit((UnsignedInt)reward, FALSE);
+		}
+		m_zByObject.erase(z.obj);
+		z.obj = INVALID_ID;
+		z.state = Z_GONE;
+	}
+
+	// a horde parked far behind: taken away after a minute (it would hold the limit), its house gets it back
+	if (humvee != nullptr) {
+		const Real chunkUnits = m_n * MAP_XY_FACTOR;
+		const double hx = (double)m_winCx * chunkUnits + humvee->getPosition()->x, hy = (double)m_winCy * chunkUnits + humvee->getPosition()->y;
+		for (size_t k = 0; k < m_parkedUnits.size();) {
+			const ParkedUnit &u = m_parkedUnits[k];
+			if (u.zombie < 0 || u.zombie >= (Int)m_zombies.size()) { ++k; continue; }
+			Zombie &z = m_zombies[(size_t)u.zombie];
+			const double dx = u.ax - hx, dy = u.ay - hy;
+			if (dx * dx + dy * dy < (double)kZombieRemoveDistance * kZombieRemoveDistance) { z.farSince = 0; ++k; continue; }
+			if (z.farSince == 0) z.farSince = frame;
+			if (frame - z.farSince < kZombieRemoveFrames) { ++k; continue; }
+			z.state = Z_GONE;
+			++houseBudget(z.house).left;
+			--m_zAlive;
+			m_parkedUnits[k] = m_parkedUnits.back();
+			m_parkedUnits.pop_back();
+		}
+	}
+
+	// every 3 s the zombies out of their houses hunt (the original TEAM_HUNT)
+	if (frame - m_zLastHunt >= kZombieHuntFrames) {
+		m_zLastHunt = frame;
+		for (size_t i = 0; i < m_zombies.size(); ++i) {
+			const Zombie &z = m_zombies[i];
+			if (z.state != Z_ALIVE || frame - z.bornFrame < kZombieRunOut) continue;
+			Object *obj = TheGameLogic->findObjectByID(z.obj);
+			if (obj != nullptr && obj->getAIUpdateInterface() != nullptr) obj->getAIUpdateInterface()->aiHunt(CMD_FROM_AI);
+		}
+	}
+	if (frame - m_zLastCount >= LOGICFRAMES_PER_SECOND) {
+		m_zLastCount = frame;
+		zombieCountNear();
+	}
+	if (m_zOver) return;
+
+	// the pace: the phase by simulation time, Bomb Trucks queued on entering phases 5 .. 40
+	const Int phase = zombiePhaseAt((Real)(frame - m_zStartFrame) / LOGICFRAMES_PER_SECOND);
+	while (m_zPhase < phase) {
+		++m_zPhase;
+		if (m_zPhase >= 5 && m_zPhase <= 40 && m_zPhase % 5 == 0) m_zTrucks += m_zPhase / 5 < 3 ? m_zPhase / 5 : 3;
+	}
+	if (m_zPhase < 1 || frame < m_zNextFrame) return;
+	// one through the gate, or the gate waits (a full limit, no house): no catching up later
+	if (m_zAlive >= m_settings.zombieCap) return;
+	const Bool truck = m_zTrucks > 0;
+	if (zombieSpawn(truck)) {
+		if (truck) --m_zTrucks;
+		++m_zAlive;
+		m_zNextFrame = frame + zombieGapFrames(m_zPhase);
+	} else {
+		m_zNextFrame = frame + LOGICFRAMES_PER_SECOND / 2;		// look again in half a second
+	}
+}
+
+void GXWorldStream::zombieEnd()
+{
+	m_zActive = FALSE;
+	m_zombies.clear();
+	m_zByObject.clear();
+	m_houses.clear();
+	for (size_t i = 0; i < m_hudLines.size(); ++i) {
+		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_hudLines[i]);
+	}
+	m_hudLines.clear();
+}
+
+/** The run's numbers, top left under the overlay's place: phase, time, kills, money earned, the living zombies and
+the limit, and what the houses around still hold. */
+void GXWorldStream::drawZombieHud()
+{
+	if (!m_zActive || TheDisplayStringManager == nullptr || TheFontLibrary == nullptr || TheGameLogic == nullptr) return;
+	const UnsignedInt end = m_zOver ? m_zEndFrame : TheGameLogic->getFrame();
+	const Int seconds = (Int)((end - m_zStartFrame) / LOGICFRAMES_PER_SECOND);
+	UnicodeString text[3];
+	if (m_zPhase < 1 && !m_zOver) {
+		text[0].format(L"ZOMBIE RUN   preparation: %d s", 11 - seconds > 0 ? 11 - seconds : 0);
+	} else {
+		text[0].format(L"ZOMBIE RUN   phase %d   time %d:%02d   kills %d   earned $%d", m_zPhase, seconds / 60, seconds % 60, m_zKills, m_zMoney);
+	}
+	text[1].format(L"Zombies alive: %d / %d", m_zAlive, m_settings.zombieCap);
+	text[2].format(L"Left in the houses within 1 km: %d (in %d houses)", m_zNearLeft, m_zNearHouses);
+	if (m_zOver) text[2].format(L"THE HUMVEE IS DESTROYED - the run is over: %d kills, phase %d, %d:%02d", m_zKills, m_zPhase, seconds / 60, seconds % 60);
+	if (m_hudLines.empty()) {
+		GameFont *font = TheFontLibrary->getFont(AsciiString("Arial"), 14, TRUE);
+		for (Int i = 0; i < 3; ++i) {
+			DisplayString *s = TheDisplayStringManager->newDisplayString();
+			if (s == nullptr) break;
+			s->setFont(font);
+			m_hudLines.push_back(s);
+		}
+	}
+	Int y = m_settings.debugOverlay ? 140 : 40;
+	for (size_t i = 0; i < m_hudLines.size(); ++i) {
+		m_hudLines[i]->setText(text[i]);
+		m_hudLines[i]->draw(12, y, i == 2 && m_zOver ? 0xFFFF4040 : 0xFFFFE080, 0xFF000000);
+		y += 22;
+	}
+}
+
 void GXWorldStream::onGameEnded()
 {
 	if (!m_active) return;
@@ -2282,6 +2727,7 @@ void GXWorldStream::onGameEnded()
 	if (TheRadar != nullptr) TheRadar->setStreamView(1.0f);
 	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
 	restoreLighting();
+	zombieEnd();
 	clearWater();
 	if (TheTacticalView != nullptr) {
 		TheTacticalView->setCameraAreaConstraintsEnabled(TRUE);
@@ -2732,6 +3178,7 @@ void GXWorldStream::logicUpdate()
 		}
 	}
 	createQueued(24);
+	zombieUpdate();
 }
 
 // ------------------------------------------------------------------------------------------------ overlay
@@ -2739,6 +3186,7 @@ void GXWorldStream::logicUpdate()
 lines of text: where the camera looks (GPS), the window, and what is loaded. */
 void GXWorldStream::drawOverlay()
 {
+	if (m_active) drawZombieHud();
 	if (!m_settings.debugOverlay || TheTacticalView == nullptr || TheDisplay == nullptr || TheTerrainLogic == nullptr) return;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	const Real size = m_window * chunkUnits;
