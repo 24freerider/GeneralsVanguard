@@ -588,6 +588,7 @@ private:
 	Bool m_keyDriving = FALSE;
 	Bool m_reversing = FALSE;
 	Real m_reverseSpeed = 0.0f;
+	Real m_driveSpeed = 0.0f;								///< arrow driving: units per frame along the heading (< 0 reversing)
 	Real m_driveHeading = 0.0f;								///< the heading of the last order's goal
 	Int m_driveKeys = 0;											///< the arrows held at the last order (bits)
 	UnsignedInt m_driveOrderFrame = 0;
@@ -2133,16 +2134,17 @@ void GXWorldStream::setFreeCamera(Bool on)
 }
 
 /** DRIVING WITH THE ARROWS (GXWorldSettings::keyDriving, the camera locked on the Humvee), relative to the car as in a
-racing game, not to the screen: Up drives on ahead, Left / Right steer (the goal swings that way off the car's own
-heading; alone they turn it on the spot), Down reverses - the game's vehicles cannot, so the car is slid backwards
-by hand (a steady speed, the steering mirrored as a car's is, stopped by anything in the way). The forward order is a
-move to a point well ahead, given again only when the keys change, the car turned away from it or it is near: an
-order every few frames kept the turret from ever turning to a target. Letting go stops the car. */
+racing game, not to the screen. The car is driven directly, frame by frame - speed along its heading, gas, brake,
+reverse, coasting to a stop, steering that bites with speed (mirrored in reverse) - and stopped by anything solid a
+bumper's length ahead. No AI orders while driving: move orders made the steering late and kept resetting the turret
+(and the command bar); this way the AI stays idle, the turret takes its own targets and fires, the shop stays. Once
+the car stands and no arrow is held, the mouse orders it again. */
 void GXWorldStream::driveWithKeys()
 {
 	Object *vehicle = findVehicle();
 	if (vehicle == nullptr || !m_settings.keyDriving || !followingVehicle() || vehicle->getAIUpdateInterface() == nullptr) {
 		m_keyDriving = m_reversing = FALSE;
+		m_driveSpeed = 0.0f;
 		return;
 	}
 	const Bool up = GXWorldKeyDown(GXKEY_UP), down = GXWorldKeyDown(GXKEY_DOWN);
@@ -2150,68 +2152,56 @@ void GXWorldStream::driveWithKeys()
 	const Int keys = (up ? 1 : 0) | (down ? 2 : 0) | (left ? 4 : 0) | (right ? 8 : 0);
 	AIUpdateInterface *ai = vehicle->getAIUpdateInterface();
 	const UnsignedInt frame = TheGameLogic->getFrame();
+	(void)frame;
+	// a car of its own: speed along the heading, gas / brake / reverse, coasting, steering that bites with speed
+	const Real kTop = 2.6f, kReverseTop = 1.2f;							// units per logic frame (~70 km/h, ~35 km/h)
+	const Real kGas = 0.07f, kBrake = 0.16f, kDrag = 0.035f;			// per frame
+	const Real kTurn = 0.055f;															// rad per frame at full speed
 	const Real steer = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
-	if (keys == 0) {
-		if (m_keyDriving && !m_reversing) ai->aiIdle(CMD_FROM_AI);		// let go: the car stops
-		m_keyDriving = m_reversing = FALSE;
-		m_driveKeys = 0;
-		return;
-	}
-	if (down && !up) {
-		// reverse: stop the locomotor once, then slide back a step a frame (about 30 km/h after a short pull-away)
-		if (!m_reversing) {
-			ai->aiIdle(CMD_FROM_AI);
-			m_reversing = TRUE;
-			m_reverseSpeed = 0.0f;
-		}
+	Real v = m_driveSpeed;
+	if (keys == 0 && !m_keyDriving) return;				// the mouse drives
+	if (!m_keyDriving) {
+		// the arrows take over: what the AI was doing with it stops (once - no orders while driving, so the turret
+		// keeps its own targets and the command bar stays)
+		ai->aiIdle(CMD_FROM_AI);
+		v = 0.0f;
 		m_keyDriving = TRUE;
-		m_driveKeys = keys;
-		const Real kReverseTop = 1.1f, kReverseGain = 0.06f, kReverseTurn = 0.03f;		// units / frame, rad / frame
-		m_reverseSpeed = m_reverseSpeed + kReverseGain > kReverseTop ? kReverseTop : m_reverseSpeed + kReverseGain;
-		Real angle = vehicle->getOrientation() - steer * kReverseTurn * (m_reverseSpeed / kReverseTop);
-		Coord3D pos = *vehicle->getPosition();
-		Coord3D back = pos;
-		back.x -= cosf(angle) * m_reverseSpeed;
-		back.y -= sinf(angle) * m_reverseSpeed;
-		// what is behind the bumper must be passable
-		Coord3D probe = back;
-		probe.x -= cosf(angle) * 20.0f;
-		probe.y -= sinf(angle) * 20.0f;
+	}
+	if (up && !down) v = v < 0.0f ? v + kBrake : v + kGas;
+	else if (down && !up) v = v > 0.0f ? v - kBrake : v - kGas * 0.7f;
+	else v = v > 0.0f ? (v - kDrag > 0.0f ? v - kDrag : 0.0f) : (v + kDrag < 0.0f ? v + kDrag : 0.0f);
+	v = v > kTop ? kTop : v < -kReverseTop ? -kReverseTop : v;
+	// steering: a car turns as it rolls (reversing, the other way round); standing, a slow turn on the spot
+	const Real roll = fabsf(v) / kTop;
+	const Real bite = roll > 0.05f ? (roll < 0.35f ? roll / 0.35f : 1.0f) : 0.25f;
+	Real angle = vehicle->getOrientation() + steer * kTurn * bite * (v < -0.01f ? -1.0f : 1.0f);
+	Coord3D pos = *vehicle->getPosition();
+	Coord3D next = pos;
+	next.x += cosf(angle) * v;
+	next.y += sinf(angle) * v;
+	// whatever is a bumper's length ahead (or behind) must be passable: a wall, a house, deep water stops the car
+	if (fabsf(v) > 0.001f) {
+		const Real dir = v > 0.0f ? 1.0f : -1.0f;
+		Coord3D probe = next;
+		probe.x += cosf(angle) * 22.0f * dir;
+		probe.y += sinf(angle) * 22.0f * dir;
 		PathfindCell *cell = TheAI != nullptr && TheAI->pathfinder() != nullptr ? TheAI->pathfinder()->getClippedCell(LAYER_GROUND, &probe) : nullptr;
 		if (cell == nullptr || (cell->getType() != PathfindCell::CELL_CLEAR && cell->getType() != PathfindCell::CELL_RUBBLE)) {
-			m_reverseSpeed = 0.0f;
-			return;
+			v = 0.0f;
+			next = pos;
 		}
-		back.z = TheTerrainLogic->getGroundHeight(back.x, back.y);
-		vehicle->setOrientation(angle);
-		vehicle->setPosition(&back);
-		TheAI->pathfinder()->updatePos(vehicle, &back);
+	}
+	m_driveSpeed = v;
+	if (keys == 0 && v == 0.0f) {						// stopped and let go: the mouse may order it again
+		m_keyDriving = FALSE;
 		return;
 	}
-	m_reversing = FALSE;
-	const Real heading = vehicle->getOrientation() + steer * (up ? 0.6f : 1.2f);		// ~35 deg driving, ~70 on the spot
-	Real turned = heading - m_driveHeading;
-	while (turned > 3.14159265f) turned -= 6.2831853f;
-	while (turned < -3.14159265f) turned += 6.2831853f;
-	const Coord3D *goalNow = ai->getGoalPosition();
-	Real left2 = 0.0f;
-	if (goalNow != nullptr) {
-		const Real gx = goalNow->x - vehicle->getPosition()->x, gy = goalNow->y - vehicle->getPosition()->y;
-		left2 = gx * gx + gy * gy;
+	vehicle->setOrientation(angle);
+	if (next.x != pos.x || next.y != pos.y) {
+		next.z = TheTerrainLogic->getGroundHeight(next.x, next.y);
+		vehicle->setPosition(&next);
+		if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->updatePos(vehicle, &next);
 	}
-	const Bool fresh = !m_keyDriving || keys != m_driveKeys || !ai->isMoving() || left2 < 150.0f * 150.0f ||
-		(fabsf(turned) > 0.3f && frame - m_driveOrderFrame >= 8);
-	if (!fresh) return;
-	const Real reach = up ? 400.0f : 60.0f;
-	Coord3D goal = *vehicle->getPosition();
-	goal.x += cosf(heading) * reach;
-	goal.y += sinf(heading) * reach;
-	goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
-	ai->aiMoveToPosition(&goal, CMD_FROM_AI);
-	m_keyDriving = TRUE;
-	m_driveKeys = keys;
-	m_driveHeading = heading;
-	m_driveOrderFrame = frame;
 }
 
 void GXWorldStream::handleKeys()
