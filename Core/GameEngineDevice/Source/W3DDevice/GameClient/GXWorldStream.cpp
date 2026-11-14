@@ -637,7 +637,8 @@ private:
 	Int zombieReward(const std::string &tmpl);
 	HouseBudget &houseBudget(unsigned long long id);
 	Int m_selectionMismatch = 0;
-	Int m_nothingSelected = 0;
+	Bool m_driveWasSelected = FALSE;
+	ObjectID m_turretTarget = INVALID_ID;
 	void selectVehicle(Object *vehicle);
 	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
 	double m_pathsDue = 0.0;
@@ -1918,15 +1919,10 @@ void GXWorldStream::checkVehicleSelection()
 	Drawable *draw = vehicle->getDrawable();
 	// the zombie run: with nothing selected at all (two checks in a row) the Humvee is selected again - it is the shop,
 	// and its command bar must not just go away
-	if (m_settings.zombies() && TheInGameUI->getSelectCount() == 0) {
-		if (++m_nothingSelected >= 2) {
-			m_nothingSelected = 0;
-			wsLog("nothing was selected: the Humvee (the shop) is selected again");
-			selectVehicle(vehicle);
-		}
+	if (TheInGameUI->getSelectCount() == 0) {
+		m_selectionMismatch = 0;
 		return;
 	}
-	m_nothingSelected = 0;
 	const Bool onScreen = draw->isSelected();
 	AIGroupPtr group = TheAI->createGroup();
 #if RETAIL_COMPATIBLE_AIGROUP
@@ -2201,10 +2197,14 @@ void GXWorldStream::driveWithKeys()
 	else v = v > 0.0f ? (v - kDrag > 0.0f ? v - kDrag : 0.0f) : (v + kDrag < 0.0f ? v + kDrag : 0.0f);
 	if (v > kTop) v = kTop;
 	if (v < -kReverseTop) v = -kReverseTop;
-	// driving keeps the Humvee selected: its command bar (the shop) stays (a deselection is logged, to be found)
-	if (frame % 15 == 0 && vehicle->getDrawable() != nullptr && !vehicle->getDrawable()->isSelected()) {
-		wsLog("the Humvee was deselected while driving: selected again");
-		selectVehicle(vehicle);
+	// a deselection while driving is logged (to find what does it), the selection is left alone
+	{
+		const Bool selected = vehicle->getDrawable() != nullptr && vehicle->getDrawable()->isSelected();
+		if (m_driveWasSelected && !selected) {
+			wsLog("the Humvee was deselected while driving (keys %d, speed %.2f, %d selected)", keys, v,
+				TheInGameUI != nullptr ? TheInGameUI->getSelectCount() : -1);
+		}
+		m_driveWasSelected = selected;
 	}
 	// THE TURRET: no AI order moves the car, so nothing picks targets for the turret; it is given the nearest living
 	// enemy in its weapon's reach every third of a second (a turret aims and fires on its own while the hull drives)
@@ -2213,11 +2213,22 @@ void GXWorldStream::driveWithKeys()
 		const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
 		const Weapon *weapon = vehicle->getCurrentWeapon();
 		if (tur != TURRET_INVALID && weapon != nullptr) {
-			PartitionFilterRelationship enemies(vehicle, PartitionFilterRelationship::ALLOW_ENEMIES);
-			PartitionFilterAlive living;
-			PartitionFilter *filters[] = { &enemies, &living, nullptr };
-			Object *target = ThePartitionManager->getClosestObject(vehicle, weapon->getAttackRange(vehicle), FROM_CENTER_2D, filters);
-			ai->setTurretTargetObject(tur, target, FALSE);
+			// keep the target while it lives and is in reach (a new one every time made the turret jerk about)
+			const Real range = weapon->getAttackRange(vehicle);
+			Object *current = TheGameLogic->findObjectByID(m_turretTarget);
+			Bool keep = FALSE;
+			if (current != nullptr && !current->isEffectivelyDead()) {
+				const Real dx = current->getPosition()->x - vehicle->getPosition()->x, dy = current->getPosition()->y - vehicle->getPosition()->y;
+				keep = dx * dx + dy * dy <= range * range;
+			}
+			if (!keep) {
+				PartitionFilterRelationship enemies(vehicle, PartitionFilterRelationship::ALLOW_ENEMIES);
+				PartitionFilterAlive living;
+				PartitionFilter *filters[] = { &enemies, &living, nullptr };
+				Object *target = ThePartitionManager->getClosestObject(vehicle, range, FROM_CENTER_2D, filters);
+				m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
+				ai->setTurretTargetObject(tur, target, FALSE);
+			}
 		}
 	}
 	// steering: a car turns as it rolls (reversing, the other way round); standing, a slow turn on the spot
