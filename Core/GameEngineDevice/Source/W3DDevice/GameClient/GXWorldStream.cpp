@@ -154,6 +154,11 @@ const Int kStartRing = 4;
 const Int kLatePerFrame = 6;
 const double kPathDelay = 0.5;
 const Int kMaxWindow = 25;
+// the zombie run: a shift of 6 chunks (~1 km), and none while more than kZombieFightCount zombies are within
+// kZombieFightRadius of the camera (unless it is at the window's very edge)
+const Int kZombieShiftStep = 6;
+const Real kZombieFightRadius = 1000.0f;		// 250 m
+const Int kZombieFightCount = 3;
 
 enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
@@ -581,6 +586,9 @@ private:
 	void checkVehicleSelection();							///< the screen and the simulation agree whether the test vehicle is selected
 	void driveWithKeys();											///< the arrows drive the followed Humvee (car-game style)
 	Bool m_keyDriving = FALSE;
+	Bool m_reversing = FALSE;
+	Real m_reverseSpeed = 0.0f;
+	Real m_driveHeading = 0.0f;								///< the heading of the last order's goal
 	Int m_driveKeys = 0;											///< the arrows held at the last order (bits)
 	UnsignedInt m_driveOrderFrame = 0;
 	// ---- the world's look: darkness and the fog (GXWorldSettings::darkness / worldView)
@@ -619,6 +627,7 @@ private:
 	void zombieUpdate();
 	Bool zombieSpawn(Bool truck);
 	void zombieCountNear();
+	Int zombiesNear(const Coord3D &at, Real radius);
 	void zombieEnd();
 	void drawZombieHud();
 	Int zombieReward(const std::string &tmpl);
@@ -2123,16 +2132,17 @@ void GXWorldStream::setFreeCamera(Bool on)
 	wsLog("free camera %s", on ? "ON" : "off");
 }
 
-/** DRIVING WITH THE ARROWS (the camera locked on the Humvee), relative to the car as in a racing game, not to the
-screen: Up drives on ahead, Left / Right steer (the goal swings that way off the car's own heading), Down brakes to a
-stop; Left / Right alone turn it on the spot. The order is a move to a point a little ahead, given again every few
-frames while a key is held, so the pathfinder still takes it round what is in the way. Letting go stops the car;
-the mouse orders as before when no arrow is held. */
+/** DRIVING WITH THE ARROWS (GXWorldSettings::keyDriving, the camera locked on the Humvee), relative to the car as in a
+racing game, not to the screen: Up drives on ahead, Left / Right steer (the goal swings that way off the car's own
+heading; alone they turn it on the spot), Down reverses - the game's vehicles cannot, so the car is slid backwards
+by hand (a steady speed, the steering mirrored as a car's is, stopped by anything in the way). The forward order is a
+move to a point well ahead, given again only when the keys change, the car turned away from it or it is near: an
+order every few frames kept the turret from ever turning to a target. Letting go stops the car. */
 void GXWorldStream::driveWithKeys()
 {
 	Object *vehicle = findVehicle();
-	if (vehicle == nullptr || !followingVehicle() || vehicle->getAIUpdateInterface() == nullptr) {
-		m_keyDriving = FALSE;
+	if (vehicle == nullptr || !m_settings.keyDriving || !followingVehicle() || vehicle->getAIUpdateInterface() == nullptr) {
+		m_keyDriving = m_reversing = FALSE;
 		return;
 	}
 	const Bool up = GXWorldKeyDown(GXKEY_UP), down = GXWorldKeyDown(GXKEY_DOWN);
@@ -2140,29 +2150,67 @@ void GXWorldStream::driveWithKeys()
 	const Int keys = (up ? 1 : 0) | (down ? 2 : 0) | (left ? 4 : 0) | (right ? 8 : 0);
 	AIUpdateInterface *ai = vehicle->getAIUpdateInterface();
 	const UnsignedInt frame = TheGameLogic->getFrame();
+	const Real steer = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
 	if (keys == 0) {
-		if (m_keyDriving) ai->aiIdle(CMD_FROM_PLAYER);		// let go: the car stops
-		m_keyDriving = FALSE;
+		if (m_keyDriving && !m_reversing) ai->aiIdle(CMD_FROM_AI);		// let go: the car stops
+		m_keyDriving = m_reversing = FALSE;
 		m_driveKeys = 0;
 		return;
 	}
 	if (down && !up) {
-		if (!m_keyDriving || m_driveKeys != keys) ai->aiIdle(CMD_FROM_PLAYER);		// the brake
+		// reverse: stop the locomotor once, then slide back a step a frame (about 30 km/h after a short pull-away)
+		if (!m_reversing) {
+			ai->aiIdle(CMD_FROM_AI);
+			m_reversing = TRUE;
+			m_reverseSpeed = 0.0f;
+		}
 		m_keyDriving = TRUE;
 		m_driveKeys = keys;
+		const Real kReverseTop = 1.1f, kReverseGain = 0.06f, kReverseTurn = 0.03f;		// units / frame, rad / frame
+		m_reverseSpeed = m_reverseSpeed + kReverseGain > kReverseTop ? kReverseTop : m_reverseSpeed + kReverseGain;
+		Real angle = vehicle->getOrientation() - steer * kReverseTurn * (m_reverseSpeed / kReverseTop);
+		Coord3D pos = *vehicle->getPosition();
+		Coord3D back = pos;
+		back.x -= cosf(angle) * m_reverseSpeed;
+		back.y -= sinf(angle) * m_reverseSpeed;
+		// what is behind the bumper must be passable
+		Coord3D probe = back;
+		probe.x -= cosf(angle) * 20.0f;
+		probe.y -= sinf(angle) * 20.0f;
+		PathfindCell *cell = TheAI != nullptr && TheAI->pathfinder() != nullptr ? TheAI->pathfinder()->getClippedCell(LAYER_GROUND, &probe) : nullptr;
+		if (cell == nullptr || (cell->getType() != PathfindCell::CELL_CLEAR && cell->getType() != PathfindCell::CELL_RUBBLE)) {
+			m_reverseSpeed = 0.0f;
+			return;
+		}
+		back.z = TheTerrainLogic->getGroundHeight(back.x, back.y);
+		vehicle->setOrientation(angle);
+		vehicle->setPosition(&back);
+		TheAI->pathfinder()->updatePos(vehicle, &back);
 		return;
 	}
-	if (m_keyDriving && keys == m_driveKeys && frame - m_driveOrderFrame < 6) return;
-	const Real steer = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
+	m_reversing = FALSE;
 	const Real heading = vehicle->getOrientation() + steer * (up ? 0.6f : 1.2f);		// ~35 deg driving, ~70 on the spot
-	const Real reach = up ? 160.0f : 50.0f;
+	Real turned = heading - m_driveHeading;
+	while (turned > 3.14159265f) turned -= 6.2831853f;
+	while (turned < -3.14159265f) turned += 6.2831853f;
+	const Coord3D *goalNow = ai->getGoalPosition();
+	Real left2 = 0.0f;
+	if (goalNow != nullptr) {
+		const Real gx = goalNow->x - vehicle->getPosition()->x, gy = goalNow->y - vehicle->getPosition()->y;
+		left2 = gx * gx + gy * gy;
+	}
+	const Bool fresh = !m_keyDriving || keys != m_driveKeys || !ai->isMoving() || left2 < 150.0f * 150.0f ||
+		(fabsf(turned) > 0.3f && frame - m_driveOrderFrame >= 8);
+	if (!fresh) return;
+	const Real reach = up ? 400.0f : 60.0f;
 	Coord3D goal = *vehicle->getPosition();
 	goal.x += cosf(heading) * reach;
 	goal.y += sinf(heading) * reach;
 	goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
-	ai->aiMoveToPosition(&goal, CMD_FROM_PLAYER);
+	ai->aiMoveToPosition(&goal, CMD_FROM_AI);
 	m_keyDriving = TRUE;
 	m_driveKeys = keys;
+	m_driveHeading = heading;
 	m_driveOrderFrame = frame;
 }
 
@@ -2319,7 +2367,9 @@ void GXWorldStream::applyWorldLook()
 		else ThePartitionManager->revealMapForPlayerPermanently(p);
 	}
 	m_lightSaved = FALSE;
-	if (m_settings.darkness <= 0 || TheWritableGlobalData == nullptr) return;
+	// the darkness is a veil over the drawn world (drawOverlay), not the scene's lights any more: dimmed lights left
+	// the buildings black on a bright ground and went wrong when the world shifted
+	if (TheWritableGlobalData == nullptr || TRUE) return;
 	const TimeOfDay tod = TheGlobalData->m_timeOfDay;
 	const Real d = (Real)(m_settings.darkness > 100 ? 100 : m_settings.darkness) / 100.0f;
 	const Real k = 1.0f - 0.75f * d;					// 100 %: a quarter of the light
@@ -2607,6 +2657,18 @@ void GXWorldStream::zombieCountNear()
 	}
 }
 
+Int GXWorldStream::zombiesNear(const Coord3D &at, Real radius)
+{
+	Int n = 0;
+	for (std::map<ObjectID, Int>::iterator it = m_zByObject.begin(); it != m_zByObject.end(); ++it) {
+		Object *z = TheGameLogic->findObjectByID(it->first);
+		if (z == nullptr || z->isEffectivelyDead()) continue;
+		const Real dx = z->getPosition()->x - at.x, dy = z->getPosition()->y - at.y;
+		if (dx * dx + dy * dy <= radius * radius) ++n;
+	}
+	return n;
+}
+
 void GXWorldStream::zombieUpdate()
 {
 	if (!m_zActive) return;
@@ -2834,9 +2896,12 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	// every unit on its way somewhere: its goal is a point of the window, which moves with the ground too (else it
 	// would keep heading for the old spot - the same place on screen, the middle of the camera)
 	std::vector<std::pair<ObjectID, Coord3D> > goals;
+	// (not a zombie: it hunts again after the shift; not a unit in a fight: its target moves with it, and a move order
+	// would call the attack off)
 	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
 		AIUpdateInterface *ai = obj->getAIUpdateInterface();
-		if (ai != nullptr && ai->isMoving() && ai->getGoalPosition() != nullptr) {
+		if (ai != nullptr && ai->isMoving() && ai->getGoalPosition() != nullptr && !ai->isAttacking() &&
+				m_zByObject.find(obj->getID()) == m_zByObject.end()) {
 			goals.push_back(std::make_pair(obj->getID(), *ai->getGoalPosition()));
 		}
 	}
@@ -2885,6 +2950,24 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		goal.x -= dx;
 		goal.y -= dy;
 		obj->getAIUpdateInterface()->aiMoveToPosition(&goal, CMD_FROM_AI);
+	}
+	// the zombie run: the horde the window left behind is not parked - it comes on from the window's edge (a chunk
+	// inside, out of sight that far back), and every zombie hunts again at once
+	if (m_zActive) {
+		const Real extent = m_window * m_n * MAP_XY_FACTOR, inset = m_n * MAP_XY_FACTOR;
+		for (std::map<ObjectID, Int>::iterator it = m_zByObject.begin(); it != m_zByObject.end(); ++it) {
+			Object *z = TheGameLogic->findObjectByID(it->first);
+			if (z == nullptr || z->isEffectivelyDead()) continue;
+			Coord3D p = *z->getPosition();
+			const Bool out = p.x < 0.0f || p.y < 0.0f || p.x >= extent || p.y >= extent;
+			if (out) {
+				p.x = p.x < inset ? inset : p.x > extent - inset ? extent - inset : p.x;
+				p.y = p.y < inset ? inset : p.y > extent - inset ? extent - inset : p.y;
+				p.z = TheTerrainLogic->getGroundHeight(p.x, p.y);
+				z->setPosition(&p);
+			}
+			if (z->getAIUpdateInterface() != nullptr) z->getAIUpdateInterface()->aiHunt(CMD_FROM_AI);
+		}
 	}
 	// units the window left behind are kept off the map (they would be pulled back onto it and hurt), and the ones
 	// the window came back to stand again where they stood
@@ -3089,6 +3172,15 @@ void GXWorldStream::logicUpdate()
 			const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
 			dcx = (fx >= m_window - kEdgeMargin || fx < kEdgeMargin) ? fx - mid : 0;
 			dcy = (fy >= m_window - kEdgeMargin || fy < kEdgeMargin) ? fy - mid : 0;
+			if (m_zActive && (dcx != 0 || dcy != 0)) {
+				// the zombie run: a shorter step (more of the horde stays in the window), and none in a fight - while
+				// zombies are close the shift waits, unless the camera is right at the edge
+				const Int step = kZombieShiftStep;
+				dcx = dcx > step ? step : dcx < -step ? -step : dcx;
+				dcy = dcy > step ? step : dcy < -step ? -step : dcy;
+				const Bool atEdge = fx < 2 || fy < 2 || fx >= m_window - 2 || fy >= m_window - 2;
+				if (!atEdge && zombiesNear(focus, kZombieFightRadius) > kZombieFightCount) dcx = dcy = 0;
+			}
 			if (dcx != 0 && !stripReady(dcx, 0)) { (dcx > 0 ? readyE : readyW) = FALSE; }
 			if (dcy != 0 && !stripReady(0, dcy)) { (dcy > 0 ? readyN : readyS) = FALSE; }
 		} else {
@@ -3126,7 +3218,8 @@ void GXWorldStream::logicUpdate()
 				const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
 				const Bool followed = followingVehicle();
 				const Int ahead = followed ? 6 : 3;
-				const Int east = m_window - kEdgeMargin - mid, west = kEdgeMargin - 1 - mid;
+				Int east = m_window - kEdgeMargin - mid, west = kEdgeMargin - 1 - mid;
+				if (m_zActive) { east = east < kZombieShiftStep ? east : kZombieShiftStep; west = -east; }
 				const Int sx = fx >= m_window - kEdgeMargin - ahead ? east : fx < kEdgeMargin + ahead ? west : 0;
 				const Int sy = fy >= m_window - kEdgeMargin - ahead ? east : fy < kEdgeMargin + ahead ? west : 0;
 				if (sx != 0) stripReady(sx, 0);
@@ -3234,6 +3327,13 @@ void GXWorldStream::logicUpdate()
 lines of text: where the camera looks (GPS), the window, and what is loaded. */
 void GXWorldStream::drawOverlay()
 {
+	// DARKNESS: a night-blue veil over the drawn world, up to 70 % at 100 - the ground, the town, the units and every
+	// chunk that comes later alike, with nothing to recompute; the HUD's text and the control bar are drawn above it
+	if (m_active && m_settings.darkness > 0 && TheDisplay != nullptr) {
+		const Int d = m_settings.darkness > 100 ? 100 : m_settings.darkness;
+		const UnsignedInt alpha = (UnsignedInt)(d * 178 / 100);
+		TheDisplay->drawFillRect(0, 0, TheDisplay->getWidth(), TheDisplay->getHeight(), (alpha << 24) | 0x00060A1C);
+	}
 	if (m_active) drawZombieHud();
 	if (!m_settings.debugOverlay || TheTacticalView == nullptr || TheDisplay == nullptr || TheTerrainLogic == nullptr) return;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;

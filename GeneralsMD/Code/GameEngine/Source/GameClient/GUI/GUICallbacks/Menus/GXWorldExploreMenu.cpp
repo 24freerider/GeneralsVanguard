@@ -84,6 +84,7 @@ static GameWindow *s_darkLabel = nullptr;
 static GameWindow *s_darkSlider = nullptr;		///< 0..100 % darker
 static GameWindow *s_capLabel = nullptr;
 static GameWindow *s_capSlider = nullptr;			///< the zombies alive at once, in steps of kCapStep
+static GameWindow *s_keyDriving = nullptr;		///< the arrows drive the followed Humvee
 static const Int kCapStep = 50;
 static const Int kCapMin = 50, kCapMax = 3000;
 static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25 };		// 25: the 4 km world (GXWorldStream.cpp, THE BIG WINDOW)
@@ -149,6 +150,7 @@ static void readSettings()
 	s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
 	if (s_debugOverlay) s_settings.debugOverlay = GadgetCheckBoxIsChecked(s_debugOverlay);
 	if (s_wireframe) s_settings.wireframe = GadgetCheckBoxIsChecked(s_wireframe);
+	if (s_keyDriving) s_settings.keyDriving = GadgetCheckBoxIsChecked(s_keyDriving);
 	if (s_darkSlider) s_settings.darkness = GadgetSliderGetPosition(s_darkSlider);
 	if (s_capSlider) s_settings.zombieCap = GadgetSliderGetPosition(s_capSlider) * kCapStep;
 	if (s_settings.zombieCap < kCapMin) s_settings.zombieCap = kCapMin;
@@ -316,7 +318,7 @@ static void openScreen()
 		return;
 	TheWorldStream->connect();
 
-	const Int w = CodeGuiScaleX(560), h = CodeGuiScaleY(580);
+	const Int w = CodeGuiScaleX(560), h = CodeGuiScaleY(590);
 	const Int x = (CodeGuiScreenW() - w) / 2, y = (CodeGuiScreenH() - h) / 2;
 	s_screen = CodeGuiPanel(nullptr, x, y, w, h, screenSystem, "GXWorldExplore:Screen", WIN_STATUS_ABOVE);
 	if (s_screen == nullptr)
@@ -334,7 +336,7 @@ static void openScreen()
 	cy += row + CodeGuiScaleY(10);
 	CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"Spawn point:", FALSE, 11);
 	cy += row;
-	const Int settingsH = 7 * row + CodeGuiScaleY(7 * 6);
+	const Int settingsH = 8 * row + CodeGuiScaleY(8 * 6);
 	const Int listH = h - cy - 2 * row - settingsH - CodeGuiScaleY(34);
 	s_list = CodeGuiListbox(s_screen, pad, cy, w - 2 * pad, listH, "GXWorldExplore:Places", 12, FALSE, TRUE, 11);
 	cy += listH + CodeGuiScaleY(8);
@@ -362,7 +364,10 @@ static void openScreen()
 	s_worldView = CodeGuiButton(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:WorldView", L"WORLD",
 		L"Revealed: everything visible. Grey: fog everywhere but near your units. Black: what you have not explored yet is black.");
 	cy += row + CodeGuiScaleY(6);
-	s_darkLabel = CodeGuiLabel(s_screen, pad, cy, half, row, "GXWorldExplore:DarkLabel", L"", FALSE, 11);
+	s_keyDriving = CodeGuiCheckbox(s_screen, pad, cy, w - 2 * pad, row, "GXWorldExplore:KeyDriving",
+		L"Arrow keys drive the Humvee (camera locked on it): Up ahead, Left / Right steer, Down reverse", s_settings.keyDriving);
+	cy += row + CodeGuiScaleY(6);
+	s_darkLabel =CodeGuiLabel(s_screen, pad, cy, half, row, "GXWorldExplore:DarkLabel", L"", FALSE, 11);
 	s_capLabel = CodeGuiLabel(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:CapLabel", L"", FALSE, 11);
 	cy += row;
 	s_darkSlider = CodeGuiHSlider(s_screen, pad, cy, half, row, "GXWorldExplore:Dark", 0, 100);
@@ -395,7 +400,7 @@ static void closeScreen()
 	TheWindowManager->winDestroy(s_screen);
 	s_screen = s_entry = s_list = s_status = s_search = s_start = s_back = nullptr;
 	s_grid = s_mode = s_follow = s_layerBuildings = s_layerRoads = s_layerTrees = s_debugOverlay = s_wireframe = nullptr;
-	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = nullptr;
+	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = s_keyDriving = nullptr;
 	s_starting = FALSE;
 	if (s_mainParent != nullptr)
 		TheWindowManager->winSetFocus(s_mainParent);
