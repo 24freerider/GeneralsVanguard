@@ -3705,6 +3705,36 @@ void GXWorldStream::logicUpdate()
 lines of text: where the camera looks (GPS), the window, and what is loaded. */
 void GXWorldStream::drawOverlay()
 {
+	// ZHE_FPSLOG=1: one line a second with the frame times of the drawn frames (this is called once per frame), so
+	// two builds can be compared at the same place: frames, mean, 95th percentile, worst, and hitches over 25 / 50 ms
+	static const Bool s_fpsLog = getenv("ZHE_FPSLOG") != nullptr && getenv("ZHE_FPSLOG")[0] == '1';
+	if (s_fpsLog && m_active) {
+		static std::chrono::steady_clock::time_point s_last, s_secondStart;
+		static std::vector<double> s_ms;
+		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+		if (s_last.time_since_epoch().count() != 0) {
+			s_ms.push_back(std::chrono::duration<double, std::milli>(now - s_last).count());
+		} else {
+			s_secondStart = now;
+		}
+		s_last = now;
+		if (now - s_secondStart >= std::chrono::seconds(1) && !s_ms.empty()) {
+			std::vector<double> sorted(s_ms);
+			std::sort(sorted.begin(), sorted.end());
+			double sum = 0.0;
+			Int over25 = 0, over50 = 0;
+			for (size_t i = 0; i < sorted.size(); ++i) {
+				sum += sorted[i];
+				if (sorted[i] > 25.0) ++over25;
+				if (sorted[i] > 50.0) ++over50;
+			}
+			fprintf(stderr, "[ZHEFPS] frames=%d avg=%.1f p95=%.1f max=%.1f over25=%d over50=%d chunks=%d\n",
+				(Int)sorted.size(), sum / sorted.size(), sorted[(sorted.size() * 95) / 100 < sorted.size() ? (sorted.size() * 95) / 100 : sorted.size() - 1],
+				sorted.back(), over25, over50, (Int)m_chunks.size());
+			s_ms.clear();
+			s_secondStart = now;
+		}
+	}
 	// DARKNESS: a night-blue veil over the drawn world, up to 70 % at 100 - the ground, the town, the units and every
 	// chunk that comes later alike, with nothing to recompute; the HUD's text and the control bar are drawn above it
 	if (m_active && m_settings.darkness > 0 && TheDisplay != nullptr) {
