@@ -56,7 +56,8 @@ std::string GXWorldWideToUtf8(const std::wstring &wide);
 /// World Exploration's own keys (Ctrl+F9 free camera, Ctrl+F10 overlay, Page Up / Down pitch), read straight from
 /// the device: true while held, and only while the game window has the focus.
 enum GXWorldKey { GXKEY_CTRL, GXKEY_F9, GXKEY_F10, GXKEY_PAGE_UP, GXKEY_PAGE_DOWN,
-	GXKEY_UP, GXKEY_DOWN, GXKEY_LEFT, GXKEY_RIGHT };	// the arrows: driving the followed Humvee
+	GXKEY_UP, GXKEY_DOWN, GXKEY_LEFT, GXKEY_RIGHT,	// the arrows: driving the followed Humvee
+	GXKEY_SHIFT };																	// its nitro
 bool GXWorldKeyDown(GXWorldKey key);
 
 /// zlib inflate of exactly rawSize bytes; false when the data is damaged.

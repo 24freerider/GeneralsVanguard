@@ -82,6 +82,8 @@
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Damage.h"
+#include "GameLogic/Locomotor.h"
+#include "GameLogic/Weapon.h"
 #include "Common/Money.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/ExperienceTracker.h"
@@ -589,6 +591,11 @@ private:
 	Bool m_reversing = FALSE;
 	Real m_reverseSpeed = 0.0f;
 	Real m_driveSpeed = 0.0f;								///< arrow driving: units per frame along the heading (< 0 reversing)
+	UnsignedInt m_turretAimFrame = 0;					///< arrow driving: the turret's target was picked then
+	Int m_nitroCharges = 0;										///< nitro: one per 50 kills (the zombie run)
+	Int m_nitroKillsUsed = 0;									///< kills already turned into charges
+	UnsignedInt m_nitroUntil = 0;							///< nitro burning until this logic frame
+	Bool m_keyNitro = FALSE;
 	Real m_driveHeading = 0.0f;								///< the heading of the last order's goal
 	Int m_driveKeys = 0;											///< the arrows held at the last order (bits)
 	UnsignedInt m_driveOrderFrame = 0;
@@ -2152,10 +2159,31 @@ void GXWorldStream::driveWithKeys()
 	const Int keys = (up ? 1 : 0) | (down ? 2 : 0) | (left ? 4 : 0) | (right ? 8 : 0);
 	AIUpdateInterface *ai = vehicle->getAIUpdateInterface();
 	const UnsignedInt frame = TheGameLogic->getFrame();
-	(void)frame;
+	// NITRO (Shift): a charge for every 50 kills of the zombie run; a charge burns kNitroFrames at ~70 km/h. Without
+	// it the car keeps the Humvee's own top speed (its locomotor's).
+	const Int kNitroKills = 50;
+	const UnsignedInt kNitroFrames = 4 * LOGICFRAMES_PER_SECOND;
+	while (m_zKills - m_nitroKillsUsed >= kNitroKills) {
+		m_nitroKillsUsed += kNitroKills;
+		++m_nitroCharges;
+	}
+	const Bool shift = GXWorldKeyDown(GXKEY_SHIFT);
+	if (shift && !m_keyNitro && m_nitroCharges > 0 && frame >= m_nitroUntil) {
+		--m_nitroCharges;
+		m_nitroUntil = frame + kNitroFrames;
+		wsLog("nitro: %d charge(s) left", m_nitroCharges);
+	}
+	m_keyNitro = shift;
+	const Bool nitro = frame < m_nitroUntil;
+	Real ownTop = 1.6f;
+	if (ai->getCurLocomotor() != nullptr) {
+		const Real s = ai->getCurLocomotor()->getMaxSpeedForCondition(BODY_PRISTINE);
+		if (s > 0.1f) ownTop = s > 10.0f ? s / LOGICFRAMES_PER_SECOND : s;		// per frame (the INI's per second, read)
+	}
 	// a car of its own: speed along the heading, gas / brake / reverse, coasting, steering that bites with speed
-	const Real kTop = 2.6f, kReverseTop = 1.2f;							// units per logic frame (~70 km/h, ~35 km/h)
-	const Real kGas = 0.07f, kBrake = 0.16f, kDrag = 0.035f;			// per frame
+	const Real kTop = nitro ? 2.6f : ownTop;								// units per logic frame (nitro: ~70 km/h)
+	const Real kReverseTop = ownTop * 0.5f;
+	const Real kGas = nitro ? 0.14f : 0.07f, kBrake = 0.16f, kDrag = 0.035f;			// per frame
 	const Real kTurn = 0.055f;															// rad per frame at full speed
 	const Real steer = (left ? 1.0f : 0.0f) - (right ? 1.0f : 0.0f);
 	Real v = m_driveSpeed;
@@ -2170,7 +2198,22 @@ void GXWorldStream::driveWithKeys()
 	if (up && !down) v = v < 0.0f ? v + kBrake : v + kGas;
 	else if (down && !up) v = v > 0.0f ? v - kBrake : v - kGas * 0.7f;
 	else v = v > 0.0f ? (v - kDrag > 0.0f ? v - kDrag : 0.0f) : (v + kDrag < 0.0f ? v + kDrag : 0.0f);
-	v = v > kTop ? kTop : v < -kReverseTop ? -kReverseTop : v;
+	if (v > kTop) v = v - kBrake > kTop ? v - kBrake : kTop;		// after the nitro: back down, not at once
+	if (v < -kReverseTop) v = -kReverseTop;
+	// THE TURRET: no AI order moves the car, so nothing picks targets for the turret; it is given the nearest living
+	// enemy in its weapon's reach every third of a second (a turret aims and fires on its own while the hull drives)
+	if (frame - m_turretAimFrame >= 10 && ThePartitionManager != nullptr) {
+		m_turretAimFrame = frame;
+		const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
+		const Weapon *weapon = vehicle->getCurrentWeapon();
+		if (tur != TURRET_INVALID && weapon != nullptr) {
+			PartitionFilterRelationship enemies(vehicle, PartitionFilterRelationship::ALLOW_ENEMIES);
+			PartitionFilterAlive living;
+			PartitionFilter *filters[] = { &enemies, &living, nullptr };
+			Object *target = ThePartitionManager->getClosestObject(vehicle, weapon->getAttackRange(vehicle), FROM_CENTER_2D, filters);
+			ai->setTurretTargetObject(tur, target, FALSE);
+		}
+	}
 	// steering: a car turns as it rolls (reversing, the other way round); standing, a slow turn on the spot
 	const Real roll = fabsf(v) / kTop;
 	const Real bite = roll > 0.05f ? (roll < 0.35f ? roll / 0.35f : 1.0f) : 0.25f;
@@ -2485,6 +2528,8 @@ void GXWorldStream::zombieStart()
 	m_zPhase = m_zTrucks = m_zKills = m_zMoney = m_zAlive = 0;
 	m_zNearLeft = m_zNearHouses = 0;
 	m_zEndFrame = 0;
+	m_nitroCharges = m_nitroKillsUsed = 0;
+	m_nitroUntil = 0;
 	if (!m_settings.zombies()) return;
 	Player *zombies = ThePlayerList->findPlayerWithNameKey(NAMEKEY("Zombies"));
 	Player *local = ThePlayerList->getLocalPlayer();
@@ -2780,7 +2825,14 @@ void GXWorldStream::drawZombieHud()
 	} else {
 		text[0].format(L"ZOMBIE RUN   phase %d   time %d:%02d   kills %d   earned $%d", m_zPhase, seconds / 60, seconds % 60, m_zKills, m_zMoney);
 	}
-	text[1].format(L"Zombies alive: %d / %d", m_zAlive, m_settings.zombieCap);
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (now < m_nitroUntil) {
+		text[1].format(L"Zombies alive: %d / %d   NITRO BURNING", m_zAlive, m_settings.zombieCap);
+	} else if (m_nitroCharges > 0) {
+		text[1].format(L"Zombies alive: %d / %d   NITRO READY x%d (Shift)", m_zAlive, m_settings.zombieCap, m_nitroCharges);
+	} else {
+		text[1].format(L"Zombies alive: %d / %d   nitro in %d kills", m_zAlive, m_settings.zombieCap, 50 - (m_zKills - m_nitroKillsUsed));
+	}
 	text[2].format(L"Left in the houses within 1 km: %d (in %d houses)", m_zNearLeft, m_zNearHouses);
 	if (m_zOver) text[2].format(L"THE HUMVEE IS DESTROYED - the run is over: %d kills, phase %d, %d:%02d", m_zKills, m_zPhase, seconds / 60, seconds % 60);
 	if (m_hudLines.empty()) {

@@ -165,6 +165,7 @@ bool GXWorldKeyDown(GXWorldKey key)
 	case GXKEY_DOWN: vk = VK_DOWN; break;
 	case GXKEY_LEFT: vk = VK_LEFT; break;
 	case GXKEY_RIGHT: vk = VK_RIGHT; break;
+	case GXKEY_SHIFT: vk = VK_SHIFT; break;
 	default: return false;
 	}
 	return (GetAsyncKeyState(vk) & 0x8000) != 0;
