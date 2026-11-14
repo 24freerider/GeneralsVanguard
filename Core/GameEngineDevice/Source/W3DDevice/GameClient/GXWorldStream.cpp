@@ -2229,6 +2229,9 @@ void GXWorldStream::driveWithKeys()
 				m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
 				ai->setTurretTargetObject(tur, target, FALSE);
 			}
+			// the turret is updated by the AI's own update, which sleeps while the AI is idle (and it is, while the arrows
+			// drive): without this the turret had its target and never turned to it
+			if (m_turretTarget != INVALID_ID) ai->gxWakeUp();
 		}
 	}
 	// steering: a car turns as it rolls (reversing, the other way round); standing, a slow turn on the spot
