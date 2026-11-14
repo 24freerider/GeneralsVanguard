@@ -729,6 +729,7 @@ private:
 	static void nukeDetonated(const Coord3D *groundPos, Real blastRadius);	///< g_gxNukeDetonated
 	void addCrater(const Coord3D &pos, Real blastRadius);
 	void craterChunk(Chunk *c);						///< the craters this chunk has not had yet, into its heights and ground
+	static void craterPhases(const Crater &k, Real phase[3]);	///< its edge noise's phases (the same for every chunk)
 	void addCraterScorches(const Crater &k);	///< its black, at its place in the window now
 	void redrawCraterScorches();					///< after a shift: the scorches (which do not move) laid again
 	Bool insideCrater(double ax, double ay) const;
@@ -1389,6 +1390,10 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 static const Real kCraterShare = 0.48f;
 static const Real kCraterRim = 1.3f;
 static const Real kCraterClear = 1.15f;		///< out to here (radii) nothing stands: roads, bridges, props, trees
+static const Int kCraterZones = 3;					///< ash, burnt soil, scorched grass (craterChunk)
+static const Real kCraterZoneEdge[kCraterZones] = { 0.65f, 0.95f, 1.3f };	///< each zone's edge (radii, before the noise)
+static const Real kCraterZoneBand = 0.2f;			///< the patchy band across each edge (radii)
+static const Real kCraterGroundReach = 1.65f;	///< the outer zone, its band and the noise stay inside this (radii)
 
 void GXWorldStream::nukeDetonated(const Coord3D *groundPos, Real blastRadius)
 {
@@ -1411,36 +1416,76 @@ void GXWorldStream::craterChunk(Chunk *c)
 	if (c->cratersDone >= m_craters.size()) return;
 	const double cu = (double)m_n * MAP_XY_FACTOR;
 	const double cx0 = c->cx * cu, cy0 = c->cy * cu;
-	// burnt ground (chunkgen.py G_BURNT, a class no chunk uses); a server without it: bare rock
-	Int rock = -1, burnt = -1;
-	for (size_t i = 0; i < m_groundClasses.size(); ++i) {
-		if (m_groundClasses[i] == "RocksMediumType1") rock = (Int)i;
-		if (m_groundClasses[i] == "DirtMediumType2") burnt = (Int)i;
-	}
-	if (burnt >= 0 && (size_t)burnt < m_classToTexture.size() && m_classToTexture[(size_t)burnt] >= 0) rock = burnt;
+	// THE GROUND: three zones (chunkgen.py G_BURNT, G_DIRT, G_SCORCHED; the first and last are in no chunk) - ash in
+	// the middle, burnt soil around it, scorched grass outside - their edges ragged (an angular noise of the crater's
+	// own) and patchy (each cell taken with a chance falling off across a band), so no edge is a circle. A cell keeps
+	// what is more burnt (overlapping craters). A server without the classes: bare rock in the middle only.
+	auto classOf = [&](const char *name) -> Int {
+		for (size_t i = 0; i < m_groundClasses.size(); ++i) {
+			if (m_groundClasses[i] == name && i < m_classToTexture.size() && m_classToTexture[i] >= 0) return (Int)i;
+		}
+		return -1;
+	};
+	Int zoneClass[kCraterZones] = { classOf("DirtMediumType2"), classOf("DirtMediumType1"), classOf("GrassMediumType23brown") };
+	if (zoneClass[0] < 0) zoneClass[0] = classOf("RocksMediumType1");
+	if (zoneClass[2] < 0) zoneClass[1] = zoneClass[2] = -1;		// an old server: no zones, as before
+	auto rankOf = [&](Int cls) -> Int {
+		for (Int z = 0; z < kCraterZones; ++z) {
+			if (cls >= 0 && zoneClass[z] == cls) return kCraterZones - z;
+		}
+		return 0;
+	};
 	const Int n = c->n;
 	const Bool hasGround = c->ground.size() >= (size_t)n * n;
 	for (size_t k = c->cratersDone; k < m_craters.size(); ++k) {
 		const Crater &cr = m_craters[k];
-		const double reach = cr.radius * kCraterRim;
+		const double reach = cr.radius * kCraterGroundReach;
 		if (cr.ax + reach < cx0 || cr.ax - reach > cx0 + cu || cr.ay + reach < cy0 || cr.ay - reach > cy0 + cu) continue;
+		Real phase[3];
+		craterPhases(cr, phase);
 		for (Int j = 0; j < n; ++j) {
 			for (Int i = 0; i < n; ++i) {
 				const double dx = cx0 + i * MAP_XY_FACTOR - cr.ax, dy = cy0 + j * MAP_XY_FACTOR - cr.ay;
 				const Real r = (Real)(sqrt(dx * dx + dy * dy) / cr.radius);
-				if (r >= kCraterRim) continue;
-				Real &z = c->heights[(size_t)j * n + i];
-				if (r < 1.0f) {
-					const Real s = cosf(r * 3.14159265f * 0.5f);
-					z -= cr.depth * s * s;
-				} else {
-					z += cr.depth * 0.15f * sinf((r - 1.0f) / (kCraterRim - 1.0f) * 3.14159265f);
+				if (r >= kCraterGroundReach) continue;
+				if (r < kCraterRim) {
+					Real &z = c->heights[(size_t)j * n + i];
+					if (r < 1.0f) {
+						const Real s = cosf(r * 3.14159265f * 0.5f);
+						z -= cr.depth * s * s;
+					} else {
+						z += cr.depth * 0.15f * sinf((r - 1.0f) / (kCraterRim - 1.0f) * 3.14159265f);
+					}
 				}
-				if (rock >= 0 && hasGround && r < 1.18f) c->ground[(size_t)j * n + i] = (UnsignedByte)rock;
+				if (!hasGround) continue;
+				const Real a = (Real)atan2(dy, dx);
+				const Real re = r / (1.0f + 0.10f * sinf(3.0f * a + phase[0]) + 0.07f * sinf(7.0f * a + phase[1]) +
+					0.05f * sinf(13.0f * a + phase[2]));
+				const long long gx = (long long)c->cx * n + i, gy = (long long)c->cy * n + j;
+				for (Int zone = 0; zone < kCraterZones; ++zone) {
+					const Real edge = kCraterZoneEdge[zone], lo = edge - kCraterZoneBand * 0.5f, hi = edge + kCraterZoneBand * 0.5f;
+					unsigned long long h = (unsigned long long)(gx * 7919LL + gy * 104729LL + zone * 15485863LL) * 0x9E3779B97F4A7C15ULL;
+					h ^= h >> 29;
+					const Real chance = (Real)((h >> 11) & 0xFFFF) / 65536.0f;
+					if (re < lo || (re < hi && chance < (hi - re) / kCraterZoneBand)) {
+						UnsignedByte &g = c->ground[(size_t)j * n + i];
+						if (zoneClass[zone] >= 0 && rankOf(zoneClass[zone]) > rankOf((Int)g)) g = (UnsignedByte)zoneClass[zone];
+						break;
+					}
+				}
 			}
 		}
 	}
 	c->cratersDone = m_craters.size();
+}
+
+void GXWorldStream::craterPhases(const Crater &k, Real phase[3])
+{
+	unsigned long long h = (unsigned long long)((long long)k.ax * 73856093LL ^ (long long)k.ay * 19349663LL);
+	for (Int p = 0; p < 3; ++p) {
+		h = h * 6364136223846793005ULL + 1442695040888963407ULL;
+		phase[p] = (Real)((h >> 40) & 0xFFFF) / 65536.0f * 6.2831853f;
+	}
 }
 
 void GXWorldStream::addCraterScorches(const Crater &k)
@@ -1451,11 +1496,22 @@ void GXWorldStream::addCraterScorches(const Crater &k)
 	const Real extent = (Real)(m_window * cu);
 	if (x < -k.radius * 2.0f || y < -k.radius * 2.0f || x > extent + k.radius * 2.0f || y > extent + k.radius * 2.0f) return;
 	const Vector3 at(x, y, TheTerrainLogic->getGroundHeight(x, y));
-	// layered (each its own type, so none is taken for a duplicate): black in the middle, burnt out to past the rim
-	TheTerrainRenderObject->addScorch(at, k.radius * 1.45f, SCORCH_1);
-	TheTerrainRenderObject->addScorch(at, k.radius * 1.1f, SCORCH_2);
-	TheTerrainRenderObject->addScorch(at, k.radius * 0.8f, SCORCH_3);
-	TheTerrainRenderObject->addScorch(at, k.radius * 0.5f, SCORCH_4);
+	// black in the middle (two layers, each its own type, so neither is taken for a duplicate), and patches around the
+	// burnt soil at the crater's own angles and sizes - no black circle over the ragged zones
+	TheTerrainRenderObject->addScorch(at, k.radius * 0.85f, SCORCH_1);
+	TheTerrainRenderObject->addScorch(at, k.radius * 0.55f, SCORCH_2);
+	unsigned long long h = (unsigned long long)((long long)k.ax * 19349663LL ^ (long long)k.ay * 73856093LL);
+	auto next = [&h]() -> Real {
+		h = h * 6364136223846793005ULL + 1442695040888963407ULL;
+		return (Real)((h >> 40) & 0xFFFF) / 65536.0f;
+	};
+	for (Int s = 0; s < 9; ++s) {
+		const Real a = (s + next() * 0.8f) / 9.0f * 6.2831853f;
+		const Real d = k.radius * (0.7f + 0.45f * next());
+		const Real px = x + cosf(a) * d, py = y + sinf(a) * d;
+		const Vector3 p(px, py, TheTerrainLogic->getGroundHeight(px, py));
+		TheTerrainRenderObject->addScorch(p, k.radius * (0.2f + 0.2f * next()), (Scorches)(SCORCH_1 + s % 4));
+	}
 }
 
 void GXWorldStream::redrawCraterScorches()
@@ -1476,8 +1532,8 @@ void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
 	k.radius = blastRadius * kCraterShare > 80.0f ? blastRadius * kCraterShare : 80.0f;
 	k.depth = k.radius * 0.25f;
 	m_craters.push_back(k);
-	// the chunks of the window under it are written again (applyTerrain digs it in first)
-	const double reach = k.radius * kCraterRim;
+	// the chunks of the window under it are written again (applyTerrain digs it in first), out to its scorched grass
+	const double reach = k.radius * kCraterGroundReach;
 	Int written = 0;
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
