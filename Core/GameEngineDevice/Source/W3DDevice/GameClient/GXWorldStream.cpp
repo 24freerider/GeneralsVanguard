@@ -655,6 +655,7 @@ private:
 	void populate(Chunk *c);
 	void depopulate(Chunk *c);
 	void createQueued(Int budget);
+	void makeRuin(Object *obj);					///< a destroyed building made again: dead, drawn as its collapse left it
 	void rebuildTrees();									///< the window's trees into the terrain's tree buffer
 	void shiftWorld(Int dcx, Int dcy);
 	Object *findVehicle();
@@ -1387,6 +1388,7 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 // bare rock inside, and the game's black scorch marks over it.
 static const Real kCraterShare = 0.48f;
 static const Real kCraterRim = 1.3f;
+static const Real kCraterClear = 1.15f;		///< out to here (radii) nothing stands: roads, bridges, props, trees
 
 void GXWorldStream::nukeDetonated(const Coord3D *groundPos, Real blastRadius)
 {
@@ -1398,7 +1400,7 @@ void GXWorldStream::nukeDetonated(const Coord3D *groundPos, Real blastRadius)
 Bool GXWorldStream::insideCrater(double ax, double ay) const
 {
 	for (size_t k = 0; k < m_craters.size(); ++k) {
-		const double dx = ax - m_craters[k].ax, dy = ay - m_craters[k].ay, r = m_craters[k].radius * kCraterRim;
+		const double dx = ax - m_craters[k].ax, dy = ay - m_craters[k].ay, r = m_craters[k].radius * kCraterClear;
 		if (dx * dx + dy * dy < r * r) return TRUE;
 	}
 	return FALSE;
@@ -1409,10 +1411,13 @@ void GXWorldStream::craterChunk(Chunk *c)
 	if (c->cratersDone >= m_craters.size()) return;
 	const double cu = (double)m_n * MAP_XY_FACTOR;
 	const double cx0 = c->cx * cu, cy0 = c->cy * cu;
-	Int rock = -1;
+	// burnt ground (chunkgen.py G_BURNT, a class no chunk uses); a server without it: bare rock
+	Int rock = -1, burnt = -1;
 	for (size_t i = 0; i < m_groundClasses.size(); ++i) {
 		if (m_groundClasses[i] == "RocksMediumType1") rock = (Int)i;
+		if (m_groundClasses[i] == "DirtMediumType2") burnt = (Int)i;
 	}
+	if (burnt >= 0 && (size_t)burnt < m_classToTexture.size() && m_classToTexture[(size_t)burnt] >= 0) rock = burnt;
 	const Int n = c->n;
 	const Bool hasGround = c->ground.size() >= (size_t)n * n;
 	for (size_t k = c->cratersDone; k < m_craters.size(); ++k) {
@@ -1431,7 +1436,7 @@ void GXWorldStream::craterChunk(Chunk *c)
 				} else {
 					z += cr.depth * 0.15f * sinf((r - 1.0f) / (kCraterRim - 1.0f) * 3.14159265f);
 				}
-				if (rock >= 0 && hasGround && r < 1.08f) c->ground[(size_t)j * n + i] = (UnsignedByte)rock;
+				if (rock >= 0 && hasGround && r < 1.18f) c->ground[(size_t)j * n + i] = (UnsignedByte)rock;
 			}
 		}
 	}
@@ -1488,12 +1493,37 @@ void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
 			TheAI->pathfinder()->invalidateTerrainCache(&cells);
 		}
 	}
+	// nothing stands in it any more: the props go for good (the server keeps them destroyed), the roads and bridges
+	// through it are cut (rebuildRoads, rebuildBridges), the trees are not drawn; a destroyed building stays, a ruin
+	Int props = 0;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		const double cx0 = c->cx * cu, cy0 = c->cy * cu;
+		if (k.ax + reach < cx0 || k.ax - reach > cx0 + cu || k.ay + reach < cy0 || k.ay - reach > cy0 + cu) continue;
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			ChunkObject &o = c->objects[i];
+			if (o.kind != KIND_PROP || (o.flags & OBJECT_FLAG_DESTROYED) || !insideCrater(cx0 + o.x, cy0 + o.y)) continue;
+			if (o.created != INVALID_ID) {
+				Object *obj = TheGameLogic->findObjectByID(o.created);
+				if (obj != nullptr) TheGameLogic->destroyObject(obj);
+				o.created = INVALID_ID;
+			}
+			o.flags |= OBJECT_FLAG_DESTROYED;
+			Writer w;
+			w.put<unsigned long long>(o.id);
+			sendMessage(M_DESTROYED, w.b);
+			++props;
+		}
+	}
+	rebuildBridges(FALSE);
+	if (!m_roadsDirty) m_roadDue = wsNow();
+	m_roadsDirty = TRUE;
 	if (written > 0) {
 		map->recomputeSampleRange();
 		terrainChanged(FALSE);
-		if (!m_pathsDirty) m_pathsDue = wsNow();
-		m_pathsDirty = TRUE;
 	}
+	if (!m_pathsDirty) m_pathsDue = wsNow();
+	m_pathsDirty = TRUE;
 	// what stands on the ground there goes down with it (aircraft and missiles stay where they fly)
 	if (ThePartitionManager != nullptr) {
 		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&pos, (Real)reach, FROM_CENTER_2D, nullptr);
@@ -1509,7 +1539,8 @@ void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
 	if (!m_treesDirty) m_treesDue = wsNow();
 	m_treesDirty = TRUE;
 	m_radarDirty = TRUE;
-	wsLog("nuke crater at %.0f,%.0f: radius %.0f, depth %.0f, %d chunk(s) written", pos.x, pos.y, k.radius, k.depth, written);
+	wsLog("nuke crater at %.0f,%.0f: radius %.0f, depth %.0f, %d chunk(s) written, %d prop(s) gone", pos.x, pos.y, k.radius,
+		k.depth, written, props);
 }
 
 /** WATER. Each chunk brings its water as rectangles at the level the elevation data measured there; the ground
@@ -1658,6 +1689,39 @@ void GXWorldStream::rebuildRoads()
 		// leaves one chunk and enters the next are welded into one (the buffer links pieces by equal points)
 		PointWelder welder;
 		const Real chunkUnits = m_n * MAP_XY_FACTOR;
+		// the nuke craters, in the window's units: a road is cut where it enters one and goes on past it
+		std::vector<Real> holes;		// x y r per crater
+		for (size_t k = 0; k < m_craters.size(); ++k) {
+			holes.push_back((Real)(m_craters[k].ax - m_winCx * (double)chunkUnits));
+			holes.push_back((Real)(m_craters[k].ay - m_winCy * (double)chunkUnits));
+			holes.push_back(m_craters[k].radius * kCraterClear);
+		}
+		auto addSegment = [&](Real x1, Real y1, Real x2, Real y2, TerrainRoadType *type) {
+			// the parts of x1,y1 -> x2,y2 outside every crater (t along it, 0..1)
+			std::vector<std::pair<Real, Real> > keep(1, std::make_pair(0.0f, 1.0f));
+			const Real dx = x2 - x1, dy = y2 - y1, len2 = dx * dx + dy * dy;
+			for (size_t h = 0; h + 2 < holes.size() && len2 > 0.0f; h += 3) {
+				const Real fx = x1 - holes[h], fy = y1 - holes[h + 1], r = holes[h + 2];
+				const Real b = fx * dx + fy * dy, c = fx * fx + fy * fy - r * r, disc = b * b - len2 * c;
+				if (disc <= 0.0f) continue;
+				const Real s = sqrtf(disc), t0 = (-b - s) / len2, t1 = (-b + s) / len2;
+				if (t1 <= 0.0f || t0 >= 1.0f) continue;
+				std::vector<std::pair<Real, Real> > next;
+				for (size_t q = 0; q < keep.size(); ++q) {
+					if (keep[q].first < t0) next.push_back(std::make_pair(keep[q].first, keep[q].second < t0 ? keep[q].second : t0));
+					if (keep[q].second > t1) next.push_back(std::make_pair(keep[q].first > t1 ? keep[q].first : t1, keep[q].second));
+				}
+				keep.swap(next);
+			}
+			for (size_t q = 0; q < keep.size(); ++q) {
+				if ((keep[q].second - keep[q].first) * (keep[q].second - keep[q].first) * len2 < 1.0f) continue;
+				W3DRoadStreamSegment s;
+				s.x1 = x1 + dx * keep[q].first; s.y1 = y1 + dy * keep[q].first;
+				s.x2 = x1 + dx * keep[q].second; s.y2 = y1 + dy * keep[q].second;
+				s.type = type;
+				segments.push_back(s);
+			}
+		};
 		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 			Chunk *c = it->second;
 			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
@@ -1678,11 +1742,7 @@ void GXWorldStream::rebuildRoads()
 				for (Int p = 1; p < line.points(); ++p) {
 					const Int id = welder.add(ox + line.xyz[3 * p], oy + line.xyz[3 * p + 1]);
 					if (id == prev) continue;
-					W3DRoadStreamSegment s;
-					s.x1 = welder.x[prev]; s.y1 = welder.y[prev];
-					s.x2 = welder.x[id]; s.y2 = welder.y[id];
-					s.type = types[line.tmpl];
-					segments.push_back(s);
+					addSegment(welder.x[prev], welder.y[prev], welder.x[id], welder.y[id], types[line.tmpl]);
 					prev = id;
 				}
 			}
@@ -1715,6 +1775,14 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 			for (size_t k = 0; k < c->lines.size(); ++k) {
 				const ChunkLine &line = c->lines[k];
 				if (!(line.flags & ROAD_FLAG_BRIDGE)) continue;
+				// a nuke crater took it: a bridge that reaches into one is not built
+				if (!m_craters.empty()) {
+					Bool hit = FALSE;
+					for (Int p = 0; p < line.points() && !hit; ++p) {
+						hit = insideCrater(c->cx * (double)chunkUnits + line.xyz[3 * p], c->cy * (double)chunkUnits + line.xyz[3 * p + 1]);
+					}
+					if (hit) continue;
+				}
 				Piece piece;
 				piece.name = c->strings[line.tmpl];
 				piece.used = FALSE;
@@ -1889,8 +1957,10 @@ void GXWorldStream::populate(Chunk *c)
 	const ChunkKey key = { c->cx, c->cy };
 	for (size_t i = 0; i < c->objects.size(); ++i) {
 		const ChunkObject &o = c->objects[i];
-		// buildings and the town's props (graves, playgrounds, benches, parked cars) are game objects; trees are not
-		if ((o.kind != KIND_BUILDING && o.kind != KIND_PROP) || (o.flags & OBJECT_FLAG_DESTROYED) || o.created != INVALID_ID) continue;
+		// buildings and the town's props (graves, playgrounds, benches, parked cars) are game objects; trees are not.
+		// A destroyed building comes back as its ruin (createQueued); a destroyed prop does not come back
+		if ((o.kind != KIND_BUILDING && o.kind != KIND_PROP) || o.created != INVALID_ID) continue;
+		if ((o.flags & OBJECT_FLAG_DESTROYED) && o.kind != KIND_BUILDING) continue;
 		Pending p = { key, i };
 		m_createQueue.push_back(p);
 	}
@@ -1904,7 +1974,7 @@ void GXWorldStream::depopulate(Chunk *c)
 		ChunkObject &o = c->objects[i];
 		if (o.created == INVALID_ID) continue;
 		Object *obj = TheGameLogic->findObjectByID(o.created);
-		if (obj == nullptr || obj->isEffectivelyDead()) {
+		if ((obj == nullptr || obj->isEffectivelyDead()) && !(o.flags & OBJECT_FLAG_DESTROYED)) {		// a ruin: told already
 			o.flags |= OBJECT_FLAG_DESTROYED;
 			Writer w;
 			w.put<unsigned long long>(o.id);
@@ -2009,7 +2079,8 @@ void GXWorldStream::createQueued(Int budget)
 		Chunk *c = it->second;
 		if (!c->populated || !inWindow(c->cx, c->cy) || p.index >= c->objects.size()) continue;
 		ChunkObject &o = c->objects[p.index];
-		if (o.created != INVALID_ID || (o.flags & OBJECT_FLAG_DESTROYED)) continue;
+		const Bool ruin = (o.flags & OBJECT_FLAG_DESTROYED) != 0;
+		if (o.created != INVALID_ID || (ruin && o.kind != KIND_BUILDING)) continue;
 		const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(c->strings[o.tmpl].c_str()), FALSE);
 		if (tmpl == nullptr) continue;
 		Object *obj = TheThingFactory->newObject(tmpl, team);
@@ -2020,6 +2091,12 @@ void GXWorldStream::createQueued(Int budget)
 		pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
 		obj->setOrientation(o.angle);
 		obj->setPosition(&pos);
+		if (ruin) {
+			makeRuin(obj);		// destroyed before: it stands again as what its collapse left (no pathfinder cells)
+			o.created = obj->getID();
+			--budget;
+			continue;
+		}
 		for (BehaviorModule **mod = obj->getBehaviorModules(); *mod; ++mod) {
 			CreateModuleInterface *create = (*mod)->getCreate();
 			if (create != nullptr) create->onBuildComplete();
@@ -2029,6 +2106,25 @@ void GXWorldStream::createQueued(Int budget)
 		o.created = obj->getID();
 		--budget;
 	}
+}
+
+/** A building the player destroyed comes back with its chunk as a ruin, not as nothing: drawn as its collapse leaves
+it (POST_COLLAPSE where it has a StructureCollapseUpdate, else RUBBLE), dead (no health bar, no target, no garrison, off
+the radar), and kept out of the pathfinder, as a collapsed building's rubble is walked over. */
+void GXWorldStream::makeRuin(Object *obj)
+{
+	if (obj == nullptr) return;
+	Bool collapses = FALSE;
+	const ModuleInfo &mi = obj->getTemplate()->getBehaviorModuleInfo();
+	for (Int m = 0; m < mi.getCount(); ++m) {
+		if (mi.getNthName(m).compareNoCase("StructureCollapseUpdate") == 0) collapses = TRUE;
+	}
+	Drawable *draw = obj->getDrawable();
+	if (draw != nullptr) {
+		draw->clearModelConditionState(MODELCONDITION_RUBBLE);
+		draw->setModelConditionState(collapses ? MODELCONDITION_POST_COLLAPSE : MODELCONDITION_RUBBLE);
+	}
+	obj->setEffectivelyDead(TRUE);
 }
 
 Object *GXWorldStream::findVehicle()
@@ -3043,7 +3139,7 @@ void GXWorldStream::onGameEnded()
 			ChunkObject &o = c->objects[i];
 			if (o.created == INVALID_ID) continue;
 			Object *obj = TheGameLogic->findObjectByID(o.created);
-			if (obj == nullptr || obj->isEffectivelyDead()) {
+			if ((obj == nullptr || obj->isEffectivelyDead()) && !(o.flags & OBJECT_FLAG_DESTROYED)) {
 				Writer w;
 				w.put<unsigned long long>(o.id);
 				sendMessage(M_DESTROYED, w.b);

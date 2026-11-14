@@ -2193,7 +2193,12 @@ void W3DView::update()
 					m_snapImmediate = FALSE;
 
 				m_pos.z = objpos.z;
-				didScriptedMovement = true;
+				// GeneralsX @bugfix ZeroHourEarth 14/11/2026: a lock counted as scripted movement, which makes the view
+				// take its current height as the wanted one every frame - a wheel zoom on a locked unit (World
+				// Exploration's Humvee) was undone at once. Only a script's camera does that now; a lock the player has
+				// (user controlled, no scripted camera) settles to the height the wheel asks for, as a free view does.
+				if (!m_isUserControlled || isDoingScriptedCamera())
+					didScriptedMovement = true;
 				m_recalcCamera = true;
 			}
 		}
