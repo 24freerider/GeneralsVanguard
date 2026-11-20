@@ -52,6 +52,8 @@
 
 #include <stdlib.h>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <thread>
 #include <vector>
 #include <WW3D2/assetmgr.h>
@@ -1155,37 +1157,42 @@ Int HeightMapRenderObjClass::updateBlock(Int x0, Int y0, Int x1, Int y1,  WorldH
 			gatherTerrainLights(pLightsIterator, lights);
 			const GXTerrainLight *lightData = lights.empty() ? nullptr : lights.data();
 			const Int numLights = (Int)lights.size();
+			// every tile's vertex buffer locked here, on the game thread (the threads only write into what the locks hand
+			// out): the cells go into the backup and the buffer in one pass
+			std::vector<DX8VertexBufferClass::WriteLockClass *> locks(jobs.size(), nullptr);
+			std::vector<VERTEX_FORMAT *> hardware(jobs.size(), nullptr);
+			for (size_t k = 0; k < jobs.size(); ++k)
+			{
+				locks[k] = new DX8VertexBufferClass::WriteLockClass(getVertexBufferTile(jobs[k].i, jobs[k].j));
+				hardware[k] = (VERTEX_FORMAT*)locks[k]->Get_Vertex_Array();
+			}
 			std::atomic<Int> next(0);
 			auto work = [&]() {
 				for (Int k = next++; k < (Int)jobs.size(); k = next++)
 				{
 					const TileJob &t = jobs[k];
-					fillVBCells(getVertexBufferBackup(t.i, t.j), nullptr, t.xMin, t.yMin, t.xMax, t.yMax,
+					fillVBCells(getVertexBufferBackup(t.i, t.j), hardware[k], t.xMin, t.yMin, t.xMax, t.yMax,
 						t.i*VERTEX_BUFFER_TILE_LENGTH, t.j*VERTEX_BUFFER_TILE_LENGTH, pMap, lightData, numLights);
 				}
 			};
+			const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
 			std::vector<std::thread> pool;
 			for (Int t = 1; t < threads; ++t) pool.push_back(std::thread(work));
 			work();
 			for (size_t t = 0; t < pool.size(); ++t) pool[t].join();
-			// the backups into the vertex buffers: each changed row of cells in one copy
-			constexpr Int vertsPerRow = VERTEX_BUFFER_TILE_LENGTH*4;
+			const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 			for (size_t k = 0; k < jobs.size(); ++k)
 			{
+				delete locks[k];		// unlocked, on the game thread
 				const TileJob &t = jobs[k];
-				const Int ox = t.i*VERTEX_BUFFER_TILE_LENGTH, oy = t.j*VERTEX_BUFFER_TILE_LENGTH;
-				const VERTEX_FORMAT *backup = getVertexBufferBackup(t.i, t.j);
-				DX8VertexBufferClass::WriteLockClass lockVtxBuffer(getVertexBufferTile(t.i, t.j));
-				VERTEX_FORMAT *hardware = (VERTEX_FORMAT*)lockVtxBuffer.Get_Vertex_Array();
-				if (hardware != nullptr)
-				{
-					for (Int row = t.yMin; row < t.yMax; ++row)
-					{
-						const Int offset = (row-oy)*vertsPerRow + (t.xMin-ox)*4;
-						memcpy(hardware+offset, backup+offset, (size_t)(t.xMax-t.xMin)*4*sizeof(VERTEX_FORMAT));
-					}
-				}
 				if (m_vbTileBounds) m_vbTileBounds[t.j*m_numVBTilesX+t.i].dirty = true;
+			}
+			static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+			if (s_trace) {
+				const std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
+				fprintf(stderr, "[WORLD] terrain rebuilt: %d tile(s) on %d thread(s): worked out %.1f ms, into the buffers %.1f ms\n",
+					(Int)jobs.size(), threads, std::chrono::duration<double, std::milli>(t1 - t0).count(),
+					std::chrono::duration<double, std::milli>(t2 - t1).count());
 			}
 			return 0;
 		}
