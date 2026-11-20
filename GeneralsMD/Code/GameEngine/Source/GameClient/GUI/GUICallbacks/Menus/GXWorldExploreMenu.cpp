@@ -80,6 +80,7 @@ static GameWindow *s_layerBuildings = nullptr;
 static GameWindow *s_layerRoads = nullptr;
 static GameWindow *s_layerTrees = nullptr;		///< cycles OFF / OPTIMIZED / UNLIMITED
 static GameWindow *s_horizon = nullptr;			///< the far land past the window (GXHorizon)
+static GameWindow *s_traffic = nullptr;			///< civilian cars on the roads
 // HUMVEE: playing as the test vehicle (off: RTS / free camera), and the zombie run that needs it
 static GameWindow *s_mode = nullptr;					///< HUMVEE MODE: ON (test vehicle) / OFF (RTS / free camera)
 static GameWindow *s_follow = nullptr;				///< the camera follows the test vehicle
@@ -148,6 +149,8 @@ static void showSettings()
 		GadgetButtonSetText(s_layerTrees, UnicodeString(s_settings.treeMode == GXWorldSettings::TREES_OFF ? L"TREES: OFF" :
 			s_settings.treeMode == GXWorldSettings::TREES_UNLIMITED ? L"TREES: UNLIMITED" : L"TREES: OPTIMIZED"));
 	setToggle(s_horizon, L"HORIZON (40 KM)", s_settings.horizon);
+	setToggle(s_traffic, L"TRAFFIC", s_settings.traffic && s_settings.roads);
+	if (s_traffic != nullptr) s_traffic->winEnable(s_settings.roads);
 	setToggle(s_follow, L"CAMERA FOLLOWS HUMVEE", s_settings.followCamera);
 	setToggle(s_keyDriving, L"ARROW KEYS DRIVE", s_settings.keyDriving);
 	if (s_follow != nullptr) s_follow->winEnable(vehicle);
@@ -260,6 +263,9 @@ static void settingsFromEnvironment()
 	// ZHE_TIMEOFDAY=map|morning|afternoon|evening|night
 	if ((v = getenv("ZHE_TIMEOFDAY")) != nullptr && v[0] != '\0')
 		s_settings.timeOfDay = (v[0] == 'm' && v[1] == 'o') ? 1 : v[0] == 'a' ? 2 : v[0] == 'e' ? 3 : v[0] == 'n' ? 4 : 0;
+	// ZHE_TRAFFIC=0|1: civilian cars on the roads
+	if ((v = getenv("ZHE_TRAFFIC")) != nullptr && v[0] != '\0')
+		s_settings.traffic = v[0] != '0';
 	// ZHE_HAZE=off|<0..100>: the haze off, or on at that strength
 	if ((v = getenv("ZHE_HAZE")) != nullptr && v[0] != '\0')
 	{
@@ -388,6 +394,7 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				else if (control == s_layerRoads) s_settings.roads = !s_settings.roads;
 				else if (control == s_horizon) s_settings.horizon = !s_settings.horizon;
 				else if (control == s_haze) s_settings.haze = !s_settings.haze;
+				else if (control == s_traffic) s_settings.traffic = !s_settings.traffic;
 				else if (control == s_follow) s_settings.followCamera = !s_settings.followCamera;
 				else if (control == s_keyDriving) s_settings.keyDriving = !s_settings.keyDriving;
 				else if (control == s_debugOverlay) s_settings.debugOverlay = !s_settings.debugOverlay;
@@ -469,7 +476,9 @@ static void openScreen()
 		L"Optimized: every tree near the camera, a third of them farther out. Unlimited: every tree and bush of the area (slower).");
 	s_horizon = CodeGuiRetailButton(p, col2, at(2), half, row, "GXWorldExplore:Horizon", L"HORIZON",
 		L"The real land past the streamed area, out to about 40 km: hills and valleys in their colours, bluer far away.");
-	CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, nullptr, L"The world streams around where the camera looks.");
+	s_traffic = CodeGuiRetailButton(p, pad, at(3), half, row, "GXWorldExplore:Traffic", L"TRAFFIC",
+		L"Civilian cars drive the roads around the camera, on the right-hand lane.");
+	CodeGuiRetailLabel(p, pad, at(4), w - 2 * pad, row, nullptr, L"The world streams around where the camera looks.");
 
 	// HUMVEE: the test vehicle and everything that goes with it, the zombie run too
 	p = s_pages[TAB_HUMVEE];
@@ -536,7 +545,7 @@ static void closeScreen()
 	s_screen = s_entry = s_list = s_status = s_search = s_start = s_back = nullptr;
 	s_grid = s_mode = s_follow = s_layerBuildings = s_layerRoads = s_layerTrees = s_debugOverlay = s_wireframe = nullptr;
 	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = s_keyDriving = s_horizon = nullptr;
-	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = nullptr;
+	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;
