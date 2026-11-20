@@ -143,6 +143,7 @@ public:
 	/// FALSE: every rectangle is taken - the caller rebuilds it all (streamTerrainChanged).
 	Bool streamTerrainRegionChanged(Int x0, Int y0, Int x1, Int y1);
 	void streamWaterChanged(const Int *boxes, Int count);	///< GeneralsX @feature ZeroHourEarth: the streamed water areas changed: the soft shore again
+	void streamWaterAdded(const Int *boxes, Int count);		///< GeneralsX @feature ZeroHourEarth: water areas added since: their shore only
 #if RTS_ZEROHOUR
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed window's roads (W3DRoadBuffer::loadStreamRoads);
 	/// count < 0 = World Exploration ended, back to the map's own roads. Returns the road pieces now in the buffer.
@@ -371,6 +372,7 @@ protected:
 	Int m_numShoreLineTiles;		///<number of tiles in m_shoreLineTilePositions.
 	Int m_numVisibleShoreLineTiles;	///<number of visible tiles.
 	Int m_shoreLineTilePositionsSize;	///<total size of array including unused memory.
+	std::vector<UnsignedByte> m_gxShoreSeen;	///< GeneralsX @feature ZeroHourEarth: tiles streamWaterChanged / Added looked at
 	Real m_currentMinWaterOpacity;		///<current value inside the gradient lookup texture.
 	shoreLineTileSortInfo *m_shoreLineSortInfos;
 	Int m_shoreLineSortInfosSize;

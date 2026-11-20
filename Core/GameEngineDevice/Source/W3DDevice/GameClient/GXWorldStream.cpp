@@ -731,6 +731,7 @@ private:
 	void applyTerrain(Chunk *c, WorldHeightMap *map);
 	void terrainChanged(Bool rebuildPaths);
 	void rebuildWater();										///< the window's water areas, from its chunks
+	void addChunkWater(Chunk *c, std::vector<Int> *boxes);	///< one chunk's water areas, onto the grid and the chain
 	void clearWater();
 	static PolygonTrigger *waterLookup(Real x, Real y, Bool forLogic);	///< g_gxStreamWaterLookup
 	void populate(Chunk *c);
@@ -822,6 +823,8 @@ private:
 	std::vector<PolygonTrigger *> m_waterTriggers;
 	std::vector<std::vector<WaterRect> > m_waterGrid;	///< [slot = (cy - winCy) * window + (cx - winCx)]
 	Bool m_waterDirty = FALSE;
+	Bool m_waterFull = TRUE;								///< the next rebuildWater makes all of it (a shift, a new world)
+	std::vector<ChunkKey> m_waterNew;				///< chunks applied since the last rebuildWater (only theirs is added, if new)
 	double m_lastWaterMs = 0.0;
 	// units the window left behind: kept here, at their place in the world, until it comes back to them
 	struct ParkedUnit
@@ -1544,6 +1547,8 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 	c->applied = TRUE;
 	m_terrainDirty = TRUE;
 	m_waterDirty = TRUE;
+	ChunkKey key = { c->cx, c->cy };
+	m_waterNew.push_back(key);
 }
 
 // ------------------------------------------------------------------------------------------------ nuke craters
@@ -1778,18 +1783,67 @@ void GXWorldStream::clearWater()
 	}
 	m_waterTriggers.clear();
 	m_waterGrid.clear();
+	m_waterFull = TRUE;
 }
 
 void GXWorldStream::rebuildWater()
 {
 	m_waterDirty = FALSE;
 	const double t0 = wsNow();
+	// GeneralsX @feature ZeroHourEarth 20/11/2026: a chunk that came late (its slot still empty, no shift since the last
+	// build) only adds its own water - the whole window's (2,000+ areas, ~30 ms) was made again for each one
+	if (!m_waterFull && !m_waterGrid.empty() && g_gxStreamWaterLookup != nullptr) {
+		Bool fresh = TRUE;
+		std::vector<Chunk *> added;
+		for (size_t k = 0; k < m_waterNew.size() && fresh; ++k) {
+			std::map<ChunkKey, Chunk *>::iterator it = m_chunks.find(m_waterNew[k]);
+			if (it == m_chunks.end()) continue;
+			Chunk *c = it->second;
+			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+			if (!m_waterGrid[(size_t)((c->cy - m_winCy) * m_window + (c->cx - m_winCx))].empty()) fresh = FALSE;
+			else if (std::find(added.begin(), added.end(), c) == added.end()) added.push_back(c);
+		}
+		if (fresh) {
+			std::vector<Int> boxes;
+			for (size_t k = 0; k < added.size(); ++k) addChunkWater(added[k], &boxes);
+			m_waterNew.clear();
+			if (TheTerrainRenderObject != nullptr && !boxes.empty()) {
+				TheTerrainRenderObject->streamWaterAdded(boxes.data(), (Int)(boxes.size() / 4));
+			}
+			m_lastWaterMs = (wsNow() - t0) * 1000.0;
+			return;
+		}
+	}
 	clearWater();
-	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	m_waterGrid.assign((size_t)(m_window * m_window), std::vector<WaterRect>());
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		if (!c->applied || !inWindow(c->cx, c->cy) || c->water.empty()) continue;
+		addChunkWater(c, nullptr);
+	}
+	m_waterFull = FALSE;
+	m_waterNew.clear();
+	g_gxStreamWaterLookup = &GXWorldStream::waterLookup;
+	if (TheTerrainRenderObject != nullptr) {
+		std::vector<Int> boxes;
+		boxes.reserve(m_waterTriggers.size() * 4);
+		for (size_t s = 0; s < m_waterGrid.size(); ++s) {
+			for (size_t k = 0; k < m_waterGrid[s].size(); ++k) {
+				const WaterRect &r = m_waterGrid[s][k];
+				boxes.push_back(r.x0); boxes.push_back(r.y0); boxes.push_back(r.x1); boxes.push_back(r.y1);
+			}
+		}
+		TheTerrainRenderObject->streamWaterChanged(boxes.empty() ? nullptr : boxes.data(), (Int)(boxes.size() / 4));
+	}
+	m_lastWaterMs = (wsNow() - t0) * 1000.0;
+}
+
+/** A chunk's water rectangles as water areas: into its slot of the grid and onto the end of our trigger chain (the
+newest is g_gxStreamWaterFirst). `boxes`: each one's box appended, when given. */
+void GXWorldStream::addChunkWater(Chunk *c, std::vector<Int> *boxes)
+{
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	{
 		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
 		std::vector<WaterRect> &slot = m_waterGrid[(size_t)((c->cy - m_winCy) * m_window + (c->cx - m_winCx))];
 		for (size_t k = 0; k < c->water.size(); ++k) {
@@ -1824,21 +1878,11 @@ void GXWorldStream::rebuildWater()
 			g_gxStreamWaterFirst = t;
 			r.trigger = t;
 			slot.push_back(r);
-		}
-	}
-	g_gxStreamWaterLookup = &GXWorldStream::waterLookup;
-	if (TheTerrainRenderObject != nullptr) {
-		std::vector<Int> boxes;
-		boxes.reserve(m_waterTriggers.size() * 4);
-		for (size_t s = 0; s < m_waterGrid.size(); ++s) {
-			for (size_t k = 0; k < m_waterGrid[s].size(); ++k) {
-				const WaterRect &r = m_waterGrid[s][k];
-				boxes.push_back(r.x0); boxes.push_back(r.y0); boxes.push_back(r.x1); boxes.push_back(r.y1);
+			if (boxes != nullptr) {
+				boxes->push_back(r.x0); boxes->push_back(r.y0); boxes->push_back(r.x1); boxes->push_back(r.y1);
 			}
 		}
-		TheTerrainRenderObject->streamWaterChanged(boxes.empty() ? nullptr : boxes.data(), (Int)(boxes.size() / 4));
 	}
-	m_lastWaterMs = (wsNow() - t0) * 1000.0;
 }
 
 PolygonTrigger *GXWorldStream::waterLookup(Real x, Real y, Bool forLogic)
@@ -3719,6 +3763,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	// terrain picture and the pathfinder (cells moved under every object), the roads, the radar
 	const double tObjects = wsNow();
 	m_waterDirty = TRUE;		// every water area moved with the ground
+	m_waterFull = TRUE;
 	rebuildBridges(TRUE);
 	const double tBridges = wsNow();
 	m_terrainAll = TRUE;		// every cell moved: the whole drawn terrain is rebuilt

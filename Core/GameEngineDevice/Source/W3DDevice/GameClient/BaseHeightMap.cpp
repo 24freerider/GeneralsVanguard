@@ -2790,11 +2790,13 @@ void BaseHeightMapRenderObjClass::streamWaterChanged(const Int *boxes, Int count
 		m_shoreLineTilePositions = NEW shoreLineTileInfo[DEFAULT_MAX_MAP_SHORELINE_TILES];
 		m_shoreLineTilePositionsSize = DEFAULT_MAX_MAP_SHORELINE_TILES;
 	}
+	m_gxShoreSeen.clear();
 	if (count > 0 && TheWaterTransparency->m_transparentWaterDepth != 0 && TheGlobalData->m_showSoftWaterEdge) {
 		// every tile under a box once (boxes of neighbouring brooks overlap), then one sort, as a full scan leaves them
 		const Int border = m_map->getBorderSizeInline();
 		const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
-		std::vector<UnsignedByte> seen((size_t)(w * h), 0);
+		m_gxShoreSeen.assign((size_t)(w * h), 0);		// kept: streamWaterAdded adds to it
+		std::vector<UnsignedByte> &seen = m_gxShoreSeen;
 		for (Int k = 0; k < count; k++) {
 			const Int *b = boxes + 4 * k;
 			const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
@@ -2820,6 +2822,57 @@ void BaseHeightMapRenderObjClass::streamWaterChanged(const Int *boxes, Int count
 			std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
 				[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) { return (UnsignedInt)a.m_xy < (UnsignedInt)b.m_xy; });
 	}
+	recordShoreLineSortInfos();
+}
+
+/** GeneralsX @feature ZeroHourEarth 20/11/2026: water areas added since streamWaterChanged (a chunk that came late):
+only the tiles under the new boxes not seen yet are looked at, then the list is sorted again. */
+void BaseHeightMapRenderObjClass::streamWaterAdded(const Int *boxes, Int count)
+{
+	if (m_map == nullptr || m_shoreLineTilePositions == nullptr || count <= 0) {
+		return;
+	}
+	if (!(TheWaterTransparency->m_transparentWaterDepth != 0 && TheGlobalData->m_showSoftWaterEdge)) {
+		return;
+	}
+	const Int border = m_map->getBorderSizeInline();
+	const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
+	if (m_gxShoreSeen.size() != (size_t)(w * h)) {
+		// no full scan of this map yet: the tiles already listed are the seen ones
+		m_gxShoreSeen.assign((size_t)(w * h), 0);
+		for (Int t = 0; t < m_numShoreLineTiles; t++) {
+			const Int x = m_shoreLineTilePositions[t].m_xy & 0xffff, y = (UnsignedInt)m_shoreLineTilePositions[t].m_xy >> 16;
+			if (x >= 0 && y >= 0 && x < w && y < h) m_gxShoreSeen[(size_t)(y * w + x)] = 1;
+		}
+	}
+	const Int before = m_numShoreLineTiles;
+	for (Int k = 0; k < count; k++) {
+		const Int *b = boxes + 4 * k;
+		const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
+		const Int j0 = std::max((Int)(b[1] / MAP_XY_FACTOR) + border - 1, 0), j1 = std::min((Int)(b[3] / MAP_XY_FACTOR) + border + 2, h);
+		for (Int j = j0; j < j1; j++) {
+			for (Int i = i0; i < i1; i++) {
+				UnsignedByte &s = m_gxShoreSeen[(size_t)(j * w + i)];
+				if (s) continue;
+				s = 1;
+				updateShorelineTile(i, j, border, m_map);
+			}
+		}
+	}
+	if (m_numShoreLineTiles == before) {
+		return;
+	}
+	const Bool xMajor = (m_map->getXExtent() - 1) > (m_map->getYExtent() - 1);
+	if (xMajor)
+		std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+			[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) {
+				const UnsignedInt ka = ((a.m_xy & 0xffff) << 16) | ((UnsignedInt)a.m_xy >> 16);
+				const UnsignedInt kb = ((b.m_xy & 0xffff) << 16) | ((UnsignedInt)b.m_xy >> 16);
+				return ka < kb;
+			});
+	else
+		std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+			[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) { return (UnsignedInt)a.m_xy < (UnsignedInt)b.m_xy; });
 	recordShoreLineSortInfos();
 }
 
