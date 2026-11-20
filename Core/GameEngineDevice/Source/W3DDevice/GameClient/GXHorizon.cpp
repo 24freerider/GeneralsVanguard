@@ -39,6 +39,8 @@
 #include "WW3D2/shader.h"
 #include "WW3D2/rinfo.h"
 #include "WW3D2/camera.h"
+#include "WW3D2/Renderer.h"
+#include "WW3D2/dx8renderer.h"
 
 #include <chrono>
 #include <cmath>
@@ -355,9 +357,21 @@ Bool has(Int level)
 	return level >= 0 && level < LEVELS && (s_levels[level].ready || s_asked[level]);
 }
 
-void render(RenderInfoClass &rinfo, const Vector3 &eye)
+static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderViewport &farVp)
 {
+	struct { CameraClass &Camera; } rinfo = { camera };
 	collect();
+	// ZHE_TRACE: what the horizon does, every few seconds
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	static UnsignedInt s_calls = 0;
+	if (s_trace && (s_calls++ % 600) == 0) {
+		float zn = 0.0f, zf = 0.0f;
+		rinfo.Camera.Get_Clip_Planes(zn, zf);
+		fprintf(stderr, "[WORLD] horizon draw: active %d, levels %d/%d (indices %d/%d, cam cells %d,%d / %d,%d), eye %.0f,%.0f,%.0f, "
+			"clip %.0f..%.0f, window %d,%d\n", (Int)s_active, (Int)s_levels[0].ready, (Int)s_levels[1].ready, s_levels[0].indices,
+			s_levels[1].indices, s_levels[0].camI, s_levels[0].camJ, s_levels[1].camI, s_levels[1].camJ, eye.X, eye.Y, eye.Z, zn, zf,
+			s_winCx, s_winCy);
+	}
 	if (!s_active) return;
 	Bool any = FALSE;
 	Real reach = 0.0f;
@@ -377,6 +391,8 @@ void render(RenderInfoClass &rinfo, const Vector3 &eye)
 		rinfo.Camera.Set_Clip_Planes(zNear, reach);
 		rinfo.Camera.Apply();
 	}
+	// after Apply, which sets the camera's own viewport (depth 0..1) again: the far depth for the draw
+	Renderer::Set_Viewport(farVp);
 	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
 	DX8Wrapper::Set_Material(vmat);
 	REF_PTR_RELEASE(vmat);
@@ -386,6 +402,22 @@ void render(RenderInfoClass &rinfo, const Vector3 &eye)
 	DX8Wrapper::Set_Shader(shader);
 	DX8Wrapper::Set_Texture(0, nullptr);
 	DX8Wrapper::Set_Texture(1, nullptr);
+	DX8Wrapper::Apply_Render_State_Changes();
+	// the depth test itself: the shader sets the compare, not whether the test is on (a pass before may have left it off)
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
+	static const Bool s_traceZ = getenv("ZHE_TRACE") != nullptr;
+	static UnsignedInt s_zCalls = 0;
+	if (s_traceZ && (s_zCalls++ % 600) == 0 && DX8Wrapper::_Get_D3D_Device8() != nullptr) {
+		DWORD zEnable = 0, zFunc = 0, zWrite = 0;
+		D3DVIEWPORT8 vp;
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_ZENABLE, &zEnable);
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_ZFUNC, &zFunc);
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_ZWRITEENABLE, &zWrite);
+		DX8Wrapper::_Get_D3D_Device8()->GetViewport(&vp);
+		fprintf(stderr, "[WORLD] horizon depth: zenable %lu func %lu write %lu, viewport %lu,%lu %lux%lu z %.3f..%.3f\n",
+			(unsigned long)zEnable, (unsigned long)zFunc, (unsigned long)zWrite, (unsigned long)vp.X, (unsigned long)vp.Y,
+			(unsigned long)vp.Width, (unsigned long)vp.Height, vp.MinZ, vp.MaxZ);
+	}
 	// the far level first, then the near one over it
 	for (Int l = LEVELS - 1; l >= 0; --l) {
 		Level &lv = s_levels[l];
@@ -410,6 +442,24 @@ void render(RenderInfoClass &rinfo, const Vector3 &eye)
 		rinfo.Camera.Set_Clip_Planes(zNear, zFar);
 		rinfo.Camera.Apply();
 	}
+}
+
+void drawAfterScene(CameraClass &camera)
+{
+	collect();
+	if (!s_active || (!s_levels[0].ready && !s_levels[1].ready)) return;
+	// the far depth, as the sky's draw does (W3DWater): MinZ = MaxZ = 1, so its LEQUAL test passes only where nothing
+	// was drawn, through the Renderer seam every viewport goes through
+	IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
+	D3DVIEWPORT8 saved;
+	if (dev == nullptr || FAILED(dev->GetViewport(&saved))) return;
+	TheDX8MeshRenderer.Flush();
+	const RenderViewport savedVp = { (unsigned int)saved.X, (unsigned int)saved.Y, (unsigned int)saved.Width, (unsigned int)saved.Height, saved.MinZ, saved.MaxZ };
+	RenderViewport farVp = savedVp;
+	farVp.min_z = 1.0f;
+	farVp.max_z = 1.0f;
+	drawLevels(camera, camera.Get_Position(), farVp);
+	Renderer::Set_Viewport(savedVp);
 }
 
 } // namespace GXHorizon

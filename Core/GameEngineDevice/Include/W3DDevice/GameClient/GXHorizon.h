@@ -22,7 +22,7 @@
 //
 // The world server sends grids of heights and land cover (worldserver/farterrain.py, M_FARTERRAIN); GXWorldStream hands
 // them here. A grid becomes a mesh on a worker thread (positions, the colour of its cover lit by the map's sun, haze,
-// the curve of the Earth); the game thread only uploads it. It is drawn in the sky pass (W3DWater), after the sky, at the
+// the curve of the Earth); the game thread only uploads it. It is drawn after the tactical view's scene, at the
 // far depth without writing depth: the real terrain and everything else always hide it, and its own cells are drawn
 // from the far ones in (rings round the camera), which is the right overlap for a height field. Nothing of it is game
 // logic; a shift of the window only moves it.
@@ -32,8 +32,7 @@
 
 #include "Lib/BaseType.h"
 
-class RenderInfoClass;
-class Vector3;
+class CameraClass;
 
 namespace GXHorizon
 {
@@ -60,5 +59,8 @@ namespace GXHorizon
 	/// A grid came: n x n samples `step` chunks apart round chunk (ccx, ccy), heights in world z, rows south to north.
 	void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, const unsigned char *cover, const Look &look);
 	Bool has(Int level);						///< a mesh of that level is drawn (or on its way)
-	void render(RenderInfoClass &rinfo, const Vector3 &eye);	///< the sky pass, after the sky (W3DWater)
+	/// The tactical view, right after its scene (W3DView::drawView): at the far depth (viewport MinZ = MaxZ = 1), so only
+	/// where nothing was drawn. Not in the water's sky pass: the scene draws the water object only while its bounds are
+	/// in view, and the horizon is wanted in every view.
+	void drawAfterScene(CameraClass &camera);
 }

@@ -42,6 +42,7 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "Lib/BaseType.h"
+#include "W3DDevice/GameClient/GXHorizon.h"	// GeneralsX @feature ZeroHourEarth: the far land after the scene
 
 #include "Common/BuildAssistant.h"
 #include "Common/FramePacer.h"
@@ -2596,6 +2597,9 @@ void W3DView::draw()
 			GxShadowMapArmedScene = W3DDisplay::m_3DScene;
 		}
 		W3DDisplay::m_3DScene->doRender( m_3DCamera );
+		// GeneralsX @feature ZeroHourEarth: World Exploration's far land, where the scene drew nothing (GXHorizon.h)
+		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+			GXHorizon::drawAfterScene(*m_3DCamera);
 		GxShadowMapArmedCamera = nullptr;	// never left armed past the pass (a scene that did not fire it starts no frame)
 		GxShadowMapArmedScene = nullptr;
 		if (gxShadowFrame)

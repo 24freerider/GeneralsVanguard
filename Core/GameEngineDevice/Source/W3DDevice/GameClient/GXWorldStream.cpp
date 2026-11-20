@@ -2241,7 +2241,13 @@ void GXWorldStream::makeHorizonLook(WorldHeightMap *map)
 	}
 	const GlobalData::TerrainLighting &t0 = TheGlobalData->m_terrainLighting[tod][0];
 	k.ambient[0] = t0.ambient.red; k.ambient[1] = t0.ambient.green; k.ambient[2] = t0.ambient.blue;
-	k.haze = g_gxHorizonHaze != 0 ? (g_gxHorizonHaze & 0x00FFFFFF) : 0x00A8B8C8;
+	// the haze: mostly the blue-grey of air seen through tens of kilometres, a little of the sky's own horizon colour
+	{
+		const UnsignedInt sky = g_gxHorizonHaze != 0 ? (g_gxHorizonHaze & 0x00FFFFFF) : 0x00B4C3D2;
+		const Real air[3] = { 0.70f, 0.77f, 0.85f };
+		const Real own[3] = { ((sky >> 16) & 255) / 255.0f, ((sky >> 8) & 255) / 255.0f, (sky & 255) / 255.0f };
+		k.haze = mix(air, 0.75f, own, 0.25f);
+	}
 	const Real unitsPerMetre = MAP_XY_FACTOR / (m_mpc > 0.0f ? m_mpc : 2.5f);
 	k.hazeStart = 3000.0f * unitsPerMetre;				// clear for the first 3 km
 	k.hazeFull = 45000.0f * unitsPerMetre;				// the farthest land is mostly haze
