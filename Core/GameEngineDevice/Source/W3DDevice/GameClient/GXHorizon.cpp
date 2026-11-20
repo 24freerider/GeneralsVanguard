@@ -369,8 +369,10 @@ void fillEdgeColour(const Level &lv)
 	if (!fillTexture(s_edgeColour, [&](Int x, Int y) {
 				const Int i = x < n ? x : n - 1, j = y < n ? y : n - 1;
 				return 0xFF000000u | (c[(size_t)j * n + i] & 0x00FFFFFFu);
-			}))
+			})) {
+		fprintf(stderr, "[WORLD] horizon edge: the colour texture could not be written (%p)\n", (void *)s_edgeColour);
 		return;
+	}
 	s_edgeColourCcx = lv.ccx; s_edgeColourCcy = lv.ccy; s_edgeColourStep = lv.step; s_edgeColourN = n;
 	s_edgeColourReady = TRUE;
 }
@@ -604,9 +606,20 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_ZFUNC, &zFunc);
 		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_ZWRITEENABLE, &zWrite);
 		DX8Wrapper::_Get_D3D_Device8()->GetViewport(&vp);
-		fprintf(stderr, "[WORLD] horizon depth: zenable %lu func %lu write %lu, viewport %lu,%lu %lux%lu z %.3f..%.3f\n",
+		DWORD fogOn = 0, fogColour = 0, fogStart = 0, fogEnd = 0, fogVertex = 0, fogTable = 0, rangeFog = 0;
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_FOGENABLE, &fogOn);
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_FOGCOLOR, &fogColour);
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_FOGSTART, &fogStart);
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_FOGEND, &fogEnd);
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_FOGVERTEXMODE, &fogVertex);
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_FOGTABLEMODE, &fogTable);
+		DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_RANGEFOGENABLE, &rangeFog);
+		fprintf(stderr, "[WORLD] horizon depth: zenable %lu func %lu write %lu, viewport %lu,%lu %lux%lu z %.3f..%.3f; fog wrapper %d "
+			"device %lu colour %06lX %.0f..%.0f vertex %lu table %lu range %lu; edge colour %d mask %.0fx%.0f\n",
 			(unsigned long)zEnable, (unsigned long)zFunc, (unsigned long)zWrite, (unsigned long)vp.X, (unsigned long)vp.Y,
-			(unsigned long)vp.Width, (unsigned long)vp.Height, vp.MinZ, vp.MaxZ);
+			(unsigned long)vp.Width, (unsigned long)vp.Height, vp.MinZ, vp.MaxZ, (Int)DX8Wrapper::Get_Fog_Enable(),
+			(unsigned long)fogOn, (unsigned long)(fogColour & 0xFFFFFF), *(float *)&fogStart, *(float *)&fogEnd,
+			(unsigned long)fogVertex, (unsigned long)fogTable, (unsigned long)rangeFog, (Int)s_edgeColourReady, s_edgeMaskW, s_edgeMaskH);
 	}
 	// the far level first, then the near one over it
 	for (Int l = LEVELS - 1; l >= 0; --l) {
@@ -657,6 +670,8 @@ void setHaze(Bool on, UnsignedInt rgb, Real visibilityUnits)
 	s_hazeOn = on;
 	s_hazeRgb = rgb & 0x00FFFFFFu;
 	s_hazeEnd = visibilityUnits > 1.0f ? visibilityUnits : 1.0f;
+	fprintf(stderr, "[WORLD] haze: %s, colour %06X, all haze at %.0f units, scene %p\n", on ? "on" : "off", s_hazeRgb, s_hazeEnd,
+		(void *)W3DDisplay::m_3DScene);
 	if (W3DDisplay::m_3DScene == nullptr) return;
 	W3DDisplay::m_3DScene->Set_Fog_Enable(on ? true : false);
 	W3DDisplay::m_3DScene->Set_Fog_Color(Vector3(((s_hazeRgb >> 16) & 255) / 255.0f, ((s_hazeRgb >> 8) & 255) / 255.0f, (s_hazeRgb & 255) / 255.0f));

@@ -4140,7 +4140,9 @@ void GXWorldStream::drawOverlay()
 			s_ms.push_back(frameMs);
 			// a slow frame: how much of it was World Exploration's logic, and which part of that (the rest is drawing:
 			// a whole rebuild of the drawn terrain shows as a slow frame with little logic)
-			if (frameMs > 100.0) {
+			// ZHE_HITCHMS=<ms>: the threshold of a [ZHEHITCH] line (100 by default)
+			static const double s_hitchMs = getenv("ZHE_HITCHMS") != nullptr && atof(getenv("ZHE_HITCHMS")) > 0.0 ? atof(getenv("ZHE_HITCHMS")) : 100.0;
+			if (frameMs > s_hitchMs) {
 				const FrameCost &w = m_worstCost;
 				fprintf(stderr, "[ZHEHITCH] frame=%.0f ms, logic %d frame(s) %.1f ms; worst: total %.1f pump %.1f late %.1f (%d chunks) "
 					"water %.1f paths %.1f bridges %.1f ring %.1f terrain %.1f%s roads %.1f (copy %.1f) trees %.1f radar %.1f "

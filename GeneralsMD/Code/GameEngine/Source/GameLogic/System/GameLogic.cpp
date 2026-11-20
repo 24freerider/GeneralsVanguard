@@ -4630,6 +4630,10 @@ void GameLogic::update()
 #else
 	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % REPLAY_CRC_INTERVAL) == 0);
 #endif // DEBUG_CRC
+	// GeneralsX @feature ZeroHourEarth 20/11/2026 World Exploration: no replay CRC. Its world comes from the world server
+	// and cannot be replayed, and the CRC walks every object (~4,000 there): a 15-20 ms tick every 200 frames.
+	if (TheWorldStream != nullptr && TheWorldStream->isActive())
+		generateForSolo = FALSE;
 
 	// Per-frame local CRC, printed but never sent, so two peers' logs can be diffed offline for the first differing
 	// frame. The network CRC interval stays at 100: it is host-to-client only, and a mismatched interval makes peers emit

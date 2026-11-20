@@ -2340,6 +2340,12 @@ it the nearer the edge (GXHorizon::edgeFadeBegin sets the stages), so the ground
 seam. Only the tiles that reach into the band are drawn. */
 void HeightMapRenderObjClass::renderHorizonEdge(CameraClass *pCamera)
 {
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	static UnsignedInt s_calls = 0;
+	const Bool trace = s_trace && (s_calls++ % 600) == 0;
+	if (trace)
+		fprintf(stderr, "[WORLD] horizon edge: wanted %d, tiles %dx%d, bounds %p, fog %d\n", (Int)GXHorizon::edgeFadeWanted(),
+			m_numVBTilesX, m_numVBTilesY, (void *)m_vbTileBounds, (Int)DX8Wrapper::Get_Fog_Enable());
 	if (!GXHorizon::edgeFadeWanted() || m_vbTileBounds == nullptr || Is_Hidden() != 0)
 		return;
 	// the drawn ground's rectangle: every tile's box (a tile wrapping round the sliding origin is as wide as the window
@@ -2358,6 +2364,7 @@ void HeightMapRenderObjClass::renderHorizonEdge(CameraClass *pCamera)
 	if (!GXHorizon::edgeFadeBegin(*pCamera, x0, y0, x1, y1, band))
 		return;
 	DX8Wrapper::Set_Index_Buffer(m_indexBuffer,0);
+	Int drawn = 0;
 	for (Int j = 0; j < m_numVBTilesY; j++)
 		for (Int i = 0; i < m_numVBTilesX; i++)
 		{
@@ -2370,8 +2377,11 @@ void HeightMapRenderObjClass::renderHorizonEdge(CameraClass *pCamera)
 				continue;
 			DX8Wrapper::Set_Vertex_Buffer(getVertexBufferTile(i, j));
 			DX8Wrapper::Draw_Triangles(0, HEIGHTMAP_POLYGON_NUM, 0, HEIGHTMAP_VERTEX_NUM);
+			++drawn;
 		}
 	GXHorizon::edgeFadeEnd();
+	if (trace)
+		fprintf(stderr, "[WORLD] horizon edge: ground %.0f,%.0f .. %.0f,%.0f, band %.0f, %d tile(s) drawn\n", x0, y0, x1, y1, band, drawn);
 }
 
 
