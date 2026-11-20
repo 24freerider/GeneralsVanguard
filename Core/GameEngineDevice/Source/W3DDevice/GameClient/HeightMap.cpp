@@ -88,6 +88,7 @@
 #include "WW3D2/scene.h"
 #include "W3DDevice/GameClient/W3DPoly.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
+#include "W3DDevice/GameClient/GXHorizon.h"	// GeneralsX @feature ZeroHourEarth: renderHorizonEdge
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 #include "GameClient/GXWaterRA3.h"	// GeneralsX: RA3 water: the shore tiles' tint pass, late in Render
@@ -182,6 +183,12 @@ Bool HeightMapRenderObjClass::isVBTileCulled(Int x, Int y, CameraClass *camera)
 {
 	if (!camera || !m_vbTileBounds || ShaderClass::Is_Backface_Culling_Inverted())
 		return false;
+	return camera->Cull_Box(vbTileBox(x, y));
+}
+
+/** GeneralsX: the VB tile's world box (worked out again only after its vertices changed). */
+const AABoxClass &HeightMapRenderObjClass::vbTileBox(Int x, Int y)
+{
 	VBTileBounds &b = m_vbTileBounds[y*m_numVBTilesX+x];
 	if (b.dirty)
 	{
@@ -205,7 +212,7 @@ Bool HeightMapRenderObjClass::isVBTileCulled(Int x, Int y, CameraClass *camera)
 		b.box.Init_Min_Max(lo, hi);
 		b.dirty = false;
 	}
-	return camera->Cull_Box(b.box);
+	return b.box;
 }
 
 //=============================================================================
@@ -2168,6 +2175,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 			DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
 	}
 
+	// GeneralsX @feature ZeroHourEarth: the scene's fog (World Exploration's haze) on the ground's own passes too -
+	// base, shores, blends, roads, scorch marks - up to the shroud, which darkens what is already fogged
+	if (!doMultiPassWireFrame && DX8Wrapper::Get_Fog_Enable())
+		ShaderClass::Set_Force_Fog(true);
+
 	Int pass;
  	for (pass=0; pass<devicePasses; pass++) {
 #ifdef TIMING_TESTS
@@ -2287,6 +2299,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 			gxWaterRA3TintEnd();
 		}
 
+		// GeneralsX @feature ZeroHourEarth: the drawn ground's last stretch melts into the horizon's colours (GXHorizon)
+		if (!ShaderClass::Is_Backface_Culling_Inverted())
+			renderHorizonEdge(&rinfo.Camera);
+		ShaderClass::Set_Force_Fog(false);
+
 		if (m_shroud && rinfo.Additional_Pass_Count())
 		{
 			rinfo.Peek_Additional_Pass(0)->Install_Materials();
@@ -2306,12 +2323,55 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	m_bibBuffer->renderBibs();
 
 	// We do some custom blending, so tell the shader class to reset everything.
+	ShaderClass::Set_Force_Fog(false);
 	DX8Wrapper::Set_Texture(0,nullptr);
 	DX8Wrapper::Set_Texture(1,nullptr);
 	m_stageTwoTexture->restore();
 	ShaderClass::Invalidate();
 	DX8Wrapper::Set_Material(nullptr);
 
+}
+
+//=============================================================================
+// GeneralsX @feature ZeroHourEarth 20/11/2026 HeightMapRenderObjClass::renderHorizonEdge
+//=============================================================================
+/** World Exploration: the drawn ground's outer band once more, in the horizon's colour for each place there, more of
+it the nearer the edge (GXHorizon::edgeFadeBegin sets the stages), so the ground runs into the far land without a
+seam. Only the tiles that reach into the band are drawn. */
+void HeightMapRenderObjClass::renderHorizonEdge(CameraClass *pCamera)
+{
+	if (!GXHorizon::edgeFadeWanted() || m_vbTileBounds == nullptr || Is_Hidden() != 0)
+		return;
+	// the drawn ground's rectangle: every tile's box (a tile wrapping round the sliding origin is as wide as the window
+	// and changes nothing)
+	Real x0 = 1.0e30f, y0 = 1.0e30f, x1 = -1.0e30f, y1 = -1.0e30f;
+	for (Int j = 0; j < m_numVBTilesY; j++)
+		for (Int i = 0; i < m_numVBTilesX; i++)
+		{
+			const AABoxClass &box = vbTileBox(i, j);
+			x0 = std::min(x0, box.Center.X - box.Extent.X); x1 = std::max(x1, box.Center.X + box.Extent.X);
+			y0 = std::min(y0, box.Center.Y - box.Extent.Y); y1 = std::max(y1, box.Center.Y + box.Extent.Y);
+		}
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	Real band = 0.0f;
+	if (!GXHorizon::edgeFadeBegin(*pCamera, x0, y0, x1, y1, band))
+		return;
+	DX8Wrapper::Set_Index_Buffer(m_indexBuffer,0);
+	for (Int j = 0; j < m_numVBTilesY; j++)
+		for (Int i = 0; i < m_numVBTilesX; i++)
+		{
+			const AABoxClass &box = vbTileBox(i, j);
+			// wholly inside the band's inner edge: nothing of the fade there
+			if (box.Center.X - box.Extent.X > x0 + band && box.Center.X + box.Extent.X < x1 - band &&
+					box.Center.Y - box.Extent.Y > y0 + band && box.Center.Y + box.Extent.Y < y1 - band)
+				continue;
+			if (isVBTileCulled(i, j, pCamera))
+				continue;
+			DX8Wrapper::Set_Vertex_Buffer(getVertexBufferTile(i, j));
+			DX8Wrapper::Draw_Triangles(0, HEIGHTMAP_POLYGON_NUM, 0, HEIGHTMAP_VERTEX_NUM);
+		}
+	GXHorizon::edgeFadeEnd();
 }
 
 

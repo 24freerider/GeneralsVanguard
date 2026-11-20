@@ -50,6 +50,28 @@
 
 bool ShaderClass::ShaderDirty=true;
 unsigned long ShaderClass::CurrentShader=0;
+bool ShaderClass::ForceFog=false;
+
+// GeneralsX @feature ZeroHourEarth 20/11/2026 the fog Enable_Fog picks for these bits' blending (FOG_DISABLE where it cannot)
+ShaderClass::FogFuncType ShaderClass::Fog_Func_For_Blend(unsigned int bits)
+{
+	const SrcBlendFuncType src = (SrcBlendFuncType)((bits & MASK_SRCBLEND) >> SHIFT_SRCBLEND);
+	const DstBlendFuncType dst = (DstBlendFuncType)((bits & MASK_DSTBLEND) >> SHIFT_DSTBLEND);
+	switch (src) {
+		case SRCBLEND_ZERO:
+			return dst == DSTBLEND_SRC_COLOR ? FOG_WHITE : FOG_DISABLE;
+		case SRCBLEND_ONE:
+			if (dst == DSTBLEND_ZERO) return FOG_ENABLE;
+			if (dst == DSTBLEND_ONE || dst == DSTBLEND_ONE_MINUS_SRC_COLOR) return FOG_SCALE_FRAGMENT;
+			return FOG_DISABLE;
+		case SRCBLEND_SRC_ALPHA:
+			return dst == DSTBLEND_ONE_MINUS_SRC_ALPHA ? FOG_ENABLE : dst == DSTBLEND_ONE ? FOG_SCALE_FRAGMENT : FOG_DISABLE;
+		case SRCBLEND_ONE_MINUS_SRC_ALPHA:
+			return dst == DSTBLEND_SRC_ALPHA ? FOG_ENABLE : FOG_DISABLE;
+		default:
+			return FOG_DISABLE;
+	}
+}
 unsigned long _PolygonCullMode = D3DCULL_CW;
 
 
@@ -413,19 +435,25 @@ void ShaderClass::Apply()
 
 	unsigned int TextureOpCaps=DX8Wrapper::Get_Current_Caps()->Get_DX8_Caps().TextureOpCaps;
 
+	// GeneralsX @feature ZeroHourEarth: the bits as applied - a fogless shader takes its blend's fog while ForceFog is on
+	unsigned int bits = ShaderBits;
+	if (ForceFog && ((bits & MASK_FOG) >> SHIFT_FOG) == FOG_DISABLE)
+		bits = (bits & ~MASK_FOG) | ((unsigned int)Fog_Func_For_Blend(bits) << SHIFT_FOG);
+	const FogFuncType fogFunc = (FogFuncType)((bits & MASK_FOG) >> SHIFT_FOG);
+
 	if (ShaderDirty)
 	{
 		diff=0xffffffff;
 	}
 	else
 	{
-		diff=CurrentShader^ShaderBits;
+		diff=CurrentShader^bits;
 	}
 
 	if(!diff) return;
 
 
-	CurrentShader=ShaderBits;
+	CurrentShader=bits;
 	ShaderDirty=false;
 	// COLOR MASK
 
@@ -498,7 +526,7 @@ void ShaderClass::Apply()
 			BOOL fm = FALSE;
 			D3DCOLOR fogColor = DX8Wrapper::Get_Fog_Color();
 
-			switch(Get_Fog_Func())
+			switch(fogFunc)
 			{
 			case ShaderClass::FOG_ENABLE:
 				fm = TRUE;

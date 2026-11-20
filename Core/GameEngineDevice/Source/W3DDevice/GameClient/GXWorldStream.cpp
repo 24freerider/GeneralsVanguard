@@ -760,6 +760,8 @@ private:
 	Int m_farCx[GXHorizon::LEVELS] = {}, m_farCy[GXHorizon::LEVELS] = {};
 	double m_farAskedAt[GXHorizon::LEVELS] = {};
 	GXHorizon::Look m_horizonLook = {};
+	UnsignedInt m_hazeRgb = 0x00B4C3D2;					///< the haze's colour for this world's time of day (makeHorizonLook)
+	void applyHaze();												///< the scene's fog from the settings (GXHorizon::setHaze)
 	Bool horizonWanted() const;							///< the menu's switch, a world not black, a server that knows FARTERRAIN
 	void makeHorizonLook(WorldHeightMap *map);	///< the palette (from the game's textures), the map's lights, the haze
 	void updateHorizon();										///< the window moved far from a grid (or it is missing / incomplete): ask again
@@ -2242,17 +2244,30 @@ void GXWorldStream::makeHorizonLook(WorldHeightMap *map)
 	}
 	const GlobalData::TerrainLighting &t0 = TheGlobalData->m_terrainLighting[tod][0];
 	k.ambient[0] = t0.ambient.red; k.ambient[1] = t0.ambient.green; k.ambient[2] = t0.ambient.blue;
-	// the haze: mostly the blue-grey of air seen through tens of kilometres, a little of the sky's own horizon colour
+	// the haze: mostly the blue-grey of air seen through tens of kilometres, as bright as the light of this time of day
+	// (no pale fog at night), a little of the sky's own horizon colour
 	{
 		const UnsignedInt sky = g_gxHorizonHaze != 0 ? (g_gxHorizonHaze & 0x00FFFFFF) : 0x00B4C3D2;
-		const Real air[3] = { 0.70f, 0.77f, 0.85f };
+		Real light = 0.0f;
+		for (Int c = 0; c < 3; ++c) light += k.ambient[c] + (k.lights > 0 ? k.diffuse[0][c] : 0.0f);
+		light /= 3.0f;
+		light = light < 0.15f ? 0.15f : light > 1.0f ? 1.0f : light;
+		const Real air[3] = { 0.70f * light, 0.77f * light, 0.85f * light };
 		const Real own[3] = { ((sky >> 16) & 255) / 255.0f, ((sky >> 8) & 255) / 255.0f, (sky & 255) / 255.0f };
-		k.haze = mix(air, 0.75f, own, 0.25f);
+		m_hazeRgb = mix(air, 0.75f, own, 0.25f);
 	}
 	const Real unitsPerMetre = MAP_XY_FACTOR / (m_mpc > 0.0f ? m_mpc : 2.5f);
-	k.hazeStart = 3000.0f * unitsPerMetre;				// clear for the first 3 km
-	k.hazeFull = 45000.0f * unitsPerMetre;				// the farthest land is mostly haze
 	k.earthRadius = 6371000.0f * unitsPerMetre;
+}
+
+/** The haze over this world (TIME & LOOK): the scene's fog, in the haze colour of the time of day, all haze at the
+visibility the strength picks. Off, or in no World Exploration game: no fog at all (the scene's own default). */
+void GXWorldStream::applyHaze()
+{
+	const Bool on = m_active && m_settings.haze;
+	const Real unitsPerMetre = MAP_XY_FACTOR / (m_mpc > 0.0f ? m_mpc : 2.5f);
+	GXHorizon::setHaze(on, m_hazeRgb, m_settings.hazeVisibilityMetres() * unitsPerMetre);
+	if (on) wsLog("haze %d%%: all haze at %.0f km, colour %06X", m_settings.hazeStrength, m_settings.hazeVisibilityMetres() / 1000.0f, m_hazeRgb);
 }
 
 /** Ask for a level's grid round the window's middle when there is none, when the window has moved more than
@@ -3020,6 +3035,7 @@ void GXWorldStream::onMapLoaded()
 	makeHorizonLook(map);
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; }
 	updateHorizon();
+	applyHaze();
 
 	// the camera: the window moves under it, so it may go anywhere
 	if (TheTacticalView != nullptr) {
@@ -3568,6 +3584,7 @@ void GXWorldStream::onGameEnded()
 	m_terrainCells.clear();
 	GXHorizon::setActive(FALSE);
 	GXHorizon::reset();
+	GXHorizon::setHaze(FALSE, 0, 1.0f);		// the next game (a skirmish too) draws without fog, as it always did
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; }
 	if (TheTerrainRenderObject != nullptr) {
 		TheTerrainRenderObject->streamSetRoads(nullptr, -1);	// the next map draws its own roads

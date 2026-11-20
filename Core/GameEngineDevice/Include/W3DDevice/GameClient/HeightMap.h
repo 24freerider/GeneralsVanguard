@@ -120,6 +120,8 @@ protected:
 	DX8VertexBufferClass *getVertexBufferTile(Int x, Int y);
 	VERTEX_FORMAT *getVertexBufferBackup(Int x, Int y);
 	Bool isVBTileCulled(Int x, Int y, CameraClass *camera);
+	const AABoxClass &vbTileBox(Int x, Int y);		///< GeneralsX: the tile's world box (m_vbTileBounds must exist)
+	void renderHorizonEdge(CameraClass *pCamera);	///< GeneralsX @feature ZeroHourEarth: the ground's edge into the horizon
 	UnsignedInt doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX_FORMAT *vbMirror, Vector3*light, Vector3*normal, W3DDynamicLight *pLights[], Int numLights);
 	Int getXWithOrigin(Int x);
 	Int getYWithOrigin(Int x);

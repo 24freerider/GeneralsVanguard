@@ -45,6 +45,8 @@
 
 #pragma once
 
+#include <math.h>
+
 #include "Lib/BaseType.h"
 #include "Common/AsciiString.h"
 #include "Common/UnicodeString.h"
@@ -75,10 +77,19 @@ struct GXWorldSettings
 	Bool keyDriving;			///< SPAWN_VEHICLE, camera locked on it: the arrows drive it (racing-game style, with reverse)
 	Bool horizon;					///< the land past the window out to ~40 km, coarse (GXHorizon; never in VIEW_BLACK)
 	Int timeOfDay;				///< 0: the base map's own; else a TimeOfDay (1 morning, 2 afternoon, 3 evening, 4 night), set at the start
+	Bool haze;						///< the air's haze over everything far: the world and the horizon fade into it with distance
+	Int hazeStrength;			///< 0..100: how thick (hazeVisibilityMetres)
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
-		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2) {}
+		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(40) {}
 	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE; }
+	/// The distance at which the land is all haze: 150 km at strength 0, 8 km at 100 (even steps on a log scale; the
+	/// haze grows linearly with distance up to it, the same on the near world and the horizon)
+	Real hazeVisibilityMetres() const
+	{
+		const Int s = hazeStrength < 0 ? 0 : hazeStrength > 100 ? 100 : hazeStrength;
+		return 150000.0f * powf(8.0f / 150.0f, s / 100.0f);
+	}
 };
 
 struct GXWorldPlace

@@ -89,6 +89,9 @@ static GameWindow *s_timeOfDay = nullptr;		///< cycles MAP'S OWN / MORNING / AFT
 static GameWindow *s_worldView = nullptr;			///< WORLD: REVEALED / GREY / BLACK
 static GameWindow *s_darkLabel = nullptr;
 static GameWindow *s_darkSlider = nullptr;		///< 0..100 % darker
+static GameWindow *s_haze = nullptr;					///< HAZE: ON / OFF
+static GameWindow *s_hazeLabel = nullptr;
+static GameWindow *s_hazeSlider = nullptr;		///< 0..100: thin .. thick
 // (HUMVEE) the zombie run
 static GameWindow *s_zombie = nullptr;				///< ZOMBIE MODE: OFF / ON (turning it on turns the Humvee mode on)
 static GameWindow *s_zombieNote = nullptr;
@@ -161,6 +164,9 @@ static void showSettings()
 	if (s_worldView != nullptr)
 		GadgetButtonSetText(s_worldView, UnicodeString(s_settings.worldView == GXWorldSettings::VIEW_GREY ? L"WORLD: GREY (FOG)" :
 			s_settings.worldView == GXWorldSettings::VIEW_BLACK ? L"WORLD: BLACK (UNEXPLORED)" : L"WORLD: REVEALED"));
+	setToggle(s_haze, L"HAZE", s_settings.haze);
+	if (s_hazeSlider != nullptr)
+		s_hazeSlider->winEnable(s_settings.haze);
 	// ZOMBIE MODE
 	setToggle(s_zombie, L"ZOMBIE MODE", s_settings.zombieMode && vehicle);
 	if (s_zombieNote != nullptr)
@@ -180,8 +186,17 @@ static void showSliderLabels()
 	if (s_darkLabel != nullptr)
 	{
 		UnicodeString text;
-		text.format(L"World darkness: %d%%", s_settings.darkness);
+		text.format(L"Darkness: %d%% (a night-blue veil; the HUD stays bright)", s_settings.darkness);
 		GadgetStaticTextSetText(s_darkLabel, text);
+	}
+	if (s_hazeLabel != nullptr)
+	{
+		UnicodeString text;
+		if (s_settings.haze)
+			text.format(L"Haze %d%%: all haze at %.0f km", s_settings.hazeStrength, s_settings.hazeVisibilityMetres() / 1000.0f);
+		else
+			text = L"Haze off: clear air";
+		GadgetStaticTextSetText(s_hazeLabel, text);
 	}
 	if (s_capLabel != nullptr)
 	{
@@ -197,6 +212,7 @@ static void readSettings()
 	// the toggles change s_settings when pressed (screenSystem); only the sliders are read
 	s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
 	if (s_darkSlider) s_settings.darkness = GadgetSliderGetPosition(s_darkSlider);
+	if (s_hazeSlider) s_settings.hazeStrength = GadgetSliderGetPosition(s_hazeSlider);
 	if (s_capSlider) s_settings.zombieCap = GadgetSliderGetPosition(s_capSlider) * kCapStep;
 	if (s_settings.zombieCap < kCapMin) s_settings.zombieCap = kCapMin;
 	if (s_settings.zombieCap > kCapMax) s_settings.zombieCap = kCapMax;
@@ -244,6 +260,13 @@ static void settingsFromEnvironment()
 	// ZHE_TIMEOFDAY=map|morning|afternoon|evening|night
 	if ((v = getenv("ZHE_TIMEOFDAY")) != nullptr && v[0] != '\0')
 		s_settings.timeOfDay = (v[0] == 'm' && v[1] == 'o') ? 1 : v[0] == 'a' ? 2 : v[0] == 'e' ? 3 : v[0] == 'n' ? 4 : 0;
+	// ZHE_HAZE=off|<0..100>: the haze off, or on at that strength
+	if ((v = getenv("ZHE_HAZE")) != nullptr && v[0] != '\0')
+	{
+		s_settings.haze = !(v[0] == 'o' || v[0] == 'O');
+		if (s_settings.haze)
+			s_settings.hazeStrength = atoi(v) < 0 ? 0 : atoi(v) > 100 ? 100 : atoi(v);
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -364,6 +387,7 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				if (control == s_layerBuildings) s_settings.buildings = !s_settings.buildings;
 				else if (control == s_layerRoads) s_settings.roads = !s_settings.roads;
 				else if (control == s_horizon) s_settings.horizon = !s_settings.horizon;
+				else if (control == s_haze) s_settings.haze = !s_settings.haze;
 				else if (control == s_follow) s_settings.followCamera = !s_settings.followCamera;
 				else if (control == s_keyDriving) s_settings.keyDriving = !s_settings.keyDriving;
 				else if (control == s_debugOverlay) s_settings.debugOverlay = !s_settings.debugOverlay;
@@ -467,9 +491,12 @@ static void openScreen()
 		L"The light, sky and water of that time of day for the whole run.");
 	s_worldView = CodeGuiRetailButton(p, col2, at(0), half, row, "GXWorldExplore:WorldView", L"WORLD",
 		L"Revealed: everything visible. Grey: fog everywhere but near your units. Black: what you have not explored yet is black.");
-	s_darkLabel = CodeGuiRetailLabel(p, pad, at(1), w - 2 * pad, row, "GXWorldExplore:DarkLabel", L"");
-	s_darkSlider = CodeGuiHSlider(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:Dark", 0, 100);
-	CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, nullptr, L"Darkness veils the world in night blue; the HUD stays bright.");
+	s_haze = CodeGuiRetailButton(p, pad, at(1), half, row, "GXWorldExplore:Haze", L"HAZE",
+		L"The air's haze: far land, buildings and the horizon fade into it, so the end of the streamed area does not show.");
+	s_hazeLabel = CodeGuiRetailLabel(p, col2, at(1), half, row, "GXWorldExplore:HazeLabel", L"");
+	s_hazeSlider = CodeGuiHSlider(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:HazeStrength", 0, 100);
+	s_darkLabel = CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, "GXWorldExplore:DarkLabel", L"");
+	s_darkSlider = CodeGuiHSlider(p, pad, at(4), w - 2 * pad, row, "GXWorldExplore:Dark", 0, 100);
 
 	// DEVELOPER
 	p = s_pages[TAB_DEV];
@@ -480,6 +507,7 @@ static void openScreen()
 	CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, nullptr, L"Logs: ZHE_FPSLOG=1 frame times, ZHE_TRACE=1 streaming.");
 
 	if (s_darkSlider != nullptr) GadgetSliderSetPosition(s_darkSlider, s_settings.darkness);
+	if (s_hazeSlider != nullptr) GadgetSliderSetPosition(s_hazeSlider, s_settings.hazeStrength);
 	if (s_capSlider != nullptr) GadgetSliderSetPosition(s_capSlider, s_settings.zombieCap / kCapStep);
 	cy += pageH + gap;
 	showSettings();
@@ -508,7 +536,7 @@ static void closeScreen()
 	s_screen = s_entry = s_list = s_status = s_search = s_start = s_back = nullptr;
 	s_grid = s_mode = s_follow = s_layerBuildings = s_layerRoads = s_layerTrees = s_debugOverlay = s_wireframe = nullptr;
 	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = s_keyDriving = s_horizon = nullptr;
-	s_timeOfDay = s_zombieNote = nullptr;
+	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;

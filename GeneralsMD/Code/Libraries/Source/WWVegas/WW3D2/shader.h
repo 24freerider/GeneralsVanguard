@@ -324,6 +324,14 @@ public:
 	// DX 8 state management routines
 	static void	Invalidate() { ShaderDirty=true; }
 
+	// GeneralsX @feature ZeroHourEarth 20/11/2026 World Exploration's haze: while on, a shader made without fog is fogged
+	// as Enable_Fog would fog it for its blending (opaque and alpha blends toward the fog colour, a multiply toward white,
+	// an add scaled down). The terrain's passes turn it on around themselves, so the ground, roads, shores and scorch marks
+	// fade with the meshes the scene fogs anyway. It does nothing while the scene's fog is off.
+	static void	Set_Force_Fog(bool onoff) { if (ForceFog != onoff) { ForceFog = onoff; ShaderDirty = true; } }
+	static bool	Is_Force_Fog() { return ForceFog; }
+	static FogFuncType Fog_Func_For_Blend(unsigned int bits);
+
 	// Global backface culling invert.  This interface can be used to globally invert all backface
 	// culling.  This is a global setting and will affect everything being rendered.  Typically it
 	// should be left alone at the default setting.  Renegade uses this feature to render the entire
@@ -441,6 +449,7 @@ protected:
 
 	static bool ShaderDirty;
 	static unsigned long CurrentShader;
+	static bool ForceFog;
 };
 
 inline void ShaderClass::Reset()

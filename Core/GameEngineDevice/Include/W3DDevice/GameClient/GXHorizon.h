@@ -21,8 +21,9 @@
 // to ~40 km, coarse - hills and valleys in the colours of what covers them, bluer with distance.
 //
 // The world server sends grids of heights and land cover (worldserver/farterrain.py, M_FARTERRAIN); GXWorldStream hands
-// them here. A grid becomes a mesh on a worker thread (positions, the colour of its cover lit by the map's sun, haze,
-// the curve of the Earth); the game thread only uploads it. It is drawn after the tactical view's scene, at the
+// them here. A grid becomes a mesh on a worker thread (positions, the colour of its cover lit by the map's sun, the curve
+// of the Earth; its outer band bent onto the next coarser level, so the two meet without a step); the game thread only
+// uploads it. The haze is the scene's fog (setHaze), the same on the near world and here. It is drawn after the tactical view's scene, at the
 // far depth without writing depth: the real terrain and everything else always hide it, and its own cells are drawn
 // from the far ones in (rings round the camera), which is the right overlap for a height field. Nothing of it is game
 // logic; a shift of the window only moves it.
@@ -47,8 +48,6 @@ namespace GXHorizon
 		Real diffuse[3][3];
 		Int lights;
 		Real ambient[3];
-		UnsignedInt haze;						///< 0x00RRGGBB the far land fades into
-		Real hazeStart, hazeFull;		///< world units from the grid's middle: no haze / the most
 		Real earthRadius;						///< world units (the land drops d^2 / 2R with distance)
 	};
 
@@ -65,4 +64,17 @@ namespace GXHorizon
 	/// where nothing was drawn. Not in the water's sky pass: the scene draws the water object only while its bounds are
 	/// in view, and the horizon is wanted in every view.
 	void drawAfterScene(CameraClass &camera);
+
+	/// The haze: the tactical scene's fog (the engine's linear vertex fog, by distance from the eye), clear at the eye
+	/// and all haze at `visibilityUnits`. The scene fogs its meshes, the terrain its own passes (ShaderClass's forced
+	/// fog), the horizon its cells: one curve for all, so nothing shows where one ends and the next begins. Off: no fog.
+	void setHaze(Bool on, UnsignedInt rgb, Real visibilityUnits);
+
+	/// The drawn ground's edge band (HeightMapRenderObjClass::renderHorizonEdge): when level 0 is drawn, the ground's
+	/// last stretch is painted over in the horizon's colours there, more toward its edge, so the ground ends in exactly
+	/// what the horizon starts with. Begin sets the stages for the rectangle the ground covers (world units) and says how
+	/// wide the band is; the caller draws the tiles that reach into it, then calls End.
+	Bool edgeFadeWanted();
+	Bool edgeFadeBegin(CameraClass &camera, Real x0, Real y0, Real x1, Real y1, Real &band);
+	void edgeFadeEnd();
 }
