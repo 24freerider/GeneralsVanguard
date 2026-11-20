@@ -74,9 +74,10 @@ struct GXWorldSettings
 	Int zombieCap;				///< the zombies alive at once in the whole run, parked ones too (50..3000)
 	Bool keyDriving;			///< SPAWN_VEHICLE, camera locked on it: the arrows drive it (racing-game style, with reverse)
 	Bool horizon;					///< the land past the window out to ~40 km, coarse (GXHorizon; never in VIEW_BLACK)
+	Int timeOfDay;				///< 0: the base map's own; else a TimeOfDay (1 morning, 2 afternoon, 3 evening, 4 night), set at the start
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
-		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE) {}
+		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2) {}
 	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE; }
 };
 

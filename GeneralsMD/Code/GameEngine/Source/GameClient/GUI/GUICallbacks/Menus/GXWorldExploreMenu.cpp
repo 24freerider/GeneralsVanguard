@@ -68,60 +68,109 @@ static Int s_shownSerial = -1;
 static Bool s_starting = FALSE;								///< Start was pressed: waiting for the first window
 static NameKeyType s_buttonID = NAMEKEY_INVALID;
 
-// the dev / sandbox settings (kept for the session of the game; GXWorldSettings has the defaults)
+// the settings (kept for the session of the game; GXWorldSettings has the defaults), on four tabs under the place
 static GXWorldSettings s_settings;
+enum { TAB_WORLD = 0, TAB_HUMVEE, TAB_LOOK, TAB_DEV, TAB_COUNT };
+static Int s_tab = TAB_WORLD;
+static GameWindow *s_tabs[TAB_COUNT] = {};		///< the tab buttons
+static GameWindow *s_pages[TAB_COUNT] = {};		///< each tab's page: a see-through panel, one shown at a time
+// WORLD: what the world is made of
 static GameWindow *s_grid = nullptr;					///< cycles the window size
-static GameWindow *s_mode = nullptr;					///< cycles RTS / free camera <-> test vehicle
-static GameWindow *s_follow = nullptr;
 static GameWindow *s_layerBuildings = nullptr;
 static GameWindow *s_layerRoads = nullptr;
-static GameWindow *s_layerTrees = nullptr;
-static GameWindow *s_debugOverlay = nullptr;
-static GameWindow *s_wireframe = nullptr;
-static GameWindow *s_zombie = nullptr;				///< ZOMBIE MODE: OFF / ON (the Humvee only)
+static GameWindow *s_layerTrees = nullptr;		///< cycles OFF / OPTIMIZED / UNLIMITED
+static GameWindow *s_horizon = nullptr;			///< the far land past the window (GXHorizon)
+// HUMVEE: playing as the test vehicle (off: RTS / free camera), and the zombie run that needs it
+static GameWindow *s_mode = nullptr;					///< HUMVEE MODE: ON (test vehicle) / OFF (RTS / free camera)
+static GameWindow *s_follow = nullptr;				///< the camera follows the test vehicle
+static GameWindow *s_keyDriving = nullptr;		///< the arrows drive the followed Humvee
+// TIME & LOOK
+static GameWindow *s_timeOfDay = nullptr;		///< cycles MAP'S OWN / MORNING / AFTERNOON / EVENING / NIGHT
 static GameWindow *s_worldView = nullptr;			///< WORLD: REVEALED / GREY / BLACK
 static GameWindow *s_darkLabel = nullptr;
 static GameWindow *s_darkSlider = nullptr;		///< 0..100 % darker
+// (HUMVEE) the zombie run
+static GameWindow *s_zombie = nullptr;				///< ZOMBIE MODE: OFF / ON (turning it on turns the Humvee mode on)
+static GameWindow *s_zombieNote = nullptr;
 static GameWindow *s_capLabel = nullptr;
 static GameWindow *s_capSlider = nullptr;			///< the zombies alive at once, in steps of kCapStep
-static GameWindow *s_keyDriving = nullptr;		///< the arrows drive the followed Humvee
-static GameWindow *s_horizon = nullptr;			///< the far land past the window (GXHorizon)
+// DEVELOPER
+static GameWindow *s_debugOverlay = nullptr;
+static GameWindow *s_wireframe = nullptr;
 static const Int kCapStep = 50;
 static const Int kCapMin = 50, kCapMax = 3000;
 static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25 };		// 25: the 4 km world (GXWorldStream.cpp, THE BIG WINDOW)
+static const WideChar *const kTabNames[TAB_COUNT] = { L"WORLD", L"HUMVEE", L"TIME & LOOK", L"DEVELOPER" };
 
 static void closeScreen();
 static void showSliderLabels();
 
 //-------------------------------------------------------------------------------------------------
+static void setToggle(GameWindow *button, const WideChar *name, Bool on)
+{
+	if (button == nullptr)
+		return;
+	UnicodeString text;
+	text.format(L"%ls: %ls", name, on ? L"ON" : L"OFF");
+	GadgetButtonSetText(button, text);
+}
+
+//-------------------------------------------------------------------------------------------------
 static void showSettings()
 {
+	const Bool vehicle = s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE;
+	// the tabs: the open one marked, its page shown
+	for (Int t = 0; t < TAB_COUNT; ++t)
+	{
+		if (s_tabs[t] != nullptr)
+		{
+			UnicodeString text;
+			text.format(t == s_tab ? L"[ %ls ]" : L"%ls", kTabNames[t]);
+			GadgetButtonSetText(s_tabs[t], text);
+		}
+		if (s_pages[t] != nullptr)
+			s_pages[t]->winHide(t != s_tab);
+	}
+	// WORLD
 	if (s_grid != nullptr)
 	{
 		UnicodeString text;
-		text.format(L"GRID: %dx%d (~%.1f km)", s_settings.window, s_settings.window, s_settings.window * 0.16f);
+		text.format(L"AREA: %d x %d CHUNKS (%.1f KM)", s_settings.window, s_settings.window, s_settings.window * 0.16f);
 		GadgetButtonSetText(s_grid, text);
 	}
-	if (s_mode != nullptr)
-		GadgetButtonSetText(s_mode, UnicodeString(s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE ?
-			L"MODE: TEST VEHICLE (HUMVEE)" : L"MODE: RTS / FREE CAMERA"));
-	if (s_follow != nullptr)
-		s_follow->winEnable(s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE);
+	setToggle(s_mode, L"HUMVEE MODE", vehicle);
+	setToggle(s_layerBuildings, L"BUILDINGS", s_settings.buildings);
+	setToggle(s_layerRoads, L"ROADS", s_settings.roads);
 	if (s_layerTrees != nullptr)
 		GadgetButtonSetText(s_layerTrees, UnicodeString(s_settings.treeMode == GXWorldSettings::TREES_OFF ? L"TREES: OFF" :
 			s_settings.treeMode == GXWorldSettings::TREES_UNLIMITED ? L"TREES: UNLIMITED" : L"TREES: OPTIMIZED"));
-	const Bool vehicle = s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE;
-	if (s_zombie != nullptr)
+	setToggle(s_horizon, L"HORIZON (40 KM)", s_settings.horizon);
+	setToggle(s_follow, L"CAMERA FOLLOWS HUMVEE", s_settings.followCamera);
+	setToggle(s_keyDriving, L"ARROW KEYS DRIVE", s_settings.keyDriving);
+	if (s_follow != nullptr) s_follow->winEnable(vehicle);
+	if (s_keyDriving != nullptr) s_keyDriving->winEnable(vehicle);
+	// TIME & LOOK
+	if (s_timeOfDay != nullptr)
 	{
-		GadgetButtonSetText(s_zombie, UnicodeString(!vehicle ? L"ZOMBIE MODE: HUMVEE ONLY" :
-			s_settings.zombieMode ? L"ZOMBIE MODE: ON" : L"ZOMBIE MODE: OFF"));
-		s_zombie->winEnable(vehicle);
+		static const WideChar *const names[] = { L"THE MAP'S OWN", L"MORNING", L"AFTERNOON", L"EVENING", L"NIGHT" };
+		const Int t = s_settings.timeOfDay >= 0 && s_settings.timeOfDay <= 4 ? s_settings.timeOfDay : 0;
+		UnicodeString text;
+		text.format(L"TIME OF DAY: %ls", names[t]);
+		GadgetButtonSetText(s_timeOfDay, text);
 	}
 	if (s_worldView != nullptr)
 		GadgetButtonSetText(s_worldView, UnicodeString(s_settings.worldView == GXWorldSettings::VIEW_GREY ? L"WORLD: GREY (FOG)" :
 			s_settings.worldView == GXWorldSettings::VIEW_BLACK ? L"WORLD: BLACK (UNEXPLORED)" : L"WORLD: REVEALED"));
+	// ZOMBIE MODE
+	setToggle(s_zombie, L"ZOMBIE MODE", s_settings.zombieMode && vehicle);
+	if (s_zombieNote != nullptr)
+		GadgetStaticTextSetText(s_zombieNote, UnicodeString(vehicle ? L"Zombies leave the houses near you; kills pay for upgrades." :
+			L"Off: RTS / free camera. Zombie mode turns the Humvee on."));
 	if (s_capSlider != nullptr)
 		s_capSlider->winEnable(vehicle && s_settings.zombieMode);
+	// DEVELOPER
+	setToggle(s_debugOverlay, L"DEBUG OVERLAY", s_settings.debugOverlay);
+	setToggle(s_wireframe, L"WIREFRAME", s_settings.wireframe);
 	showSliderLabels();
 }
 
@@ -145,14 +194,8 @@ static void showSliderLabels()
 //-------------------------------------------------------------------------------------------------
 static void readSettings()
 {
-	if (s_follow) s_settings.followCamera = GadgetCheckBoxIsChecked(s_follow);
-	if (s_layerBuildings) s_settings.buildings = GadgetCheckBoxIsChecked(s_layerBuildings);
-	if (s_layerRoads) s_settings.roads = GadgetCheckBoxIsChecked(s_layerRoads);
+	// the toggles change s_settings when pressed (screenSystem); only the sliders are read
 	s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
-	if (s_debugOverlay) s_settings.debugOverlay = GadgetCheckBoxIsChecked(s_debugOverlay);
-	if (s_wireframe) s_settings.wireframe = GadgetCheckBoxIsChecked(s_wireframe);
-	if (s_keyDriving) s_settings.keyDriving = GadgetCheckBoxIsChecked(s_keyDriving);
-	if (s_horizon) s_settings.horizon = GadgetCheckBoxIsChecked(s_horizon);
 	if (s_darkSlider) s_settings.darkness = GadgetSliderGetPosition(s_darkSlider);
 	if (s_capSlider) s_settings.zombieCap = GadgetSliderGetPosition(s_capSlider) * kCapStep;
 	if (s_settings.zombieCap < kCapMin) s_settings.zombieCap = kCapMin;
@@ -195,6 +238,12 @@ static void settingsFromEnvironment()
 	// ZHE_HORIZON=0|1: the far land past the window
 	if ((v = getenv("ZHE_HORIZON")) != nullptr && v[0] != '\0')
 		s_settings.horizon = v[0] != '0';
+	// ZHE_MENUTAB=world|humvee|look|dev: the tab the screen opens on (a test aid for pictures of it)
+	if ((v = getenv("ZHE_MENUTAB")) != nullptr && v[0] != '\0')
+		s_tab = v[0] == 'h' ? TAB_HUMVEE : v[0] == 'l' ? TAB_LOOK : v[0] == 'd' ? TAB_DEV : TAB_WORLD;
+	// ZHE_TIMEOFDAY=map|morning|afternoon|evening|night
+	if ((v = getenv("ZHE_TIMEOFDAY")) != nullptr && v[0] != '\0')
+		s_settings.timeOfDay = (v[0] == 'm' && v[1] == 'o') ? 1 : v[0] == 'a' ? 2 : v[0] == 'e' ? 3 : v[0] == 'n' ? 4 : 0;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -283,12 +332,21 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 			}
 			else if (control == s_zombie)
 			{
-				s_settings.zombieMode = !s_settings.zombieMode;
+				// zombies need the Humvee: turning the mode on picks it
+				const Bool on = !(s_settings.zombieMode && s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE);
+				s_settings.zombieMode = on;
+				if (on)
+					s_settings.spawnMode = GXWorldSettings::SPAWN_VEHICLE;
 				showSettings();
 			}
 			else if (control == s_worldView)
 			{
 				s_settings.worldView = (s_settings.worldView + 1) % 3;
+				showSettings();
+			}
+			else if (control == s_timeOfDay)
+			{
+				s_settings.timeOfDay = (s_settings.timeOfDay + 1) % 5;
 				showSettings();
 			}
 			else if (control == s_back)
@@ -298,7 +356,21 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				closeScreen();
 			}
 			else
-				readSettings();		// one of the check boxes
+			{
+				// a tab, or one of the ON / OFF toggles
+				for (Int t = 0; t < TAB_COUNT; ++t)
+					if (control == s_tabs[t])
+						s_tab = t;
+				if (control == s_layerBuildings) s_settings.buildings = !s_settings.buildings;
+				else if (control == s_layerRoads) s_settings.roads = !s_settings.roads;
+				else if (control == s_horizon) s_settings.horizon = !s_settings.horizon;
+				else if (control == s_follow) s_settings.followCamera = !s_settings.followCamera;
+				else if (control == s_keyDriving) s_settings.keyDriving = !s_settings.keyDriving;
+				else if (control == s_debugOverlay) s_settings.debugOverlay = !s_settings.debugOverlay;
+				else if (control == s_wireframe) s_settings.wireframe = !s_settings.wireframe;
+				readSettings();
+				showSettings();
+			}
 			return MSG_HANDLED;
 		}
 
@@ -323,71 +395,99 @@ static void openScreen()
 		return;
 	TheWorldStream->connect();
 
-	const Int w = CodeGuiScaleX(560), h = CodeGuiScaleY(590);
+	// in the 800 x 600 authoring space (CodeGuiScale*), centred; the retail-look controls take the game's own art and
+	// fonts, which follow the resolution (the plain ones kept an 11-point face: tiny at 4K)
+	const Int pad = CodeGuiScaleX(18);
+	const Int gap = CodeGuiScaleY(6);
+	const Int row = CodeGuiAtLeast(CodeGuiScaleY(26), 22);
+	const Int textPt = CodeGuiAtLeast(CodeGuiScaleY(10), 11);
+	const Int listH = CodeGuiScaleY(112);
+	const Int pageH = 5 * (row + gap);
+	const Int top = CodeGuiScaleY(12), bottom = CodeGuiScaleY(16);
+	// as tall as what is in it: title, question, search, places, tabs, page, status, buttons
+	const Int w = CodeGuiScaleX(600);
+	const Int h = top + (row + gap) + row + (row + gap) + listH + 2 * gap + (row + gap) + pageH + gap + (row + gap) + row + bottom;
 	const Int x = (CodeGuiScreenW() - w) / 2, y = (CodeGuiScreenH() - h) / 2;
 	s_screen = CodeGuiPanel(nullptr, x, y, w, h, screenSystem, "GXWorldExplore:Screen", WIN_STATUS_ABOVE);
 	if (s_screen == nullptr)
 		return;
-	const Int pad = CodeGuiScaleX(16);
-	const Int row = CodeGuiAtLeast(CodeGuiScaleY(26), 22);
-	Int cy = CodeGuiScaleY(12);
-	CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"WORLD EXPLORATION", TRUE, 16, TRUE);
-	cy += row + CodeGuiScaleY(6);
-	CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"Where on Earth do you want to start? Type a town, a street or a mountain.", FALSE, 11);
-	cy += row + CodeGuiScaleY(2);
-	const Int searchW = CodeGuiScaleX(110);
-	s_entry = CodeGuiTextEntry(s_screen, pad, cy, w - 3 * pad - searchW, row, "GXWorldExplore:Query", 120, 12);
-	s_search = CodeGuiButton(s_screen, w - pad - searchW, cy, searchW, row, "GXWorldExplore:Search", L"SEARCH");
-	cy += row + CodeGuiScaleY(10);
-	CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"Spawn point:", FALSE, 11);
+	Int cy = top;
+	CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"WORLD EXPLORATION", TRUE, CodeGuiAtLeast(CodeGuiScaleY(15), 16), TRUE);
+	cy += row + gap;
+	CodeGuiRetailLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"Where on Earth do you want to start? A town, a street or a mountain:");
 	cy += row;
-	const Int settingsH = 8 * row + CodeGuiScaleY(8 * 6);
-	const Int listH = h - cy - 2 * row - settingsH - CodeGuiScaleY(34);
-	s_list = CodeGuiListbox(s_screen, pad, cy, w - 2 * pad, listH, "GXWorldExplore:Places", 12, FALSE, TRUE, 11);
-	cy += listH + CodeGuiScaleY(8);
+	const Int searchW = CodeGuiScaleX(120);
+	s_entry = CodeGuiRetailTextEntry(s_screen, pad, cy, w - 2 * pad - searchW - gap, row, "GXWorldExplore:Query", 120);
+	s_search = CodeGuiRetailButton(s_screen, w - pad - searchW, cy, searchW, row, "GXWorldExplore:Search", L"SEARCH");
+	cy += row + gap;
+	s_list =CodeGuiListbox(s_screen, pad, cy, w - 2 * pad, listH, "GXWorldExplore:Places", 12, FALSE, TRUE, textPt);
+	cy += listH + 2 * gap;
 
-	// dev / sandbox settings
-	CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"Settings (Ctrl+F9 in the game: free camera, Ctrl+F10: debug overlay)", FALSE, 11);
-	cy += row + CodeGuiScaleY(4);
-	const Int half = (w - 3 * pad) / 2, third = (w - 2 * pad) / 3;
-	s_grid = CodeGuiButton(s_screen, pad, cy, half, row, "GXWorldExplore:Grid", L"GRID",
-		L"Chunks a side of the streamed area (one chunk = 160 m). A bigger window costs memory and shift time.");
-	s_mode = CodeGuiButton(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:Mode", L"MODE",
-		L"RTS / free camera: the world streams around where the camera looks. Test vehicle: drive a Humvee.");
-	cy += row + CodeGuiScaleY(6);
-	s_follow = CodeGuiCheckbox(s_screen, pad, cy, third, row, "GXWorldExplore:Follow", L"Camera follows vehicle", s_settings.followCamera);
-	s_layerBuildings = CodeGuiCheckbox(s_screen, pad + third, cy, third, row, "GXWorldExplore:Buildings", L"Buildings", s_settings.buildings);
-	s_layerRoads = CodeGuiCheckbox(s_screen, pad + 2 * third, cy, third, row, "GXWorldExplore:Roads", L"Roads", s_settings.roads);
-	cy += row + CodeGuiScaleY(6);
-	s_layerTrees = CodeGuiButton(s_screen, pad, cy, third, row, "GXWorldExplore:Trees", L"TREES",
+	// the tabs, and under them the page of the open one
+	const Int tabW = (w - 2 * pad - (TAB_COUNT - 1) * gap) / TAB_COUNT;
+	static const char *const tabIds[TAB_COUNT] = { "GXWorldExplore:TabWorld", "GXWorldExplore:TabHumvee", "GXWorldExplore:TabLook", "GXWorldExplore:TabDev" };
+	for (Int t = 0; t < TAB_COUNT; ++t)
+		s_tabs[t] = CodeGuiRetailButton(s_screen, pad + t * (tabW + gap), cy, tabW, row, tabIds[t], kTabNames[t]);
+	cy += row + gap;
+	static const char *const pageIds[TAB_COUNT] = { "GXWorldExplore:PageWorld", "GXWorldExplore:PageHumvee", "GXWorldExplore:PageLook", "GXWorldExplore:PageDev" };
+	for (Int t = 0; t < TAB_COUNT; ++t)
+		s_pages[t] = CodeGuiPanel(s_screen, 0, cy, w, pageH, screenSystem, pageIds[t], WIN_STATUS_SEE_THRU);
+	const Int half = (w - 2 * pad - gap) / 2, col2 = pad + half + gap;
+	auto at = [&](Int r) { return r * (row + gap); };
+
+	// WORLD: what the world is made of
+	GameWindow *p = s_pages[TAB_WORLD];
+	s_grid = CodeGuiRetailButton(p, pad, at(0), w - 2 * pad, row, "GXWorldExplore:Grid", L"AREA",
+		L"Chunks a side of the streamed area (one chunk = 160 m). A bigger area costs memory and shift time.");
+	s_layerBuildings = CodeGuiRetailButton(p, pad, at(1), half, row, "GXWorldExplore:Buildings", L"BUILDINGS");
+	s_layerRoads = CodeGuiRetailButton(p, col2, at(1), half, row, "GXWorldExplore:Roads", L"ROADS");
+	s_layerTrees = CodeGuiRetailButton(p, pad, at(2), half, row, "GXWorldExplore:Trees", L"TREES",
 		L"Optimized: every tree near the camera, a third of them farther out. Unlimited: every tree and bush of the area (slower).");
-	s_debugOverlay = CodeGuiCheckbox(s_screen, pad + third, cy, third, row, "GXWorldExplore:Overlay", L"Debug overlay", s_settings.debugOverlay);
-	s_wireframe = CodeGuiCheckbox(s_screen, pad + 2 * third, cy, third, row, "GXWorldExplore:Wireframe", L"Wireframe", s_settings.wireframe);
-	cy += row + CodeGuiScaleY(6);
-	s_zombie = CodeGuiButton(s_screen, pad, cy, half, row, "GXWorldExplore:Zombie", L"ZOMBIE MODE",
-		L"Humvee only: zombies come out of the houses around you. Kill them for money, buy infantry and upgrades from the Humvee.");
-	s_worldView = CodeGuiButton(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:WorldView", L"WORLD",
+	s_horizon = CodeGuiRetailButton(p, col2, at(2), half, row, "GXWorldExplore:Horizon", L"HORIZON",
+		L"The real land past the streamed area, out to about 40 km: hills and valleys in their colours, bluer far away.");
+	CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, nullptr, L"The world streams around where the camera looks.");
+
+	// HUMVEE: the test vehicle and everything that goes with it, the zombie run too
+	p = s_pages[TAB_HUMVEE];
+	s_mode = CodeGuiRetailButton(p, pad, at(0), half, row, "GXWorldExplore:Mode", L"HUMVEE MODE",
+		L"On: you drive a Humvee and the world streams around it. Off: the RTS / free camera.");
+	s_zombie = CodeGuiRetailButton(p, col2, at(0), half, row, "GXWorldExplore:Zombie", L"ZOMBIE MODE",
+		L"Zombies come out of the houses around you. Kill them for money, buy infantry and upgrades from the Humvee.");
+	s_follow = CodeGuiRetailButton(p, pad, at(1), half, row, "GXWorldExplore:Follow", L"FOLLOW",
+		L"The camera stays locked on the Humvee (Ctrl+F9 frees it).");
+	s_keyDriving = CodeGuiRetailButton(p, col2, at(1), half, row, "GXWorldExplore:KeyDriving", L"ARROWS",
+		L"Camera locked on the Humvee: Up drives ahead, Left / Right steer, Down reverses.");
+	s_zombieNote = CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:ZombieNote", L"");
+	s_capLabel = CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, "GXWorldExplore:CapLabel", L"");
+	s_capSlider = CodeGuiHSlider(p, pad, at(4), w - 2 * pad, row, "GXWorldExplore:Cap", kCapMin / kCapStep, kCapMax / kCapStep);
+
+	// TIME & LOOK
+	p = s_pages[TAB_LOOK];
+	s_timeOfDay = CodeGuiRetailButton(p, pad, at(0), half, row, "GXWorldExplore:TimeOfDay", L"TIME OF DAY",
+		L"The light, sky and water of that time of day for the whole run.");
+	s_worldView = CodeGuiRetailButton(p, col2, at(0), half, row, "GXWorldExplore:WorldView", L"WORLD",
 		L"Revealed: everything visible. Grey: fog everywhere but near your units. Black: what you have not explored yet is black.");
-	cy += row + CodeGuiScaleY(6);
-	s_keyDriving = CodeGuiCheckbox(s_screen, pad, cy, 2 * third, row, "GXWorldExplore:KeyDriving",
-		L"Arrow keys drive the Humvee (camera locked on it): Up ahead, Left / Right steer, Down reverse", s_settings.keyDriving);
-	s_horizon = CodeGuiCheckbox(s_screen, pad + 2 * third, cy, third, row, "GXWorldExplore:Horizon",
-		L"Horizon (land to 40 km)", s_settings.horizon);
-	cy += row + CodeGuiScaleY(6);
-	s_darkLabel =CodeGuiLabel(s_screen, pad, cy, half, row, "GXWorldExplore:DarkLabel", L"", FALSE, 11);
-	s_capLabel = CodeGuiLabel(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:CapLabel", L"", FALSE, 11);
-	cy += row;
-	s_darkSlider = CodeGuiHSlider(s_screen, pad, cy, half, row, "GXWorldExplore:Dark", 0, 100);
-	s_capSlider = CodeGuiHSlider(s_screen, 2 * pad + half, cy, half, row, "GXWorldExplore:Cap", kCapMin / kCapStep, kCapMax / kCapStep);
+	s_darkLabel = CodeGuiRetailLabel(p, pad, at(1), w - 2 * pad, row, "GXWorldExplore:DarkLabel", L"");
+	s_darkSlider = CodeGuiHSlider(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:Dark", 0, 100);
+	CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, nullptr, L"Darkness veils the world in night blue; the HUD stays bright.");
+
+	// DEVELOPER
+	p = s_pages[TAB_DEV];
+	s_debugOverlay = CodeGuiRetailButton(p, pad, at(0), half, row, "GXWorldExplore:Overlay", L"DEBUG OVERLAY",
+		L"Chunk borders on the ground, the camera's GPS and what is loaded (Ctrl+F10 in the game).");
+	s_wireframe = CodeGuiRetailButton(p, col2, at(0), half, row, "GXWorldExplore:Wireframe", L"WIREFRAME");
+	CodeGuiRetailLabel(p, pad, at(1), w - 2 * pad, row, nullptr, L"Ctrl+F9 free camera, Ctrl+F10 overlay, PgUp / PgDn tilt.");
+	CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, nullptr, L"Logs: ZHE_FPSLOG=1 frame times, ZHE_TRACE=1 streaming.");
+
 	if (s_darkSlider != nullptr) GadgetSliderSetPosition(s_darkSlider, s_settings.darkness);
 	if (s_capSlider != nullptr) GadgetSliderSetPosition(s_capSlider, s_settings.zombieCap / kCapStep);
-	cy += row + CodeGuiScaleY(8);
+	cy += pageH + gap;
 	showSettings();
-	s_status = CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, "GXWorldExplore:Status", L"", FALSE, 11);
-	cy += row + CodeGuiScaleY(6);
-	const Int btnW = CodeGuiScaleX(150);
-	s_back = CodeGuiButton(s_screen, pad, cy, btnW, row, "GXWorldExplore:Back", L"BACK");
-	s_start = CodeGuiButton(s_screen, w - pad - btnW, cy, btnW, row, "GXWorldExplore:Start", L"START");
+	s_status = CodeGuiRetailLabel(s_screen, pad, cy, w - 2 * pad, row, "GXWorldExplore:Status", L"");
+	cy += row + gap;
+	const Int btnW = CodeGuiScaleX(160);
+	s_back = CodeGuiRetailButton(s_screen, pad, cy, btnW, row, "GXWorldExplore:Back", L"BACK");
+	s_start = CodeGuiRetailButton(s_screen, w - pad - btnW, cy, btnW, row, "GXWorldExplore:Start", L"START");
 
 	s_shownSerial = -1;
 	s_starting = FALSE;
@@ -408,6 +508,9 @@ static void closeScreen()
 	s_screen = s_entry = s_list = s_status = s_search = s_start = s_back = nullptr;
 	s_grid = s_mode = s_follow = s_layerBuildings = s_layerRoads = s_layerTrees = s_debugOverlay = s_wireframe = nullptr;
 	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = s_keyDriving = s_horizon = nullptr;
+	s_timeOfDay = s_zombieNote = nullptr;
+	for (Int t = 0; t < TAB_COUNT; ++t)
+		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;
 	if (s_mainParent != nullptr)
 		TheWindowManager->winSetFocus(s_mainParent);

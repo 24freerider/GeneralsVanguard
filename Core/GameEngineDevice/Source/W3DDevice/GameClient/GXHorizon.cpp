@@ -59,7 +59,7 @@ struct Job
 {
 	unsigned int serial;
 	Int level, ccx, ccy, step, n;
-	Real chunkUnits;
+	Real cellUnits;
 	std::vector<float> heights;
 	std::vector<unsigned char> cover;
 	GXHorizon::Look look;
@@ -96,9 +96,12 @@ std::thread s_thread;
 unsigned int s_serial = 1;							// game thread; jobs and results carry the one they were made under
 Bool s_active = FALSE;
 Real s_chunkUnits = 640.0f;
+Int s_cellsPerChunk = 64;
 Int s_winCx = 0, s_winCy = 0;
 Level s_levels[GXHorizon::LEVELS];
-Bool s_asked[GXHorizon::LEVELS] = { FALSE, FALSE };
+Bool s_asked[GXHorizon::LEVELS] = {};
+
+inline Real cellUnits() { return s_chunkUnits / (Real)(s_cellsPerChunk > 0 ? s_cellsPerChunk : 64); }
 
 inline Real clamp01(Real v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
 
@@ -107,9 +110,31 @@ cover lit by the map's lights from the slope there, faded into the haze with dis
 void buildVertices(const Job &job, std::vector<VertexFormatXYZDUV1> &out)
 {
 	const Int n = job.n, h = (n - 1) / 2;
-	const Real spacing = job.step * job.chunkUnits;
+	const Real spacing = job.step * job.cellUnits;
 	const GXHorizon::Look &look = job.look;
 	out.resize((size_t)n * n);
+	// the cover's colour at each sample, softened over its neighbours (1-2-1 both ways): the land cover's classes are
+	// patches of one colour each, which read as blocks from a hill
+	std::vector<Real> base((size_t)n * n * 3);
+	for (Int j = 0; j < n; ++j) {
+		for (Int i = 0; i < n; ++i) {
+			Real r = 0.0f, g = 0.0f, b = 0.0f, wsum = 0.0f;
+			for (Int dj = -1; dj <= 1; ++dj) {
+				const Int jj = j + dj;
+				if (jj < 0 || jj >= n) continue;
+				for (Int di = -1; di <= 1; ++di) {
+					const Int ii = i + di;
+					if (ii < 0 || ii >= n) continue;
+					const Real w = (Real)((di == 0 ? 2 : 1) * (dj == 0 ? 2 : 1));
+					const UnsignedInt c = look.palette[job.cover[(size_t)jj * n + ii]];
+					r += w * ((c >> 16) & 255); g += w * ((c >> 8) & 255); b += w * (c & 255);
+					wsum += w;
+				}
+			}
+			const size_t k = ((size_t)j * n + i) * 3;
+			base[k] = r / (wsum * 255.0f); base[k + 1] = g / (wsum * 255.0f); base[k + 2] = b / (wsum * 255.0f);
+		}
+	}
 	const Real hazeR = ((look.haze >> 16) & 255) / 255.0f, hazeG = ((look.haze >> 8) & 255) / 255.0f, hazeB = (look.haze & 255) / 255.0f;
 	const Real hazeSpan = look.hazeFull > look.hazeStart ? look.hazeFull - look.hazeStart : 1.0f;
 	for (Int j = 0; j < n; ++j) {
@@ -134,10 +159,9 @@ void buildVertices(const Job &job, std::vector<VertexFormatXYZDUV1> &out)
 				if (dot <= 0.0f) continue;
 				lr += dot * look.diffuse[l][0]; lg += dot * look.diffuse[l][1]; lb += dot * look.diffuse[l][2];
 			}
-			const UnsignedInt base = look.palette[job.cover[k]];
-			Real r = ((base >> 16) & 255) / 255.0f * clamp01(lr);
-			Real g = ((base >> 8) & 255) / 255.0f * clamp01(lg);
-			Real b = (base & 255) / 255.0f * clamp01(lb);
+			Real r = base[k * 3] * clamp01(lr);
+			Real g = base[k * 3 + 1] * clamp01(lg);
+			Real b = base[k * 3 + 2] * clamp01(lb);
 			Real t = clamp01((d - look.hazeStart) / hazeSpan);
 			t = t * (2.0f - t) * 0.85f;		// eases in; the farthest land keeps a trace of its own colour
 			r += (hazeR - r) * t; g += (hazeG - g) * t; b += (hazeB - b) * t;
@@ -225,11 +249,18 @@ void collect()
 			}
 			lv.ccx = b->ccx; lv.ccy = b->ccy; lv.step = b->step; lv.n = b->n;
 			lv.ready = TRUE;
-			fprintf(stderr, "[WORLD] horizon level %d: %dx%d every %d chunk(s) round %d,%d, built in %.1f ms on the worker\n",
+			fprintf(stderr, "[WORLD] horizon level %d: %dx%d every %d cell(s) round chunk %d,%d, built in %.1f ms on the worker\n",
 				b->level, b->n, b->n, b->step, b->ccx, b->ccy, b->ms);
 		}
 		delete b;
 	}
+}
+
+/** Which finer grid a level's hole was cut for (-1: none): a new finer grid lays the order again. */
+Int holeKeyOf(Int levelIndex)
+{
+	if (levelIndex <= 0 || !s_levels[levelIndex - 1].ready) return -1;
+	return (s_levels[levelIndex - 1].ccx & 0xFFFF) * 65536 + (s_levels[levelIndex - 1].ccy & 0xFFFF);
 }
 
 /** The draw order of a level for the camera in cell (ci, cj): ring by ring from the farthest in, and for level 1 none of
@@ -237,18 +268,19 @@ the cells level 0 covers (one level 1 cell of overlap stays, so no gap opens bet
 void layOrder(Level &lv, Int ci, Int cj, Int levelIndex)
 {
 	const Int n = lv.n, cells = n - 1;
-	// level 1's hole: its cells wholly inside level 0's grid, less one cell
+	// the hole: this level's cells wholly inside the finer level's grid, less one of this level's cells (the overlap
+	// keeps the seam closed; the finer level is drawn after this one, over it). Everything in terrain cells.
 	Int hx0 = 1, hx1 = 0, hy0 = 1, hy1 = 0;
-	if (levelIndex == 1 && s_levels[0].ready) {
-		const Level &l0 = s_levels[0];
-		const Int h0 = (l0.n - 1) / 2;
-		const Int lo = -h0 * l0.step + lv.step, hi = h0 * l0.step - lv.step;		// chunks from level 0's middle
-		const Int h1 = (n - 1) / 2;
-		// cell i of level 1 spans chunks [ccx1 + (i - h1) * s1, + s1]
-		auto first = [&](Int c0, Int c1) { Int i = 0; while (i < cells && c1 + (i - h1) * lv.step < c0 + lo) ++i; return i; };
-		auto last = [&](Int c0, Int c1) { Int i = cells - 1; while (i >= 0 && c1 + (i - h1 + 1) * lv.step > c0 + hi) --i; return i; };
-		hx0 = first(l0.ccx, lv.ccx); hx1 = last(l0.ccx, lv.ccx);
-		hy0 = first(l0.ccy, lv.ccy); hy1 = last(l0.ccy, lv.ccy);
+	if (levelIndex > 0 && s_levels[levelIndex - 1].ready) {
+		const Level &fine = s_levels[levelIndex - 1];
+		const Int cpc = s_cellsPerChunk;
+		const Int hf = (fine.n - 1) / 2, h = (n - 1) / 2;
+		const Int lo = -hf * fine.step + lv.step, hi = hf * fine.step - lv.step;		// cells from the finer grid's middle
+		// cell i of this level spans cells [c * cpc + (i - h) * step, + step] (c: its middle chunk)
+		auto first = [&](Int cf, Int c) { Int i = 0; while (i < cells && c * cpc + (i - h) * lv.step < cf * cpc + lo) ++i; return i; };
+		auto last = [&](Int cf, Int c) { Int i = cells - 1; while (i >= 0 && c * cpc + (i - h + 1) * lv.step > cf * cpc + hi) --i; return i; };
+		hx0 = first(fine.ccx, lv.ccx); hx1 = last(fine.ccx, lv.ccx);
+		hy0 = first(fine.ccy, lv.ccy); hy1 = last(fine.ccy, lv.ccy);
 	}
 	std::vector<UnsignedShort> idx;
 	idx.reserve((size_t)cells * cells * 6);
@@ -292,7 +324,7 @@ void layOrder(Level &lv, Int ci, Int cj, Int levelIndex)
 	lv.indices = (Int)idx.size();
 	lv.camI = ci;
 	lv.camJ = cj;
-	lv.holeKey = levelIndex == 1 && s_levels[0].ready ? (s_levels[0].ccx * 7919 + s_levels[0].ccy) : -1;
+	lv.holeKey = holeKeyOf(levelIndex);
 }
 
 } // namespace
@@ -321,9 +353,10 @@ void reset()
 	}
 }
 
-void setWindow(Real chunkUnits, Int winCx, Int winCy)
+void setWindow(Real chunkUnits, Int cellsPerChunk, Int winCx, Int winCy)
 {
 	s_chunkUnits = chunkUnits;
+	s_cellsPerChunk = cellsPerChunk > 0 ? cellsPerChunk : 64;
 	s_winCx = winCx;
 	s_winCy = winCy;
 }
@@ -334,7 +367,7 @@ void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, 
 	Job *job = new Job;
 	job->serial = s_serial;
 	job->level = level; job->ccx = ccx; job->ccy = ccy; job->step = step; job->n = n;
-	job->chunkUnits = s_chunkUnits;
+	job->cellUnits = cellUnits();
 	job->heights.assign(heights, heights + (size_t)n * n);
 	job->cover.assign(cover, cover + (size_t)n * n);
 	job->look = look;
@@ -379,7 +412,7 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 		const Level &lv = s_levels[l];
 		if (!lv.ready) continue;
 		any = TRUE;
-		const Real r = ((lv.n - 1) / 2 + 1) * lv.step * s_chunkUnits * 1.42f;
+		const Real r = ((lv.n - 1) / 2 + 1) * lv.step * cellUnits() * 1.42f;
 		if (r > reach) reach = r;
 	}
 	if (!any) return;
@@ -423,10 +456,10 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 		Level &lv = s_levels[l];
 		if (!lv.ready || lv.vb == nullptr) continue;
 		const Real ox = (lv.ccx - s_winCx) * s_chunkUnits, oy = (lv.ccy - s_winCy) * s_chunkUnits;
-		const Real spacing = lv.step * s_chunkUnits;
+		const Real spacing = lv.step * cellUnits();
 		const Int h = (lv.n - 1) / 2;
 		const Int ci = (Int)floorf((eye.X - ox) / spacing) + h, cj = (Int)floorf((eye.Y - oy) / spacing) + h;
-		const Int holeKey = l == 1 && s_levels[0].ready ? (s_levels[0].ccx * 7919 + s_levels[0].ccy) : -1;
+		const Int holeKey = holeKeyOf(l);
 		if (ci != lv.camI || cj != lv.camJ || holeKey != lv.holeKey || lv.ib.empty()) layOrder(lv, ci, cj, l);
 		Matrix3D tm(1);
 		tm.Set_Translation(Vector3(ox, oy, 0.0f));

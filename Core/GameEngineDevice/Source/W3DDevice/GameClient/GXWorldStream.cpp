@@ -74,6 +74,7 @@
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/GameClient.h"
 #include "Common/MessageStream.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/InGameUI.h"
@@ -129,11 +130,11 @@ enum
 
 const int kPort = 47800;
 const unsigned int kProtocol = 4;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon (worldserver/server.py)
-// THE HORIZON (GXHorizon): per level, the grid's step (chunks) and samples a side, and how far the window's middle may
-// move from the grid's before a new one is asked for (chunks)
-const Int kHorizonStep[2] = { 1, 4 };
-const Int kHorizonSamples = 129;
-const Int kHorizonRecentre[2] = { 16, 32 };
+// THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
+// window's middle may move from the grid's before a new one is asked for (chunks)
+const Int kHorizonStep[3] = { 32, 128, 512 };				// 80 m, 320 m, 1.28 km
+const Int kHorizonSamples[3] = { 129, 129, 65 };			// ~5 km, ~20 km, ~41 km each way
+const Int kHorizonRecentre[3] = { 8, 24, 64 };
 const double kHorizonRetry = 30.0;			// s: an incomplete grid (land cover still coming) or one never answered is asked again
 const char *const kVehicle = "AmericaVehicleHumvee";
 const char *const kScout = "AmericaVehicleDozer";		// the RTS / free camera mode's unit
@@ -753,11 +754,11 @@ private:
 	unsigned int m_roadSerial = 0;			///< bumped by every job and every shift: a result made for another window is dropped
 	// THE HORIZON (GXHorizon): the grid of each level asked for round chunk (m_farCx, m_farCy), its request, its state
 	unsigned int m_serverProtocol = 0;
-	unsigned int m_farRid[2] = { 0, 0 };		///< the request on its way (0: none)
-	Bool m_farAsked[2] = { FALSE, FALSE };
-	Bool m_farComplete[2] = { FALSE, FALSE };
-	Int m_farCx[2] = { 0, 0 }, m_farCy[2] = { 0, 0 };
-	double m_farAskedAt[2] = { 0.0, 0.0 };
+	unsigned int m_farRid[GXHorizon::LEVELS] = {};		///< the request on its way (0: none)
+	Bool m_farAsked[GXHorizon::LEVELS] = {};
+	Bool m_farComplete[GXHorizon::LEVELS] = {};
+	Int m_farCx[GXHorizon::LEVELS] = {}, m_farCy[GXHorizon::LEVELS] = {};
+	double m_farAskedAt[GXHorizon::LEVELS] = {};
 	GXHorizon::Look m_horizonLook = {};
 	Bool horizonWanted() const;							///< the menu's switch, a world not black, a server that knows FARTERRAIN
 	void makeHorizonLook(WorldHeightMap *map);	///< the palette (from the game's textures), the map's lights, the haze
@@ -1282,7 +1283,7 @@ void GXWorldStream::handle(const Message &m)
 		std::vector<float> heights(cells);
 		memcpy(heights.data(), raw, cells * 4);
 		GXHorizon::submit(level, ccx, ccy, step, n, heights.data(), raw + cells * 4, m_horizonLook);
-		wsLog("horizon level %d: %dx%d every %d chunk(s) round %d,%d%s", level, n, n, step, ccx, ccy,
+		wsLog("horizon level %d: %dx%d every %d cell(s) round chunk %d,%d%s", level, n, n, step, ccx, ccy,
 			complete ? "" : " (land cover still coming: asked again later)");
 		break;
 	}
@@ -2265,8 +2266,10 @@ void GXWorldStream::updateHorizon()
 	const Int midCx = m_winCx + m_window / 2, midCy = m_winCy + m_window / 2;
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) {
 		const Int step = kHorizonStep[l];
-		// the grid's middle on its own lattice, so the samples of two grids of a level fall on the same chunks
-		const Int cx = (Int)floorf((Real)midCx / step) * step, cy = (Int)floorf((Real)midCy / step) * step;
+		// the grid's middle on its own lattice (a chunk corner that is a whole number of steps from the grid's origin),
+		// so the samples of two grids of a level fall on the same places
+		const Int lattice = step > m_n ? step / m_n : 1;
+		const Int cx = (Int)floorf((Real)midCx / lattice) * lattice, cy = (Int)floorf((Real)midCy / lattice) * lattice;
 		const Int dx = cx - m_farCx[l], dy = cy - m_farCy[l];
 		// (not `far`: a Windows macro)
 		const Bool moved = !m_farAsked[l] || (dx < 0 ? -dx : dx) > kHorizonRecentre[l] || (dy < 0 ? -dy : dy) > kHorizonRecentre[l];
@@ -2275,7 +2278,7 @@ void GXWorldStream::updateHorizon()
 		if (!moved && m_farRid[l] != 0 && now - m_farAskedAt[l] < 2.0 * kHorizonRetry) continue;	// still being made
 		Writer w;
 		w.put<int>(cx); w.put<int>(cy);
-		w.put<unsigned short>((unsigned short)step); w.put<unsigned short>((unsigned short)kHorizonSamples);
+		w.put<unsigned short>((unsigned short)step); w.put<unsigned short>((unsigned short)kHorizonSamples[l]);
 		m_farRid[l] = sendMessage(M_FARTERRAIN, w.b);
 		m_farAsked[l] = TRUE;
 		m_farComplete[l] = FALSE;
@@ -2945,6 +2948,14 @@ void GXWorldStream::onMapLoaded()
 		return;
 	}
 	const double t0 = wsNow();
+	// the time of day the player chose (the menu): the map's lights, sky, water and shadows of that time, set before the
+	// ground is lit below (the first terrainChanged rebuilds the drawn terrain whole anyway)
+	if (m_settings.timeOfDay >= TIME_OF_DAY_FIRST && m_settings.timeOfDay < TIME_OF_DAY_COUNT && TheWritableGlobalData != nullptr &&
+			TheGameClient != nullptr) {
+		const TimeOfDay tod = (TimeOfDay)m_settings.timeOfDay;
+		if (TheWritableGlobalData->setTimeOfDay(tod)) TheGameClient->setTimeOfDay(tod);
+		wsLog("time of day %d (the menu's choice)", (Int)tod);
+	}
 	m_classToTexture.clear();
 	m_texturePriority.clear();
 	for (size_t i = 0; i < m_groundClasses.size(); ++i) {
@@ -3005,7 +3016,7 @@ void GXWorldStream::onMapLoaded()
 	const double tRadar = wsNow();
 	// the horizon: its colours from this map (after the radar: the haze is the sky's at the horizon), then its grids
 	GXHorizon::reset();
-	GXHorizon::setWindow(m_n * MAP_XY_FACTOR, m_winCx, m_winCy);
+	GXHorizon::setWindow(m_n * MAP_XY_FACTOR, m_n, m_winCx, m_winCy);
 	makeHorizonLook(map);
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; }
 	updateHorizon();
@@ -3698,7 +3709,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	const double tRoads = wsNow();
 	refreshRadar();
 	const double tRadar = wsNow();
-	GXHorizon::setWindow(m_n * MAP_XY_FACTOR, m_winCx, m_winCy);		// the far land moves with the ground
+	GXHorizon::setWindow(m_n * MAP_XY_FACTOR, m_n, m_winCx, m_winCy);		// the far land moves with the ground
 	updateHorizon();
 
 	// 4. park what is far behind (kept for the way back), ask for what is ahead

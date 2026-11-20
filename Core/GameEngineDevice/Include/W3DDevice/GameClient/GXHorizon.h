@@ -36,7 +36,8 @@ class CameraClass;
 
 namespace GXHorizon
 {
-	enum { LEVELS = 2 };		///< 0: one chunk a cell, ~10 km each way; 1: four chunks a cell, ~40 km, round a hole for level 0
+	/// 0: 80 m a cell, ~5 km each way; 1: 320 m, ~20 km; 2: 1.3 km, ~40 km - each round a hole where the finer one lies
+	enum { LEVELS = 3 };
 
 	/// How a grid is coloured and placed; taken with the grid (the mesh is made from a copy, on the worker).
 	struct Look
@@ -55,8 +56,9 @@ namespace GXHorizon
 	void reset();										///< a world ends or starts: everything goes
 	/// The window's south-west chunk (grid chunks): a grid at chunk (ccx, ccy) is drawn (ccx - winCx) chunks east of
 	/// the window's origin. A shift only moves the meshes.
-	void setWindow(Real chunkUnits, Int winCx, Int winCy);
-	/// A grid came: n x n samples `step` chunks apart round chunk (ccx, ccy), heights in world z, rows south to north.
+	void setWindow(Real chunkUnits, Int cellsPerChunk, Int winCx, Int winCy);
+	/// A grid came: n x n samples `step` terrain cells apart round the south-west corner of chunk (ccx, ccy), heights in
+	/// world z, rows south to north.
 	void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, const unsigned char *cover, const Look &look);
 	Bool has(Int level);						///< a mesh of that level is drawn (or on its way)
 	/// The tactical view, right after its scene (W3DView::drawView): at the far depth (viewport MinZ = MaxZ = 1), so only
