@@ -119,6 +119,8 @@
 #include <unordered_map>
 #include <vector>
 
+extern Int (*gxRadarStreamDots)(Coord3D *pos, Bool *always, Int max);	// W3DRadar.cpp: the player's units off its shown part
+
 namespace
 {
 
@@ -788,6 +790,7 @@ private:
 	UnsignedInt m_ambNext = 0;
 	void ambienceUpdate();
 	void ambienceClear(Bool destroy);
+	static Int radarDots(Coord3D *pos, Bool *always, Int max);	///< W3DRadar's gxRadarStreamDots
 	Int m_selectionMismatch = 0;
 	Bool m_driveWasSelected = FALSE;
 	ObjectID m_turretTarget = INVALID_ID;
@@ -3228,6 +3231,7 @@ void GXWorldStream::onMapLoaded()
 	trafficClear(FALSE);		// a new world: no cars of the last one on the books
 	trainClear(FALSE);
 	ambienceClear(FALSE);
+	gxRadarStreamDots = &GXWorldStream::radarDots;
 	if (m_settings.traffic && m_settings.roads) wsLog("traffic: up to %d cars and %d walkers round the camera", kTrafficCars, kTrafficWalkers);
 	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
 	// limit): a few frames into the game it is brought down to the spawn, once.
@@ -4355,6 +4359,38 @@ void GXWorldStream::trainClear(Bool destroy)
 	m_railsDirty = TRUE;
 }
 
+// ------------------------------------------------------------------------------------------------ radar dots
+/** The local player's units for the radar's dots (W3DRadar, gxRadarStreamDots): every one parked off the window (drawn
+wherever it falls, held on the edge), and every one on it (drawn only when off the part the radar shows). Window
+coordinates. */
+Int GXWorldStream::radarDots(Coord3D *pos, Bool *always, Int max)
+{
+	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || !self->m_active || ThePlayerList == nullptr || ThePlayerList->getLocalPlayer() == nullptr) return 0;
+	Player *local = ThePlayerList->getLocalPlayer();
+	const Int me = local->getPlayerIndex();
+	const double chunkUnits = (double)self->m_n * MAP_XY_FACTOR;
+	Int n = 0;
+	for (size_t i = 0; i < self->m_parkedUnits.size() && n < max; ++i) {
+		const ParkedUnit &u = self->m_parkedUnits[i];
+		if (u.player != me || u.zombie >= 0) continue;
+		pos[n].x = (Real)(u.ax - self->m_winCx * chunkUnits);
+		pos[n].y = (Real)(u.ay - self->m_winCy * chunkUnits);
+		pos[n].z = 0.0f;
+		always[n] = TRUE;
+		++n;
+	}
+	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr && n < max; obj = obj->getNextObject()) {
+		if (obj->getControllingPlayer() != local || obj->isEffectivelyDead() || obj->isKindOf(KINDOF_STRUCTURE) ||
+				obj->isKindOf(KINDOF_PROJECTILE) || obj->isKindOf(KINDOF_INERT) || obj->isContained()) continue;
+		if (!obj->isKindOf(KINDOF_INFANTRY) && !obj->isKindOf(KINDOF_VEHICLE) && !obj->isKindOf(KINDOF_AIRCRAFT)) continue;
+		pos[n] = *obj->getPosition();
+		always[n] = FALSE;
+		++n;
+	}
+	return n;
+}
+
 // ------------------------------------------------------------------------------------------------ ambience
 // GeneralsX @feature ZeroHourEarth 20/11/2026 AMBIENCE. The game's own ambient sound objects (IMMOBILE, a SoundAmbient
 // each), one of a kind, laid where they fit round the camera's focus every two seconds and moved when it goes on: a
@@ -4533,6 +4569,7 @@ void GXWorldStream::onGameEnded()
 	trafficClear(FALSE);
 	trainClear(FALSE);
 	ambienceClear(FALSE);
+	gxRadarStreamDots = nullptr;
 	clearWater();
 	g_gxNukeDetonated = nullptr;
 	m_craters.clear();					// the chunks they were dug into go with dropChunks below

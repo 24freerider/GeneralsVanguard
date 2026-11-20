@@ -57,6 +57,9 @@
 #include "WW3D2/dx8caps.h"
 #include "WWMath/vector2i.h"
 
+#include <algorithm>
+#include <vector>
+
 
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -302,6 +305,12 @@ IRegion2D *gxRadarViewBoxClip = nullptr;
 // does (the legacy look); FALSE = the dimmed out-of-bounds border image (draw). Written by the Zero Hour HUD every frame of a
 // match (GXSpectatorHud.inl underWindows); FALSE until then, and always in the base game, which has no such switch.
 Bool gxRadarRetailMargins = FALSE;
+
+// GeneralsX @feature ZeroHourEarth 20/11/2026: World Exploration's own units the radar does not show - parked off the
+// window, or on it but outside the part the stream view shows - as dots in the player's colour, the ones outside held on
+// the radar's edge. Set by GXWorldStream for a World Exploration game (nullptr otherwise): fills `pos` (world units,
+// window coordinates) and `always` (TRUE: parked, drawn wherever it falls; FALSE: drawn only when off the shown part).
+Int (*gxRadarStreamDots)(Coord3D *pos, Bool *always, Int max) = nullptr;
 
 void W3DRadar::drawViewBox( Int pixelX, Int pixelY, Int width, Int height )
 {
@@ -1683,6 +1692,36 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 
 	// draw any icons
 	drawIcons( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	// GeneralsX @feature ZeroHourEarth: the player's units off the shown part, held on its edge (gxRadarStreamDots)
+	if( streamView && gxRadarStreamDots != nullptr && ThePlayerList != nullptr && ThePlayerList->getLocalPlayer() != nullptr )
+	{
+		static Coord3D pos[256];
+		static Bool always[256];
+		const Int n = gxRadarStreamDots( pos, always, 256 );
+		const Color own = ThePlayerList->getLocalPlayer()->getPlayerColor();
+		const Color dark = GameMakeColor( 0, 0, 0, 255 );
+		const Int x0 = pixelX + 4, y0 = pixelY + 4, x1 = pixelX + width - 5, y1 = pixelY + height - 5;
+		std::vector<Int> drawn;		// one dot a radar pixel cell: a group reads as one
+		for( Int i = 0; i < n; ++i )
+		{
+			ICoord2D cell, at;
+			cell.x = REAL_TO_INT_FLOOR( pos[i].x / (m_mapExtent.width() / static_cast<float>(RADAR_CELL_WIDTH)) );
+			cell.y = REAL_TO_INT_FLOOR( pos[i].y / (m_mapExtent.height() / static_cast<float>(RADAR_CELL_HEIGHT)) );
+			radarToPixel( &cell, &at, ul.x, ul.y, scaledWidth, scaledHeight );
+			const Bool outside = at.x < x0 || at.y < y0 || at.x > x1 || at.y > y1;
+			if( !outside && !always[i] )
+				continue;
+			at.x = at.x < x0 ? x0 : at.x > x1 ? x1 : at.x;
+			at.y = at.y < y0 ? y0 : at.y > y1 ? y1 : at.y;
+			const Int key = (at.x / 5) * 4096 + (at.y / 5);
+			if( std::find( drawn.begin(), drawn.end(), key ) != drawn.end() )
+				continue;
+			drawn.push_back( key );
+			TheDisplay->drawFillRect( at.x - 3, at.y - 3, 7, 7, dark );
+			TheDisplay->drawFillRect( at.x - 2, at.y - 2, 5, 5, own );
+		}
+	}
 
 	// draw any radar events
 	drawEvents( ul.x, ul.y, scaledWidth, scaledHeight );
