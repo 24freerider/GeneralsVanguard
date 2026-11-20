@@ -24,6 +24,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "WWLib/always.h"
 #include "WW3D2/rendobj.h"
 #include "WW3D2/w3d_file.h"
@@ -187,6 +189,11 @@ public:
 	void doTextures(Bool flag) {m_disableTextures = !flag;};
 	/// Update the diffuse value from static light info for one vertex.
 	void doTheLight(VERTEX_FORMAT *vb, const Vector3*light, Vector3*normal, RefRenderObjListIterator *pLightsIterator, UnsignedByte alpha);
+	/// GeneralsX @feature ZeroHourEarth: a scene light as doTheLight reads it, copied out on the game thread
+	struct GXTerrainLight { Int type; Vector3 position; double midRange, range; Vector3 direction, diffuse, ambient; };
+	static void gatherTerrainLights(RefRenderObjListIterator *pLightsIterator, std::vector<GXTerrainLight> &out);
+	/// doTheLight over lights gathered into an array (safe on several threads at once)
+	void doTheLightArray(VERTEX_FORMAT *vb, const Vector3 *light, Vector3 *normal, const GXTerrainLight *lights, Int numLights, UnsignedByte alpha) const;
 	void addScorch(Vector3 location, Real radius, Scorches type);
 	void addStaticScorch(Vector3 location, Real radius, Scorches type);	///< a permanent scorch placed by the map
 	void addTree(DrawableID id, Coord3D location, Real scale, Real angle,

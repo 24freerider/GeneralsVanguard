@@ -51,6 +51,9 @@
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
 
 #include <stdlib.h>
+#include <atomic>
+#include <thread>
+#include <vector>
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
 #include <WWMath/tri.h>
@@ -355,6 +358,24 @@ mapped into this VB.
 //=============================================================================
 Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *data, Int x0, Int y0, Int x1, Int y1, Int originX, Int originY, WorldHeightMap *pMap, RefRenderObjListIterator *pLightsIterator)
 {
+	REF_PTR_SET(m_map, pMap);	//update our heightmap pointer in case it changed since last call.
+	if (!(m_vertexBufferTiles && pMap))
+		return -1;
+	// GeneralsX @feature ZeroHourEarth: the cells are worked out by fillVBCells (also run on threads, see updateBlock),
+	// with the scene's lights copied out once
+	std::vector<GXTerrainLight> lights;
+	gatherTerrainLights(pLightsIterator, lights);
+	DX8VertexBufferClass::WriteLockClass lockVtxBuffer(pVB);
+	fillVBCells(data, (VERTEX_FORMAT*)lockVtxBuffer.Get_Vertex_Array(), x0, y0, x1, y1, originX, originY, pMap,
+		lights.empty() ? nullptr : lights.data(), (Int)lights.size());
+	return 0; //success.
+}
+
+/** GeneralsX @feature ZeroHourEarth: updateVB's work - the cells [x0, x1) x [y0, y1) of a VB tile into its backup
+`data` and, when given, the locked VB `vbHardware`. Reads the map, the global lights and `lights` only, and writes
+only those cells of `data` / `vbHardware`: tiles may be done on several threads at once. */
+void HeightMapRenderObjClass::fillVBCells(VERTEX_FORMAT *data, VERTEX_FORMAT *vbHardware, Int x0, Int y0, Int x1, Int y1, Int originX, Int originY, WorldHeightMap *pMap, const GXTerrainLight *lights, Int numLights)
+{
 	const Real heightScale = pMap ? pMap->getHeightScale() : MAP_HEIGHT_SCALE;	// GeneralsX @feature the map's own height scale
 	Int i,j;
 	Vector3 lightRay[MAX_GLOBAL_LIGHTS];
@@ -364,8 +385,6 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 	constexpr const Int vertsPerRow=(VERTEX_BUFFER_TILE_LENGTH)*4;	//vertices per row of VB
 	constexpr const Int cellOffset = 1;
 
-	REF_PTR_SET(m_map, pMap);	//update our heightmap pointer in case it changed since last call.
-	if (m_vertexBufferTiles && pMap)
 	{
 #ifdef RTS_DEBUG
 		assert(x0 >= originX && y0 >= originY && x1>x0 && y1>y0 && x1<=originX+VERTEX_BUFFER_TILE_LENGTH && y1<=originY+VERTEX_BUFFER_TILE_LENGTH);
@@ -377,8 +396,6 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 			lightRay[lightIndex].Set(-lightPos.x, -lightPos.y, -lightPos.z);
 		}
 
-		DX8VertexBufferClass::WriteLockClass lockVtxBuffer(pVB);
-		VERTEX_FORMAT *vbHardware = (VERTEX_FORMAT*)lockVtxBuffer.Get_Vertex_Array();
 		VERTEX_FORMAT *vBase = data;
 		// Note that we are building the vertex buffer data in the memory buffer, data.
 		// At the bottom, we will copy the final vertex data for one cell into the
@@ -438,7 +455,7 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				vb->v1=V[0];
 				vb->u2=UA[0];
 				vb->v2=VA[0];
-				doTheLight(vb, lightRay, &normalAtTexel, pLightsIterator, alpha[0]);
+				doTheLightArray(vb, lightRay, &normalAtTexel, lights, numLights,alpha[0]);
 				vb++;
 
 				//top-right sample
@@ -460,7 +477,7 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				vb->v1=V[1];
 				vb->u2=UA[1];
 				vb->v2=VA[1];
-				doTheLight(vb, lightRay, &normalAtTexel, pLightsIterator, alpha[1]);
+				doTheLightArray(vb, lightRay, &normalAtTexel, lights, numLights,alpha[1]);
 				vb++;
 
 				//bottom-right sample
@@ -486,7 +503,7 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				vb->v1=V[2];
 				vb->u2=UA[2];
 				vb->v2=VA[2];
-				doTheLight(vb, lightRay, &normalAtTexel, pLightsIterator, alpha[2]);
+				doTheLightArray(vb, lightRay, &normalAtTexel, lights, numLights,alpha[2]);
 				vb++;
 
 				//bottom-left sample
@@ -517,7 +534,7 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				vb->v1=V[3];
 				vb->u2=UA[3];
 				vb->v2=VA[3];
-				doTheLight(vb, lightRay, &normalAtTexel, pLightsIterator, alpha[3]);
+				doTheLightArray(vb, lightRay, &normalAtTexel, lights, numLights,alpha[3]);
 				vb++;
 
 				VERTEX_FORMAT *pCurVertices = vb-4;
@@ -583,13 +600,13 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				// Now copy the set of vertices into the hardware buffer.
 				// We don't copy the whole vertex buffer because we often update only
 				// a couple of rows and its a lot faster to just copy the ones that change.
-				Int offset = pCurVertices - vBase;
-				memcpy(vbHardware+offset, pCurVertices, 4*sizeof(VERTEX_FORMAT));
+				if (vbHardware != nullptr) {
+					Int offset = pCurVertices - vBase;
+					memcpy(vbHardware+offset, pCurVertices, 4*sizeof(VERTEX_FORMAT));
+				}
 			}
 		}
-		return 0; //success.
 	}
-	return -1;
 }
 
 //=============================================================================
@@ -1106,6 +1123,74 @@ Int HeightMapRenderObjClass::updateBlock(Int x0, Int y0, Int x1, Int y1,  WorldH
 
 	Int i,j;
 	Int originX,originY;
+
+	// GeneralsX @feature ZeroHourEarth 20/11/2026: a big block (the whole 4 km window after a shift: ~2,500 tiles, ten
+	// million vertices, ~0.3 s on one thread) is worked out on threads into the tiles' backups - fillVBCells reads only
+	// and each tile writes only its own - and then copied into the vertex buffers here, on the game thread, which alone
+	// locks them. A small block goes the old way.
+	if (pMap && m_vertexBufferTiles)
+	{
+		struct TileJob { Int i, j, xMin, yMin, xMax, yMax; };
+		std::vector<TileJob> jobs;
+		for (j=0; j<m_numVBTilesY; j++)
+		{
+			originY=j*VERTEX_BUFFER_TILE_LENGTH;
+			const Int yMin = std::max(originY, y0), yMax = std::min(originY+VERTEX_BUFFER_TILE_LENGTH, y1);
+			if (yMin >= yMax) continue;
+			for (i=0; i<m_numVBTilesX; i++)
+			{
+				originX=i*VERTEX_BUFFER_TILE_LENGTH;
+				const Int xMin = std::max(originX, x0), xMax = std::min(originX+VERTEX_BUFFER_TILE_LENGTH, x1);
+				if (xMin >= xMax) continue;
+				TileJob job = { i, j, xMin, yMin, xMax, yMax };
+				jobs.push_back(job);
+			}
+		}
+		const Int hw = (Int)std::thread::hardware_concurrency();
+		const Int threads = (Int)jobs.size() < 64 ? 1 : hw < 2 ? 1 : hw > 8 ? 8 : hw;
+		if (threads > 1)
+		{
+			REF_PTR_SET(m_map, pMap);
+			std::vector<GXTerrainLight> lights;
+			gatherTerrainLights(pLightsIterator, lights);
+			const GXTerrainLight *lightData = lights.empty() ? nullptr : lights.data();
+			const Int numLights = (Int)lights.size();
+			std::atomic<Int> next(0);
+			auto work = [&]() {
+				for (Int k = next++; k < (Int)jobs.size(); k = next++)
+				{
+					const TileJob &t = jobs[k];
+					fillVBCells(getVertexBufferBackup(t.i, t.j), nullptr, t.xMin, t.yMin, t.xMax, t.yMax,
+						t.i*VERTEX_BUFFER_TILE_LENGTH, t.j*VERTEX_BUFFER_TILE_LENGTH, pMap, lightData, numLights);
+				}
+			};
+			std::vector<std::thread> pool;
+			for (Int t = 1; t < threads; ++t) pool.push_back(std::thread(work));
+			work();
+			for (size_t t = 0; t < pool.size(); ++t) pool[t].join();
+			// the backups into the vertex buffers: each changed row of cells in one copy
+			constexpr Int vertsPerRow = VERTEX_BUFFER_TILE_LENGTH*4;
+			for (size_t k = 0; k < jobs.size(); ++k)
+			{
+				const TileJob &t = jobs[k];
+				const Int ox = t.i*VERTEX_BUFFER_TILE_LENGTH, oy = t.j*VERTEX_BUFFER_TILE_LENGTH;
+				const VERTEX_FORMAT *backup = getVertexBufferBackup(t.i, t.j);
+				DX8VertexBufferClass::WriteLockClass lockVtxBuffer(getVertexBufferTile(t.i, t.j));
+				VERTEX_FORMAT *hardware = (VERTEX_FORMAT*)lockVtxBuffer.Get_Vertex_Array();
+				if (hardware != nullptr)
+				{
+					for (Int row = t.yMin; row < t.yMax; ++row)
+					{
+						const Int offset = (row-oy)*vertsPerRow + (t.xMin-ox)*4;
+						memcpy(hardware+offset, backup+offset, (size_t)(t.xMax-t.xMin)*4*sizeof(VERTEX_FORMAT));
+					}
+				}
+				if (m_vbTileBounds) m_vbTileBounds[t.j*m_numVBTilesX+t.i].dirty = true;
+			}
+			return 0;
+		}
+	}
+
 	//step through each vertex buffer that needs updating
 	for (j=0; j<m_numVBTilesY; j++)
 	{

@@ -29,6 +29,8 @@
 
 #include <algorithm>
 #include <chrono>	// GeneralsX: A* search probe only - see the GXPathSearchProbe block below.
+#include <thread>	// GeneralsX @feature ZeroHourEarth: gxClassifyTerrainRegion's threads
+#include <vector>
 
 #include "GameLogic/AIPathfind.h"
 
@@ -5944,11 +5946,18 @@ void Pathfinder::rebuildAfterWorldShift()
 	if (W <= 0 || H <= 0) {
 		return;
 	}
+	// ZHE_TRACE: where the time goes (a line per rebuild)
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+		return std::chrono::duration<double, std::milli>(b - a).count();
+	};
 	for (Int j = m_extent.lo.y; j <= m_extent.hi.y; j++) {
 		for (Int i = m_extent.lo.x; i <= m_extent.hi.x; i++) {
 			m_map[i][j].reset();
 		}
 	}
+	const std::chrono::steady_clock::time_point tReset = std::chrono::steady_clock::now();
 	// the terrain classes: from the cache, classifying only what changed (classifyMap's own rules, region by region)
 	if (m_gxTerrainW != W || m_gxTerrainH != H || (Int)m_gxTerrain.size() != W * H) {
 		m_gxTerrainW = W;
@@ -5966,6 +5975,7 @@ void Pathfinder::rebuildAfterWorldShift()
 		}
 	}
 	m_gxTerrainDirty.clear();
+	const std::chrono::steady_clock::time_point tClassify = std::chrono::steady_clock::now();
 	for (Int i = m_extent.lo.x; i <= m_extent.hi.x; i++) {
 		const UnsignedByte *column = &m_gxTerrain[(size_t)(i - m_extent.lo.x) * H];
 		for (Int j = m_extent.lo.y; j <= m_extent.hi.y; j++) {
@@ -5986,12 +5996,22 @@ void Pathfinder::rebuildAfterWorldShift()
 	// GeneralsX @feature ZeroHourEarth 20/11/2026: the footprints first, then ONE zone pass over the map with them in it.
 	// It was the other way round, and each footprint then mended the zones around itself (updateZonesForModify, which
 	// walked every zone block of the map per object): thousands of buildings in the big window made that most of the cost.
+	const std::chrono::steady_clock::time_point tCells = std::chrono::steady_clock::now();
 	m_gxDeferZones = true;
+	Int objects = 0;
 	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
 		classifyObjectFootprint(obj, true);
+		++objects;
 	}
 	m_gxDeferZones = false;
+	const std::chrono::steady_clock::time_point tFootprints = std::chrono::steady_clock::now();
 	m_zoneManager.calculateZones(m_map, m_layers, m_extent);
+	if (s_trace) {
+		const std::chrono::steady_clock::time_point tZones = std::chrono::steady_clock::now();
+		fprintf(stderr, "[WORLD] pathfinder rebuilt %dx%d: reset %.1f, classify %.1f, cells+layers %.1f, footprints %.1f (%d objects), "
+			"zones %.1f ms\n", W, H, ms(t0, tReset), ms(tReset, tClassify), ms(tClassify, tCells), ms(tCells, tFootprints), objects,
+			ms(tFootprints, tZones));
+	}
 }
 
 Bool Pathfinder::gxUpdateTerrainRegion(const IRegion2D &cells)
@@ -6062,12 +6082,31 @@ void Pathfinder::gxClassifyTerrainRegion(const IRegion2D &cells)
 	const Int y0 = L::hi(r.lo.y - 2, m_extent.lo.y), y1 = L::lo(r.hi.y + 2, m_extent.hi.y);
 	const Int w = x1 - x0 + 1, h = y1 - y0 + 1;
 	std::vector<UnsignedByte> type((size_t)w * h), pinched((size_t)w * h, 0);
-	PathfindCell probe;
-	for (Int i = x0; i <= x1; i++) {
-		for (Int j = y0; j <= y1; j++) {
-			classifyMapCell(i, j, &probe);
-			type[(size_t)(i - x0) * h + (j - y0)] = (UnsignedByte)probe.getType();
+	// each cell by its corners (classifyMapCell: the terrain's cliff flags, its heights and the water lookup, all read
+	// only while the game thread waits here) - split over threads for a big region: the strip a shift of the 4 km window
+	// brings in is a million cells, ~180 ms on one thread
+	auto columns = [&](Int from, Int to) {
+		PathfindCell probe;
+		for (Int i = from; i < to; i++) {
+			for (Int j = y0; j <= y1; j++) {
+				classifyMapCell(i, j, &probe);
+				type[(size_t)(i - x0) * h + (j - y0)] = (UnsignedByte)probe.getType();
+			}
 		}
+	};
+	const Int hw = (Int)std::thread::hardware_concurrency();
+	const Int threads = (size_t)w * h < 65536 ? 1 : hw < 2 ? 1 : hw > 8 ? 8 : hw;
+	if (threads <= 1) {
+		columns(x0, x1 + 1);
+	} else {
+		std::vector<std::thread> pool;
+		const Int per = (w + threads - 1) / threads;
+		for (Int t = 1; t < threads; ++t) {
+			const Int from = x0 + t * per, to = from + per > x1 + 1 ? x1 + 1 : from + per;
+			if (from < to) pool.push_back(std::thread(columns, from, to));
+		}
+		columns(x0, x0 + per > x1 + 1 ? x1 + 1 : x0 + per);
+		for (size_t t = 0; t < pool.size(); ++t) pool[t].join();
 	}
 	const Int cliff = PathfindCell::CELL_CLIFF, clear = PathfindCell::CELL_CLEAR;
 	for (Int pass = 0; pass < 2; ++pass) {

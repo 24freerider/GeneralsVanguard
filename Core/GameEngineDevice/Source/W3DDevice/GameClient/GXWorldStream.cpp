@@ -145,6 +145,7 @@ const double kRoadDebounce = 0.25;			// s between road rebuilds for late chunks
 const double kRadarInterval = 0.25;			// s between radar rebuilds for late chunks (at most 4 a second)
 const Real kFreeCameraMaxHeight = 8000.0f;
 const Int kMaxBridges = 12;							// the pathfinder has 13 bridge layers (LAYER_GROUND+1 .. LAYER_WALL-1)
+const Real kBridgeNearChunks = 5.0f;			// a bridge left out this near the camera (Manhattan, chunks) takes a place in the set
 const double kShiftRoadDelay = 0.15;		// s after a shift before the roads are rebuilt (they are moved at once)
 const Int kPrefetchRing = 2;						// chunks around the window kept downloaded and prepared
 const Int kKeepRing = 3;								// chunks farther than this from the window are parked (kept in memory, out of the game)
@@ -872,6 +873,7 @@ private:
 	double m_lastVisualMs = 0.0, m_lastPathMs = 0.0, m_lastRoadPrepMs = 0.0;
 	double m_roadDue = 0.0;								///< a rebuild of the roads is wanted at this time (after a shift: soon, not now)
 	std::string m_bridgeSignature;				///< the bridges standing now, so an unchanged set is not rebuilt
+	std::vector<std::string> m_bridgeKeys;	///< each of them (position and name), to keep the set while it serves
 	Int m_bridges = 0, m_bridgeCandidates = 0;
 	Coord3D m_firstBridge;								///< the middle of the bridge nearest the window centre (ZHE_LOOKBRIDGE)
 	Bool m_radarDirty = FALSE;
@@ -2144,24 +2146,53 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 		Real heading = 0.0f;
 		if (m_active && focusPoint(&focus, &heading)) { midX = focus.x; midY = focus.y; }
 	}
+	std::vector<Real> dist(spans.size());
+	std::vector<std::string> keys(spans.size());
+	for (size_t i = 0; i < spans.size(); ++i) {
+		dist[i] = fabsf(0.5f * (spans[i].x1 + spans[i].x2) - midX) + fabsf(0.5f * (spans[i].y1 + spans[i].y2) - midY);
+		char key[96];
+		snprintf(key, sizeof(key), "%.0f,%.0f,%.0f,%.0f;", spans[i].x1, spans[i].y1, spans[i].x2, spans[i].y2);
+		keys[i] = key + names[i];
+	}
 	std::vector<size_t> order(spans.size());
 	for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-		const Real da = fabsf(0.5f * (spans[a].x1 + spans[a].x2) - midX) + fabsf(0.5f * (spans[a].y1 + spans[a].y2) - midY);
-		const Real db = fabsf(0.5f * (spans[b].x1 + spans[b].x2) - midX) + fabsf(0.5f * (spans[b].y1 + spans[b].y2) - midY);
-		return da < db;
-	});
+	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return dist[a] < dist[b]; });
+	// GeneralsX @feature ZeroHourEarth 20/11/2026 the set kept while it still serves: each new set rebuilds the whole
+	// pathfinder (60-90 ms in the 4 km window), and as the camera roams the nearest twelve change all the time. A new set
+	// only when a bridge of the set is gone (its chunk went, a crater) or one left out lies near the camera (kBridgeNear)
+	// and nearer, by a chunk, than the farthest of the set.
+	if (!force && !m_bridgeKeys.empty()) {
+		std::set<std::string> present(keys.begin(), keys.end());
+		Bool gone = FALSE;
+		for (size_t i = 0; i < m_bridgeKeys.size() && !gone; ++i) gone = present.count(m_bridgeKeys[i]) == 0;
+		if (!gone) {
+			const std::set<std::string> current(m_bridgeKeys.begin(), m_bridgeKeys.end());
+			const Real nearUnits = kBridgeNearChunks * chunkUnits;
+			Real farthestIn = 0.0f, nearestOut = 1.0e30f;
+			for (size_t i = 0; i < spans.size(); ++i) {
+				if (current.count(keys[i])) farthestIn = dist[i] > farthestIn ? dist[i] : farthestIn;
+				else nearestOut = dist[i] < nearestOut ? dist[i] : nearestOut;
+			}
+			const Bool room = m_bridgeKeys.size() < (size_t)kMaxBridges;
+			const Bool wanted = nearestOut < nearUnits && (room || nearestOut + chunkUnits < farthestIn);
+			if (!wanted) return FALSE;
+		}
+	}
 	if (order.size() > (size_t)kMaxBridges) order.resize(kMaxBridges);
 	std::vector<W3DStreamBridge> chosen;
 	std::vector<std::string> chosenNames;
-	std::string signature;
+	std::vector<std::string> chosenKeys;
 	for (size_t i = 0; i < order.size(); ++i) {
 		chosen.push_back(spans[order[i]]);
 		chosenNames.push_back(names[order[i]]);
-		char key[96];
-		snprintf(key, sizeof(key), "%.0f,%.0f,%.0f,%.0f;", spans[order[i]].x1, spans[order[i]].y1, spans[order[i]].x2, spans[order[i]].y2);
-		signature += key + names[order[i]];
+		chosenKeys.push_back(keys[order[i]]);
 	}
+	// the same set in another order is the same set
+	std::vector<std::string> sortedKeys(chosenKeys);
+	std::sort(sortedKeys.begin(), sortedKeys.end());
+	std::string signature;
+	for (size_t i = 0; i < sortedKeys.size(); ++i) signature += sortedKeys[i];
+	m_bridgeKeys = chosenKeys;
 	if (!force && signature == m_bridgeSignature) return FALSE;
 	m_bridgeSignature = signature;
 	for (size_t i = 0; i < chosen.size(); ++i) chosen[i].name = chosenNames[i].c_str();
@@ -3006,6 +3037,7 @@ void GXWorldStream::onMapLoaded()
 	map->recomputeSampleRange();
 	if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->invalidateTerrainCache(nullptr);
 	m_bridgeSignature.clear();
+	m_bridgeKeys.clear();
 	rebuildBridges(TRUE);		// before the pathfinder: each bridge is a layer of it
 	m_terrainAll = TRUE;
 	terrainChanged(TRUE);

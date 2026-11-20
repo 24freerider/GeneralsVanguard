@@ -673,6 +673,121 @@ void BaseHeightMapRenderObjClass::doTheLight(VERTEX_FORMAT *vb, const Vector3*li
 }
 
 //=============================================================================
+// GeneralsX @feature ZeroHourEarth 20/11/2026 BaseHeightMapRenderObjClass::doTheLightArray
+//=============================================================================
+/** doTheLight with the scene's lights handed over as an array (gathered once from the list), so the vertices of
+different tiles can be lit on different threads: the list's iterator is one object and walks as it is read. The
+same arithmetic in the same order. */
+//=============================================================================
+void BaseHeightMapRenderObjClass::gatherTerrainLights(RefRenderObjListIterator *pLightsIterator, std::vector<GXTerrainLight> &out)
+{
+	out.clear();
+	if (pLightsIterator == nullptr) return;
+	for (pLightsIterator->First(); !pLightsIterator->Is_Done(); pLightsIterator->Next())
+	{
+		LightClass *pLight = (LightClass*)pLightsIterator->Peek_Obj();
+		GXTerrainLight l;
+		l.type = (Int)pLight->Get_Type();
+		l.position = pLight->Get_Position();
+		pLight->Get_Far_Attenuation_Range(l.midRange, l.range);
+		l.direction = pLight->Get_Transform().Get_Z_Vector();
+		pLight->Get_Diffuse(&l.diffuse);
+		pLight->Get_Ambient(&l.ambient);
+		out.push_back(l);
+	}
+}
+
+void BaseHeightMapRenderObjClass::doTheLightArray(VERTEX_FORMAT *vb, const Vector3 *light, Vector3 *normal, const GXTerrainLight *lights, Int numLights, UnsignedByte alpha) const
+{
+#ifdef USE_NORMALS
+	vb->nx = normal->X;
+	vb->ny = normal->Y;
+	vb->nz = normal->Z;
+#else
+	Real shadeR, shadeG, shadeB;
+	Real shade;
+	shadeR = TheGlobalData->m_terrainAmbient[0].red;	//only the first terrain light contributes to ambient
+	shadeG = TheGlobalData->m_terrainAmbient[0].green;
+	shadeB = TheGlobalData->m_terrainAmbient[0].blue;
+
+	for (Int k = 0; k < numLights; ++k)
+	{
+		const GXTerrainLight *pLight = &lights[k];
+		Vector3 lightDirection(vb->x, vb->y, vb->z);
+		Real factor = 1.0f;
+		switch(pLight->type) {
+		case LightClass::POINT:
+		case LightClass::SPOT: {
+				const Vector3 &lightLoc = pLight->position;
+				lightDirection -= lightLoc;
+				const double range = pLight->range, midRange = pLight->midRange;
+				if (vb->x < lightLoc.X-range) continue;
+				if (vb->x > lightLoc.X+range) continue;
+				if (vb->y < lightLoc.Y-range) continue;
+				if (vb->y > lightLoc.Y+range) continue;
+				Real dist = lightDirection.Length();
+				if (dist >= range) continue;
+				if (midRange < 0.1) continue;
+				factor = 1.0f - (dist - midRange) / (range - midRange);
+				factor = WWMath::Clamp(factor,0.0f,1.0f);
+			}
+			break;
+		case LightClass::DIRECTIONAL:
+			lightDirection = pLight->direction;
+			factor = 1.0;
+			break;
+		};
+		lightDirection.Normalize();
+		Vector3 lightRay(-lightDirection.X, -lightDirection.Y, -lightDirection.Z);
+		shade = Vector3::Dot_Product(lightRay, *normal);
+		shade *= factor;
+		const Vector3 &diffuse = pLight->diffuse;
+		const Vector3 &ambient = pLight->ambient;
+		if (shade > 1.0) shade = 1.0;
+		if(shade < 0.0f) shade = 0.0f;
+		shadeR += shade*diffuse.X;
+		shadeG += shade*diffuse.Y;
+		shadeB += shade*diffuse.Z;
+		shadeR += factor*ambient.X;
+		shadeG += factor*ambient.Y;
+		shadeB += factor*ambient.Z;
+	}
+	// Add in global diffuse value.
+	const RGBColor *terrainDiffuse;
+	for (Int lightIndex=0; lightIndex < TheGlobalData->m_numGlobalLights; lightIndex++)
+	{
+		shade = Vector3::Dot_Product(light[lightIndex], *normal);
+		if (shade > 1.0) shade = 1.0;
+		if(shade < 0.0f) shade = 0.0f;
+		terrainDiffuse=&TheGlobalData->m_terrainDiffuse[lightIndex];
+		shadeR += shade*terrainDiffuse->red;
+		shadeG += shade*terrainDiffuse->green;
+		shadeB += shade*terrainDiffuse->blue;
+	}
+
+	if (shadeR > 1.0) shadeR = 1.0;
+	if(shadeR < 0.0f) shadeR = 0.0f;
+	if (shadeG > 1.0) shadeG = 1.0;
+	if(shadeG < 0.0f) shadeG = 0.0f;
+	if (shadeB > 1.0) shadeB = 1.0;
+	if(shadeB < 0.0f) shadeB = 0.0f;
+
+	if (m_useDepthFade && vb->z <= TheGlobalData->m_waterPositionZ)
+	{	//height is below water level
+		float depthScale = (1.4f - vb->z)/TheGlobalData->m_waterPositionZ;
+		shadeR *= 1.0f - depthScale * (1.0f-m_depthFade.X);
+		shadeG *= 1.0f - depthScale * (1.0f-m_depthFade.Y);
+		shadeB *= 1.0f - depthScale * (1.0f-m_depthFade.Z);
+	}
+
+	shadeR*=255.0f;
+	shadeG*=255.0f;
+	shadeB*=255.0f;
+	vb->diffuse = REAL_TO_INT(shadeB) | (REAL_TO_INT(shadeG) << 8) | (REAL_TO_INT(shadeR) << 16) | ((Int)alpha << 24);
+#endif
+}
+
+//=============================================================================
 // BaseHeightMapRenderObjClass::updateMacroTexture
 //=============================================================================
 /** Updates the macro noise/lightmap texture (pass 3) */
