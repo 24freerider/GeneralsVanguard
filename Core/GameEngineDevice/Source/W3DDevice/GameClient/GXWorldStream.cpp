@@ -760,6 +760,28 @@ private:
 	void trafficClear(Bool destroy);				///< FALSE: the game is being torn down (its objects go with it)
 	UnsignedInt trafficRand() { m_tRoll = m_tRoll * 1664525u + 1013904223u; return m_tRoll >> 8; }
 
+	// ---- trains (with the traffic): one at a time, moved along the streamed rails by us (TRAINS below)
+	struct RailLine { std::vector<Real> x, y, z; Bool bridge; };
+	struct TrackPoint { Real x, y, z, s; Bool bridge; };	///< s: the distance along the track from its first point
+	std::vector<RailLine> m_rails;
+	std::unordered_map<long long, std::vector<Int> > m_railEnds;
+	Bool m_railsDirty = TRUE;
+	Real m_railsX = 0.0f, m_railsY = 0.0f;
+	std::vector<TrackPoint> m_track;					///< the train's way: behind its last car to ahead of its engine
+	std::vector<ObjectID> m_trainCars;				///< the engine first
+	std::vector<Real> m_trainGaps;						///< each car's distance behind the engine
+	Real m_trainHead = 0.0f;									///< the engine's s
+	Real m_trainEndX = 0.0f, m_trainEndY = 0.0f, m_trainFromX = 0.0f, m_trainFromY = 0.0f;	///< the last rail line appended
+	Bool m_trainTrackEnds = FALSE;						///< no rail goes on from the track's end: the train stops there
+	UnsignedInt m_trainNextTry = 0;
+	void trainUpdate();
+	void trainRails();
+	Bool trainSpawn(const Coord3D &focus);
+	Bool trainExtend();
+	void trainPlace();
+	void trainShift(Real dx, Real dy);
+	void trainClear(Bool destroy);
+
 	// ---- ambience (GXWorldSettings::ambience): the game's own ambient sound objects, one of each kind, where it fits
 	enum { AMB_RIVER, AMB_LAKE, AMB_MEADOW, AMB_DOGS, AMB_OWL, AMB_WIND, AMB_COUNT };
 	ObjectID m_ambObj[AMB_COUNT] = {};
@@ -1596,6 +1618,7 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 	ChunkKey key = { c->cx, c->cy };
 	m_waterNew.push_back(key);
 	m_tRoadsDirty = TRUE;		// its roads, for the traffic
+	m_railsDirty = TRUE;
 }
 
 // ------------------------------------------------------------------------------------------------ nuke craters
@@ -3203,6 +3226,7 @@ void GXWorldStream::onMapLoaded()
 	}
 	zombieStart();
 	trafficClear(FALSE);		// a new world: no cars of the last one on the books
+	trainClear(FALSE);
 	ambienceClear(FALSE);
 	if (m_settings.traffic && m_settings.roads) wsLog("traffic: up to %d cars and %d walkers round the camera", kTrafficCars, kTrafficWalkers);
 	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
@@ -3670,9 +3694,11 @@ void GXWorldStream::zombieEnd()
 static const char *const kTrafficTypes[] = { "CarSedan01", "CarSedan01", "CarCompact", "CarCompact", "CarEuroVan1",
 	"CarEuroVan2", "CarBug1", "CarBug2", "CarBug3", "CarSwatchEuro", "CarSwatchEuro", "CarLuxury01", "CarLuxury02",
 	"CarLuxury03", "CarLuxury04", "CarSport01", "CarSport02", "CarSUV01", "CarSUV01", "TruckWork", "CarCamaro",
-	"CarTaxiCab01", "PoliceCar", "BigRig" };
-static const char *const kWalkTypes[] = { "MogadishuMaleCivilian01", "MogadishuMaleCivilian02", "MogadishuMaleCivilian03",
-	"MogadishuFemaleCivilian01", "MogadishuFemaleCivilian02" };
+	"CarTaxiCab01", "PoliceCar", "BigRig", "CarEuroPoliceVan", "CarAmbulance", "TourBus", "TruckWork2", "Scooter",
+	"Scooter" };
+static const char *const kWalkTypes[] = { "GenericMale01", "GenericMale01", "GenericMale02", "GenericMale02",
+	"GenericFemale01", "GenericFemale01", "GenericFemale02", "GenericFemale02", "MogadishuMaleCivilian01",
+	"MogadishuFemaleCivilian01", "AmericanFarmer01", "HomelessGuy" };
 
 static long long trafficKey(Real x, Real y)
 {
@@ -3708,8 +3734,10 @@ void GXWorldStream::trafficRoads()
 			if (name == "TwoLaneDarkDotted") lane = 8.0f;
 			else if (name == "TwoLane") { lane = 6.0f; walkLane = 13.0f; }
 			else if (name == "Cobblestone") { lane = 5.0f; walkLane = 11.0f; }
+			else if (name == "ConcreteOneLane") { lane = 3.0f; walkLane = 9.0f; }
+			else if (name == "GravelRoad") { lane = 3.5f; walkLane = 1.0f; }
 			else if (name.compare(0, 8, "Sidewalk") == 0) walkLane = 1.5f;
-			else if (name == "DirtPath1") walkLane = 0.5f;
+			else if (name == "DirtPath1" || name == "DirtRoad2") walkLane = 0.5f;
 			if (lane < 0.0f && walkLane < 0.0f) continue;
 			TrafficRoad road;
 			for (Int p = 0; p < line.points(); ++p) {
@@ -4028,6 +4056,305 @@ void GXWorldStream::trafficClear(Bool destroy)
 	m_tRoadsDirty = TRUE;
 }
 
+// ------------------------------------------------------------------------------------------------ trains
+// GeneralsX @feature ZeroHourEarth 20/11/2026 TRAINS. One train at a time (with the traffic): the game's engine and
+// carriages, moved by us at 70 km/h along the streamed rails (TrainTrack lines, joined end to end as the roads are), each
+// car on the track's curve at its distance behind the engine, at the deck's height on a bridge. Born out of sight on a
+// rail within ~1 km of the camera; at the end of the rails known it stops; far behind, or stopped out of sight, it goes.
+// The game's RailroadBehavior sleeps in World Exploration (it would take the start's waypoint for its track).
+static const Real kTrainSpeed = 70.0f / 3.6f * 4.0f / LOGICFRAMES_PER_SECOND;	// world units a logic frame (70 km/h)
+static const Real kTrainSpawnMin = 1200.0f, kTrainSpawnMax = 4000.0f, kTrainReach = 5200.0f;
+static const char *const kTrainCarTypes[] = { "TrainCar01", "TrainCar02", "TrainCoal", "TrainTank", "TrainCarFlat", "TrainCoal" };
+
+void GXWorldStream::trainRails()
+{
+	m_railsDirty = FALSE;
+	m_rails.clear();
+	m_railEnds.clear();
+	Coord3D focus;
+	Real heading = 0.0f;
+	if (!focusPoint(&focus, &heading)) return;
+	m_railsX = focus.x;
+	m_railsY = focus.y;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR, reach = kTrainReach + chunkUnits;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+		if (ox + chunkUnits < focus.x - reach || ox > focus.x + reach || oy + chunkUnits < focus.y - reach || oy > focus.y + reach) continue;
+		for (size_t k = 0; k < c->lines.size(); ++k) {
+			const ChunkLine &line = c->lines[k];
+			if (line.points() < 2 || line.tmpl >= c->strings.size() || c->strings[line.tmpl] != "TrainTrack") continue;
+			RailLine rail;
+			rail.bridge = (line.flags & ROAD_FLAG_BRIDGE) != 0;
+			for (Int p = 0; p < line.points(); ++p) {
+				rail.x.push_back(ox + line.xyz[3 * p]);
+				rail.y.push_back(oy + line.xyz[3 * p + 1]);
+				rail.z.push_back(line.xyz[3 * p + 2]);
+			}
+			const Int index = (Int)m_rails.size();
+			m_railEnds[trafficKey(rail.x.front(), rail.y.front())].push_back(index);
+			m_railEnds[trafficKey(rail.x.back(), rail.y.back())].push_back(index);
+			m_rails.push_back(rail);
+		}
+	}
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	static Int s_logged = 0;
+	if (s_trace && s_logged++ < 1) {
+		std::set<std::string> names;
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			for (size_t k = 0; k < it->second->lines.size(); ++k) {
+				if (it->second->lines[k].tmpl < it->second->strings.size()) names.insert(it->second->strings[it->second->lines[k].tmpl]);
+			}
+		}
+		std::string all;
+		for (std::set<std::string>::iterator n = names.begin(); n != names.end(); ++n) { all += " "; all += *n; }
+		wsLog("train: %d rail line(s) round the camera; line types in memory:%s", (Int)m_rails.size(), all.c_str());
+	}
+}
+
+/** The rail line that goes on from the track's end onto the track (not the one it came along). FALSE: none. */
+Bool GXWorldStream::trainExtend()
+{
+	// rails meet less exactly than roads (a long gentle curve cut at a chunk's edge): 12 m
+	auto joins = [](Real ax, Real ay, Real bx, Real by) { return fabsf(ax - bx) < 48.0f && fabsf(ay - by) < 48.0f; };
+	std::vector<std::pair<Int, Int> > next;		// (line, dir)
+	const long long gx = (long long)floorf(m_trainEndX / 32.0f), gy = (long long)floorf(m_trainEndY / 32.0f);
+	for (long long ix = gx - 2; ix <= gx + 2; ++ix) {
+		for (long long iy = gy - 2; iy <= gy + 2; ++iy) {
+			std::unordered_map<long long, std::vector<Int> >::const_iterator it = m_railEnds.find((ix << 32) ^ (iy & 0xFFFFFFFFLL));
+			if (it == m_railEnds.end()) continue;
+			for (size_t k = 0; k < it->second.size(); ++k) {
+				const RailLine &rail = m_rails[(size_t)it->second[k]];
+				Int dir = 0;
+				if (joins(rail.x.front(), rail.y.front(), m_trainEndX, m_trainEndY)) dir = 1;
+				else if (joins(rail.x.back(), rail.y.back(), m_trainEndX, m_trainEndY)) dir = -1;
+				if (dir == 0) continue;
+				const Bool same = dir > 0 ? joins(rail.x.back(), rail.y.back(), m_trainFromX, m_trainFromY) :
+					joins(rail.x.front(), rail.y.front(), m_trainFromX, m_trainFromY);
+				if (same) continue;
+				Bool dup = FALSE;
+				for (size_t q = 0; q < next.size(); ++q) dup = dup || next[q].first == it->second[k];
+				if (!dup) next.push_back(std::make_pair(it->second[k], dir));
+			}
+		}
+	}
+	if (next.empty()) return FALSE;
+	// a switch: the branch that goes on straightest
+	size_t best = 0;
+	if (next.size() > 1 && m_track.size() >= 2) {
+		const TrackPoint &a = m_track[m_track.size() - 2], &b = m_track.back();
+		const Real hx = b.x - a.x, hy = b.y - a.y;
+		Real bestDot = -1.0e30f;
+		for (size_t q = 0; q < next.size(); ++q) {
+			const RailLine &rail = m_rails[(size_t)next[q].first];
+			const Int n = (Int)rail.x.size(), i1 = next[q].second > 0 ? 1 : n - 2;
+			const Real dot = hx * (rail.x[i1] - m_trainEndX) + hy * (rail.y[i1] - m_trainEndY);
+			if (dot > bestDot) { bestDot = dot; best = q; }
+		}
+	}
+	const RailLine &rail = m_rails[(size_t)next[best].first];
+	const Int n = (Int)rail.x.size(), dir = next[best].second;
+	for (Int k = dir > 0 ? 1 : n - 2; k >= 0 && k < n; k += dir) {
+		TrackPoint p;
+		p.x = rail.x[k]; p.y = rail.y[k]; p.z = rail.z[k]; p.bridge = rail.bridge;
+		const TrackPoint &last = m_track.back();
+		const Real d = sqrtf((p.x - last.x) * (p.x - last.x) + (p.y - last.y) * (p.y - last.y));
+		if (d < 0.5f) continue;
+		p.s = last.s + d;
+		m_track.push_back(p);
+	}
+	m_trainFromX = dir > 0 ? rail.x.front() : rail.x.back();
+	m_trainFromY = dir > 0 ? rail.y.front() : rail.y.back();
+	m_trainEndX = dir > 0 ? rail.x.back() : rail.x.front();
+	m_trainEndY = dir > 0 ? rail.y.back() : rail.y.front();
+	return TRUE;
+}
+
+Bool GXWorldStream::trainSpawn(const Coord3D &focus)
+{
+	if (m_rails.empty()) return FALSE;
+	Player *civ = ThePlayerList->findPlayerWithNameKey(NAMEKEY("PlyrCivilian"));
+	if (civ == nullptr) civ = ThePlayerList->getNeutralPlayer();
+	if (civ == nullptr) return FALSE;
+	for (Int attempt = 0; attempt < 40; ++attempt) {
+		const RailLine &rail = m_rails[trafficRand() % (UnsignedInt)m_rails.size()];
+		if (rail.bridge) continue;
+		const Int n = (Int)rail.x.size();
+		const Int at = (Int)(trafficRand() % (UnsignedInt)n);
+		const Real dx = rail.x[at] - focus.x, dy = rail.y[at] - focus.y, d = sqrtf(dx * dx + dy * dy);
+		if (d < kTrainSpawnMin || d > kTrainSpawnMax) continue;
+		const Int dir = (trafficRand() & 1) ? 1 : -1;
+		// the track: from this point on to the line's end, then on as far as the rails go (a train's length and more)
+		m_track.clear();
+		for (Int k = at; k >= 0 && k < n; k += dir) {
+			TrackPoint p;
+			p.x = rail.x[k]; p.y = rail.y[k]; p.z = rail.z[k]; p.bridge = FALSE;
+			p.s = m_track.empty() ? 0.0f : m_track.back().s + sqrtf((p.x - m_track.back().x) * (p.x - m_track.back().x) + (p.y - m_track.back().y) * (p.y - m_track.back().y));
+			m_track.push_back(p);
+		}
+		m_trainFromX = dir > 0 ? rail.x.front() : rail.x.back();
+		m_trainFromY = dir > 0 ? rail.y.front() : rail.y.back();
+		m_trainEndX = dir > 0 ? rail.x.back() : rail.x.front();
+		m_trainEndY = dir > 0 ? rail.y.back() : rail.y.front();
+		m_trainTrackEnds = FALSE;
+		while (m_track.back().s < 1600.0f && !m_trainTrackEnds) m_trainTrackEnds = !trainExtend();
+		if (m_track.back().s < 900.0f) continue;		// too short a stretch of rail for a train
+		// the cars, out of sight: the engine first, 4 .. 7 carriages
+		ICoord2D screen;
+		Coord3D first; first.x = m_track[0].x; first.y = m_track[0].y; first.z = m_track[0].z;
+		if (TheTacticalView != nullptr && TheTacticalView->worldToScreenTriReturn(&first, &screen) == View::WTS_INSIDE_FRUSTUM) continue;
+		const Int carriages = 4 + (Int)(trafficRand() % 4u);
+		Real gap = 0.0f, lastHalf = 0.0f;
+		for (Int k = 0; k <= carriages; ++k) {
+			const char *name = k == 0 ? "TrainEngine" : kTrainCarTypes[trafficRand() % (UnsignedInt)(sizeof(kTrainCarTypes) / sizeof(kTrainCarTypes[0]))];
+			const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(name), FALSE);
+			if (tmpl == nullptr) continue;
+			Object *obj = TheThingFactory->newObject(tmpl, civ->getDefaultTeam());
+			if (obj == nullptr) continue;
+			const Real half = obj->getGeometryInfo().getMajorRadius();
+			if (!m_trainCars.empty()) gap += lastHalf + half + 2.0f;
+			lastHalf = half;
+			m_trainCars.push_back(obj->getID());
+			m_trainGaps.push_back(gap);
+		}
+		if (m_trainCars.empty()) return FALSE;
+		civ->getDefaultTeam()->setActive();
+		m_trainHead = gap + 4.0f;		// the last car at the start of the track
+		trainPlace();
+		wsLog("train: %d car(s), %.0f m of rail ahead", (Int)m_trainCars.size(), (m_track.back().s - m_trainHead) / 4.0f);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/** Every car at its distance behind the engine: on the track's curve, facing along it. */
+void GXWorldStream::trainPlace()
+{
+	size_t seg = 0;
+	for (size_t k = 0; k < m_trainCars.size(); ++k) {
+		Object *obj = TheGameLogic->findObjectByID(m_trainCars[k]);
+		if (obj == nullptr) continue;
+		Real s = m_trainHead - m_trainGaps[k];
+		if (s < 0.0f) s = 0.0f;
+		// the segment holding s (the cars are in order, back along the track: look back from the engine's)
+		if (k == 0) {
+			seg = 0;
+			while (seg + 2 < m_track.size() && m_track[seg + 1].s < s) ++seg;
+		} else {
+			while (seg > 0 && m_track[seg].s > s) --seg;
+		}
+		if (seg + 1 >= m_track.size()) continue;
+		const TrackPoint &a = m_track[seg], &b = m_track[seg + 1];
+		const Real len = b.s - a.s > 1.0e-3f ? b.s - a.s : 1.0e-3f;
+		const Real t = (s - a.s) / len < 0.0f ? 0.0f : (s - a.s) / len > 1.0f ? 1.0f : (s - a.s) / len;
+		Coord3D p;
+		p.x = a.x + (b.x - a.x) * t;
+		p.y = a.y + (b.y - a.y) * t;
+		p.z = (a.bridge || b.bridge) ? a.z + (b.z - a.z) * t : TheTerrainLogic->getGroundHeight(p.x, p.y);
+		obj->setPosition(&p);
+		obj->setOrientation(atan2f(b.y - a.y, b.x - a.x));
+	}
+}
+
+void GXWorldStream::trainUpdate()
+{
+	if (!m_settings.traffic || !m_settings.roads) {
+		if (!m_trainCars.empty()) trainClear(TRUE);
+		return;
+	}
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	Coord3D focus;
+	Real heading = 0.0f;
+	if (!focusPoint(&focus, &heading)) return;
+	if (fabsf(focus.x - m_railsX) + fabsf(focus.y - m_railsY) > 2.0f * m_n * MAP_XY_FACTOR) m_railsDirty = TRUE;
+	if (m_trainCars.empty()) {
+		if (frame < m_trainNextTry) return;
+		m_trainNextTry = frame + 5 * LOGICFRAMES_PER_SECOND;
+		if (m_railsDirty || m_rails.empty()) trainRails();
+		trainSpawn(focus);
+		return;
+	}
+	// a car destroyed (a fight, a nuke): the train goes as it is (the rest stays where it is, for good)
+	for (size_t k = 0; k < m_trainCars.size(); ++k) {
+		Object *obj = TheGameLogic->findObjectByID(m_trainCars[k]);
+		if (obj == nullptr || obj->isEffectivelyDead()) {
+			m_trainCars.clear();
+			m_trainGaps.clear();
+			m_track.clear();
+			m_trainNextTry = frame + 20 * LOGICFRAMES_PER_SECOND;
+			return;
+		}
+	}
+	// ahead: more rail as the engine nears the track's end (the rails round the camera now)
+	if (!m_trainTrackEnds && m_track.back().s - m_trainHead < 1200.0f) {
+		if (m_railsDirty) trainRails();
+		m_trainTrackEnds = !trainExtend();
+	}
+	const Real stop = m_track.back().s - 6.0f;
+	const Bool stopped = m_trainHead >= stop;
+	m_trainHead = m_trainHead + kTrainSpeed < stop ? m_trainHead + kTrainSpeed : (stop > m_trainHead ? stop : m_trainHead);
+	trainPlace();
+	// behind: the track the last car has left
+	const Real tail = m_trainHead - m_trainGaps.back() - 50.0f;
+	size_t drop = 0;
+	while (drop + 2 < m_track.size() && m_track[drop + 1].s < tail) ++drop;
+	if (drop > 64) m_track.erase(m_track.begin(), m_track.begin() + (std::ptrdiff_t)drop);
+	// far behind, or stopped where the rails end, and out of sight: gone
+	Object *engine = TheGameLogic->findObjectByID(m_trainCars[0]);
+	const Coord3D p = engine != nullptr ? *engine->getPosition() : focus;
+	// ZHE_LOOKTRAIN=1: a test aid - the camera keeps the engine in view
+	static const Bool s_look = getenv("ZHE_LOOKTRAIN") != nullptr;
+	if (s_look && engine != nullptr && TheTacticalView != nullptr && frame % 30 == 0) TheTacticalView->lookAt(&p);
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	if (s_trace && frame % (3 * LOGICFRAMES_PER_SECOND) == 0) {
+		wsLog("train: engine at %.0f,%.0f, head %.0f of %.0f (%d points), %s", p.x, p.y, m_trainHead, m_track.back().s,
+			(Int)m_track.size(), stopped ? "stopped" : m_trainTrackEnds ? "running to the rails' end" : "running");
+	}
+	const Real fx = p.x - focus.x, fy = p.y - focus.y;
+	Bool seen = FALSE;
+	for (size_t k = 0; k < m_trainCars.size() && !seen; ++k) {
+		Object *obj = TheGameLogic->findObjectByID(m_trainCars[k]);
+		ICoord2D screen;
+		seen = obj != nullptr && TheTacticalView != nullptr && TheTacticalView->worldToScreenTriReturn(obj->getPosition(), &screen) == View::WTS_INSIDE_FRUSTUM;
+	}
+	const Real extent = m_window * m_n * MAP_XY_FACTOR;
+	if (!seen && (stopped || fx * fx + fy * fy > kTrainReach * kTrainReach || p.x < 0.0f || p.y < 0.0f || p.x >= extent || p.y >= extent)) {
+		trainClear(TRUE);
+		m_trainNextTry = frame + 15 * LOGICFRAMES_PER_SECOND;
+	}
+}
+
+/** A shift: the track and the rails' ends move with the ground (the cars moved with every object). */
+void GXWorldStream::trainShift(Real dx, Real dy)
+{
+	m_railsDirty = TRUE;
+	for (size_t k = 0; k < m_track.size(); ++k) { m_track[k].x -= dx; m_track[k].y -= dy; }
+	m_trainEndX -= dx; m_trainEndY -= dy; m_trainFromX -= dx; m_trainFromY -= dy;
+	m_railsX -= dx; m_railsY -= dy;
+	const Real extent = m_window * m_n * MAP_XY_FACTOR;
+	for (size_t k = 0; k < m_trainCars.size(); ++k) {
+		Object *obj = TheGameLogic->findObjectByID(m_trainCars[k]);
+		if (obj == nullptr) continue;
+		const Coord3D *p = obj->getPosition();
+		if (p->x < 0.0f || p->y < 0.0f || p->x >= extent || p->y >= extent) { trainClear(TRUE); return; }
+	}
+}
+
+void GXWorldStream::trainClear(Bool destroy)
+{
+	for (size_t k = 0; destroy && k < m_trainCars.size(); ++k) {
+		Object *obj = TheGameLogic != nullptr ? TheGameLogic->findObjectByID(m_trainCars[k]) : nullptr;
+		if (obj != nullptr && !obj->isDestroyed()) TheGameLogic->destroyObject(obj);
+	}
+	m_trainCars.clear();
+	m_trainGaps.clear();
+	m_track.clear();
+	m_rails.clear();
+	m_railEnds.clear();
+	m_railsDirty = TRUE;
+}
+
 // ------------------------------------------------------------------------------------------------ ambience
 // GeneralsX @feature ZeroHourEarth 20/11/2026 AMBIENCE. The game's own ambient sound objects (IMMOBILE, a SoundAmbient
 // each), one of a kind, laid where they fit round the camera's focus every two seconds and moved when it goes on: a
@@ -4204,6 +4531,7 @@ void GXWorldStream::onGameEnded()
 	restoreLighting();
 	zombieEnd();
 	trafficClear(FALSE);
+	trainClear(FALSE);
 	ambienceClear(FALSE);
 	clearWater();
 	g_gxNukeDetonated = nullptr;
@@ -4348,8 +4676,9 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 			if (z->getAIUpdateInterface() != nullptr) z->getAIUpdateInterface()->aiHunt(CMD_FROM_AI);
 		}
 	}
-	// the traffic: laid on the roads again (a car outside the window goes: traffic is never parked)
+	// the traffic: laid on the roads again (a car outside the window goes: traffic is never parked); the train's track
 	trafficAfterShift();
+	trainShift(dx, dy);
 	// units the window left behind are kept off the map (they would be pulled back onto it and hurt), and the ones
 	// the window came back to stand again where they stood
 	parkUnitsOutside();
@@ -4763,6 +5092,7 @@ void GXWorldStream::logicUpdateBody()
 	m_cost.total += m_cost.create;
 	zombieUpdate();
 	trafficUpdate();
+	trainUpdate();
 	ambienceUpdate();
 }
 
