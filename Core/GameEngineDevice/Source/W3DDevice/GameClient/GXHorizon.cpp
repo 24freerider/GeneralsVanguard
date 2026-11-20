@@ -121,7 +121,7 @@ Bool s_asked[GXHorizon::LEVELS] = {};
 // the edge band (edgeFadeBegin): level 0's colours as a texture (a texel per vertex, so its bilinear filter is the
 // mesh's own blend), and how much of them over the drawn ground (alpha, by the distance to the ground's edge)
 const Int kEdgeTex = 256;									// holds level 0's 129 x 129 (and the mask's 256 x 256)
-const Real kEdgeBandChunks = 1.5f;				// the band: 240 m (the camera looks at least 3 chunks in from the edge)
+const Real kEdgeBandChunks = 2.0f;				// the band: 320 m (the camera looks at least 3 chunks in from the edge)
 const Real kEdgeLift = 6.0f;							// world units the band is drawn nearer the eye, over roads and decals
 TextureClass *s_edgeColour = nullptr;
 Bool s_edgeColourReady = FALSE;
@@ -167,6 +167,30 @@ void buildVertices(const Job &job, std::vector<VertexFormatXYZDUV1> &out)
 			const size_t k = ((size_t)j * n + i) * 3;
 			base[k] = r / (wsum * 255.0f); base[k + 1] = g / (wsum * 255.0f); base[k + 2] = b / (wsum * 255.0f);
 		}
+	}
+	// and once more over the softened colours (5 x 5 in all): a field's edge on a far hill read as a contour line
+	{
+		std::vector<Real> soft(base.size());
+		for (Int j = 0; j < n; ++j) {
+			for (Int i = 0; i < n; ++i) {
+				Real acc[3] = { 0.0f, 0.0f, 0.0f }, wsum = 0.0f;
+				for (Int dj = -1; dj <= 1; ++dj) {
+					const Int jj = j + dj;
+					if (jj < 0 || jj >= n) continue;
+					for (Int di = -1; di <= 1; ++di) {
+						const Int ii = i + di;
+						if (ii < 0 || ii >= n) continue;
+						const Real w = (Real)((di == 0 ? 2 : 1) * (dj == 0 ? 2 : 1));
+						const size_t q = ((size_t)jj * n + ii) * 3;
+						acc[0] += w * base[q]; acc[1] += w * base[q + 1]; acc[2] += w * base[q + 2];
+						wsum += w;
+					}
+				}
+				const size_t k = ((size_t)j * n + i) * 3;
+				soft[k] = acc[0] / wsum; soft[k + 1] = acc[1] / wsum; soft[k + 2] = acc[2] / wsum;
+			}
+		}
+		base.swap(soft);
 	}
 	for (Int j = 0; j < n; ++j) {
 		for (Int i = 0; i < n; ++i) {
