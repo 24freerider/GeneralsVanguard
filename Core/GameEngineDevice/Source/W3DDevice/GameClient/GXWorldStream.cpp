@@ -150,6 +150,8 @@ const Real kBridgeNearChunks = 5.0f;			// a bridge left out this near the camera
 const Int kTrafficCars = 40;
 const Real kTrafficSpawnMin = 600.0f, kTrafficSpawnMax = 1600.0f;	// world units from the camera's focus (and out of sight)
 const Real kTrafficReach = 3000.0f;				// farther than this from the focus: gone
+const Int kTrafficWalkers = 36;						// pedestrians: on footways, paths and the edges of streets
+const Real kWalkSpawnMin = 500.0f, kWalkSpawnMax = 1200.0f, kWalkReach = 2200.0f;
 const Int kTrafficEvery = 10;							// logic frames between two looks
 const UnsignedInt kTrafficStuckFrames = 600;	// 10 s without moving: gone (out of sight) or sent on again
 const Real kTrafficJoin = 16.0f;					// two road ends this close meet
@@ -729,25 +731,30 @@ private:
 	HouseBudget &houseBudget(unsigned long long id);
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
-	struct TrafficRoad { std::vector<Real> x, y; Real lane; };		///< a drivable line of the window (window units)
+	/// a drivable (or, walk: walkable) line of the window (window units); lane: how far right of its middle one keeps
+	struct TrafficRoad { std::vector<Real> x, y; Real lane; Bool walk; };
 	struct TrafficCar
 	{
 		ObjectID obj = INVALID_ID;
+		Bool walk = FALSE;							///< a pedestrian, on the walkable lines
+		Real lane = 0.0f;								///< its own distance right of the line's middle
 		Int road = -1, dir = 1;					///< the road it is on now (the last one appended) and its way along it
 		Real endX = 0.0f, endY = 0.0f;	///< where its waypoints end now
+		Real fromX = 0.0f, fromY = 0.0f;	///< the other end of the road it is on (the road known by its ends: the list is gathered again)
 		Coord3D lastPos;
 		UnsignedInt lastMoveFrame = 0;
 	};
 	std::vector<TrafficRoad> m_tRoads;
-	std::unordered_map<long long, std::vector<Int> > m_tEnds;	///< a road's end points by grid square -> roads
+	std::unordered_map<long long, std::vector<Int> > m_tEnds[2];	///< a road's end points by grid square -> roads (cars, walkers)
 	Bool m_tRoadsDirty = TRUE;
+	Real m_tRoadsX = 0.0f, m_tRoadsY = 0.0f;		///< the focus the roads were gathered round
 	UnsignedInt m_tRoadsFrame = 0, m_tNextFrame = 0, m_tRoll = 0x9E3779B9u;
 	std::vector<TrafficCar> m_tCars;
 	std::set<std::string> m_tBadTemplates;		///< car types that cannot drive (no AI) in this build
 	void trafficUpdate();
 	void trafficRoads();
-	Bool trafficSpawn(const Coord3D &focus);
-	void trafficRoute(const TrafficRoad &road, Int from, Int dir, std::vector<Coord3D> &out) const;
+	Bool trafficSpawn(const Coord3D &focus, Bool walk);
+	void trafficRoute(const TrafficRoad &road, Int from, Int dir, Real lane, std::vector<Coord3D> &out) const;
 	Bool trafficContinue(TrafficCar &car);
 	void trafficAfterShift();
 	void trafficClear(Bool destroy);				///< FALSE: the game is being torn down (its objects go with it)
@@ -1833,8 +1840,24 @@ void GXWorldStream::rebuildWater()
 			if (it == m_chunks.end()) continue;
 			Chunk *c = it->second;
 			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
-			if (!m_waterGrid[(size_t)((c->cy - m_winCy) * m_window + (c->cx - m_winCx))].empty()) fresh = FALSE;
-			else if (std::find(added.begin(), added.end(), c) == added.end()) added.push_back(c);
+			if (std::find(added.begin(), added.end(), c) == added.end()) added.push_back(c);
+		}
+		// a chunk written again (it came again with what it lacked): its old areas out of the grid and the chain first
+		for (size_t k = 0; k < added.size(); ++k) {
+			Chunk *c = added[k];
+			std::vector<WaterRect> &slot = m_waterGrid[(size_t)((c->cy - m_winCy) * m_window + (c->cx - m_winCx))];
+			for (size_t q = 0; q < slot.size(); ++q) {
+				PolygonTrigger *t = slot[q].trigger;
+				std::vector<PolygonTrigger *>::iterator at = std::find(m_waterTriggers.begin(), m_waterTriggers.end(), t);
+				if (at == m_waterTriggers.end()) { fresh = FALSE; break; }
+				// the chain runs from the newest back: the one after it in the vector points at it
+				if (at + 1 != m_waterTriggers.end()) (*(at + 1))->setNextPoly(t->getNext());
+				m_waterTriggers.erase(at);
+				t->setNextPoly(nullptr);
+				deleteInstance(t);
+			}
+			slot.clear();
+			g_gxStreamWaterFirst = m_waterTriggers.empty() ? nullptr : m_waterTriggers.back();
 		}
 		if (fresh) {
 			std::vector<Int> boxes;
@@ -3173,7 +3196,7 @@ void GXWorldStream::onMapLoaded()
 	}
 	zombieStart();
 	trafficClear(FALSE);		// a new world: no cars of the last one on the books
-	if (m_settings.traffic && m_settings.roads) wsLog("traffic: up to %d cars round the camera", kTrafficCars);
+	if (m_settings.traffic && m_settings.roads) wsLog("traffic: up to %d cars and %d walkers round the camera", kTrafficCars, kTrafficWalkers);
 	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
 	// limit): a few frames into the game it is brought down to the spawn, once.
 	m_cameraFrames = 5;
@@ -3635,8 +3658,13 @@ void GXWorldStream::zombieEnd()
 // right-hand lane, following the road's points; near a road's end the next road that starts there is appended to their
 // path (a turn at the junction, a U-turn at a dead end). Too far behind, stuck out of sight or outside the window,
 // they go - traffic is never parked. A shift lays every car again on the road nearest it.
-static const char *const kTrafficTypes[] = { "CarSedan01", "CarCompact", "CarEuroVan1", "CarEuroVan2", "CarBug1",
-	"CarBug2", "CarBug3", "CarSwatchEuro", "CarLuxury01", "CarSport01", "CarSUV01", "TruckWork" };
+// (a type twice is twice as common)
+static const char *const kTrafficTypes[] = { "CarSedan01", "CarSedan01", "CarCompact", "CarCompact", "CarEuroVan1",
+	"CarEuroVan2", "CarBug1", "CarBug2", "CarBug3", "CarSwatchEuro", "CarSwatchEuro", "CarLuxury01", "CarLuxury02",
+	"CarLuxury03", "CarLuxury04", "CarSport01", "CarSport02", "CarSUV01", "CarSUV01", "TruckWork", "CarCamaro",
+	"CarTaxiCab01", "PoliceCar", "BigRig" };
+static const char *const kWalkTypes[] = { "MogadishuMaleCivilian01", "MogadishuMaleCivilian02", "MogadishuMaleCivilian03",
+	"MogadishuFemaleCivilian01", "MogadishuFemaleCivilian02" };
 
 static long long trafficKey(Real x, Real y)
 {
@@ -3650,10 +3678,13 @@ void GXWorldStream::trafficRoads()
 	m_tRoadsDirty = FALSE;
 	m_tRoadsFrame = TheGameLogic->getFrame();
 	m_tRoads.clear();
-	m_tEnds.clear();
+	m_tEnds[0].clear();
+	m_tEnds[1].clear();
 	Coord3D focus;
 	Real heading = 0.0f;
 	if (!focusPoint(&focus, &heading)) return;
+	m_tRoadsX = focus.x;
+	m_tRoadsY = focus.y;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR, reach = kTrafficReach + chunkUnits;
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
@@ -3664,27 +3695,34 @@ void GXWorldStream::trafficRoads()
 			const ChunkLine &line = c->lines[k];
 			if ((line.flags & ROAD_FLAG_BRIDGE) || line.points() < 2 || line.tmpl >= c->strings.size()) continue;
 			const std::string &name = c->strings[line.tmpl];
-			Real lane;
+			// cars: the carriageways; walkers: footways and paths along their middle, streets along their edge
+			Real lane = -1.0f, walkLane = -1.0f;
 			if (name == "TwoLaneDarkDotted") lane = 8.0f;
-			else if (name == "TwoLane") lane = 6.0f;
-			else if (name == "Cobblestone") lane = 5.0f;
-			else continue;
+			else if (name == "TwoLane") { lane = 6.0f; walkLane = 13.0f; }
+			else if (name == "Cobblestone") { lane = 5.0f; walkLane = 11.0f; }
+			else if (name.compare(0, 8, "Sidewalk") == 0) walkLane = 1.5f;
+			else if (name == "DirtPath1") walkLane = 0.5f;
+			if (lane < 0.0f && walkLane < 0.0f) continue;
 			TrafficRoad road;
-			road.lane = lane;
 			for (Int p = 0; p < line.points(); ++p) {
 				road.x.push_back(ox + line.xyz[3 * p]);
 				road.y.push_back(oy + line.xyz[3 * p + 1]);
 			}
-			const Int index = (Int)m_tRoads.size();
-			m_tEnds[trafficKey(road.x.front(), road.y.front())].push_back(index);
-			m_tEnds[trafficKey(road.x.back(), road.y.back())].push_back(index);
-			m_tRoads.push_back(road);
+			for (Int kind = 0; kind < 2; ++kind) {
+				road.walk = kind == 1;
+				road.lane = road.walk ? walkLane : lane;
+				if (road.lane < 0.0f) continue;
+				const Int index = (Int)m_tRoads.size();
+				m_tEnds[kind][trafficKey(road.x.front(), road.y.front())].push_back(index);
+				m_tEnds[kind][trafficKey(road.x.back(), road.y.back())].push_back(index);
+				m_tRoads.push_back(road);
+			}
 		}
 	}
 }
 
 /** The waypoints along `road` from point `from` going `dir` to its end, each moved onto the right-hand lane. */
-void GXWorldStream::trafficRoute(const TrafficRoad &road, Int from, Int dir, std::vector<Coord3D> &out) const
+void GXWorldStream::trafficRoute(const TrafficRoad &road, Int from, Int dir, Real lane, std::vector<Coord3D> &out) const
 {
 	const Int n = (Int)road.x.size();
 	for (Int k = from; k >= 0 && k < n && (Int)out.size() < 96; k += dir) {
@@ -3695,38 +3733,43 @@ void GXWorldStream::trafficRoute(const TrafficRoad &road, Int from, Int dir, std
 		if (len < 1.0e-3f) continue;
 		dx /= len; dy /= len;
 		Coord3D p;
-		p.x = road.x[k] + dy * road.lane;		// the right of the way (dx, dy) is (dy, -dx)
-		p.y = road.y[k] - dx * road.lane;
+		p.x = road.x[k] + dy * lane;		// the right of the way (dx, dy) is (dy, -dx)
+		p.y = road.y[k] - dx * lane;
 		p.z = TheTerrainLogic->getGroundHeight(p.x, p.y);
 		out.push_back(p);
 	}
 }
 
-Bool GXWorldStream::trafficSpawn(const Coord3D &focus)
+Bool GXWorldStream::trafficSpawn(const Coord3D &focus, Bool walk)
 {
 	if (m_tRoads.empty()) return FALSE;
 	Player *civ = ThePlayerList->findPlayerWithNameKey(NAMEKEY("PlyrCivilian"));
 	if (civ == nullptr) civ = ThePlayerList->getNeutralPlayer();
 	if (civ == nullptr) return FALSE;
-	for (Int attempt = 0; attempt < 40; ++attempt) {
+	const Real nearest = walk ? kWalkSpawnMin : kTrafficSpawnMin, farthest = walk ? kWalkSpawnMax : kTrafficSpawnMax;
+	for (Int attempt = 0; attempt < 60; ++attempt) {
 		const Int r = (Int)(trafficRand() % (UnsignedInt)m_tRoads.size());
 		const TrafficRoad &road = m_tRoads[(size_t)r];
+		if (road.walk != walk) continue;
 		const Int n = (Int)road.x.size();
 		const Int at = (Int)(trafficRand() % (UnsignedInt)n);
 		const Real dx = road.x[at] - focus.x, dy = road.y[at] - focus.y;
 		const Real d = sqrtf(dx * dx + dy * dy);
-		if (d < kTrafficSpawnMin || d > kTrafficSpawnMax) continue;
+		if (d < nearest || d > farthest) continue;
 		Int dir = (trafficRand() & 1) ? 1 : -1;
 		if (at + dir < 0 || at + dir >= n) dir = -dir;
 		if (at + dir < 0 || at + dir >= n) continue;
+		// a walker keeps to his own line across the footway (not all in a file)
+		const Real lane = walk ? road.lane + ((Real)(trafficRand() % 100u) / 100.0f - 0.5f) * 3.0f : road.lane;
 		std::vector<Coord3D> start;
-		trafficRoute(road, at, dir, start);
+		trafficRoute(road, at, dir, lane, start);
 		if (start.size() < 2) continue;
 		// out of sight: born where the camera does not look
 		ICoord2D screen;
 		if (TheTacticalView != nullptr && TheTacticalView->worldToScreenTriReturn(&start[0], &screen) == View::WTS_INSIDE_FRUSTUM) continue;
-		// a type this build can drive
-		const char *name = kTrafficTypes[trafficRand() % (UnsignedInt)(sizeof(kTrafficTypes) / sizeof(kTrafficTypes[0]))];
+		// a type this build can move
+		const char *name = walk ? kWalkTypes[trafficRand() % (UnsignedInt)(sizeof(kWalkTypes) / sizeof(kWalkTypes[0]))] :
+			kTrafficTypes[trafficRand() % (UnsignedInt)(sizeof(kTrafficTypes) / sizeof(kTrafficTypes[0]))];
 		if (m_tBadTemplates.count(name)) continue;
 		const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(name), FALSE);
 		if (tmpl == nullptr) { m_tBadTemplates.insert(name); continue; }
@@ -3744,10 +3787,14 @@ Bool GXWorldStream::trafficSpawn(const Coord3D &focus)
 		obj->getAIUpdateInterface()->aiFollowPath(&path, nullptr, CMD_FROM_AI);
 		TrafficCar car;
 		car.obj = obj->getID();
+		car.walk = walk;
+		car.lane = lane - road.lane;		// a walker's own offset from the line's lane
 		car.road = r;
 		car.dir = dir;
 		car.endX = dir > 0 ? road.x.back() : road.x.front();
 		car.endY = dir > 0 ? road.y.back() : road.y.front();
+		car.fromX = dir > 0 ? road.x.front() : road.x.back();
+		car.fromY = dir > 0 ? road.y.front() : road.y.back();
 		car.lastPos = start[0];
 		car.lastMoveFrame = TheGameLogic->getFrame();
 		m_tCars.push_back(car);
@@ -3763,43 +3810,45 @@ Bool GXWorldStream::trafficContinue(TrafficCar &car)
 	if (obj == nullptr || obj->getAIUpdateInterface() == nullptr) return FALSE;
 	struct Next { Int road, from, dir; };
 	std::vector<Next> next;
+	Next back = { -1, 0, 0 };		// the road it came along, the other way (for a dead end)
+	// (not `near`: a Windows macro)
+	auto joins = [](Real ax, Real ay, Real bx, Real by) { return fabsf(ax - bx) < kTrafficJoin && fabsf(ay - by) < kTrafficJoin; };
 	const long long gx = (long long)floorf(car.endX / 32.0f), gy = (long long)floorf(car.endY / 32.0f);
 	for (long long ix = gx - 1; ix <= gx + 1; ++ix) {
 		for (long long iy = gy - 1; iy <= gy + 1; ++iy) {
-			std::unordered_map<long long, std::vector<Int> >::const_iterator it = m_tEnds.find((ix << 32) ^ (iy & 0xFFFFFFFFLL));
-			if (it == m_tEnds.end()) continue;
+			const std::unordered_map<long long, std::vector<Int> > &ends = m_tEnds[car.walk ? 1 : 0];
+			std::unordered_map<long long, std::vector<Int> >::const_iterator it = ends.find((ix << 32) ^ (iy & 0xFFFFFFFFLL));
+			if (it == ends.end()) continue;
 			for (size_t k = 0; k < it->second.size(); ++k) {
 				const Int r = it->second[k];
-				if (r == car.road) continue;
 				const TrafficRoad &road = m_tRoads[(size_t)r];
 				const Int n = (Int)road.x.size();
-				Bool dup = FALSE;
+				Bool dup = back.road == r;
 				for (size_t q = 0; q < next.size(); ++q) dup = dup || next[q].road == r;
 				if (dup) continue;
-				if (fabsf(road.x.front() - car.endX) < kTrafficJoin && fabsf(road.y.front() - car.endY) < kTrafficJoin) {
-					Next nx = { r, 1, 1 };
-					next.push_back(nx);
-				} else if (fabsf(road.x.back() - car.endX) < kTrafficJoin && fabsf(road.y.back() - car.endY) < kTrafficJoin) {
-					Next nx = { r, n - 2, -1 };
-					next.push_back(nx);
-				}
+				Next nx = { r, 0, 0 };
+				if (joins(road.x.front(), road.y.front(), car.endX, car.endY)) { nx.from = 1; nx.dir = 1; }
+				else if (joins(road.x.back(), road.y.back(), car.endX, car.endY)) { nx.from = n - 2; nx.dir = -1; }
+				else continue;
+				// the road it is on (known by its two ends): only for turning round
+				const Bool same = nx.dir > 0 ? joins(road.x.back(), road.y.back(), car.fromX, car.fromY) :
+					joins(road.x.front(), road.y.front(), car.fromX, car.fromY);
+				if (same) back = nx;
+				else next.push_back(nx);
 			}
 		}
 	}
 	Next pick;
 	if (!next.empty()) {
 		pick = next[trafficRand() % (UnsignedInt)next.size()];
+	} else if (back.road >= 0) {
+		pick = back;		// a dead end (or the edge of the roads known): turn round
 	} else {
-		// a dead end (or the edge of the roads known): turn round
-		if (car.road < 0 || car.road >= (Int)m_tRoads.size()) return FALSE;
-		const Int n = (Int)m_tRoads[(size_t)car.road].x.size();
-		pick.road = car.road;
-		pick.dir = -car.dir;
-		pick.from = pick.dir > 0 ? 1 : n - 2;
+		return FALSE;
 	}
 	const TrafficRoad &road = m_tRoads[(size_t)pick.road];
 	std::vector<Coord3D> more;
-	trafficRoute(road, pick.from, pick.dir, more);
+	trafficRoute(road, pick.from, pick.dir, road.lane + car.lane, more);
 	if (more.empty()) return FALSE;
 	AIUpdateInterface *ai = obj->getAIUpdateInterface();
 	if (ai->isIdle()) {
@@ -3811,6 +3860,8 @@ Bool GXWorldStream::trafficContinue(TrafficCar &car)
 	car.dir = pick.dir;
 	car.endX = pick.dir > 0 ? road.x.back() : road.x.front();
 	car.endY = pick.dir > 0 ? road.y.back() : road.y.front();
+	car.fromX = pick.dir > 0 ? road.x.front() : road.x.back();
+	car.fromY = pick.dir > 0 ? road.y.front() : road.y.back();
 	return TRUE;
 }
 
@@ -3823,10 +3874,13 @@ void GXWorldStream::trafficUpdate()
 	const UnsignedInt frame = TheGameLogic->getFrame();
 	if (frame < m_tNextFrame) return;
 	m_tNextFrame = frame + kTrafficEvery;
-	if (m_tRoadsDirty && frame - m_tRoadsFrame >= LOGICFRAMES_PER_SECOND) trafficRoads();
 	Coord3D focus;
 	Real heading = 0.0f;
 	if (!focusPoint(&focus, &heading)) return;
+	// the camera went on: the roads round where it is now (they are gathered within kTrafficReach and a chunk)
+	const Real moved = fabsf(focus.x - m_tRoadsX) + fabsf(focus.y - m_tRoadsY);
+	if (moved > 2.0f * m_n * MAP_XY_FACTOR) m_tRoadsDirty = TRUE;
+	if (m_tRoadsDirty && frame - m_tRoadsFrame >= LOGICFRAMES_PER_SECOND / 2) trafficRoads();
 	const Real extent = m_window * m_n * MAP_XY_FACTOR;
 	for (size_t i = 0; i < m_tCars.size();) {
 		TrafficCar &car = m_tCars[i];
@@ -3840,7 +3894,8 @@ void GXWorldStream::trafficUpdate()
 		const Real fx = p.x - focus.x, fy = p.y - focus.y;
 		ICoord2D screen;
 		const Bool seen = TheTacticalView != nullptr && TheTacticalView->worldToScreenTriReturn(&p, &screen) == View::WTS_INSIDE_FRUSTUM;
-		Bool gone = fx * fx + fy * fy > kTrafficReach * kTrafficReach || p.x < 0.0f || p.y < 0.0f || p.x >= extent || p.y >= extent;
+		const Real reach = car.walk ? kWalkReach : kTrafficReach;
+		Bool gone = fx * fx + fy * fy > reach * reach || p.x < 0.0f || p.y < 0.0f || p.x >= extent || p.y >= extent;
 		const Real mx = p.x - car.lastPos.x, my = p.y - car.lastPos.y;
 		if (mx * mx + my * my > 100.0f) {
 			car.lastPos = p;
@@ -3855,20 +3910,26 @@ void GXWorldStream::trafficUpdate()
 			m_tCars.pop_back();
 			continue;
 		}
-		// near the end of its waypoints: the next road
-		const Real ex = p.x - car.endX, ey = p.y - car.endY;
-		if (ex * ex + ey * ey < 90.0f * 90.0f || (obj->getAIUpdateInterface() != nullptr && obj->getAIUpdateInterface()->isIdle())) {
+		// near the end of its waypoints: the next road (a walker nearer: it is slower)
+		const Real ex = p.x - car.endX, ey = p.y - car.endY, ahead = car.walk ? 30.0f : 90.0f;
+		if (ex * ex + ey * ey < ahead * ahead || (obj->getAIUpdateInterface() != nullptr && obj->getAIUpdateInterface()->isIdle())) {
 			if (!trafficContinue(car)) car.endX = car.endY = -1.0e9f;
 		}
 		++i;
 	}
-	for (Int born = 0; born < 2 && (Int)m_tCars.size() < kTrafficCars; ++born) {
-		if (!trafficSpawn(focus)) break;
+	Int cars = 0, walkers = 0;
+	for (size_t i = 0; i < m_tCars.size(); ++i) (m_tCars[i].walk ? walkers : cars)++;
+	for (Int born = 0; born < 2 && cars < kTrafficCars; ++born, ++cars) {
+		if (!trafficSpawn(focus, FALSE)) break;
+	}
+	for (Int born = 0; born < 2 && walkers < kTrafficWalkers; ++born, ++walkers) {
+		if (!trafficSpawn(focus, TRUE)) break;
 	}
 	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
 	if (s_trace && frame % (LOGICFRAMES_PER_SECOND * 5) < (UnsignedInt)kTrafficEvery) {
-		Int moving = 0, seen = 0;
+		Int moving = 0, seen = 0, people = 0;
 		Real travelled = 0.0f;
+		for (size_t i = 0; i < m_tCars.size(); ++i) if (m_tCars[i].walk) ++people;
 		static std::map<ObjectID, Coord3D> s_before;
 		std::map<ObjectID, Coord3D> now;
 		for (size_t i = 0; i < m_tCars.size(); ++i) {
@@ -3883,8 +3944,9 @@ void GXWorldStream::trafficUpdate()
 			if (TheTacticalView != nullptr && TheTacticalView->worldToScreenTriReturn(&p, &screen) == View::WTS_INSIDE_FRUSTUM) ++seen;
 		}
 		s_before.swap(now);
-		wsLog("traffic: %d car(s), %d moving, %d on screen, %.0f m driven in 5 s, %d road(s) known%s", (Int)m_tCars.size(), moving,
-			seen, travelled / 4.0f, (Int)m_tRoads.size(), m_tBadTemplates.empty() ? "" : " (some car types cannot drive)");
+		wsLog("traffic: %d car(s) and %d walker(s), %d moving, %d on screen, %.0f m gone in 5 s, %d line(s) known%s",
+			(Int)m_tCars.size() - people, people, moving, seen, travelled / 4.0f, (Int)m_tRoads.size(),
+			m_tBadTemplates.empty() ? "" : " (some types cannot move)");
 	}
 }
 
@@ -3904,6 +3966,7 @@ void GXWorldStream::trafficAfterShift()
 		Real best = 200.0f * 200.0f;
 		for (size_t r = 0; r < m_tRoads.size(); ++r) {
 			const TrafficRoad &road = m_tRoads[r];
+			if (road.walk != car.walk) continue;
 			for (size_t k = 0; k < road.x.size(); ++k) {
 				const Real dx = road.x[k] - p.x, dy = road.y[k] - p.y, d = dx * dx + dy * dy;
 				if (d < best) { best = d; bestRoad = (Int)r; bestPoint = (Int)k; }
@@ -3924,7 +3987,7 @@ void GXWorldStream::trafficAfterShift()
 		Int from = bestPoint + dir;
 		if (from < 0 || from >= n) { dir = -dir; from = bestPoint + dir; }
 		std::vector<Coord3D> path;
-		if (from >= 0 && from < n) trafficRoute(road, from, dir, path);
+		if (from >= 0 && from < n) trafficRoute(road, from, dir, road.lane + car.lane, path);
 		if (path.empty() || obj->getAIUpdateInterface() == nullptr) {
 			TheGameLogic->destroyObject(obj);
 			m_tCars[i] = m_tCars.back();
@@ -3936,6 +3999,8 @@ void GXWorldStream::trafficAfterShift()
 		car.dir = dir;
 		car.endX = dir > 0 ? road.x.back() : road.x.front();
 		car.endY = dir > 0 ? road.y.back() : road.y.front();
+		car.fromX = dir > 0 ? road.x.front() : road.x.back();
+		car.fromY = dir > 0 ? road.y.front() : road.y.back();
 		car.lastPos = p;
 		car.lastMoveFrame = TheGameLogic->getFrame();
 		++i;
@@ -3950,7 +4015,8 @@ void GXWorldStream::trafficClear(Bool destroy)
 	}
 	m_tCars.clear();
 	m_tRoads.clear();
-	m_tEnds.clear();
+	m_tEnds[0].clear();
+	m_tEnds[1].clear();
 	m_tRoadsDirty = TRUE;
 }
 
