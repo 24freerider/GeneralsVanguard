@@ -4062,9 +4062,17 @@ void PathfindZoneManager::updateZonesForModify(PathfindCell **map, PathfindLayer
 	bounds.hi.y++;
 	bounds.hi.updateMin(globalBounds.hi);
 
+	// GeneralsX: only the blocks the bounds can touch (every other one was skipped below by the empty intersection, after
+	// a loop over all of them - 25,600 on the 1600-cell World Exploration map, for each building placed)
+	Int xFirst = (bounds.lo.x - globalBounds.lo.x) / ZONE_BLOCK_SIZE, yFirst = (bounds.lo.y - globalBounds.lo.y) / ZONE_BLOCK_SIZE;
+	Int xLast = (bounds.hi.x - globalBounds.lo.x) / ZONE_BLOCK_SIZE, yLast = (bounds.hi.y - globalBounds.lo.y) / ZONE_BLOCK_SIZE;
+	if (xFirst < 0) xFirst = 0;
+	if (yFirst < 0) yFirst = 0;
+	if (xLast > m_zoneBlockExtent.x - 1) xLast = m_zoneBlockExtent.x - 1;
+	if (yLast > m_zoneBlockExtent.y - 1) yLast = m_zoneBlockExtent.y - 1;
 	Int xBlock, yBlock;
-	for (xBlock = 0; xBlock<m_zoneBlockExtent.x; xBlock++) {
-		for (yBlock=0; yBlock<m_zoneBlockExtent.y; yBlock++) {
+	for (xBlock = xFirst; xBlock<=xLast; xBlock++) {
+		for (yBlock=yFirst; yBlock<=yLast; yBlock++) {
 			IRegion2D blockBounds;
 			blockBounds.lo.x = globalBounds.lo.x + xBlock*ZONE_BLOCK_SIZE;
 			blockBounds.lo.y = globalBounds.lo.y + yBlock*ZONE_BLOCK_SIZE;
@@ -5358,7 +5366,8 @@ void Pathfinder::classifyFence( Object *obj, Bool insert )
 #if !(RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING)
 	if (didAnything) {
 		m_zoneManager.markZonesDirty();
-		m_zoneManager.updateZonesForModify(m_map, m_layers, cellBounds, m_extent);
+		if (!m_gxDeferZones)	// GeneralsX @feature ZeroHourEarth: rebuildAfterWorldShift does one zone pass after all footprints
+			m_zoneManager.updateZonesForModify(m_map, m_layers, cellBounds, m_extent);
 	}
 #endif
 }
@@ -5623,7 +5632,8 @@ void Pathfinder::internal_classifyObjectFootprint( Object *obj, Bool insert )
 	cellBounds.hi.x = REAL_TO_INT_CEIL(bounds.hi.x/PATHFIND_CELL_SIZE_F)+1;
 	cellBounds.hi.y = REAL_TO_INT_CEIL(bounds.hi.y/PATHFIND_CELL_SIZE_F)+1;
 #else
-	m_zoneManager.updateZonesForModify(m_map, m_layers, cellBounds, m_extent);
+	if (!m_gxDeferZones)	// GeneralsX @feature ZeroHourEarth: rebuildAfterWorldShift does one zone pass after all footprints
+		m_zoneManager.updateZonesForModify(m_map, m_layers, cellBounds, m_extent);
 
 	cellBounds.lo.x -= 2;
 	cellBounds.lo.y -= 2;
@@ -5973,10 +5983,67 @@ void Pathfinder::rebuildAfterWorldShift()
 	if (!m_layers[LAYER_WALL].isUnused()) {
 		m_layers[LAYER_WALL].classifyWallCells(m_wallPieces, m_numWallPieces);
 	}
-	m_zoneManager.calculateZones(m_map, m_layers, m_extent);
+	// GeneralsX @feature ZeroHourEarth 20/11/2026: the footprints first, then ONE zone pass over the map with them in it.
+	// It was the other way round, and each footprint then mended the zones around itself (updateZonesForModify, which
+	// walked every zone block of the map per object): thousands of buildings in the big window made that most of the cost.
+	m_gxDeferZones = true;
 	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
 		classifyObjectFootprint(obj, true);
 	}
+	m_gxDeferZones = false;
+	m_zoneManager.calculateZones(m_map, m_layers, m_extent);
+}
+
+Bool Pathfinder::gxUpdateTerrainRegion(const IRegion2D &cells)
+{
+	if (m_map == nullptr || !m_isMapReady) {
+		return FALSE;
+	}
+	const Int W = m_extent.hi.x - m_extent.lo.x + 1, H = m_extent.hi.y - m_extent.lo.y + 1;
+	if (W <= 0 || H <= 0 || m_gxTerrainW != W || m_gxTerrainH != H || (Int)m_gxTerrain.size() != W * H) {
+		return FALSE;
+	}
+	// the margin invalidateTerrainCache gives: the pinching of the cells around looks two cells into the new ground
+	IRegion2D r;
+	r.lo.x = cells.lo.x - 3; r.hi.x = cells.hi.x + 3;
+	r.lo.y = cells.lo.y - 3; r.hi.y = cells.hi.y + 3;
+	r.intersectWith(m_extent);
+	if (r.lo.x > r.hi.x || r.lo.y > r.hi.y) {
+		return TRUE;
+	}
+	gxClassifyTerrainRegion(r);
+	IRegion2D changed;
+	changed.lo.x = r.hi.x + 1; changed.lo.y = r.hi.y + 1; changed.hi.x = r.lo.x - 1; changed.hi.y = r.lo.y - 1;
+	for (Int i = r.lo.x; i <= r.hi.x; i++) {
+		const UnsignedByte *column = &m_gxTerrain[(size_t)(i - m_extent.lo.x) * H];
+		for (Int j = r.lo.y; j <= r.hi.y; j++) {
+			PathfindCell &cell = m_map[i][j];
+			const PathfindCell::CellType old = cell.getType();
+			// only what the terrain decides; obstacles, rubble, bridge ends and walls keep what their objects made
+			if (old != PathfindCell::CELL_CLEAR && old != PathfindCell::CELL_WATER && old != PathfindCell::CELL_CLIFF) {
+				continue;
+			}
+			const UnsignedByte t = column[j - m_extent.lo.y];
+			const PathfindCell::CellType type = (PathfindCell::CellType)(t & 7);
+			const Bool pinched = (t & 8) != 0;
+			if (type == old && cell.getPinched() == pinched) {
+				continue;
+			}
+			cell.setType(type);
+			cell.setPinched(pinched);
+			cell.setZone(PathfindZoneManager::UNINITIALIZED_ZONE);
+			if (i < changed.lo.x) changed.lo.x = i;
+			if (j < changed.lo.y) changed.lo.y = j;
+			if (i > changed.hi.x) changed.hi.x = i;
+			if (j > changed.hi.y) changed.hi.y = j;
+		}
+	}
+	if (changed.lo.x <= changed.hi.x) {
+		// as a building placed: the zones are mended from the neighbours now, and worked out again soon
+		m_zoneManager.markZonesDirty();
+		m_zoneManager.updateZonesForModify(m_map, m_layers, changed, m_extent);
+	}
+	return TRUE;
 }
 
 /** classifyMap()'s terrain rules for the cells of `cells` (clamped to the map), into m_gxTerrain: every cell water or

@@ -2615,6 +2615,53 @@ void BaseHeightMapRenderObjClass::streamTerrainChanged()
 	}
 }
 
+Bool BaseHeightMapRenderObjClass::streamTerrainRegionChanged(Int x0, Int y0, Int x1, Int y1)
+{
+	if (m_map == nullptr) {
+		return TRUE;
+	}
+	m_minHeight = m_map->getMinSample() * MAP_HEIGHT_SCALE;
+	m_maxHeight = m_map->getMaxSample() * MAP_HEIGHT_SCALE;
+	if (m_needFullUpdate) {
+		return TRUE;		// the whole terrain is rebuilt next frame anyway
+	}
+	// inside the map: a chunk on the window's edge plus its margin reaches past it, and doPartialUpdate's tile scan
+	// (getExtraAlphaUVData by y * width + x) would wrap a column past the edge onto the next row
+	const Int w = m_map->getXExtent(), h = m_map->getYExtent();
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > w - 1) x1 = w - 1;
+	if (y1 > h - 1) y1 = h - 1;
+	if (x0 > x1 || y0 > y1) {
+		return TRUE;
+	}
+	IRegion2D cells;
+	cells.lo.x = x0; cells.lo.y = y0;
+	cells.hi.x = x1; cells.hi.y = y1;
+	// a rectangle it touches takes it (neighbouring chunks of one frame), else a free one
+	Int target = -1;
+	for (Int i = 0; i < m_numDirtyRegions && target < 0; i++) {
+		const IRegion2D &r = m_dirtyRegions[i];
+		if (cells.lo.x <= r.hi.x + 1 && r.lo.x <= cells.hi.x + 1 && cells.lo.y <= r.hi.y + 1 && r.lo.y <= cells.hi.y + 1)
+			target = i;
+	}
+	if (target >= 0) {
+		IRegion2D &r = m_dirtyRegions[target];
+		if (cells.lo.x < r.lo.x) r.lo.x = cells.lo.x;
+		if (cells.lo.y < r.lo.y) r.lo.y = cells.lo.y;
+		if (cells.hi.x > r.hi.x) r.hi.x = cells.hi.x;
+		if (cells.hi.y > r.hi.y) r.hi.y = cells.hi.y;
+	} else if (m_numDirtyRegions < MAX_DIRTY_REGIONS) {
+		m_dirtyRegions[m_numDirtyRegions++] = cells;
+	} else {
+		return FALSE;
+	}
+	if (TheTacticalView) {
+		TheTacticalView->onHeightMapChanged();
+	}
+	return TRUE;
+}
+
 /** GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed water areas were made again (a shift, a chunk that
 came): the terrain tiles that blend softly into the water are found again - only under the water areas (`boxes`:
 x0 y0 x1 y1 world units each), a whole-map scan is ~330,000 tiles. */

@@ -78,6 +78,7 @@
 #include "GameClient/GXWaterLive.h"	// GeneralsX: live water: the glue is GXWaterLiveGlue.inl, at the end
 #include "GameClient/GXWaterRA3.h"	// GeneralsX: RA3 water: the glue is GXWaterRA3Glue.inl, at the end
 #include "GXWaterCull.h"	// GeneralsX @perf: the water cull's one decision (water patches the camera cannot see)
+#include "W3DDevice/GameClient/GXHorizon.h"	// GeneralsX @feature ZeroHourEarth: the far land, drawn in the sky pass
 static const CameraClass *s_gxWaterCullCam = nullptr;	// GeneralsX @perf: Render()'s camera while renderWater runs (the water cull)
 
 // GeneralsX: Live water (GXWaterLiveGlue.inl, included at the end of this file).
@@ -2137,6 +2138,7 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 				m_skyBox->Render(rinfo);
 				TheDX8MeshRenderer.Flush();
 				skyBelowHorizonBlack(pos, m_skyBox->Get_Bounding_Sphere().Radius);	// inside the far plane and the far depth
+				GXHorizon::render(rinfo, pos);		// GeneralsX @feature ZeroHourEarth: the far land over that, same depth (GXHorizon.h)
 				if (widened)
 				{
 					rinfo.Camera.Set_Clip_Planes(zNear, zFar);

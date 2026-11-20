@@ -2946,6 +2946,28 @@ TXTextureClass WorldHeightMap::getTextureFromIndex( Int textureIndex )
 	return m_textureClasses[textureIndex];
 }
 
+Bool WorldHeightMap::streamTextureClassColor(Int textureClass, Real rgb[3])
+{
+	rgb[0] = rgb[1] = rgb[2] = 0.0f;
+	if (textureClass < 0 || textureClass >= m_numTextureClasses) return FALSE;
+	const TXTextureClass &tc = m_textureClasses[textureClass];
+	if (tc.firstTile < 0 || tc.width <= 0) return FALSE;
+	Int count = 0;
+	for (Int t = 0; t < tc.width * tc.width; t++) {
+		TileData *pTile = getSourceTile((UnsignedInt)(tc.firstTile + t));
+		if (pTile == nullptr) continue;
+		const UnsignedByte *pData = pTile->getRGBDataForWidth(1);	// microsoft bgra
+		if (pData == nullptr) continue;
+		rgb[0] += pData[2] / 255.0f;
+		rgb[1] += pData[1] / 255.0f;
+		rgb[2] += pData[0] / 255.0f;
+		++count;
+	}
+	if (count == 0) return FALSE;
+	rgb[0] /= count; rgb[1] /= count; rgb[2] /= count;
+	return TRUE;
+}
+
 void WorldHeightMap::getTerrainColorAt(Real x, Real y, RGBColor *pColor)
 {
 	Int xIndex = REAL_TO_INT_FLOOR(x/MAP_XY_FACTOR);

@@ -313,6 +313,9 @@ public:  // height map info.
 	/// blended over it from that side or corner. Returns the number of cells blended.
 	Int streamBlendGround(Int x0, Int y0, Int x1, Int y1, const Int *priority, Int numClasses);
 	Int streamTextureClassOfCell(Int x, Int y) const;	///< the texture class of a cell's base tile, or -1
+	/// GeneralsX @feature ZeroHourEarth 20/11/2026 The average colour of a texture class (its tiles mipped to one pixel),
+	/// 0..1; FALSE when the class has no tiles. The horizon colours far land with it, so it matches the ground near by.
+	Bool streamTextureClassColor(Int textureClass, Real rgb[3]);
 
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 Reads the dataSize samples of a HeightMapData chunk of any version,
 	/// from just after its dataSize field, into a new[] array. The caller has checked dataSize against the map size.

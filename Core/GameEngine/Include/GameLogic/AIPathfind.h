@@ -843,6 +843,12 @@ public:
 	/// (new cell i = old cell i + dx) and only the cells that came in, plus a margin, are classified again.
 	void shiftTerrainCache( Int dxCells, Int dyCells );
 	void invalidateTerrainCache( const IRegion2D *cells );	///< nullptr: all of it (a new map, a late chunk anywhere)
+	/// GeneralsX @feature ZeroHourEarth 20/11/2026 One streamed chunk was written into the ground in place (no shift):
+	/// its cells (and a margin) are classified again into the terrain cache and patched into the map where they hold
+	/// terrain only - a structure's, a bridge's or a wall's cells are theirs and are left alone - and the zones are
+	/// mended around them (a full zone pass follows within ZONE_UPDATE_FREQUENCY, as after a building is placed).
+	/// FALSE: there is no cache yet (before the first rebuildAfterWorldShift) - the caller rebuilds it all.
+	Bool gxUpdateTerrainRegion( const IRegion2D &cells );
 	void releaseBridgeLayer( PathfindLayerEnum layer );			///< the bridge on it was deleted: the layer is free again
 
 	/** Returns an aircraft path to the goal.  */
@@ -1081,6 +1087,7 @@ private:
 	Int m_gxTerrainW = 0, m_gxTerrainH = 0;
 	std::vector<IRegion2D> m_gxTerrainDirty;			///< cells to classify again; a region of lo > hi = everything
 	void gxClassifyTerrainRegion( const IRegion2D &cells );
+	Bool m_gxDeferZones = false;									///< rebuildAfterWorldShift: footprints skip the per-object zone mend (one full pass follows)
 	Bool m_isTunneling;														///< True if path started in an obstacle
 
 	Int m_frameToShowObstacles;										///< Time to redraw obstacles.  For debug output.
