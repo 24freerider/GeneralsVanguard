@@ -73,6 +73,8 @@
 #include "WW3D2/mesh.h"
 #include "WW3D2/meshmdl.h"
 #include "Common/BitFlagsIO.h"
+#include "Common/Player.h"				// ZeroHourEarth: [UIANIM] the local player's objects only
+#include "Common/PlayerList.h"
 
 
 //-------------------------------------------------------------------------------------------------
@@ -1991,6 +1993,7 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 	m_hexColor = 0;
 	m_renderObject = nullptr;
 	m_gxPlacedPhase = 1.0f;
+	m_gxUiTraceFrame = 0xffffffffu;
 	m_shadow = nullptr;
 	m_shadowEnabled = TRUE;
 	m_terrainDecal = nullptr;
@@ -2433,6 +2436,40 @@ void W3DModelDraw::doDrawModule(const Matrix3D* transformMtx)
 
 	handleClientTurretPositioning();
 	recalcBonesForClientParticleSystems();
+
+	// ZeroHourEarth @debug 20/11/2026: [UIANIM] with ZHE_UITRACE=1, once a second per drawable, the animation state of the
+	// local player's selected / camera-locked / building or being-built units: is the model condition set, which state is
+	// shown, which animation runs at which frame, paused or not. Only the player's own objects (no hidden enemy info).
+	{
+		static const Bool s_uiTrace = getenv("ZHE_UITRACE") != nullptr && atoi(getenv("ZHE_UITRACE")) != 0;
+		const Drawable *d = getDrawable();
+		const Object *o = d != nullptr ? d->getObject() : nullptr;
+		if (s_uiTrace && o != nullptr && TheGameLogic != nullptr && TheGameLogic->getFrame() % 30 == 0
+				&& o->getControllingPlayer() == ThePlayerList->getLocalPlayer())
+		{
+			const ModelConditionFlags &mc = d->getModelConditionFlags();
+			const Bool wanted = d->isSelected() || (TheTacticalView != nullptr && TheTacticalView->getCameraLock() == o->getID())
+				|| mc.test(MODELCONDITION_ACTIVELY_CONSTRUCTING) || mc.test(MODELCONDITION_PARTIALLY_CONSTRUCTED)
+				|| mc.test(MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED) || mc.test(MODELCONDITION_FIRING_A);
+			if (wanted && m_gxUiTraceFrame != TheGameLogic->getFrame())
+			{
+				m_gxUiTraceFrame = TheGameLogic->getFrame();
+				float frameNum = -1.0f, dummy = 0.0f;
+				int numFrames = 0, mode = -1;
+				const HAnimClass *anim = nullptr;
+				if (m_renderObject != nullptr && m_renderObject->Class_ID() == RenderObjClass::CLASSID_HLOD)
+					anim = ((HLodClass *)m_renderObject)->Peek_Animation_And_Info(frameNum, numFrames, mode, dummy);
+				fprintf(stderr, "[UIANIM] f=%u id=%u %s tag=%s cond=[%s] state=[%s] anim=%s %.1f/%d mode %d which %d paused %d "
+					"shouldAnimate %d complete %d robj %d hidden %d\n",
+					TheGameLogic->getFrame(), (unsigned)o->getID(), o->getTemplate()->getName().str(),
+					KEYNAME(getModuleTagNameKey()).str(), gxFlatDesc(mc).str(), gxStateDesc(m_curState).str(),
+					anim != nullptr ? anim->Get_Name() : "<none>", frameNum, numFrames, mode, (int)m_whichAnimInCurState,
+					(int)m_pauseAnimation, (int)d->getShouldAnimate(getW3DModelDrawModuleData()->m_animationsRequirePower),
+					(int)isAnimationComplete(m_renderObject), m_renderObject != nullptr ? 1 : 0,
+					m_renderObject != nullptr ? (int)m_renderObject->Is_Hidden() : -1);
+			}
+		}
+	}
 
   const W3DModelDrawModuleData *modData = getW3DModelDrawModuleData();
   if ( modData->m_particlesAttachedToAnimatedBones )

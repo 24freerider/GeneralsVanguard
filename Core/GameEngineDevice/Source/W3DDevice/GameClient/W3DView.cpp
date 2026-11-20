@@ -2392,14 +2392,35 @@ void W3DView::getAxisAlignedViewRegion(Region3D &axisAlignedRegion)
 	//  1-------2
 	//   \     /
 	//    4---3
-	Coord3D box[ 4 ];
-	if( getScreenCornerWorldPointsAtZ( &box[ 0 ], &box[ 1 ], &box[ 2 ], &box[ 3 ], 0.0f ) == PlaneClass::INSIDE_SEGMENT )
+	// ZeroHourEarth @bugfix 20/11/2026: the corners were projected onto z = 0, which is the ground on a retail map. World
+	// Exploration's ground stands thousands of units up (Poltar ~4,000), and z = 0 lies so far below it that the box slid
+	// past the screen: a dozer in the middle of the screen was outside it, so it got no client update (no animation, no
+	// turret turn) and no post-draw (no health bar, no construction percent). The corners are projected onto three planes:
+	// the ground under the look-at, kGxRegionSpan below it (lower ground, toward the far edge) and up to kGxRegionSpan
+	// above it but under the camera (hills, aircraft, toward the near edge; a plane above the camera is never hit). The
+	// box holds them all. On a retail map (ground near 0) the box is about as before.
+	Coord3D box[ 12 ];
+	Int numCorners = 0;
+	{
+		constexpr Real kGxRegionSpan = 800.0f;
+		const Real groundZ = TheTerrainLogic->getGroundHeight( m_pos.x, m_pos.y );
+		const Real cameraAbove = m_3DCamera != nullptr ? m_3DCamera->Get_Position().Z - groundZ : kGxRegionSpan;
+		const Real up = cameraAbove * 0.8f < kGxRegionSpan ? cameraAbove * 0.8f : kGxRegionSpan;
+		const Real planes[ 3 ] = { groundZ, groundZ - kGxRegionSpan, groundZ + (up > 0.0f ? up : 0.0f) };
+		for( Int i = 0; i < 3; ++i )
+		{
+			if( getScreenCornerWorldPointsAtZ( &box[ numCorners ], &box[ numCorners + 1 ], &box[ numCorners + 2 ],
+					&box[ numCorners + 3 ], planes[ i ] ) == PlaneClass::INSIDE_SEGMENT )
+				numCorners += 4;
+		}
+	}
+	if( numCorners > 0 )
 	{
 		//
 		// take those 4 corners projected into the world and create an axis aligned bounding
 		// box, we will use this box to iterate the drawables in 3D space
 		//
-		axisAlignedRegion.setXYFromPoints(box, ARRAY_SIZE(box));
+		axisAlignedRegion.setXYFromPoints(box, numCorners);
 	}
 	else
 	{
@@ -2884,6 +2905,53 @@ void W3DView::draw()
 		TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawablePostDraw, this );
 	}
 	TheDisplay->endBatch();
+
+	// ZeroHourEarth @debug 20/11/2026: [UIGATE] with ZHE_UITRACE=1, once a second: for each of the local player's selected,
+	// moused-over or under-construction objects, every gate the post-draw (drawablePostDraw / Drawable::drawIconUI) passes
+	// through before a health bar or a construction percent is drawn. Only the player's own objects.
+	{
+		static const Bool s_uiTrace = getenv("ZHE_UITRACE") != nullptr && atoi(getenv("ZHE_UITRACE")) != 0;
+		static UnsignedInt s_lastFrame = 0xffffffffu;
+		const UnsignedInt f = TheGameLogic != nullptr ? TheGameLogic->getFrame() : 0;
+		if (s_uiTrace && f % 30 == 0 && f != s_lastFrame && ThePlayerList != nullptr)
+		{
+			s_lastFrame = f;
+			const DrawableID over = TheInGameUI != nullptr ? TheInGameUI->getMousedOverDrawableID() : INVALID_DRAWABLE_ID;
+			const Int localIndex = rts::getObservedOrLocalPlayerIndex_Safe();
+			Int logged = 0;
+			for (Drawable *d = TheGameClient->getDrawableList(); d != nullptr && logged < 12; d = d->getNextDrawable())
+			{
+				Object *o = d->getObject();
+				if (o == nullptr || o->getControllingPlayer() != ThePlayerList->getLocalPlayer())
+					continue;
+				const Bool building = o->getStatusBits().test(OBJECT_STATUS_UNDER_CONSTRUCTION);
+				if (!d->isSelected() && d->getID() != over && !building)
+					continue;
+				++logged;
+				const Coord3D *p = d->getPosition();
+				const Bool inRegion = p->x >= axisAlignedRegion.lo.x && p->x <= axisAlignedRegion.hi.x && p->y >= axisAlignedRegion.lo.y
+					&& p->y <= axisAlignedRegion.hi.y && p->z >= axisAlignedRegion.lo.z && p->z <= axisAlignedRegion.hi.z;
+				Coord3D hb;
+				o->getHealthBoxPosition(hb);
+				ICoord2D sc = { -1, -1 };
+				const Bool onScreen = worldToScreen(&hb, &sc) != 0;
+				Real hbH = 0.0f, hbW = 0.0f;
+				const Bool hasBox = o->getHealthBoxDimensions(hbH, hbW);
+				BodyModuleInterface *body = o->getBodyModule();
+				fprintf(stderr, "[UIGATE] f=%u id=%u %s pos %.0f,%.0f,%.0f inRegion %d (region %.0f..%.0f x %.0f..%.0f) hidden %d fxPitch %.2f "
+					"shroud %d iconUI %d fade %d showHealth %d selected %d over %d screen %d (%d,%d) box %d %.0fx%.0f "
+					"health %.0f/%.0f building %d %.0f%% sold %d dead %d ignoredInGui %d\n",
+					f, (unsigned)d->getID(), o->getTemplate()->getName().str(), p->x, p->y, p->z, (int)inRegion,
+					axisAlignedRegion.lo.x, axisAlignedRegion.hi.x, axisAlignedRegion.lo.y, axisAlignedRegion.hi.y,
+					(int)d->isDrawableEffectivelyHidden(), getFXPitch(), (int)o->getShroudedStatus(localIndex),
+					(int)TheGameLogic->getDrawIconUI(), (int)TheScriptEngine->getFade(), (int)TheGlobalData->m_showObjectHealth,
+					(int)d->isSelected(), (int)(d->getID() == over), (int)onScreen, sc.x, sc.y, (int)hasBox, hbW, hbH,
+					body != nullptr ? body->getHealth() : -1.0f, body != nullptr ? body->getMaxHealth() : -1.0f,
+					(int)building, o->getConstructionPercent(), (int)o->getStatusBits().test(OBJECT_STATUS_SOLD),
+					(int)o->isEffectivelyDead(), (int)o->isKindOf(KINDOF_IGNORED_IN_GUI));
+			}
+		}
+	}
 
 	TheGameClient->flushTextBearingDrawables();
 
