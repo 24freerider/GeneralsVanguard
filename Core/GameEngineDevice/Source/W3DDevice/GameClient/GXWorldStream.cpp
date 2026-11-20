@@ -759,6 +759,13 @@ private:
 	void trafficAfterShift();
 	void trafficClear(Bool destroy);				///< FALSE: the game is being torn down (its objects go with it)
 	UnsignedInt trafficRand() { m_tRoll = m_tRoll * 1664525u + 1013904223u; return m_tRoll >> 8; }
+
+	// ---- ambience (GXWorldSettings::ambience): the game's own ambient sound objects, one of each kind, where it fits
+	enum { AMB_RIVER, AMB_LAKE, AMB_MEADOW, AMB_DOGS, AMB_OWL, AMB_WIND, AMB_COUNT };
+	ObjectID m_ambObj[AMB_COUNT] = {};
+	UnsignedInt m_ambNext = 0;
+	void ambienceUpdate();
+	void ambienceClear(Bool destroy);
 	Int m_selectionMismatch = 0;
 	Bool m_driveWasSelected = FALSE;
 	ObjectID m_turretTarget = INVALID_ID;
@@ -3196,6 +3203,7 @@ void GXWorldStream::onMapLoaded()
 	}
 	zombieStart();
 	trafficClear(FALSE);		// a new world: no cars of the last one on the books
+	ambienceClear(FALSE);
 	if (m_settings.traffic && m_settings.roads) wsLog("traffic: up to %d cars and %d walkers round the camera", kTrafficCars, kTrafficWalkers);
 	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
 	// limit): a few frames into the game it is brought down to the spawn, once.
@@ -4020,6 +4028,121 @@ void GXWorldStream::trafficClear(Bool destroy)
 	m_tRoadsDirty = TRUE;
 }
 
+// ------------------------------------------------------------------------------------------------ ambience
+// GeneralsX @feature ZeroHourEarth 20/11/2026 AMBIENCE. The game's own ambient sound objects (IMMOBILE, a SoundAmbient
+// each), one of a kind, laid where they fit round the camera's focus every two seconds and moved when it goes on: a
+// brook's murmur at the nearest brook, waves at the nearest lake or river, a meadow by day away from houses, dogs in
+// town, an owl at night, wind high up. Out of place: gone. The engine plays and fades them by distance itself.
+static const char *const kAmbienceTypes[] = { "AmbientRiver", "AmbientWavesLake", "AmbientMeadow", "AmbientDogBarking",
+	"AmbientNightOwl", "AmbientWindMountain" };
+
+void GXWorldStream::ambienceUpdate()
+{
+	if (!m_settings.ambience) {
+		ambienceClear(TRUE);
+		return;
+	}
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame < m_ambNext) return;
+	m_ambNext = frame + 2 * LOGICFRAMES_PER_SECOND;
+	Coord3D focus;
+	Real heading = 0.0f;
+	if (!focusPoint(&focus, &heading)) return;
+	focus.z = TheTerrainLogic->getGroundHeight(focus.x, focus.y);
+	Bool want[AMB_COUNT] = {};
+	Coord3D at[AMB_COUNT];
+	for (Int k = 0; k < AMB_COUNT; ++k) at[k] = focus;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	// water: the nearest brook piece and the nearest open water, within two chunks
+	if (!m_waterGrid.empty()) {
+		Real brook = 900.0f, lake = 1200.0f;
+		const Int fcx = (Int)floorf(focus.x / chunkUnits), fcy = (Int)floorf(focus.y / chunkUnits);
+		for (Int cy = fcy - 2; cy <= fcy + 2; ++cy) {
+			for (Int cx = fcx - 2; cx <= fcx + 2; ++cx) {
+				if (cx < 0 || cy < 0 || cx >= m_window || cy >= m_window) continue;
+				const std::vector<WaterRect> &slot = m_waterGrid[(size_t)(cy * m_window + cx)];
+				for (size_t q = 0; q < slot.size(); ++q) {
+					const WaterRect &r = slot[q];
+					Coord3D p;
+					p.x = focus.x < r.x0 ? (Real)r.x0 : focus.x > r.x1 ? (Real)r.x1 : focus.x;
+					p.y = focus.y < r.y0 ? (Real)r.y0 : focus.y > r.y1 ? (Real)r.y1 : focus.y;
+					p.z = (Real)r.z;
+					const Real d = sqrtf((p.x - focus.x) * (p.x - focus.x) + (p.y - focus.y) * (p.y - focus.y));
+					const Bool big = (r.x1 - r.x0) > 60 && (r.y1 - r.y0) > 60;
+					if (r.ford && d < brook) { brook = d; want[AMB_RIVER] = TRUE; at[AMB_RIVER] = p; }
+					else if (!r.ford && big && d < lake) { lake = d; want[AMB_LAKE] = TRUE; at[AMB_LAKE] = p; }
+				}
+			}
+		}
+	}
+	// houses within 150 m: town (dogs at the nearest) or open land (a meadow by day)
+	Int houses = 0;
+	Real nearestHouse = 1.0e30f;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->populated || !inWindow(c->cx, c->cy)) continue;
+		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+		if (ox + chunkUnits < focus.x - 600.0f || ox > focus.x + 600.0f || oy + chunkUnits < focus.y - 600.0f || oy > focus.y + 600.0f) continue;
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			const ChunkObject &o = c->objects[i];
+			if (o.kind != KIND_BUILDING || (o.flags & OBJECT_FLAG_DESTROYED)) continue;
+			const Real dx = ox + o.x - focus.x, dy = oy + o.y - focus.y, d = dx * dx + dy * dy;
+			if (d > 600.0f * 600.0f) continue;
+			++houses;
+			if (d < nearestHouse) {
+				nearestHouse = d;
+				at[AMB_DOGS].x = ox + o.x;
+				at[AMB_DOGS].y = oy + o.y;
+			}
+		}
+	}
+	const Bool night = TheGlobalData->m_timeOfDay == TIME_OF_DAY_NIGHT;
+	want[AMB_DOGS] = houses >= 6;
+	want[AMB_MEADOW] = houses < 3 && !night;
+	want[AMB_OWL] = night;
+	if (night) { at[AMB_OWL].x += 120.0f; at[AMB_OWL].y += 80.0f; }
+	// high up: 150 m over the lowest ground of the window
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	want[AMB_WIND] = map != nullptr && focus.z - map->getMinSample() * MAP_HEIGHT_SCALE > 600.0f;
+	Player *neutral = ThePlayerList->getNeutralPlayer();
+	for (Int k = 0; k < AMB_COUNT; ++k) {
+		Object *obj = m_ambObj[k] != INVALID_ID ? TheGameLogic->findObjectByID(m_ambObj[k]) : nullptr;
+		if (!want[k]) {
+			if (obj != nullptr) TheGameLogic->destroyObject(obj);
+			m_ambObj[k] = INVALID_ID;
+			continue;
+		}
+		at[k].z = TheTerrainLogic->getGroundHeight(at[k].x, at[k].y);
+		if (obj == nullptr) {
+			const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(kAmbienceTypes[k]), FALSE);
+			if (tmpl == nullptr || neutral == nullptr) continue;
+			obj = TheThingFactory->newObject(tmpl, neutral->getDefaultTeam());
+			if (obj == nullptr) continue;
+			obj->setPosition(&at[k]);
+			m_ambObj[k] = obj->getID();
+		} else {
+			const Coord3D &p = *obj->getPosition();
+			if (fabsf(p.x - at[k].x) + fabsf(p.y - at[k].y) > 200.0f) obj->setPosition(&at[k]);
+		}
+	}
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	if (s_trace && frame % (10 * LOGICFRAMES_PER_SECOND) < 2 * LOGICFRAMES_PER_SECOND) {
+		std::string on;
+		for (Int k = 0; k < AMB_COUNT; ++k) if (m_ambObj[k] != INVALID_ID) { on += " "; on += kAmbienceTypes[k]; }
+		wsLog("ambience: %d house(s) near,%s", houses, on.empty() ? " none" : on.c_str());
+	}
+}
+
+void GXWorldStream::ambienceClear(Bool destroy)
+{
+	for (Int k = 0; k < AMB_COUNT; ++k) {
+		Object *obj = destroy && m_ambObj[k] != INVALID_ID && TheGameLogic != nullptr ? TheGameLogic->findObjectByID(m_ambObj[k]) : nullptr;
+		if (obj != nullptr) TheGameLogic->destroyObject(obj);
+		m_ambObj[k] = INVALID_ID;
+	}
+	m_ambNext = 0;
+}
+
 /** The run's numbers, top left under the overlay's place: phase, time, kills, money earned, the living zombies and
 the limit, and what the houses around still hold. */
 void GXWorldStream::drawZombieHud()
@@ -4081,6 +4204,7 @@ void GXWorldStream::onGameEnded()
 	restoreLighting();
 	zombieEnd();
 	trafficClear(FALSE);
+	ambienceClear(FALSE);
 	clearWater();
 	g_gxNukeDetonated = nullptr;
 	m_craters.clear();					// the chunks they were dug into go with dropChunks below
@@ -4639,6 +4763,7 @@ void GXWorldStream::logicUpdateBody()
 	m_cost.total += m_cost.create;
 	zombieUpdate();
 	trafficUpdate();
+	ambienceUpdate();
 }
 
 // ------------------------------------------------------------------------------------------------ overlay
