@@ -31,6 +31,7 @@
 #include "windows.h"
 #include "stdlib.h"
 #include <memory>	// GeneralsX: std::unique_ptr (ParseBlendTileData)
+#include <unordered_map>	// GeneralsX @feature ZeroHourEarth: streamBlendGround's table of known blends
 #include "Common/STLTypedefs.h"
 
 #include "Common/DataChunk.h"
@@ -2810,18 +2811,29 @@ Int WorldHeightMap::streamBlendGround(Int x0, Int y0, Int x1, Int y1, const Int 
 		const Int tile = tc.firstTile + ((x >> 1) % tc.width) + tc.width * ((y >> 1) % tc.width);
 		return (tile << 2) + 2 * (y & 1) + (x & 1);
 	};
-	// the blend descriptions in use, so equal ones are shared (the table holds NUM_BLEND_TILES)
-	std::map<unsigned long long, Int> known;
-	for (Int k = 1; k < m_numBlendedTiles; k++) {
+	// the blend descriptions in use, so equal ones are shared (the table holds NUM_BLEND_TILES). GeneralsX
+	// @feature ZeroHourEarth 20/11/2026: kept between calls and only topped up with the descriptions added since (the
+	// table only grows while the world streams; a smaller table or another map builds it again) - it was built from the
+	// whole table for every chunk, ~0.45 ms each: 110 ms of a 4 km window's shift
+	static const WorldHeightMap *s_knownOwner = nullptr;
+	static Int s_knownCount = 0;
+	static std::unordered_map<unsigned long long, Int> s_known;
+	if (s_knownOwner != this || m_numBlendedTiles < s_knownCount) {
+		s_known.clear();
+		s_knownCount = 1;
+		s_knownOwner = this;
+	}
+	for (Int k = s_knownCount < 1 ? 1 : s_knownCount; k < m_numBlendedTiles; k++) {
 		const TBlendTileInfo &b = m_blendedTiles[k];
 		const unsigned long long key = ((unsigned long long)(UnsignedInt)b.blendNdx << 32) | ((UnsignedInt)b.horiz << 0) |
 			((UnsignedInt)b.vert << 1) | ((UnsignedInt)b.rightDiagonal << 2) | ((UnsignedInt)b.leftDiagonal << 3) |
 			((UnsignedInt)b.longDiagonal << 4) | ((UnsignedInt)b.inverted << 8) | ((UnsignedInt)(b.customBlendEdgeClass + 1) << 16);
-		known.insert(std::make_pair(key, k));
+		s_known.insert(std::make_pair(key, k));
 	}
 	if (m_numBlendedTiles < 1) {
 		m_numBlendedTiles = 1;		// 0 means "no blend"
 	}
+	std::unordered_map<unsigned long long, Int> &known = s_known;
 	Int blended = 0;
 	for (Int y = y0; y <= y1; y++) {
 		for (Int x = x0; x <= x1; x++) {
@@ -2891,7 +2903,7 @@ Int WorldHeightMap::streamBlendGround(Int x0, Int y0, Int x1, Int y1, const Int 
 				((UnsignedInt)info.vert << 1) | ((UnsignedInt)info.rightDiagonal << 2) | ((UnsignedInt)info.leftDiagonal << 3) |
 				((UnsignedInt)info.longDiagonal << 4) | ((UnsignedInt)info.inverted << 8) | ((UnsignedInt)(info.customBlendEdgeClass + 1) << 16);
 			Int slot;
-			std::map<unsigned long long, Int>::iterator it = known.find(key);
+			std::unordered_map<unsigned long long, Int>::iterator it = known.find(key);
 			if (it != known.end()) {
 				slot = it->second;
 			} else {
@@ -2904,6 +2916,7 @@ Int WorldHeightMap::streamBlendGround(Int x0, Int y0, Int x1, Int y1, const Int 
 			blended++;
 		}
 	}
+	s_knownCount = m_numBlendedTiles;
 	return blended;
 }
 

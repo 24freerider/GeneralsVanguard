@@ -874,6 +874,7 @@ private:
 	double m_roadDue = 0.0;								///< a rebuild of the roads is wanted at this time (after a shift: soon, not now)
 	std::string m_bridgeSignature;				///< the bridges standing now, so an unchanged set is not rebuilt
 	std::vector<std::string> m_bridgeKeys;	///< each of them (position and name), to keep the set while it serves
+	double m_applyMs[4] = {};								///< applyTerrain's parts since the last shift log: heights, ground, blend, cliffs
 	Int m_bridges = 0, m_bridgeCandidates = 0;
 	Coord3D m_firstBridge;								///< the middle of the bridge nearest the window centre (ZHE_LOOKBRIDGE)
 	Bool m_radarDirty = FALSE;
@@ -1516,17 +1517,24 @@ void GXWorldStream::requestAround(Int ring)
 // ------------------------------------------------------------------------------------------------ game
 void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 {
+	const double a0 = wsNow();
 	craterChunk(c);
 	const Int x0 = (c->cx - m_winCx) * m_n, y0 = (c->cy - m_winCy) * m_n;
 	map->streamWriteHeights(x0, y0, m_n, m_n, c->heights.data());
+	const double a1 = wsNow();
+	double a2 = a1, a3 = a1;
 	if (!m_classToTexture.empty()) {
 		map->streamWriteGround(x0, y0, m_n, m_n, c->ground.data(), m_classToTexture.data(), (Int)m_classToTexture.size());
+		a2 = wsNow();
 		// soft edges: the chunk and the ring of its neighbours' cells along it (their edges now meet new ground)
 		if (!m_texturePriority.empty()) {
 			map->streamBlendGround(x0 - 1, y0 - 1, x0 + m_n, y0 + m_n, m_texturePriority.data(), (Int)m_texturePriority.size());
 		}
+		a3 = wsNow();
 	}
 	map->streamRecomputeCliffs(x0 - 1, y0 - 1, x0 + m_n, y0 + m_n);
+	m_applyMs[0] += (a1 - a0) * 1000.0; m_applyMs[1] += (a2 - a1) * 1000.0; m_applyMs[2] += (a3 - a2) * 1000.0;
+	m_applyMs[3] += (wsNow() - a3) * 1000.0;
 	// the drawn terrain to rebuild: the chunk, the ring the blend reached, and two cells more (a vertex takes its normal
 	// and its light from its neighbours); clamped to the map where it is rebuilt (streamTerrainRegionChanged)
 	IRegion2D cells;
@@ -3784,6 +3792,9 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		(Int)m_chunks.size(), (Int)m_parked.size(), parked, m_unparked, m_rerequested, (wsNow() - t0) * 1000.0,
 		(tScroll - t0) * 1000.0, (tStrip - tScroll) * 1000.0, (tObjects - tStrip) * 1000.0, (tBridges - tObjects) * 1000.0,
 		m_lastVisualMs, m_lastPathMs, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
+	wsLog("shift %d: chunks written in %.1f ms heights (craters too), %.1f ground, %.1f blend, %.1f cliffs", m_shifts,
+		m_applyMs[0], m_applyMs[1], m_applyMs[2], m_applyMs[3]);
+	m_applyMs[0] = m_applyMs[1] = m_applyMs[2] = m_applyMs[3] = 0.0;
 }
 
 void GXWorldStream::logicUpdate()
