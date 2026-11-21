@@ -86,8 +86,16 @@ public:
 	virtual void setTerrainDrawSize(Int width, Int height) override; ///< Resize the visible terrain area. Always defaults to oversize dimensions when oversize is set.
 
 	virtual int updateBlock(Int x0, Int y0, Int x1, Int y1, WorldHeightMap *pMap, RefRenderObjListIterator *pLightsIterator) override;
+	virtual Bool streamShiftDrawn(Int dX, Int dY) override;	///< ZeroHourEarth: see BaseHeightMapRenderObjClass
 
 protected:
+	// ZeroHourEarth 21/11/2026: the VB tiles' vertices are written at their position + this shift (world units), and the
+	// tiles are drawn moved back by it. A World Exploration shift slides the ring origin and adds to it, so the ground that
+	// stays keeps its vertices and only the cells that came in are written. 0 on every other map.
+	Real m_gxVBShiftX = 0.0f;
+	Real m_gxVBShiftY = 0.0f;
+	AABoxClass m_gxShiftedBox;	///< vbTileBox's answer when the shift is not 0
+	Matrix3D gxTileWorld(const Matrix3D &base) const;	///< base moved back by the shift: the world transform of the VB tiles
 	Int *m_extraBlendTilePositions;	///<array holding x,y tile positions of all extra blend tiles. (used for 3 textures per tile).
 	Int m_numExtraBlendTiles;		///<number of blend tiles in m_extraBlendTilePositions.
 	Int	m_numVisibleExtraBlendTiles; ///<number rendered last frame.

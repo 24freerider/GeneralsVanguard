@@ -4614,6 +4614,14 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	// 1. the ground: slide it, then write the strip that came in from the chunks already in memory
 	map->streamScroll(dcx * m_n, dcy * m_n);
 	if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->shiftTerrainCache(dcx * m_n, dcy * m_n);
+	// ZeroHourEarth 21/11/2026: the drawn terrain slides with the map (its ring origin; HeightMapRenderObjClass::
+	// streamShiftDrawn) - only the cells that came in and the seams are written again, not the whole window (~56 ms)
+	const Bool drawnSlid = TheTerrainRenderObject != nullptr && TheTerrainRenderObject->streamShiftDrawn(dcx * m_n, dcy * m_n);
+	const size_t cellsBefore = m_terrainCells.size();
+	for (size_t k = 0; k < cellsBefore; ++k) {		// still waiting: the same ground at its new cells
+		IRegion2D &r = m_terrainCells[k];
+		r.lo.x -= dcx * m_n; r.hi.x -= dcx * m_n; r.lo.y -= dcy * m_n; r.hi.y -= dcy * m_n;
+	}
 	const double tScroll = wsNow();
 	m_winCx += dcx;
 	m_winCy += dcy;
@@ -4629,6 +4637,27 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		}
 	}
 	missing = m_window * m_window - windowChunksPresent();
+	if (drawnSlid) {
+		// the strip's chunks each asked for their cells: one rectangle per side instead (with the margin applyTerrain
+		// gives: a vertex takes its normal from its neighbours), and the far side's seam, whose neighbours went
+		m_terrainCells.resize(cellsBefore);
+		const Int W = map->getXExtent(), H = map->getYExtent(), sx = dcx * m_n, sy = dcy * m_n;
+		IRegion2D r;
+		if (sx != 0) {
+			r.lo.y = 0; r.hi.y = H - 1;
+			if (sx > 0) { r.lo.x = W - 1 - sx - 3; r.hi.x = W - 1; } else { r.lo.x = 0; r.hi.x = -sx + 2; }
+			m_terrainCells.push_back(r);
+			if (sx > 0) { r.lo.x = 0; r.hi.x = 2; } else { r.lo.x = W - 3; r.hi.x = W - 1; }
+			m_terrainCells.push_back(r);
+		}
+		if (sy != 0) {
+			r.lo.x = 0; r.hi.x = W - 1;
+			if (sy > 0) { r.lo.y = H - 1 - sy - 3; r.hi.y = H - 1; } else { r.lo.y = 0; r.hi.y = -sy + 2; }
+			m_terrainCells.push_back(r);
+			if (sy > 0) { r.lo.y = 0; r.hi.y = 2; } else { r.lo.y = H - 3; r.hi.y = H - 1; }
+			m_terrainCells.push_back(r);
+		}
+	}
 	const double tStrip = wsNow();
 
 	// 2. everything that has a position
@@ -4682,7 +4711,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	m_waterFull = TRUE;
 	rebuildBridges(TRUE);
 	const double tBridges = wsNow();
-	m_terrainAll = TRUE;		// every cell moved: the whole drawn terrain is rebuilt
+	m_terrainAll = !drawnSlid;		// every cell moved: the whole drawn terrain is rebuilt, unless it slid with the map
 	++m_roadSerial;					// road pieces on their way from the worker were made for the window before the shift
 	terrainChanged(TRUE);
 	m_pathsDirty = FALSE;

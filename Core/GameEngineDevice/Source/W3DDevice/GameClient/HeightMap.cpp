@@ -56,6 +56,7 @@
 #include <cstdio>
 #include <thread>
 #include "W3DDevice/GameClient/GXParallel.h"	// ZeroHourEarth: updateBlock's big block on the engine's pool
+#include "GameLogic/PolygonTrigger.h"	// ZeroHourEarth: g_gxStreamWaterLookup (World Exploration's water)
 #include <vector>
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
@@ -192,6 +193,57 @@ Bool HeightMapRenderObjClass::isVBTileCulled(Int x, Int y, CameraClass *camera)
 	return camera->Cull_Box(vbTileBox(x, y));
 }
 
+/** ZeroHourEarth: the VB tiles' world transform - base, moved back by the vertices' shift (m_gxVBShiftX/Y). */
+Matrix3D HeightMapRenderObjClass::gxTileWorld(const Matrix3D &base) const
+{
+	Matrix3D world(base);
+	if (m_gxVBShiftX != 0.0f || m_gxVBShiftY != 0.0f)
+		world.Adjust_Translation(Vector3(-m_gxVBShiftX, -m_gxVBShiftY, 0.0f));
+	return world;
+}
+
+/** ZeroHourEarth 21/11/2026: the World Exploration window shifted by (dX, dY) cells and the height map slid with it.
+The drawn ground slides too, the way updateCenter slides the draw window over a big map: the ring origin moves by the
+same cells, so every VB cell still shows the ground it holds; that ground is now dX cells further back, which the
+vertices' shift takes (they stay as written, the tiles are drawn moved back). The caller marks the cells that came in
+and the seam's (streamTerrainRegionChanged); they are written next frame with the new shift. Only when the whole map is
+drawn (World Exploration's window): the draw window then never slides on its own. */
+Bool HeightMapRenderObjClass::streamShiftDrawn(Int dX, Int dY)
+{
+	if (m_map == nullptr || m_vertexBufferTiles == nullptr || m_needFullUpdate)
+		return FALSE;		// nothing drawn yet, or a whole rebuild is due anyway
+	if (m_x < m_map->getXExtent() || m_y < m_map->getYExtent())
+		return FALSE;
+	const Int wx = m_x - 1, wy = m_y - 1;
+	if (wx <= 0 || wy <= 0 || abs(dX) >= wx || abs(dY) >= wy)
+		return FALSE;
+	// a float vertex 10^6 units out is still exact to 1/16 unit; past that, start again from 0 (a whole rebuild)
+	constexpr Real kRebase = 1.0e6f;
+	const Real sx = m_gxVBShiftX + dX * MAP_XY_FACTOR, sy = m_gxVBShiftY + dY * MAP_XY_FACTOR;
+	if (fabs(sx) > kRebase || fabs(sy) > kRebase) {
+		m_gxVBShiftX = m_gxVBShiftY = 0.0f;
+		m_originX = m_originY = 0;
+		return FALSE;
+	}
+	m_gxVBShiftX = sx;
+	m_gxVBShiftY = sy;
+	m_originX = ((m_originX + dX) % wx + wx) % wx;
+	m_originY = ((m_originY + dY) % wy + wy) % wy;
+	// the extra blend tiles (map positions) slide with the ground; the strip's own are found when it is written
+	Int kept = 0;
+	for (Int k = 0; k < m_numExtraBlendTiles; ++k) {
+		const Int x = (m_extraBlendTilePositions[k] & 0xffff) - dX, y = (m_extraBlendTilePositions[k] >> 16) - dY;
+		if (x < 0 || y < 0 || x >= m_map->getXExtent() || y >= m_map->getYExtent())
+			continue;
+		m_extraBlendTilePositions[kept++] = x | (y << 16);
+	}
+	m_numExtraBlendTiles = kept;
+	m_extraBlendLight.clear();		// indexed like the positions
+	Invalidate_Cached_Bounding_Volumes();
+	streamShiftCommon(dX, dY);
+	return TRUE;
+}
+
 /** GeneralsX: the VB tile's world box (worked out again only after its vertices changed). */
 const AABoxClass &HeightMapRenderObjClass::vbTileBox(Int x, Int y)
 {
@@ -218,7 +270,13 @@ const AABoxClass &HeightMapRenderObjClass::vbTileBox(Int x, Int y)
 		b.box.Init_Min_Max(lo, hi);
 		b.dirty = false;
 	}
-	return b.box;
+	// ZeroHourEarth: the backup holds the vertices as written; the tile is drawn moved back by the shift
+	if (m_gxVBShiftX == 0.0f && m_gxVBShiftY == 0.0f)
+		return b.box;
+	m_gxShiftedBox = b.box;
+	m_gxShiftedBox.Center.X -= m_gxVBShiftX;
+	m_gxShiftedBox.Center.Y -= m_gxVBShiftY;
+	return m_gxShiftedBox;
 }
 
 //=============================================================================
@@ -251,7 +309,7 @@ UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX
 		if (!pLight->isEnabled()) {
 			continue; // he is turned off.
 		}
-		Vector3 lightDirection(vbMirror->x, vbMirror->y, vbMirror->z);
+		Vector3 lightDirection(vbMirror->x - m_gxVBShiftX, vbMirror->y - m_gxVBShiftY, vbMirror->z);	// ZeroHourEarth: where it is drawn
 		Real factor = 1.0f;
 		switch(pLight->Get_Type()) {
 		case LightClass::POINT:
@@ -596,6 +654,15 @@ void HeightMapRenderObjClass::fillVBCells(VERTEX_FORMAT *data, VERTEX_FORMAT *vb
 								}
 							}
 						}
+					}
+				}
+
+				// ZeroHourEarth: written at their place + the shift (the tiles are drawn moved back by it; 0 off World
+				// Exploration). After the lights, which work where the vertex is drawn.
+				if (m_gxVBShiftX != 0.0f || m_gxVBShiftY != 0.0f) {
+					for (Int q = 0; q < 4; ++q) {
+						pCurVertices[q].x += m_gxVBShiftX;
+						pCurVertices[q].y += m_gxVBShiftY;
 					}
 				}
 
@@ -1016,6 +1083,20 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
 {
 	if (blendLightMode() != 3)
 		m_extraBlendLight.clear();	// heights moved: relight the extra blend tiles (renderExtraBlendTiles)
+	static const Bool s_gxTrace = getenv("ZHE_TRACE") != nullptr;		// ZeroHourEarth: where a big partial update goes
+	const std::chrono::steady_clock::time_point gxT0 = std::chrono::steady_clock::now();
+	struct GxPartialTrace {
+		Bool on; std::chrono::steady_clock::time_point t0, tBlock, tBlend; IRegion2D r;
+		~GxPartialTrace() {
+			if (!on) return;
+			const std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
+			const double all = std::chrono::duration<double, std::milli>(t3 - t0).count();
+			if (all < 5.0) return;
+			fprintf(stderr, "[WORLD] partial terrain %d..%d x %d..%d: %.1f ms (vertices %.1f, 3-way blends %.1f, shores and the rest %.1f)\n",
+				r.lo.x, r.hi.x, r.lo.y, r.hi.y, all, std::chrono::duration<double, std::milli>(tBlock - t0).count(),
+				std::chrono::duration<double, std::milli>(tBlend - tBlock).count(), std::chrono::duration<double, std::milli>(t3 - tBlend).count());
+		}
+	} gxTrace = { s_gxTrace, gxT0, gxT0, gxT0, partialRange };
 
 	// Adjust range into the current drawn map range.
 	Int minX = partialRange.lo.x - htMap->getDrawOrgX();
@@ -1051,6 +1132,7 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
 			}
 	}
 
+	gxTrace.tBlock = std::chrono::steady_clock::now();
 	if (!m_extraBlendTilePositions)
 	{	//Need to allocate memory
 		m_extraBlendTilePositions = NEW Int[DEFAULT_MAX_MAP_EXTRABLEND_TILES];
@@ -1097,7 +1179,11 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
 				m_numExtraBlendTiles++;
 			}
 		}
-	updateShorelineTiles(partialRange.lo.x,partialRange.lo.y,partialRange.hi.x,partialRange.hi.y,htMap);
+	gxTrace.tBlend = std::chrono::steady_clock::now();
+	// ZeroHourEarth 21/11/2026: World Exploration finds its soft shores itself, under its water areas only
+	// (streamWaterChanged / streamWaterAdded); this scan of every cell took ~190 ms for the strip a shift brings in
+	if (g_gxStreamWaterLookup == nullptr)
+		updateShorelineTiles(partialRange.lo.x,partialRange.lo.y,partialRange.hi.x,partialRange.hi.y,htMap);
 
 	updateViewImpassableAreas(TRUE, minX, maxX, minY, maxY);
 }
@@ -1414,6 +1500,7 @@ void HeightMapRenderObjClass::setTerrainDrawSize(Int width, Int height)
 	m_map->setDrawOrg(newOrgX,newOrgY);
 	m_originX = 0;
 	m_originY = 0;
+	m_gxVBShiftX = m_gxVBShiftY = 0.0f;	// ZeroHourEarth: the tiles are written again whole
 	if (m_shroud)
 		m_shroud->reset();
 	//delete m_shroud;
@@ -1896,6 +1983,9 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 		if (m_needFullUpdate)
 		{
 			m_needFullUpdate = false;
+			// ZeroHourEarth: every tile is written again - from the plain ring and no shift (streamShiftDrawn)
+			m_originX = m_originY = 0;
+			m_gxVBShiftX = m_gxVBShiftY = 0.0f;
 			updateBlock(0, 0, m_x-1, m_y-1, m_map, pLightsIterator);
 		}
 
@@ -2177,7 +2267,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	DX8Wrapper::Set_Texture(1,nullptr);
 	ShaderClass::Invalidate();
 
-	DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,gxTileWorld(Transform));	// ZeroHourEarth: the VB tiles' shift (0 off World Exploration)
 
 	//Apply the shader and material
 
@@ -2313,6 +2403,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 
 			}
 	}
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);	// ZeroHourEarth: the passes below draw their own buffers, unshifted
 
 	if (!doMultiPassWireFrame)
 	{
@@ -2452,6 +2543,7 @@ void HeightMapRenderObjClass::renderHorizonEdge(CameraClass *pCamera)
 	if (!GXHorizon::edgeFadeBegin(*pCamera, x0, y0, x1, y1, band))
 		return;
 	DX8Wrapper::Set_Index_Buffer(m_indexBuffer,0);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,gxTileWorld(Matrix3D(true)));	// ZeroHourEarth: the VB tiles' shift
 	Int drawn = 0;
 	for (Int j = 0; j < m_numVBTilesY; j++)
 		for (Int i = 0; i < m_numVBTilesX; i++)
@@ -2468,6 +2560,7 @@ void HeightMapRenderObjClass::renderHorizonEdge(CameraClass *pCamera)
 			++drawn;
 		}
 	GXHorizon::edgeFadeEnd();
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Matrix3D(true));
 	if (trace)
 		fprintf(stderr, "[WORLD] horizon edge: ground %.0f,%.0f .. %.0f,%.0f, band %.0f, %d tile(s) drawn\n", x0, y0, x1, y1, band, drawn);
 }
@@ -2477,7 +2570,7 @@ void HeightMapRenderObjClass::renderHorizonEdge(CameraClass *pCamera)
 ///Performs additional terrain rendering pass, blending in the black shroud texture.
 void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 {
-	DX8Wrapper::Set_Transform(D3DTS_WORLD,Matrix3D(true));
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,gxTileWorld(Matrix3D(true)));	// ZeroHourEarth: the VB tiles' shift
 
 	//Apply the shader and material
 
@@ -2508,6 +2601,7 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 				DX8Wrapper::Draw_Triangles(0, HEIGHTMAP_POLYGON_NUM, 0, HEIGHTMAP_VERTEX_NUM);
 			}
 		}
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Matrix3D(true));	// ZeroHourEarth: as this pass always left it
 }
 
 //=============================================================================

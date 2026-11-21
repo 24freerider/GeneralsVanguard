@@ -57,6 +57,7 @@
 #include <d3dx8core.h>
 
 #include <algorithm>
+#include <chrono>
 #include "Common/GlobalData.h"
 #include "GameClient/GXNoShroud.h"
 #include "Common/PerfTimer.h"
@@ -2730,6 +2731,39 @@ void BaseHeightMapRenderObjClass::streamTerrainChanged()
 	}
 }
 
+void BaseHeightMapRenderObjClass::streamShiftCommon(Int dX, Int dY)
+{
+	if (m_map == nullptr) {
+		return;
+	}
+	m_minHeight = m_map->getMinSample() * MAP_HEIGHT_SCALE;
+	m_maxHeight = m_map->getMaxSample() * MAP_HEIGHT_SCALE;
+	// a rectangle still waiting is the same ground at new cells; one that slid off the map goes
+	const Int w = m_map->getXExtent(), h = m_map->getYExtent();
+	Int kept = 0;
+	for (Int i = 0; i < m_numDirtyRegions; i++) {
+		IRegion2D r = m_dirtyRegions[i];
+		r.lo.x -= dX; r.hi.x -= dX; r.lo.y -= dY; r.hi.y -= dY;
+		if (r.lo.x < 0) r.lo.x = 0;
+		if (r.lo.y < 0) r.lo.y = 0;
+		if (r.hi.x > w - 1) r.hi.x = w - 1;
+		if (r.hi.y > h - 1) r.hi.y = h - 1;
+		if (r.lo.x > r.hi.x || r.lo.y > r.hi.y) continue;
+		m_dirtyRegions[kept++] = r;
+	}
+	m_numDirtyRegions = kept;
+	// as staticLightingChanged does, without its full rebuild
+	gxWaterLiveTerrainReloaded();
+	m_scorchesInBuffer = 0;
+	m_curNumScorchVertices = 0;
+	m_curNumScorchIndices = 0;
+	if (m_roadBuffer)
+		m_roadBuffer->updateLighting();
+	if (TheTacticalView) {
+		TheTacticalView->onHeightMapChanged();
+	}
+}
+
 Bool BaseHeightMapRenderObjClass::streamTerrainRegionChanged(Int x0, Int y0, Int x1, Int y1)
 {
 	if (m_map == nullptr) {
@@ -3003,8 +3037,15 @@ Int BaseHeightMapRenderObjClass::flushTerrainHeightChanges(RefRenderObjListItera
 	}
 	// GeneralsX: Live water's shoreline foam caches the ground it lies on: the cells in these
 	// rectangles are scanned again (GXWaterLiveGlue.inl). A partial update or a pending full one alike.
+	const std::chrono::steady_clock::time_point gxT0 = std::chrono::steady_clock::now();
 	for (Int i = 0; i < count; i++)
 		gxWaterLiveTerrainChanged(m_dirtyRegions[i].lo.x, m_dirtyRegions[i].lo.y, m_dirtyRegions[i].hi.x, m_dirtyRegions[i].hi.y);
+	{
+		static const Bool s_gxTrace = getenv("ZHE_TRACE") != nullptr;		// ZeroHourEarth: what a big flush costs
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gxT0).count();
+		if (s_gxTrace && ms >= 5.0)
+			fprintf(stderr, "[WORLD] flush terrain: live water foam %.1f ms for %d rectangle(s)\n", ms, count);
+	}
 	Int cells = 0;
 	if (!m_needFullUpdate) { // a pending full update rebuilds every vertex anyway
 		for (Int i = 0; i < count; i++) {

@@ -144,6 +144,10 @@ public:
 	Bool streamTerrainRegionChanged(Int x0, Int y0, Int x1, Int y1);
 	void streamWaterChanged(const Int *boxes, Int count);	///< GeneralsX @feature ZeroHourEarth: the streamed water areas changed: the soft shore again
 	void streamWaterAdded(const Int *boxes, Int count);		///< GeneralsX @feature ZeroHourEarth: water areas added since: their shore only
+	/// ZeroHourEarth 21/11/2026 The World Exploration window shifted: the height map slid by (dX, dY) cells
+	/// (WorldHeightMap::streamScroll). TRUE: the drawn terrain slid with it without being rebuilt - the caller marks only the
+	/// cells that came in (streamTerrainRegionChanged). FALSE: it cannot here; the caller rebuilds it all (streamTerrainChanged).
+	virtual Bool streamShiftDrawn(Int dX, Int dY) { return FALSE; }
 #if RTS_ZEROHOUR
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed window's roads (W3DRoadBuffer::loadStreamRoads);
 	/// count < 0 = World Exploration ended, back to the map's own roads. Returns the road pieces now in the buffer.
@@ -270,6 +274,9 @@ public:
 
 protected:
 	void scheduleFullUpdate();
+	/// ZeroHourEarth: what a slid drawn terrain shares with a full rebuild - the height range, the pending dirty rectangles
+	/// slid with the cells, the live water's foam, the scorch and road lighting, the camera's height cache.
+	void streamShiftCommon(Int dX, Int dY);
 
 	// snapshot methods
 	virtual void crc( Xfer *xfer ) override;
