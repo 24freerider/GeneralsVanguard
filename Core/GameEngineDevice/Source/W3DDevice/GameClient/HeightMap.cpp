@@ -55,6 +55,7 @@
 #include <chrono>
 #include <cstdio>
 #include <thread>
+#include "W3DDevice/GameClient/GXParallel.h"	// ZeroHourEarth: updateBlock's big block on the engine's pool
 #include <vector>
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
@@ -1148,8 +1149,7 @@ Int HeightMapRenderObjClass::updateBlock(Int x0, Int y0, Int x1, Int y1,  WorldH
 				jobs.push_back(job);
 			}
 		}
-		const Int hw = (Int)std::thread::hardware_concurrency();
-		const Int threads = (Int)jobs.size() < 64 ? 1 : hw < 2 ? 1 : hw > 8 ? 8 : hw;
+		const Int threads = (Int)jobs.size() < 64 ? 1 : gxParallelWorkers() + 1;	// the engine's pool and this thread
 		if (threads > 1)
 		{
 			REF_PTR_SET(m_map, pMap);
@@ -1166,9 +1166,8 @@ Int HeightMapRenderObjClass::updateBlock(Int x0, Int y0, Int x1, Int y1,  WorldH
 				locks[k] = new DX8VertexBufferClass::WriteLockClass(getVertexBufferTile(jobs[k].i, jobs[k].j));
 				hardware[k] = (VERTEX_FORMAT*)locks[k]->Get_Vertex_Array();
 			}
-			std::atomic<Int> next(0);
-			auto work = [&]() {
-				for (Int k = next++; k < (Int)jobs.size(); k = next++)
+			auto work = [&](int begin, int end) {
+				for (Int k = begin; k < end; ++k)
 				{
 					const TileJob &t = jobs[k];
 					fillVBCells(getVertexBufferBackup(t.i, t.j), hardware[k], t.xMin, t.yMin, t.xMax, t.yMax,
@@ -1176,10 +1175,7 @@ Int HeightMapRenderObjClass::updateBlock(Int x0, Int y0, Int x1, Int y1,  WorldH
 				}
 			};
 			const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-			std::vector<std::thread> pool;
-			for (Int t = 1; t < threads; ++t) pool.push_back(std::thread(work));
-			work();
-			for (size_t t = 0; t < pool.size(); ++t) pool[t].join();
+			gxParallelForEach((int)jobs.size(), 4, work);	// the engine's persistent pool (GXParallel.h)
 			const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 			for (size_t k = 0; k < jobs.size(); ++k)
 			{

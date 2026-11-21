@@ -29,7 +29,7 @@
 
 #include <algorithm>
 #include <chrono>	// GeneralsX: A* search probe only - see the GXPathSearchProbe block below.
-#include <thread>	// GeneralsX @feature ZeroHourEarth: gxClassifyTerrainRegion's threads
+#include "Common/GXParallel.h"	// GeneralsX @feature ZeroHourEarth: gxClassifyTerrainRegion on the engine's pool
 #include <vector>
 
 #include "GameLogic/AIPathfind.h"
@@ -6094,19 +6094,13 @@ void Pathfinder::gxClassifyTerrainRegion(const IRegion2D &cells)
 			}
 		}
 	};
-	const Int hw = (Int)std::thread::hardware_concurrency();
-	const Int threads = (size_t)w * h < 65536 ? 1 : hw < 2 ? 1 : hw > 8 ? 8 : hw;
-	if (threads <= 1) {
+	// on the engine's persistent pool (GXParallel.h: each column writes only its own slots of type[], so the order of the
+	// chunks does not matter); a small region runs on this thread
+	if ((size_t)w * h < 65536) {
 		columns(x0, x1 + 1);
 	} else {
-		std::vector<std::thread> pool;
-		const Int per = (w + threads - 1) / threads;
-		for (Int t = 1; t < threads; ++t) {
-			const Int from = x0 + t * per, to = from + per > x1 + 1 ? x1 + 1 : from + per;
-			if (from < to) pool.push_back(std::thread(columns, from, to));
-		}
-		columns(x0, x0 + per > x1 + 1 ? x1 + 1 : x0 + per);
-		for (size_t t = 0; t < pool.size(); ++t) pool[t].join();
+		auto byColumn = [&](int begin, int end) { columns(x0 + begin, x0 + end); };
+		gxParallelForEach(w, 16, byColumn);
 	}
 	const Int cliff = PathfindCell::CELL_CLIFF, clear = PathfindCell::CELL_CLEAR;
 	for (Int pass = 0; pass < 2; ++pass) {
