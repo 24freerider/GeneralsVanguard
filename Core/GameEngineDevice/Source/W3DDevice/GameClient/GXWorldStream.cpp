@@ -744,6 +744,11 @@ private:
 	Int m_zAreaBonus = 0;							///< money paid for the last area cleared
 	std::set<long long> m_zCleared;				///< areas cleared in this run (areaKey)
 	UnsignedInt m_zAreaCheck = 0, m_zKeepCheck = 0;
+	// waves in the locked area: a wave of m_zWaveSize comes out, then a break once most of it is dead
+	Int m_zWave = 0, m_zWaveSize = 0, m_zWaveLeft = 0;
+	UnsignedInt m_zBreakUntil = 0;					///< the break ends at this frame; 0: the wave is still being fought
+	UnsignedInt m_zAreaStartFrame = 0;				///< the locked area's lock frame
+	UnsignedInt m_zSpawnFailSince = 0;				///< no zombie could come out since this frame (0: one did)
 	UnsignedInt m_zNoticeFrame = 0;				///< the big notice under the HUD shows until this frame
 	UnicodeString m_zNotice;
 	static long long areaKey(Int ax, Int ay) { return ((long long)ax << 32) ^ (long long)(UnsignedInt)ay; }
@@ -3403,25 +3408,6 @@ static const struct { Int phase; Int w[7]; } kZombieMix[6] = {
 static const char *const kZombieTruck = "GLAVehicleBombTruck";
 static const char *const kZombieOrdinary = "GLAInfantryTerrorist";
 
-static Int zombiePhaseAt(Real seconds)
-{
-	const Real first = 11.0f;			// grace 10 s + the legacy first timer's second
-	return seconds < first ? 0 : 1 + (Int)((seconds - first) / 45.0f);
-}
-
-/// Logic frames between two zombies in this phase (continuous_rules.spawn_gap_ticks; 30 ticks a second, as the game).
-static UnsignedInt zombieGapFrames(Int phase)
-{
-	static const Int bands[5] = { 1, 3, 6, 10, 16 };
-	Int band = 1;
-	for (Int i = 0; i < 5; ++i) if (bands[i] <= phase) band = bands[i];
-	const Real size = 12.0f, growth = 6.0f, interval = 45.0f, rateLimit = 2.0f;
-	Real rate = (size + (band - 1) * (growth + size / 10.0f)) / interval;
-	if (rate < 0.2f) rate = 0.2f;
-	if (rate > rateLimit) rate = rateLimit;
-	return (UnsignedInt)ceilf(30.0f / rate);
-}
-
 static unsigned long long zombieHash(unsigned long long v)
 {
 	v ^= v >> 33; v *= 0xff51afd7ed558ccdULL; v ^= v >> 33; v *= 0xc4ceb9fe1a85ec53ULL; v ^= v >> 33;
@@ -3468,6 +3454,8 @@ void GXWorldStream::zombieStart()
 	m_zCleared.clear();
 	m_zAreaCheck = m_zKeepCheck = m_zNoticeFrame = 0;
 	m_zNotice.clear();
+	m_zWave = m_zWaveSize = m_zWaveLeft = 0;
+	m_zBreakUntil = m_zAreaStartFrame = 0;
 	{
 		// ZHE_ZAREA=<metres>: the area's side (a test aid; default 1 km)
 		const char *v = getenv("ZHE_ZAREA");
@@ -3698,6 +3686,8 @@ void GXWorldStream::zombieAreaUpdate()
 		if (m_zAreaKills < m_zAreaQuota) return;
 		// cleared: the bonus, the Humvee mended, the way on is open
 		m_zLocked = FALSE;
+		m_zWaveLeft = 0;
+		m_zBreakUntil = 0;
 		m_zCleared.insert(areaKey(m_zAreaX, m_zAreaY));
 		++m_zAreasCleared;
 		m_zAreaBonus = m_zAreaBuildings > 0 ? m_zAreaBuildings : kZombieAreaMinQuota;
@@ -3753,6 +3743,11 @@ void GXWorldStream::zombieAreaUpdate()
 		if (v != nullptr && atoi(v) > 0) m_zAreaQuota = atoi(v);
 	}
 	m_zAreaKills = 0;
+	// the first wave after a short breath
+	m_zAreaStartFrame = frame;
+	m_zWave = m_zWaveSize = m_zWaveLeft = 0;
+	m_zBreakUntil = frame + 5 * LOGICFRAMES_PER_SECOND;
+	m_zSpawnFailSince = 0;
 	UnicodeString text;
 	text.format(L"AREA %d LOCKED: kill %d zombies to move on (%d buildings)", m_zAreasCleared + 1, m_zAreaQuota, buildings);
 	zombieNotice(text, 6);
@@ -3918,24 +3913,64 @@ void GXWorldStream::zombieUpdate()
 		zombieKeepInArea();
 	}
 
-	// the pace: the phase by simulation time, Bomb Trucks queued on entering phases 5 .. 40
-	const Int phase = zombiePhaseAt((Real)(frame - m_zStartFrame) / LOGICFRAMES_PER_SECOND);
+	// ZeroHourEarth 22/11/2026: THE LEVEL is the areas cleared + 1 (not the time): it sets the phase that picks the
+	// zombies' mix (kZombieMix) and queues the Bomb Trucks (phases 5, 10 ... 40, as before) - three phases a level, and up
+	// to three more the longer one area lasts (one each 2 minutes), so a long fight still grows harder
+	if (frame - m_zStartFrame < 11 * LOGICFRAMES_PER_SECOND) return;		// the preparation
+	const Int level = m_zAreasCleared + 1;
+	Int phase = 1 + 3 * (level - 1);
+	if (m_zLocked) {
+		const Int extra = (Int)((frame - m_zAreaStartFrame) / (120 * LOGICFRAMES_PER_SECOND));
+		phase += extra < 3 ? extra : 3;
+	}
 	while (m_zPhase < phase) {
 		++m_zPhase;
 		if (m_zPhase >= 5 && m_zPhase <= 40 && m_zPhase % 5 == 0) m_zTrucks += m_zPhase / 5 < 3 ? m_zPhase / 5 : 3;
 	}
-	if (m_zPhase < 1 || frame < m_zNextFrame) return;
-	// one through the gate, or the gate waits (a full limit, no house): no catching up later
+	if (!m_zLocked) return;		// a cleared area is calm
+	// WAVES: a wave comes out (15 zombies, 5 more a level, at most 40), then - once three quarters of it are dead - a
+	// break of 20 s (a second less a level, at least 10) to buy and regroup, then the next one
+	if (m_zWaveLeft <= 0) {
+		if (m_zBreakUntil == 0) {
+			if (m_zAlive > m_zWaveSize / 4) return;		// the wave is still being fought
+			const Int breakSeconds = 20 - (level - 1) > 10 ? 20 - (level - 1) : 10;
+			m_zBreakUntil = frame + (UnsignedInt)(breakSeconds * LOGICFRAMES_PER_SECOND);
+			return;
+		}
+		if (frame < m_zBreakUntil) return;
+		++m_zWave;
+		m_zWaveSize = 15 + 5 * (level - 1) < 40 ? 15 + 5 * (level - 1) : 40;
+		m_zWaveLeft = m_zWaveSize;
+		m_zBreakUntil = 0;
+		m_zNextFrame = frame;
+		UnicodeString text;
+		text.format(L"WAVE %d is coming!", m_zWave);
+		zombieNotice(text, 3);
+		wsLog("zombie run: wave %d of %d, level %d, phase %d", m_zWave, m_zWaveSize, level, m_zPhase);
+	}
+	if (frame < m_zNextFrame) return;
+	// one through the gate, or the gate waits (a full limit, no house, the quota met by what is out already)
 	if (m_zAlive >= m_settings.zombieCap) return;
-	// only in a locked area, and never more than its quota still wants (a cleared area is calm)
-	if (!m_zLocked || m_zAreaKills + m_zAlive >= m_zAreaQuota) return;
+	if (m_zAreaKills + m_zAlive >= m_zAreaQuota) return;
 	const Bool truck = m_zTrucks > 0;
 	if (zombieSpawn(truck)) {
 		if (truck) --m_zTrucks;
 		++m_zAlive;
-		m_zNextFrame = frame + zombieGapFrames(m_zPhase);
+		--m_zWaveLeft;
+		// within a wave they come quickly: 2 s apart at level 1, 0.2 s less a level, at least 0.5 s
+		const Real gap = 2.0f - 0.2f * (level - 1) > 0.5f ? 2.0f - 0.2f * (level - 1) : 0.5f;
+		m_zNextFrame = frame + (UnsignedInt)(gap * LOGICFRAMES_PER_SECOND);
+		m_zSpawnFailSince = 0;
 	} else {
 		m_zNextFrame = frame + LOGICFRAMES_PER_SECOND / 2;		// look again in half a second
+		// no house of the area can let one out (a field, a wood, houses with no clear ground round them): after 20 s of
+		// that with none alive, the quota is what was killed - the area must not hold the run for ever
+		if (m_zSpawnFailSince == 0) m_zSpawnFailSince = frame;
+		if (m_zAlive == 0 && frame - m_zSpawnFailSince > 20 * LOGICFRAMES_PER_SECOND) {
+			wsLog("zombie run: area %d,%d has no house to come out of - quota %d -> %d", m_zAreaX, m_zAreaY, m_zAreaQuota, m_zAreaKills);
+			m_zAreaQuota = m_zAreaKills;
+			m_zSpawnFailSince = 0;
+		}
 	}
 }
 
@@ -4528,7 +4563,8 @@ void GXWorldStream::trainPlace()
 
 void GXWorldStream::trainUpdate()
 {
-	if (!m_settings.traffic || !m_settings.roads) {
+	// not in the zombie run either (its tank cars blew up whole streets when a fight reached the rails)
+	if (!m_settings.traffic || !m_settings.roads || m_settings.zombies()) {
 		if (!m_trainCars.empty()) trainClear(TRUE);
 		return;
 	}
@@ -4782,20 +4818,29 @@ void GXWorldStream::drawZombieHud()
 	if (m_zPhase < 1 && !m_zOver) {
 		text[0].format(L"ZOMBIE RUN   preparation: %d s", 11 - seconds > 0 ? 11 - seconds : 0);
 	} else {
-		text[0].format(L"ZOMBIE RUN   phase %d   time %d:%02d   kills %d   earned $%d", m_zPhase, seconds / 60, seconds % 60, m_zKills, m_zMoney);
+		text[0].format(L"ZOMBIE RUN   level %d   time %d:%02d   kills %d   earned $%d", m_zAreasCleared + 1, seconds / 60, seconds % 60,
+			m_zKills, m_zMoney);
 	}
 	text[1].format(L"Zombies alive: %d / %d", m_zAlive, m_settings.zombieCap);
 	// the area: locked with its count, being counted, or free (cleared)
 	if (m_zLocked) {
 		const Int left = m_zAreaQuota - m_zAreaKills;
-		text[2].format(L"AREA %d (locked): killed %d / %d  -  %d to go", m_zAreasCleared + 1, m_zAreaKills, m_zAreaQuota, left > 0 ? left : 0);
+		UnicodeString wave;
+		const UnsignedInt now = TheGameLogic->getFrame();
+		if (m_zWaveLeft <= 0 && m_zBreakUntil != 0 && now < m_zBreakUntil) {
+			wave.format(L"next wave in %d s", (Int)((m_zBreakUntil - now) / LOGICFRAMES_PER_SECOND) + 1);
+		} else if (m_zWave > 0) {
+			wave.format(L"wave %d: %d coming", m_zWave, m_zWaveLeft > 0 ? m_zWaveLeft : 0);
+		}
+		text[2].format(L"AREA %d (locked): killed %d / %d  -  %d to go   %ls", m_zAreasCleared + 1, m_zAreaKills, m_zAreaQuota,
+			left > 0 ? left : 0, wave.str());
 	} else if (m_zAreaWaiting) {
 		text[2].format(L"AREA %d: the area is loading...", m_zAreasCleared + 1);
 	} else {
 		text[2].format(L"Areas cleared: %d  -  drive into a new area", m_zAreasCleared);
 	}
-	if (m_zOver) text[2].format(L"THE HUMVEE IS DESTROYED - the run is over: %d kills, %d area(s) cleared, %d:%02d", m_zKills, m_zAreasCleared,
-		seconds / 60, seconds % 60);
+	if (m_zOver) text[2].format(L"THE HUMVEE IS DESTROYED - the run is over: %d kills, %d area(s) cleared, level %d, %d:%02d", m_zKills,
+		m_zAreasCleared, m_zAreasCleared + 1, seconds / 60, seconds % 60);
 	if (!m_zOver && TheGameLogic->getFrame() < m_zNoticeFrame) text[3] = m_zNotice;
 	if (m_hudLines.empty()) {
 		GameFont *font = TheFontLibrary->getFont(AsciiString("Arial"), 14, TRUE);
