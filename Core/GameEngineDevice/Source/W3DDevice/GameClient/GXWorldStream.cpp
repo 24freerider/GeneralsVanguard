@@ -129,12 +129,12 @@ namespace
 
 enum
 {
-	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9,
-	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_ERROR = 199
+	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10,
+	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_ERROR = 199
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 4;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon (worldserver/server.py)
+const unsigned int kProtocol = 5;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN (worldserver/server.py)
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 const Int kHorizonStep[3] = { 32, 128, 512 };				// 80 m, 320 m, 1.28 km
@@ -192,8 +192,7 @@ const Int kMaxWindow = 25;
 const Int kZombieShiftStep = 6;
 const Real kZombieFightRadius = 1000.0f;		// 250 m
 const Int kZombieFightCount = 3;
-const Int kZombieAreaMinQuota = 15, kZombieAreaMaxQuota = 400;	// the zombie run's area quota (ZOMBIE AREAS)
-const Real kZombieAreaMargin = 30.0f;		// the edge the units are held behind, inside the locked area
+const Real kZombieTownSquare = 1000.0f;		// the zombie run asks the server the town of each 250 m square (ZOMBIE TOWNS)
 const Int kNukePrice = 2000;						// the zombie run's nuke, a launch (GXWorldSettings::nukeFree: nothing)
 
 enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
@@ -710,6 +709,7 @@ private:
 	{
 		ObjectID obj;									///< while it is in the game
 		unsigned long long house;			///< the house (chunk object id) it came out of
+		long long town;								///< the town (m_towns) it belongs to
 		std::string tmpl;
 		Int state;
 		Bool truck;
@@ -737,31 +737,37 @@ private:
 	void drawZombieHud();
 	Int zombieReward(const std::string &tmpl);
 	HouseBudget &houseBudget(unsigned long long id);
-	// ---- the run's AREAS (see ZOMBIE AREAS below): squares of a fixed grid of the world; the one the Humvee is in is
-	// locked until as many zombies as it has buildings are killed
-	Real m_zAreaUnits = 4000.0f;					///< an area's side, world units (4 a metre)
-	Bool m_zLocked = FALSE;						///< the Humvee is held in area (m_zAreaX, m_zAreaY)
-	Bool m_zAreaWaiting = FALSE;					///< the Humvee is in an area not cleared whose chunks have not all come
-	Int m_zAreaX = 0, m_zAreaY = 0;				///< absolute area index (world units from the grid's origin / m_zAreaUnits)
-	Int m_zAreaQuota = 0, m_zAreaKills = 0, m_zAreaBuildings = 0, m_zAreasCleared = 0;
-	Int m_zAreaBonus = 0;							///< money paid for the last area cleared
-	std::set<long long> m_zCleared;				///< areas cleared in this run (areaKey)
-	UnsignedInt m_zAreaCheck = 0, m_zKeepCheck = 0;
-	// waves in the locked area: a wave of m_zWaveSize comes out, then a break once most of it is dead
+	// ---- the run's TOWNS (see ZOMBIE TOWNS below): a town holds as many zombies as it has residents (the world server's
+	// population data); every one that dies is gone from it for the rest of the run
+	struct Town
+	{
+		Int quota = 0;					///< its zombies in all (its residents, by the difficulty)
+		Int dead = 0;					///< of them dead
+		Int alive = 0;					///< of them out now
+		Int cells = 0;					///< its 1 km cells
+		Bool cleared = FALSE;
+		Bool fallback = FALSE;			///< no population data: a guess by the square
+		std::wstring name;
+		Int left() const { return quota - dead - alive; }
+	};
+	struct TownSquare { long long town = 0; Int status = 2; UnsignedInt firstAsked = 0, askedAt = 0; };
+	std::map<long long, Town> m_towns;					///< town key (its first 1 km cell, row << 32 | col) -> town
+	std::map<long long, TownSquare> m_townSquares;	///< absolute kZombieTownSquare square -> its town (status 0: known)
+	Int m_zTownsCleared = 0;
+	UnsignedInt m_zTownAsk = 0;
+	// waves: a wave of m_zWaveSize comes out, then a short break once most of it is dead
 	Int m_zWave = 0, m_zWaveSize = 0, m_zWaveLeft = 0;
 	UnsignedInt m_zBreakUntil = 0;					///< the break ends at this frame; 0: the wave is still being fought
-	UnsignedInt m_zAreaStartFrame = 0;				///< the locked area's lock frame
-	UnsignedInt m_zSpawnFailSince = 0;				///< no zombie could come out since this frame (0: one did)
 	UnsignedInt m_zNoticeFrame = 0;				///< the big notice under the HUD shows until this frame
 	UnicodeString m_zNotice;
-	static long long areaKey(Int ax, Int ay) { return ((long long)ax << 32) ^ (long long)(UnsignedInt)ay; }
-	void zombieAreaOf(const Coord3D &windowPos, Int &ax, Int &ay) const;
-	void zombieAreaBounds(Int ax, Int ay, Real &x0, Real &y0, Real &x1, Real &y1) const;	///< window units
-	Real zombieOutside(const Coord3D &p, Real margin) const;	///< how far p is outside the locked area (shrunk by margin), 0 inside
-	void zombieAreaUpdate();
-	void zombieKeepInArea();
+	std::set<std::string> m_zSeen;					///< the kinds met already (the first of a kind is announced)
+	long long squareKey(const Coord3D &windowPos) const;
+	Town *townAt(const Coord3D &windowPos, long long *key = nullptr);	///< the known town of a point, or null
+	void zombieTownsAsk();
+	void zombieTownsReply(Reader &r);
+	void zombieTownsCheck();
+	void zombieTownFallback(long long square);
 	void zombieNotice(const UnicodeString &text, Int seconds);
-	static Int radarAreas(Real *rects, Color *colors, Int max);	///< W3DRadar's gxRadarStreamAreas
 	static Bool nukeGate(Object *owner, const SpecialPowerTemplate *power);	///< g_gxSpecialPowerGate: the nuke's price
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
@@ -1398,6 +1404,10 @@ void GXWorldStream::handle(const Message &m)
 			complete ? "" : " (land cover still coming: asked again later)");
 		break;
 	}
+
+	case R_TOWN:
+		if (m_zActive) zombieTownsReply(r);
+		break;
 
 	case R_ERROR: {
 		const std::wstring text = GXWorldUtf8ToWide(r.str());
@@ -3119,39 +3129,53 @@ void GXWorldStream::driveWithKeys()
 		Bool blocked = type != PathfindCell::CELL_CLEAR && type != PathfindCell::CELL_RUBBLE && type != PathfindCell::CELL_CLIFF;
 		// ZeroHourEarth 22/11/2026: what the Humvee may crush (a civilian car: CrushableLevel 1 < its CrusherLevel 2) is no
 		// wall - it is crushed as a tank crushes it, and the Humvee drives over; a building or a wreck it may not crush
-		// still stops it
+		// still stops it.
+		// ZeroHourEarth 23/11/2026: so is a fence, a hedge, a garden wall (IMMOBILE, with a ToppleUpdate, not a structure):
+		// it falls over as a tank knocks it down, and the Humvee drives through. (A tree is no wall: the trees of the world
+		// are drawn only, and topple by themselves under a vehicle - W3DTreeBuffer::unitMoved.)
 		if (blocked && ThePartitionManager != nullptr) {
-			Bool crushable = FALSE, solid = FALSE;
+			static const NameKeyType key_ToppleUpdate = NAMEKEY("ToppleUpdate");
+			std::vector<Object *> crush, topple;
+			Bool solid = FALSE;
 			ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&probe, 30.0f, FROM_BOUNDINGSPHERE_2D, nullptr);
 			MemoryPoolObjectHolder hold(iter);
 			for (Object *o = iter->first(); o != nullptr; o = iter->next()) {
 				if (o == vehicle || o->isKindOf(KINDOF_PROJECTILE) || o->isKindOf(KINDOF_INFANTRY)) continue;
-				if (o->isKindOf(KINDOF_STRUCTURE) || o->getCrushableLevel() >= vehicle->getCrusherLevel()) { solid = TRUE; break; }
-				crushable = TRUE;
-				if (!o->isEffectivelyDead()) {
-					DamageInfo crush;
-					crush.in.m_damageType = DAMAGE_CRUSH;
-					crush.in.m_deathType = DEATH_CRUSHED;
-					crush.in.m_sourceID = vehicle->getID();
-					crush.in.m_amount = HUGE_DAMAGE_AMOUNT;
-					o->attemptDamage(&crush);
+				if (o->isKindOf(KINDOF_STRUCTURE)) { solid = TRUE; break; }
+				if (o->getCrushableLevel() < vehicle->getCrusherLevel()) { crush.push_back(o); continue; }
+				if (o->findUpdateModule(key_ToppleUpdate) != nullptr) { topple.push_back(o); continue; }
+				solid = TRUE;
+				break;
+			}
+			if (!solid && (!crush.empty() || !topple.empty())) {
+				blocked = FALSE;
+				for (size_t i = 0; i < crush.size(); ++i) {
+					Object *o = crush[i];
+					if (o->isEffectivelyDead()) continue;
+					DamageInfo hit;
+					hit.in.m_damageType = DAMAGE_CRUSH;
+					hit.in.m_deathType = DEATH_CRUSHED;
+					hit.in.m_sourceID = vehicle->getID();
+					hit.in.m_amount = HUGE_DAMAGE_AMOUNT;
+					o->attemptDamage(&hit);
 					wsLog("the Humvee crushed %s", o->getTemplate()->getName().str());
 				}
+				for (size_t i = 0; i < topple.size(); ++i) {
+					Object *o = topple[i];
+					if (o->isEffectivelyDead()) continue;
+					Coord3D away;
+					away.x = cosf(angle) * dir;
+					away.y = sinf(angle) * dir;
+					away.z = 0.0f;
+					const Bool was = o->getDrawable() != nullptr && o->getDrawable()->getModelConditionFlags().test(MODELCONDITION_TOPPLED);
+					o->topple(&away, 0.5f, 0);
+					if (!was) wsLog("the Humvee knocked down %s", o->getTemplate()->getName().str());
+				}
 			}
-			if (crushable && !solid) blocked = FALSE;
 		}
 		if (blocked) {
 			v = 0.0f;
 			next = pos;
-		}
-		// the zombie run's locked area: its edge is a wall (a move back inside is always let through)
-		if (m_zLocked) {
-			const Real outNext = zombieOutside(probe, kZombieAreaMargin);
-			if (outNext > 0.0f && outNext >= zombieOutside(pos, kZombieAreaMargin)) {
-				v = 0.0f;
-				next = pos;
-				if (TheGameLogic->getFrame() >= m_zNoticeFrame) zombieNotice(UnicodeString(L"The area is locked - clear it first"), 3);
-			}
 		}
 	}
 	m_driveSpeed = v;
@@ -3297,7 +3321,7 @@ void GXWorldStream::onMapLoaded()
 	trainClear(FALSE);
 	ambienceClear(FALSE);
 	gxRadarStreamDots = &GXWorldStream::radarDots;
-	gxRadarStreamAreas = &GXWorldStream::radarAreas;
+	gxRadarStreamAreas = nullptr;		// (the zombie run's areas are gone: its towns are not framed)
 	if (m_settings.traffic && m_settings.roads && !m_settings.zombies()) wsLog("traffic: up to %d cars and %d walkers round the camera", kTrafficCars, kTrafficWalkers);
 	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
 	// limit): a few frames into the game it is brought down to the spawn, once.
@@ -3404,11 +3428,27 @@ static const UnsignedInt kZombieHouseRest = 4 * LOGICFRAMES_PER_SECOND;
 static const UnsignedInt kZombieHuntFrames = 3 * LOGICFRAMES_PER_SECOND;	// the original TEAM_HUNT every 3 s
 static const UnsignedInt kZombieRunOut = 2 * LOGICFRAMES_PER_SECOND;			// out of the house first, then the hunt
 static const Int kZombieStartMoney = 500;
-static const char *const kZombieTypes[7] = { "Demo_GLAInfantryTerrorist", "GLAInfantryTerrorist", "Slth_GLAInfantryTerrorist",
-	"Chem_GLAInfantryTerrorist", "CINE_GLAInfantryTerrorist", "GC_Slth_GLAInfantryTerrorist", "GC_Chem_GLAInfantryTerrorist" };
-static const struct { Int phase; Int w[7]; } kZombieMix[6] = {
-	{ 1, { 100, 0, 0, 0, 0, 0, 0 } }, { 4, { 70, 30, 0, 0, 0, 0, 0 } }, { 7, { 50, 30, 20, 0, 0, 0, 0 } },
-	{ 10, { 40, 25, 20, 10, 5, 0, 0 } }, { 13, { 35, 25, 15, 12, 8, 5, 0 } }, { 16, { 30, 22, 15, 13, 10, 7, 3 } } };
+// ZeroHourEarth 23/11/2026: kind 0 is the infected civilians (worldserver/zombie/zombie_tiers.ini: the town's own people,
+// slow, a bite at arm's length), the bulk of every horde, rarer as the levels go up
+static const Int kZombieKinds = 8;
+static const char *const kZombieTypes[kZombieKinds] = { "EARTH_InfectedMale01", "Demo_GLAInfantryTerrorist", "GLAInfantryTerrorist",
+	"Slth_GLAInfantryTerrorist", "Chem_GLAInfantryTerrorist", "CINE_GLAInfantryTerrorist", "GC_Slth_GLAInfantryTerrorist",
+	"GC_Chem_GLAInfantryTerrorist" };
+static const char *const kInfectedTypes[4] = { "EARTH_InfectedMale01", "EARTH_InfectedMale02", "EARTH_InfectedFemale01",
+	"EARTH_InfectedFemale02" };
+// what the first of a kind announces (the HUD's notice)
+static const WideChar *const kZombieKindNotice[kZombieKinds] = {
+	L"INFECTED CIVILIANS: the town's people - slow, they bite",
+	L"ZOMBIE BOMBERS: slow, they blow up next to you",
+	L"BOMBERS: a bigger blast",
+	L"FAST BOMBERS: quicker on their feet",
+	L"TOXIC ZOMBIES: 200 HP, a poison blast",
+	L"BURNING ZOMBIES: a shockwave as they die",
+	L"RUNNERS: very fast - keep moving",
+	L"THE BRUTE: huge, 3000 HP, explosions do nothing to it" };
+static const struct { Int phase; Int w[kZombieKinds]; } kZombieMix[6] = {
+	{ 1, { 75, 25, 0, 0, 0, 0, 0, 0 } }, { 4, { 60, 25, 15, 0, 0, 0, 0, 0 } }, { 7, { 50, 20, 18, 12, 0, 0, 0, 0 } },
+	{ 10, { 40, 18, 15, 12, 10, 5, 0, 0 } }, { 13, { 35, 15, 13, 12, 10, 8, 5, 2 } }, { 16, { 30, 13, 12, 12, 11, 10, 7, 5 } } };
 static const char *const kZombieTruck = "GLAVehicleBombTruck";
 static const char *const kZombieOrdinary = "GLAInfantryTerrorist";
 
@@ -3453,15 +3493,15 @@ void GXWorldStream::zombieStart()
 	m_zPhase = m_zTrucks = m_zKills = m_zMoney = m_zAlive = 0;
 	m_zNearLeft = m_zNearHouses = 0;
 	m_zEndFrame = 0;
-	m_zLocked = m_zAreaWaiting = FALSE;
-	m_zAreaQuota = m_zAreaKills = m_zAreaBuildings = m_zAreasCleared = m_zAreaBonus = 0;
-	m_zCleared.clear();
-	m_zAreaCheck = m_zKeepCheck = m_zNoticeFrame = 0;
+	m_towns.clear();
+	m_townSquares.clear();
+	m_zTownsCleared = 0;
+	m_zTownAsk = 0;
+	m_zNoticeFrame = 0;
 	m_zNotice.clear();
+	m_zSeen.clear();
 	m_zWave = m_zWaveSize = m_zWaveLeft = 0;
-	m_zBreakUntil = m_zAreaStartFrame = 0;
-	// the area's side (the menu: 500 m or 1 km; ZHE_ZAREA=<metres> any for a test)
-	m_zAreaUnits = (m_settings.zombieAreaMetres >= 100 ? m_settings.zombieAreaMetres : 1000) * 4.0f;
+	m_zBreakUntil = 0;
 	if (!m_settings.zombies()) return;
 	Player *zombies = ThePlayerList->findPlayerWithNameKey(NAMEKEY("Zombies"));
 	Player *local = ThePlayerList->getLocalPlayer();
@@ -3483,8 +3523,9 @@ void GXWorldStream::zombieStart()
 	m_zNextFrame = m_zStartFrame;
 	m_zLastHunt = m_zLastCount = m_zStartFrame;
 	m_zRoll = (UnsignedInt)(zombieHash((unsigned long long)m_spawnX * 31ULL + (unsigned long long)m_spawnY) & 0xFFFFFFFFu);
-	wsLog("zombie run: started, limit %d alive, %d to start, difficulty %d, areas %.0f m, nuke %s", m_settings.zombieCap, startMoney,
-		m_settings.zombieDifficulty, m_zAreaUnits / 4.0f, m_settings.nukeFree ? "free" : "$2000");
+	m_zBreakUntil = m_zStartFrame + 11 * LOGICFRAMES_PER_SECOND;		// the first wave after the preparation
+	wsLog("zombie run: started, limit %d alive, %d to start, difficulty %d, nuke %s, server protocol %u", m_settings.zombieCap,
+		startMoney, m_settings.zombieDifficulty, m_settings.nukeFree ? "free" : "$2000", m_serverProtocol);
 }
 
 /** One zombie (or a Bomb Truck) out of a house near the Humvee; FALSE when no house has a place now. */
@@ -3495,19 +3536,22 @@ Bool GXWorldStream::zombieSpawn(Bool truck)
 	if (humvee == nullptr || zombies == nullptr || TheAI == nullptr || TheAI->pathfinder() == nullptr) return FALSE;
 	// the type: the phase's mix (a pseudo-random roll, as the original's counter that jumps by 37 every frame)
 	std::string tmplName = truck ? kZombieTruck : kZombieOrdinary;
+	Int kind = -1;
 	if (!truck) {
 		Int mix = 0;
 		for (Int i = 0; i < 6; ++i) if (kZombieMix[i].phase <= m_zPhase) mix = i;
 		m_zRoll = m_zRoll * 1664525u + 1013904223u;
 		Int roll = (Int)((m_zRoll >> 8) % 100u);
-		for (Int t = 0; t < 7; ++t) {
-			if (roll < kZombieMix[mix].w[t]) { tmplName = kZombieTypes[t]; break; }
+		for (Int t = 0; t < kZombieKinds; ++t) {
+			if (roll < kZombieMix[mix].w[t]) { tmplName = kZombieTypes[t]; kind = t; break; }
 			roll -= kZombieMix[mix].w[t];
 		}
+		if (kind == 0) tmplName = kInfectedTypes[(m_zRoll >> 20) & 3u];	// one of the four civilians
 	}
 	const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(tmplName.c_str()), FALSE);
 	if (tmpl == nullptr) {
 		tmplName = kZombieOrdinary;		// a type the build does not have
+		kind = 2;
 		tmpl = TheThingFactory->findTemplate(AsciiString(tmplName.c_str()), FALSE);
 		if (tmpl == nullptr) return FALSE;
 	}
@@ -3520,30 +3564,27 @@ Bool GXWorldStream::zombieSpawn(Bool truck)
 		return cell != nullptr && cell->getType() == PathfindCell::CELL_CLEAR;
 	};
 	// the candidates: every face of every house in reach, scored (lower is better)
-	struct Cand { Real score; Coord3D at; Coord3D out; unsigned long long house; };
+	struct Cand { Real score; Coord3D at; Coord3D out; unsigned long long house; long long town; };
 	std::vector<Cand> cands;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
-	// ZeroHourEarth 22/11/2026: any house, as often as it likes (a house rests a few seconds between two); while an area
-	// is locked, only the area's houses - and when none is 40 to 120 m away, any of them farther off (off the screen
-	// first), so a Humvee in an area's empty corner still meets its zombies
-	Real ax0 = -1.0e30f, ay0 = -1.0e30f, ax1 = 1.0e30f, ay1 = 1.0e30f;
-	if (m_zLocked) zombieAreaBounds(m_zAreaX, m_zAreaY, ax0, ay0, ax1, ay1);
-	for (Int pass = 0; pass < 2 && cands.empty(); ++pass) {
-	const Real farR = pass == 0 ? kZombieFar : (m_zLocked ? 1.0e30f : kZombieFar);
-	if (pass == 1 && !m_zLocked) break;
+	// ZeroHourEarth 23/11/2026: any house 40 to 120 m away, as often as it likes (a house rests a few seconds between
+	// two), whose town still holds zombies not out yet (ZOMBIE TOWNS)
+	const Real farR = kZombieFar;
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		if (!c->populated || !inWindow(c->cx, c->cy)) continue;
 		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
 		if (ox + chunkUnits < hp.x - farR || ox > hp.x + farR || oy + chunkUnits < hp.y - farR || oy > hp.y + farR) continue;
-		if (ox + chunkUnits < ax0 || ox > ax1 || oy + chunkUnits < ay0 || oy > ay1) continue;
 		for (size_t i = 0; i < c->objects.size(); ++i) {
 			const ChunkObject &o = c->objects[i];
 			if (o.kind != KIND_BUILDING || o.created == INVALID_ID) continue;
-			if (ox + o.x < ax0 || ox + o.x >= ax1 || oy + o.y < ay0 || oy + o.y >= ay1) continue;
 			const Real dx = ox + o.x - hp.x, dy = oy + o.y - hp.y;
 			const Real d = sqrtf(dx * dx + dy * dy);
 			if (d < kZombieNear || d > farR) continue;
+			Coord3D housePos; housePos.x = ox + o.x; housePos.y = oy + o.y; housePos.z = 0.0f;
+			long long townKey = 0;
+			Town *town = townAt(housePos, &townKey);
+			if (town == nullptr || town->left() <= 0) continue;
 			HouseBudget &b = houseBudget(o.id);
 			if (b.lastFrame != 0 && frame - b.lastFrame < kZombieHouseRest) continue;
 			Object *house = TheGameLogic->findObjectByID(o.created);
@@ -3581,10 +3622,10 @@ Bool GXWorldStream::zombieSpawn(Bool truck)
 				cand.out.y = at.y + fy[f] * 80.0f;
 				cand.out.z = TheTerrainLogic->getGroundHeight(cand.out.x, cand.out.y);
 				cand.house = o.id;
+				cand.town = townKey;
 				cands.push_back(cand);
 			}
 		}
-	}
 	}
 	if (cands.empty()) return FALSE;
 	size_t best = 0;
@@ -3597,10 +3638,20 @@ Bool GXWorldStream::zombieSpawn(Bool truck)
 	zombies->getDefaultTeam()->setActive();
 	if (z->getAIUpdateInterface() != nullptr) z->getAIUpdateInterface()->aiMoveToPosition(&c.out, CMD_FROM_AI);
 	HouseBudget &b = houseBudget(c.house);
-	b.lastFrame = frame;		// (no budget any more: the area's quota counts the zombies)
+	b.lastFrame = frame;		// (no budget any more: the town's residents count the zombies)
+	std::map<long long, Town>::iterator tw = m_towns.find(c.town);
+	if (tw != m_towns.end()) ++tw->second.alive;
+	// the first of a kind is announced
+	const std::string kindKey = truck ? std::string(kZombieTruck) : kind >= 0 ? std::string(kZombieTypes[kind]) : tmplName;
+	if (m_zSeen.insert(kindKey).second) {
+		UnicodeString text;
+		text.format(L"NEW: %ls", truck ? L"BOMB TRUCK: shoot it before it reaches you" : kind >= 0 ? kZombieKindNotice[kind] : L"a new kind");
+		zombieNotice(text, 5);
+	}
 	Zombie rec;
 	rec.obj = z->getID();
 	rec.house = c.house;
+	rec.town = c.town;
 	rec.tmpl = tmplName;
 	rec.state = Z_ALIVE;
 	rec.truck = truck;
@@ -3638,196 +3689,183 @@ void GXWorldStream::zombieCountNear()
 	}
 }
 
-/* ZOMBIE AREAS (22/11/2026). The world is cut into squares of a fixed grid (m_zAreaUnits a side, 1 km; absolute, so
-an area is the same place after any shift). The area the Humvee is in, if not cleared yet, is LOCKED: its quota is
-its number of buildings (at least kZombieAreaMinQuota, at most kZombieAreaMaxQuota), counted once all its chunks are
-here; the zombies come out of its houses only, and only as many as the quota still wants; the Humvee and the
-player's units cannot leave it (the arrows stop at its edge, an order past it is cut to it, a unit outside is sent
-back). When as many zombies as the quota were killed by the player, it is cleared: a bonus of $1 a building, the
-Humvee mended, and the next area is free to drive into. A cleared area stays calm for the rest of the run. */
+/* ZOMBIE TOWNS (23/11/2026). A town is what the world server calls one (server.py TOWN, sources.Population.town):
+the 1 km cells of a settlement with their residents (GHS-POP 2025; a city is cut into 8 km blocks, a farm is a town
+of its own). Its zombies are its residents - half of them on easy: they come out of its houses until as many as it
+had are dead, killed by the player or blown up by their own bombs (one that only dies of old age, or is taken away
+far behind, goes back to it). The count holds for the whole run, so a town left and come back to has only what is
+left of it; nothing is locked, the player drives anywhere at any time. The town of each kZombieTownSquare square
+round the Humvee is asked of the server once; a square with no population data (an older server, no internet for
+its tile, the sea) is after a while a town of its own, of 3 zombies a building. */
 
-void GXWorldStream::zombieAreaOf(const Coord3D &p, Int &ax, Int &ay) const
+long long GXWorldStream::squareKey(const Coord3D &p) const
 {
 	const double chunkUnits = (double)m_n * MAP_XY_FACTOR;
-	const double x = (double)m_winCx * chunkUnits + p.x, y = (double)m_winCy * chunkUnits + p.y;
-	ax = (Int)floor(x / m_zAreaUnits);
-	ay = (Int)floor(y / m_zAreaUnits);
+	const long long sx = (long long)floor(((double)m_winCx * chunkUnits + p.x) / kZombieTownSquare);
+	const long long sy = (long long)floor(((double)m_winCy * chunkUnits + p.y) / kZombieTownSquare);
+	return (sx << 32) | (sy & 0xFFFFFFFFLL);
 }
 
-void GXWorldStream::zombieAreaBounds(Int ax, Int ay, Real &x0, Real &y0, Real &x1, Real &y1) const
+GXWorldStream::Town *GXWorldStream::townAt(const Coord3D &p, long long *key)
 {
+	std::map<long long, TownSquare>::iterator s = m_townSquares.find(squareKey(p));
+	if (s == m_townSquares.end() || s->second.status != 0) return nullptr;
+	std::map<long long, Town>::iterator t = m_towns.find(s->second.town);
+	if (t == m_towns.end()) return nullptr;
+	if (key != nullptr) *key = t->first;
+	return &t->second;
+}
+
+static Real zombieShare(Int difficulty)
+{
+	return difficulty == GXWorldSettings::Z_EASY ? 0.5f : 1.0f;
+}
+
+/** A square with no population data: a town of its own, 3 zombies a building in it. */
+void GXWorldStream::zombieTownFallback(long long sq)
+{
+	TownSquare &s = m_townSquares[sq];
+	const long long key = (1LL << 62) ^ sq;
+	s.status = 0;
+	s.town = key;
+	if (m_towns.find(key) != m_towns.end()) return;
 	const double chunkUnits = (double)m_n * MAP_XY_FACTOR;
-	x0 = (Real)((double)ax * m_zAreaUnits - (double)m_winCx * chunkUnits);
-	y0 = (Real)((double)ay * m_zAreaUnits - (double)m_winCy * chunkUnits);
-	x1 = x0 + m_zAreaUnits;
-	y1 = y0 + m_zAreaUnits;
+	const double ax0 = (double)(sq >> 32) * kZombieTownSquare, ay0 = (double)(Int)(UnsignedInt)(sq & 0xFFFFFFFFLL) * kZombieTownSquare;
+	Int buildings = 0;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		const Chunk *c = it->second;
+		if (!c->applied) continue;
+		const double ox = c->cx * chunkUnits, oy = c->cy * chunkUnits;
+		if (ox + chunkUnits < ax0 || ox > ax0 + kZombieTownSquare || oy + chunkUnits < ay0 || oy > ay0 + kZombieTownSquare) continue;
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			const ChunkObject &o = c->objects[i];
+			if (o.kind != KIND_BUILDING) continue;
+			const double x = ox + o.x, y = oy + o.y;
+			if (x >= ax0 && x < ax0 + kZombieTownSquare && y >= ay0 && y < ay0 + kZombieTownSquare) ++buildings;
+		}
+	}
+	Town t;
+	t.quota = (Int)floorf(3.0f * buildings * zombieShare(m_settings.zombieDifficulty) + 0.5f);
+	t.cells = 0;
+	t.fallback = TRUE;
+	m_towns[key] = t;
+	wsLog("zombie run: no population data for square %lld,%d - %d buildings, %d zombies", (long long)(sq >> 32),
+		(Int)(UnsignedInt)(sq & 0xFFFFFFFFLL), buildings, t.quota);
 }
 
-Real GXWorldStream::zombieOutside(const Coord3D &p, Real margin) const
+/** Ask the server the towns of the squares round the Humvee it was not asked yet (or is still waiting for). */
+void GXWorldStream::zombieTownsAsk()
 {
-	if (!m_zLocked) return 0.0f;
-	Real x0, y0, x1, y1;
-	zombieAreaBounds(m_zAreaX, m_zAreaY, x0, y0, x1, y1);
-	x0 += margin; y0 += margin; x1 -= margin; y1 -= margin;
-	const Real ox = p.x < x0 ? x0 - p.x : p.x > x1 ? p.x - x1 : 0.0f;
-	const Real oy = p.y < y0 ? y0 - p.y : p.y > y1 ? p.y - y1 : 0.0f;
-	return ox > oy ? ox : oy;
+	Object *humvee = findVehicle();
+	if (humvee == nullptr) return;
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if (frame - m_zTownAsk < LOGICFRAMES_PER_SECOND) return;
+	m_zTownAsk = frame;
+	const double chunkUnits = (double)m_n * MAP_XY_FACTOR;
+	const Coord3D hp = *humvee->getPosition();
+	Writer body;
+	std::vector<long long> fallback;
+	unsigned short n = 0;
+	std::string points;
+	for (Int dy = -2; dy <= 2; ++dy) {
+		for (Int dx = -2; dx <= 2; ++dx) {
+			Coord3D p = hp;
+			p.x += dx * kZombieTownSquare;
+			p.y += dy * kZombieTownSquare;
+			const long long sq = squareKey(p);
+			std::map<long long, TownSquare>::iterator it = m_townSquares.find(sq);
+			if (it == m_townSquares.end()) {
+				TownSquare s;
+				s.firstAsked = frame;
+				s.askedAt = 0;
+				it = m_townSquares.insert(std::make_pair(sq, s)).first;
+			}
+			TownSquare &s = it->second;
+			if (s.status == 0) continue;
+			// no answer that knows it: the square's own guess (an older server at once; else after 20 s)
+			if (m_serverProtocol < 5 || s.status == 1 || frame - s.firstAsked > 20 * LOGICFRAMES_PER_SECOND) {
+				fallback.push_back(sq);
+				continue;
+			}
+			if (s.askedAt != 0 && frame - s.askedAt < 3 * LOGICFRAMES_PER_SECOND) continue;
+			s.askedAt = frame;
+			Writer w;
+			w.put<double>(((double)(sq >> 32) + 0.5) * kZombieTownSquare);
+			w.put<double>(((double)(Int)(UnsignedInt)(sq & 0xFFFFFFFFLL) + 0.5) * kZombieTownSquare);
+			points += w.b;
+			++n;
+		}
+	}
+	(void)chunkUnits;
+	for (size_t i = 0; i < fallback.size(); ++i) zombieTownFallback(fallback[i]);
+	if (n == 0) return;
+	body.put<unsigned short>(n);
+	body.b += points;
+	sendMessage(M_TOWN, body.b);
+}
+
+/** R_TOWN: the towns of the squares asked. */
+void GXWorldStream::zombieTownsReply(Reader &r)
+{
+	const unsigned short n = r.get<unsigned short>();
+	for (unsigned short i = 0; i < n && r.ok; ++i) {
+		const double x = r.get<double>(), y = r.get<double>();
+		const Int status = r.get<unsigned char>();
+		const Int kr = r.get<int>(), kc = r.get<int>();
+		const Real residents = r.get<float>();
+		const Int cells = r.get<unsigned short>();
+		const std::string name = r.str();
+		if (!r.ok) break;
+		const long long sx = (long long)floor(x / kZombieTownSquare), sy = (long long)floor(y / kZombieTownSquare);
+		const long long sq = (sx << 32) | (sy & 0xFFFFFFFFLL);
+		TownSquare &s = m_townSquares[sq];
+		if (s.status == 0) continue;
+		s.status = status;
+		if (status != 0) continue;		// pending: asked again; no data: the square's guess (zombieTownsAsk)
+		const long long key = ((long long)kr << 32) | ((long long)kc & 0xFFFFFFFFLL);
+		s.town = key;
+		if (m_towns.find(key) != m_towns.end()) continue;
+		Town t;
+		t.quota = (Int)floorf(residents * zombieShare(m_settings.zombieDifficulty) + 0.5f);
+		{
+			const char *v = getenv("ZHE_ZQUOTA");		// a test aid: every town's zombies
+			if (v != nullptr && atoi(v) > 0 && t.quota > 0) t.quota = atoi(v);
+		}
+		t.cells = cells;
+		t.name = GXWorldUtf8ToWide(name.substr(0, name.find(',')));		// "Poltár, District of Poltár, ...": Poltár
+		m_towns[key] = t;
+		wsLog("zombie run: town %d,%d%s%s - %.0f residents in %d km2, %d zombies", kr, kc, name.empty() ? "" : " ",
+			name.c_str(), residents, cells, t.quota);
+	}
+}
+
+/** A town whose zombies are all dead is cleared: a bonus and the Humvee mended (a town of 50 or more). */
+void GXWorldStream::zombieTownsCheck()
+{
+	for (std::map<long long, Town>::iterator it = m_towns.begin(); it != m_towns.end(); ++it) {
+		Town &t = it->second;
+		if (t.cleared || t.quota <= 0 || t.dead < t.quota || t.alive > 0) continue;
+		t.cleared = TRUE;
+		if (t.quota < 50) continue;
+		++m_zTownsCleared;
+		const Int bonus = 100 + t.quota / 10 < 5000 ? 100 + t.quota / 10 : 5000;
+		m_zMoney += bonus;
+		Player *local = ThePlayerList->getLocalPlayer();
+		if (local != nullptr && local->getMoney() != nullptr) local->getMoney()->deposit((UnsignedInt)bonus, FALSE);
+		Object *humvee = findVehicle();
+		if (humvee != nullptr && humvee->getBodyModule() != nullptr) humvee->attemptHealing(humvee->getBodyModule()->getMaxHealth(), humvee);
+		UnicodeString text;
+		text.format(L"%ls CLEARED!  %d zombies dead - bonus $%d, the Humvee is repaired", t.name.empty() ? L"THE TOWN" : t.name.c_str(),
+			t.quota, bonus);
+		zombieNotice(text, 8);
+		wsLog("zombie run: town %lld cleared (%d), %d towns cleared, bonus %d", it->first, t.quota, m_zTownsCleared, bonus);
+	}
 }
 
 void GXWorldStream::zombieNotice(const UnicodeString &text, Int seconds)
 {
 	m_zNotice = text;
 	m_zNoticeFrame = TheGameLogic->getFrame() + (UnsignedInt)(seconds * LOGICFRAMES_PER_SECOND);
-}
-
-/** Lock the area the Humvee entered, or clear the locked one when its quota is met. */
-void GXWorldStream::zombieAreaUpdate()
-{
-	Object *humvee = findVehicle();
-	if (humvee == nullptr || m_zOver) return;
-	const UnsignedInt frame = TheGameLogic->getFrame();
-	if (m_zLocked) {
-		if (m_zAreaKills < m_zAreaQuota) return;
-		// cleared: the bonus, the Humvee mended, the way on is open
-		m_zLocked = FALSE;
-		m_zWaveLeft = 0;
-		m_zBreakUntil = 0;
-		m_zCleared.insert(areaKey(m_zAreaX, m_zAreaY));
-		++m_zAreasCleared;
-		m_zAreaBonus = m_zAreaBuildings > 0 ? m_zAreaBuildings : kZombieAreaMinQuota;
-		m_zMoney += m_zAreaBonus;
-		Player *local = ThePlayerList->getLocalPlayer();
-		if (local != nullptr && local->getMoney() != nullptr) local->getMoney()->deposit((UnsignedInt)m_zAreaBonus, FALSE);
-		if (humvee->getBodyModule() != nullptr) humvee->attemptHealing(humvee->getBodyModule()->getMaxHealth(), humvee);
-		UnicodeString text;
-		text.format(L"AREA CLEARED!  bonus $%d, the Humvee is repaired - drive on to the next area", m_zAreaBonus);
-		zombieNotice(text, 8);
-		wsLog("zombie run: area %d,%d cleared (%d kills of %d), %d cleared in all, bonus %d", m_zAreaX, m_zAreaY, m_zAreaKills,
-			m_zAreaQuota, m_zAreasCleared, m_zAreaBonus);
-		return;
-	}
-	if (frame - m_zAreaCheck < LOGICFRAMES_PER_SECOND / 2) return;
-	m_zAreaCheck = frame;
-	Int ax, ay;
-	zombieAreaOf(*humvee->getPosition(), ax, ay);
-	if (m_zCleared.count(areaKey(ax, ay)) != 0) { m_zAreaWaiting = FALSE; return; }
-	// every chunk of the area here (written), else wait: a building that came late would change the quota
-	Real x0, y0, x1, y1;
-	zombieAreaBounds(ax, ay, x0, y0, x1, y1);
-	const Real chunkUnits = m_n * MAP_XY_FACTOR;
-	const Int cx0 = m_winCx + (Int)floorf(x0 / chunkUnits), cx1 = m_winCx + (Int)floorf((x1 - 1.0f) / chunkUnits);
-	const Int cy0 = m_winCy + (Int)floorf(y0 / chunkUnits), cy1 = m_winCy + (Int)floorf((y1 - 1.0f) / chunkUnits);
-	Int buildings = 0;
-	for (Int cy = cy0; cy <= cy1; ++cy) {
-		for (Int cx = cx0; cx <= cx1; ++cx) {
-			ChunkKey k; k.cx = cx; k.cy = cy;
-			std::map<ChunkKey, Chunk *>::iterator it = m_chunks.find(k);
-			if (it == m_chunks.end() || !it->second->applied || !inWindow(cx, cy)) {
-				m_zAreaWaiting = TRUE;
-				return;
-			}
-			const Chunk *c = it->second;
-			const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
-			for (size_t i = 0; i < c->objects.size(); ++i) {
-				const ChunkObject &o = c->objects[i];
-				if (o.kind != KIND_BUILDING || (o.flags & OBJECT_FLAG_DESTROYED)) continue;
-				if (ox + o.x < x0 || ox + o.x >= x1 || oy + o.y < y0 || oy + o.y >= y1) continue;
-				++buildings;
-			}
-		}
-	}
-	m_zAreaWaiting = FALSE;
-	m_zLocked = TRUE;
-	m_zAreaX = ax;
-	m_zAreaY = ay;
-	m_zAreaBuildings = buildings;
-	// the difficulty: half the buildings on easy, half as many again on hard
-	const Real share = m_settings.zombieDifficulty == GXWorldSettings::Z_EASY ? 0.5f :
-		m_settings.zombieDifficulty == GXWorldSettings::Z_HARD ? 1.5f : 1.0f;
-	const Int wanted = (Int)floorf(buildings * share + 0.5f);
-	m_zAreaQuota = wanted < kZombieAreaMinQuota ? kZombieAreaMinQuota : wanted > kZombieAreaMaxQuota ? kZombieAreaMaxQuota : wanted;
-	{
-		const char *v = getenv("ZHE_ZQUOTA");		// a test aid: every area's quota
-		if (v != nullptr && atoi(v) > 0) m_zAreaQuota = atoi(v);
-	}
-	m_zAreaKills = 0;
-	// the first wave after a short breath
-	m_zAreaStartFrame = frame;
-	m_zWave = m_zWaveSize = m_zWaveLeft = 0;
-	m_zBreakUntil = frame + 5 * LOGICFRAMES_PER_SECOND;
-	m_zSpawnFailSince = 0;
-	UnicodeString text;
-	text.format(L"AREA %d LOCKED: kill %d zombies to move on (%d buildings)", m_zAreasCleared + 1, m_zAreaQuota, buildings);
-	zombieNotice(text, 6);
-	wsLog("zombie run: area %d,%d locked - %d buildings, quota %d", ax, ay, buildings, m_zAreaQuota);
-}
-
-/** The locked area holds the player's units: one moving past its edge goes only as far as the edge, one outside is
-sent back in. (The arrows' own wall is in driveWithKeys.) */
-void GXWorldStream::zombieKeepInArea()
-{
-	if (!m_zLocked) return;
-	const UnsignedInt frame = TheGameLogic->getFrame();
-	if (frame - m_zKeepCheck < 5) return;
-	m_zKeepCheck = frame;
-	Player *local = ThePlayerList->getLocalPlayer();
-	if (local == nullptr) return;
-	Real x0, y0, x1, y1;
-	zombieAreaBounds(m_zAreaX, m_zAreaY, x0, y0, x1, y1);
-	x0 += kZombieAreaMargin; y0 += kZombieAreaMargin; x1 -= kZombieAreaMargin; y1 -= kZombieAreaMargin;
-	auto clampIn = [&](Coord3D p) {
-		p.x = p.x < x0 ? x0 : p.x > x1 ? x1 : p.x;
-		p.y = p.y < y0 ? y0 : p.y > y1 ? y1 : p.y;
-		p.z = TheTerrainLogic->getGroundHeight(p.x, p.y);
-		return p;
-	};
-	const Bool keyDriven = m_keyDriving;
-	const ObjectID humveeID = m_vehicleID;
-	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
-		if (obj->getControllingPlayer() != local || obj->isEffectivelyDead() || obj->getContainedBy() != nullptr) continue;
-		if (obj->isKindOf(KINDOF_STRUCTURE) || obj->isKindOf(KINDOF_PROJECTILE)) continue;
-		AIUpdateInterface *ai = obj->getAIUpdateInterface();
-		if (ai == nullptr) continue;
-		if (obj->getID() == humveeID && keyDriven) continue;		// the arrows stop at the edge by themselves
-		if (ai->isAttacking()) continue;		// a fight is never called off (its goal is the target, or a stale point)
-		const Coord3D *goal = ai->isMoving() ? ai->getGoalPosition() : nullptr;
-		if (goal != nullptr && zombieOutside(*goal, kZombieAreaMargin) > 1.0f) {
-			Coord3D g = clampIn(*goal);
-			ai->aiMoveToPosition(&g, CMD_FROM_AI);
-			if (obj->getID() == humveeID && frame >= m_zNoticeFrame) {
-				zombieNotice(UnicodeString(L"The area is locked - clear it first"), 3);
-			}
-			continue;
-		}
-		if (!ai->isMoving() && zombieOutside(*obj->getPosition(), kZombieAreaMargin) > 20.0f) {
-			Coord3D g = clampIn(*obj->getPosition());
-			ai->aiMoveToPosition(&g, CMD_FROM_AI);
-		}
-	}
-}
-
-/** W3DRadar's frames: the locked (or waiting) area red, the cleared ones near the window green. */
-Int GXWorldStream::radarAreas(Real *rects, Color *colors, Int max)
-{
-	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
-	if (self == nullptr || !self->m_zActive || max <= 0) return 0;
-	Int n = 0;
-	for (std::set<long long>::const_iterator it = self->m_zCleared.begin(); it != self->m_zCleared.end() && n < max - 1; ++it) {
-		const Int ax = (Int)(*it >> 32), ay = (Int)(UnsignedInt)(*it & 0xffffffffLL);
-		Real x0, y0, x1, y1;
-		self->zombieAreaBounds(ax, ay, x0, y0, x1, y1);
-		const Real extent = self->m_window * self->m_n * MAP_XY_FACTOR;
-		if (x1 < 0.0f || y1 < 0.0f || x0 > extent || y0 > extent) continue;
-		rects[n * 4 + 0] = x0; rects[n * 4 + 1] = y0; rects[n * 4 + 2] = x1; rects[n * 4 + 3] = y1;
-		colors[n++] = GameMakeColor(60, 220, 60, 255);
-	}
-	if (self->m_zLocked) {
-		Real x0, y0, x1, y1;
-		self->zombieAreaBounds(self->m_zAreaX, self->m_zAreaY, x0, y0, x1, y1);
-		rects[n * 4 + 0] = x0; rects[n * 4 + 1] = y0; rects[n * 4 + 2] = x1; rects[n * 4 + 3] = y1;
-		colors[n++] = GameMakeColor(255, 40, 40, 255);
-	}
-	return n;
 }
 
 Int GXWorldStream::zombiesNear(const Coord3D &at, Real radius)
@@ -3863,18 +3901,27 @@ void GXWorldStream::zombieUpdate()
 		if (z.state != Z_ALIVE) continue;
 		Object *obj = TheGameLogic->findObjectByID(z.obj);
 		if (obj != nullptr && !obj->isEffectivelyDead()) { ++m_zAlive; continue; }
-		Bool byPlayer = FALSE;
+		Bool byPlayer = FALSE, bySomething = FALSE;
 		if (obj != nullptr && obj->getBodyModule() != nullptr && local != nullptr) {
 			const DamageInfo *last = obj->getBodyModule()->getLastDamageInfo();
 			if (last != nullptr) {
 				Object *src = TheGameLogic->findObjectByID(last->in.m_sourceID);
 				byPlayer = src != nullptr ? src->getControllingPlayer() == local :
 					(last->in.m_sourcePlayerMask & local->getPlayerMask()) != 0;
+				bySomething = last->in.m_sourceID != INVALID_ID || last->in.m_sourcePlayerMask != 0;
+			}
+		}
+		// its town: one less out; a death by a hit (the player's, its own bomb's) is one less for good - one that only
+		// aged out (LifetimeUpdate, no source) or vanished goes back to it
+		{
+			std::map<long long, Town>::iterator tw = m_towns.find(z.town);
+			if (tw != m_towns.end()) {
+				--tw->second.alive;
+				if (byPlayer || bySomething) ++tw->second.dead;
 			}
 		}
 		if (byPlayer && !m_zOver) {
 			++m_zKills;
-			if (m_zLocked) ++m_zAreaKills;
 			const Int reward = zombieReward(z.tmpl);
 			m_zMoney += reward;
 			if (local->getMoney() != nullptr) local->getMoney()->deposit((UnsignedInt)reward, FALSE);
@@ -3899,6 +3946,8 @@ void GXWorldStream::zombieUpdate()
 			z.state = Z_GONE;
 			++houseBudget(z.house).left;
 			--m_zAlive;
+			std::map<long long, Town>::iterator tw = m_towns.find(z.town);
+			if (tw != m_towns.end()) --tw->second.alive;		// back to its town
 			m_parkedUnits[k] = m_parkedUnits.back();
 			m_parkedUnits.pop_back();
 		}
@@ -3932,74 +3981,56 @@ void GXWorldStream::zombieUpdate()
 			}
 		}
 	}
-	// the areas: lock the one entered, clear the locked one, hold the units in it (after the preparation)
-	if (frame - m_zStartFrame >= 11 * LOGICFRAMES_PER_SECOND) {
-		zombieAreaUpdate();
-		zombieKeepInArea();
-	}
+	// the towns: ask the ones round the Humvee, clear the ones whose zombies are all dead
+	zombieTownsAsk();
+	if ((frame & 15u) == 0) zombieTownsCheck();
 
-	// ZeroHourEarth 22/11/2026: THE LEVEL is the areas cleared + 1 (not the time): it sets the phase that picks the
-	// zombies' mix (kZombieMix) and queues the Bomb Trucks (phases 5, 10 ... 40, as before) - three phases a level, and up
-	// to three more the longer one area lasts (one each 2 minutes), so a long fight still grows harder
+	// ZeroHourEarth 23/11/2026: THE LEVEL grows with the kills (one each 250): it sets the phase that picks the zombies'
+	// mix (kZombieMix) and queues the Bomb Trucks (phases 5, 10 ... 40, as before) - three phases a level
 	if (frame - m_zStartFrame < 11 * LOGICFRAMES_PER_SECOND) return;		// the preparation
-	const Int level = m_zAreasCleared + 1;
+	const Int level = 1 + m_zKills / 250;
 	// easy: the harder zombies a level later; hard: a level sooner
 	const Int offset = m_settings.zombieDifficulty == GXWorldSettings::Z_EASY ? -3 : m_settings.zombieDifficulty == GXWorldSettings::Z_HARD ? 3 : 0;
 	Int phase = 1 + 3 * (level - 1) + offset;
 	if (phase < 1) phase = 1;
-	if (m_zLocked) {
-		const Int extra = (Int)((frame - m_zAreaStartFrame) / (120 * LOGICFRAMES_PER_SECOND));
-		phase += extra < 3 ? extra : 3;
-	}
 	while (m_zPhase < phase) {
 		++m_zPhase;
 		if (m_zPhase >= 5 && m_zPhase <= 40 && m_zPhase % 5 == 0) m_zTrucks += m_zPhase / 5 < 3 ? m_zPhase / 5 : 3;
 	}
-	if (!m_zLocked) return;		// a cleared area is calm
-	// WAVES: a wave comes out (15 zombies, 5 more a level, at most 40), then - once three quarters of it are dead - a
-	// break of 20 s (a second less a level, at least 10) to buy and regroup, then the next one
+	// WAVES: a wave comes out (30 zombies, 10 more a level, at most 100), then - once three quarters of it are dead - a
+	// break of 8 s (a second less each two levels, at least 4) to buy and regroup, then the next one
 	if (m_zWaveLeft <= 0) {
 		if (m_zBreakUntil == 0) {
 			if (m_zAlive > m_zWaveSize / 4) return;		// the wave is still being fought
-			const Int breakSeconds = 20 - (level - 1) > 10 ? 20 - (level - 1) : 10;
+			const Int breakSeconds = 8 - (level - 1) / 2 > 4 ? 8 - (level - 1) / 2 : 4;
 			m_zBreakUntil = frame + (UnsignedInt)(breakSeconds * LOGICFRAMES_PER_SECOND);
 			return;
 		}
 		if (frame < m_zBreakUntil) return;
 		++m_zWave;
-		m_zWaveSize = 15 + 5 * (level - 1) < 40 ? 15 + 5 * (level - 1) : 40;
+		m_zWaveSize = 30 + 10 * (level - 1) < 100 ? 30 + 10 * (level - 1) : 100;
 		m_zWaveLeft = m_zWaveSize;
 		m_zBreakUntil = 0;
 		m_zNextFrame = frame;
 		UnicodeString text;
 		text.format(L"WAVE %d is coming!", m_zWave);
-		zombieNotice(text, 3);
+		if (frame >= m_zNoticeFrame) zombieNotice(text, 3);
 		wsLog("zombie run: wave %d of %d, level %d, phase %d", m_zWave, m_zWaveSize, level, m_zPhase);
 	}
 	if (frame < m_zNextFrame) return;
-	// one through the gate, or the gate waits (a full limit, no house, the quota met by what is out already)
-	if (m_zAlive >= m_settings.zombieCap) return;
-	if (m_zAreaKills + m_zAlive >= m_zAreaQuota) return;
-	const Bool truck = m_zTrucks > 0;
-	if (zombieSpawn(truck)) {
+	// a burst through the gate every 0.6 s (2 at once, 3 from level 4), or the gate waits (a full limit, no house of a town
+	// with zombies left within reach - the countryside, a cleared town: looked at again in half a second)
+	const Int burst = level >= 4 ? 3 : 2;
+	Int out = 0;
+	for (Int k = 0; k < burst && m_zWaveLeft > 0 && m_zAlive < m_settings.zombieCap; ++k) {
+		const Bool truck = m_zTrucks > 0;
+		if (!zombieSpawn(truck)) break;
 		if (truck) --m_zTrucks;
 		++m_zAlive;
 		--m_zWaveLeft;
-		// within a wave they come quickly: 2 s apart at level 1, 0.2 s less a level, at least 0.5 s
-		const Real gap = 2.0f - 0.2f * (level - 1) > 0.5f ? 2.0f - 0.2f * (level - 1) : 0.5f;
-		m_zNextFrame = frame + (UnsignedInt)(gap * LOGICFRAMES_PER_SECOND);
-		m_zSpawnFailSince = 0;
-	} else {
-		m_zNextFrame = frame + LOGICFRAMES_PER_SECOND / 2;		// look again in half a second
-		// no house of the area can let one out (a field, a wood, houses with no clear ground round them): after 20 s of
-		// that with none alive, the quota is what was killed - the area must not hold the run for ever
-		if (m_zSpawnFailSince == 0) m_zSpawnFailSince = frame;
-		if (m_zAlive == 0 && frame - m_zSpawnFailSince > 20 * LOGICFRAMES_PER_SECOND) {
-			wsLog("zombie run: area %d,%d has no house to come out of - quota %d -> %d", m_zAreaX, m_zAreaY, m_zAreaQuota, m_zAreaKills);
-			m_zAreaQuota = m_zAreaKills;
-			m_zSpawnFailSince = 0;
-		}
+		++out;
 	}
+	m_zNextFrame = frame + (out > 0 ? (UnsignedInt)(0.6f * LOGICFRAMES_PER_SECOND) : LOGICFRAMES_PER_SECOND / 2);
 }
 
 /** The zombie run's nuke has a price (kNukePrice, unless GXWorldSettings::nukeFree): paid as it is fired, refused
@@ -4870,29 +4901,40 @@ void GXWorldStream::drawZombieHud()
 	if (m_zPhase < 1 && !m_zOver) {
 		text[0].format(L"ZOMBIE RUN   preparation: %d s", 11 - seconds > 0 ? 11 - seconds : 0);
 	} else {
-		text[0].format(L"ZOMBIE RUN   level %d   time %d:%02d   kills %d   earned $%d", m_zAreasCleared + 1, seconds / 60, seconds % 60,
-			m_zKills, m_zMoney);
+		text[0].format(L"ZOMBIE RUN   level %d   time %d:%02d   kills %d   earned $%d   towns cleared %d", 1 + m_zKills / 250,
+			seconds / 60, seconds % 60, m_zKills, m_zMoney, m_zTownsCleared);
 	}
-	text[1].format(L"Zombies alive: %d / %d", m_zAlive, m_settings.zombieCap);
-	// the area: locked with its count, being counted, or free (cleared)
-	if (m_zLocked) {
-		const Int left = m_zAreaQuota - m_zAreaKills;
+	// the wave: coming, or the break before the next one
+	{
 		UnicodeString wave;
 		const UnsignedInt now = TheGameLogic->getFrame();
 		if (m_zWaveLeft <= 0 && m_zBreakUntil != 0 && now < m_zBreakUntil) {
-			wave.format(L"next wave in %d s", (Int)((m_zBreakUntil - now) / LOGICFRAMES_PER_SECOND) + 1);
-		} else if (m_zWave > 0) {
-			wave.format(L"wave %d: %d coming", m_zWave, m_zWaveLeft > 0 ? m_zWaveLeft : 0);
+			wave.format(L"   -   next wave in %d s", (Int)((m_zBreakUntil - now) / LOGICFRAMES_PER_SECOND) + 1);
+		} else if (m_zWave > 0 && m_zWaveLeft > 0) {
+			wave.format(L"   -   wave %d: %d coming", m_zWave, m_zWaveLeft);
 		}
-		text[2].format(L"AREA %d (locked): killed %d / %d  -  %d to go   %ls", m_zAreasCleared + 1, m_zAreaKills, m_zAreaQuota,
-			left > 0 ? left : 0, wave.str());
-	} else if (m_zAreaWaiting) {
-		text[2].format(L"AREA %d: the area is loading...", m_zAreasCleared + 1);
-	} else {
-		text[2].format(L"Areas cleared: %d  -  drive into a new area", m_zAreasCleared);
+		text[1].format(L"Zombies alive: %d / %d%ls", m_zAlive, m_settings.zombieCap, wave.str());
 	}
-	if (m_zOver) text[2].format(L"THE HUMVEE IS DESTROYED - the run is over: %d kills, %d area(s) cleared, level %d, %d:%02d", m_zKills,
-		m_zAreasCleared, m_zAreasCleared + 1, seconds / 60, seconds % 60);
+	// the town the Humvee is in: its zombies left (not out yet + out now) of all it had
+	Bool townHot = FALSE;
+	{
+		Object *humvee = findVehicle();
+		Town *town = humvee != nullptr ? townAt(*humvee->getPosition()) : nullptr;
+		if (humvee == nullptr) {
+		} else if (town == nullptr) {
+			text[2] = L"Town: looking it up...";
+		} else if (town->quota <= 0) {
+			text[2] = L"No one lives here - no zombies";
+		} else {
+			const Int left = town->quota - town->dead;
+			const WideChar *name = town->name.empty() ? (town->fallback ? L"THIS PLACE" : town->cells <= 1 ? L"HAMLET" : L"TOWN") : town->name.c_str();
+			if (left <= 0) text[2].format(L"%ls: CLEARED (%d zombies dead)", name, town->quota);
+			else text[2].format(L"%ls: %d zombies left of %d", name, left, town->quota);
+			townHot = left > 0;
+		}
+	}
+	if (m_zOver) text[2].format(L"THE HUMVEE IS DESTROYED - the run is over: %d kills, %d town(s) cleared, level %d, %d:%02d", m_zKills,
+		m_zTownsCleared, 1 + m_zKills / 250, seconds / 60, seconds % 60);
 	if (!m_zOver && TheGameLogic->getFrame() < m_zNoticeFrame) text[3] = m_zNotice;
 	if (m_hudLines.empty()) {
 		GameFont *font = TheFontLibrary->getFont(AsciiString("Arial"), 14, TRUE);
@@ -4906,7 +4948,7 @@ void GXWorldStream::drawZombieHud()
 	Int y = m_settings.debugOverlay ? 140 : 40;
 	for (size_t i = 0; i < m_hudLines.size(); ++i) {
 		m_hudLines[i]->setText(text[i]);
-		const UnsignedInt colour = (i == 2 && m_zOver) ? 0xFFFF4040 : (i == 2 && m_zLocked) ? 0xFFFF7060 : i == 3 ? 0xFFFFFFFF : 0xFFFFE080;
+		const UnsignedInt colour = (i == 2 && m_zOver) ? 0xFFFF4040 : (i == 2 && townHot) ? 0xFFFF7060 : i == 3 ? 0xFFFFFFFF : 0xFFFFE080;
 		m_hudLines[i]->draw(12, y, colour, 0xFF000000);
 		y += 22;
 	}

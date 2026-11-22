@@ -195,9 +195,8 @@ static void showSettings()
 		}
 		if (s_zArea != nullptr)
 		{
-			text.format(s_settings.zombieAreaMetres >= 1000 ? L"AREA: 1 KM" : L"AREA: %d M", s_settings.zombieAreaMetres);
-			GadgetButtonSetText(s_zArea, text);
-			s_zArea->winEnable(zombies);
+			// ZeroHourEarth 23/11/2026: the zombie run has no areas any more (a town holds its residents): the button is hidden
+			s_zArea->winHide(TRUE);
 		}
 		if (s_nukePrice != nullptr)
 		{
