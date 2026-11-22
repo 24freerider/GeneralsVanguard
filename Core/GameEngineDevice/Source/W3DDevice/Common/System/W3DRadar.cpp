@@ -311,6 +311,9 @@ Bool gxRadarRetailMargins = FALSE;
 // the radar's edge. Set by GXWorldStream for a World Exploration game (nullptr otherwise): fills `pos` (world units,
 // window coordinates) and `always` (TRUE: parked, drawn wherever it falls; FALSE: drawn only when off the shown part).
 Int (*gxRadarStreamDots)(Coord3D *pos, Bool *always, Int max) = nullptr;
+// ZeroHourEarth 22/11/2026: the zombie run's areas as frames on the radar (x0 y0 x1 y1 in world units, window
+// coordinates, four a rectangle; its colour): the locked one red, the cleared ones green. nullptr outside World Exploration.
+Int (*gxRadarStreamAreas)(Real *rects, Color *colors, Int max) = nullptr;
 
 void W3DRadar::drawViewBox( Int pixelX, Int pixelY, Int width, Int height )
 {
@@ -1692,6 +1695,31 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 
 	// draw any icons
 	drawIcons( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	// ZeroHourEarth: the zombie run's areas as frames (gxRadarStreamAreas); the clipping keeps them on the radar
+	if( streamView && gxRadarStreamAreas != nullptr )
+	{
+		static Real rects[64 * 4];
+		static Color colors[64];
+		const Int n = gxRadarStreamAreas( rects, colors, 64 );
+		const Real cellW = m_mapExtent.width() / static_cast<float>(RADAR_CELL_WIDTH);
+		const Real cellH = m_mapExtent.height() / static_cast<float>(RADAR_CELL_HEIGHT);
+		for( Int i = 0; i < n; ++i )
+		{
+			ICoord2D c0, c1, p0, p1;
+			c0.x = REAL_TO_INT_FLOOR( rects[i * 4 + 0] / cellW );
+			c0.y = REAL_TO_INT_FLOOR( rects[i * 4 + 1] / cellH );
+			c1.x = REAL_TO_INT_FLOOR( rects[i * 4 + 2] / cellW );
+			c1.y = REAL_TO_INT_FLOOR( rects[i * 4 + 3] / cellH );
+			radarToPixel( &c0, &p0, ul.x, ul.y, scaledWidth, scaledHeight );
+			radarToPixel( &c1, &p1, ul.x, ul.y, scaledWidth, scaledHeight );
+			const Real w = 2.0f;
+			TheDisplay->drawLine( p0.x, p0.y, p1.x, p0.y, w, colors[i] );
+			TheDisplay->drawLine( p1.x, p0.y, p1.x, p1.y, w, colors[i] );
+			TheDisplay->drawLine( p1.x, p1.y, p0.x, p1.y, w, colors[i] );
+			TheDisplay->drawLine( p0.x, p1.y, p0.x, p0.y, w, colors[i] );
+		}
+	}
 
 	// GeneralsX @feature ZeroHourEarth: the player's units off the shown part, held on its edge (gxRadarStreamDots)
 	if( streamView && gxRadarStreamDots != nullptr && ThePlayerList != nullptr && ThePlayerList->getLocalPlayer() != nullptr )
