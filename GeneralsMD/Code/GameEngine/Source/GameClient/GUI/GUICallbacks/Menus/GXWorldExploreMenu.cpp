@@ -97,6 +97,9 @@ static GameWindow *s_hazeSlider = nullptr;		///< 0..100: thin .. thick
 // (HUMVEE) the zombie run
 static GameWindow *s_zombie = nullptr;				///< ZOMBIE MODE: OFF / ON (turning it on turns the Humvee mode on)
 static GameWindow *s_zombieNote = nullptr;
+static GameWindow *s_zDifficulty = nullptr;		///< cycles EASY / NORMAL / HARD
+static GameWindow *s_zArea = nullptr;				///< cycles 1 KM / 500 M
+static GameWindow *s_nukePrice = nullptr;			///< NUKE: $2000 / FREE
 static GameWindow *s_capLabel = nullptr;
 static GameWindow *s_capSlider = nullptr;			///< the zombies alive at once, in steps of kCapStep
 // DEVELOPER
@@ -179,6 +182,29 @@ static void showSettings()
 			L"Off: RTS / free camera. Zombie mode turns the Humvee on."));
 	if (s_capSlider != nullptr)
 		s_capSlider->winEnable(vehicle && s_settings.zombieMode);
+	{
+		const Bool zombies = vehicle && s_settings.zombieMode;
+		static const WideChar *const diff[] = { L"EASY", L"NORMAL", L"HARD" };
+		const Int d = s_settings.zombieDifficulty >= 0 && s_settings.zombieDifficulty <= 2 ? s_settings.zombieDifficulty : 1;
+		UnicodeString text;
+		if (s_zDifficulty != nullptr)
+		{
+			text.format(L"DIFFICULTY: %ls", diff[d]);
+			GadgetButtonSetText(s_zDifficulty, text);
+			s_zDifficulty->winEnable(zombies);
+		}
+		if (s_zArea != nullptr)
+		{
+			text.format(s_settings.zombieAreaMetres >= 1000 ? L"AREA: 1 KM" : L"AREA: %d M", s_settings.zombieAreaMetres);
+			GadgetButtonSetText(s_zArea, text);
+			s_zArea->winEnable(zombies);
+		}
+		if (s_nukePrice != nullptr)
+		{
+			GadgetButtonSetText(s_nukePrice, UnicodeString(s_settings.nukeFree ? L"NUKE: FREE" : L"NUKE: $2000"));
+			s_nukePrice->winEnable(zombies);
+		}
+	}
 	// DEVELOPER
 	setToggle(s_debugOverlay, L"DEBUG OVERLAY", s_settings.debugOverlay);
 	setToggle(s_wireframe, L"WIREFRAME", s_settings.wireframe);
@@ -206,7 +232,7 @@ static void showSliderLabels()
 	if (s_capLabel != nullptr)
 	{
 		UnicodeString text;
-		text.format(L"Zombie limit (alive at once): %d", s_settings.zombieCap);
+		text.format(L"Zombies alive at once: %d", s_settings.zombieCap);
 		GadgetStaticTextSetText(s_capLabel, text);
 	}
 }
@@ -270,6 +296,14 @@ static void settingsFromEnvironment()
 		s_settings.traffic = v[0] != '0';
 	if ((v = getenv("ZHE_AMBIENCE")) != nullptr && v[0] != '\0')
 		s_settings.ambience = v[0] != '0';
+	// ZHE_ZDIFF=easy|normal|hard  ZHE_NUKEFREE=0|1  ZHE_ZAREA=<metres> (the zombie run; any size for a test)
+	if ((v = getenv("ZHE_ZDIFF")) != nullptr && v[0] != '\0')
+		s_settings.zombieDifficulty = (v[0] == 'e' || v[0] == 'E') ? GXWorldSettings::Z_EASY : (v[0] == 'h' || v[0] == 'H') ?
+			GXWorldSettings::Z_HARD : GXWorldSettings::Z_NORMAL;
+	if ((v = getenv("ZHE_NUKEFREE")) != nullptr && v[0] != '\0')
+		s_settings.nukeFree = v[0] == '1';
+	if ((v = getenv("ZHE_ZAREA")) != nullptr && atoi(v) >= 100)
+		s_settings.zombieAreaMetres = atoi(v);
 	// ZHE_HAZE=off|<0..100>: the haze off, or on at that strength
 	if ((v = getenv("ZHE_HAZE")) != nullptr && v[0] != '\0')
 	{
@@ -370,6 +404,21 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				s_settings.zombieMode = on;
 				if (on)
 					s_settings.spawnMode = GXWorldSettings::SPAWN_VEHICLE;
+				showSettings();
+			}
+			else if (control == s_zDifficulty)
+			{
+				s_settings.zombieDifficulty = (s_settings.zombieDifficulty + 1) % 3;
+				showSettings();
+			}
+			else if (control == s_zArea)
+			{
+				s_settings.zombieAreaMetres = s_settings.zombieAreaMetres >= 1000 ? 500 : 1000;
+				showSettings();
+			}
+			else if (control == s_nukePrice)
+			{
+				s_settings.nukeFree = !s_settings.nukeFree;
 				showSettings();
 			}
 			else if (control == s_worldView)
@@ -497,8 +546,13 @@ static void openScreen()
 		L"The camera stays locked on the Humvee (Ctrl+F9 frees it).");
 	s_keyDriving = CodeGuiRetailButton(p, col2, at(1), half, row, "GXWorldExplore:KeyDriving", L"ARROWS",
 		L"Camera locked on the Humvee: Up drives ahead, Left / Right steer, Down reverses.");
-	s_zombieNote = CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:ZombieNote", L"");
-	s_capLabel = CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, "GXWorldExplore:CapLabel", L"");
+	s_zDifficulty = CodeGuiRetailButton(p, pad, at(2), half, row, "GXWorldExplore:ZDifficulty", L"DIFFICULTY",
+		L"Zombie run. Easy: $1000 to start, half the kills an area wants, the harder zombies later. Hard: $300, half as many again, sooner.");
+	s_nukePrice = CodeGuiRetailButton(p, col2, at(2), half, row, "GXWorldExplore:NukePrice", L"NUKE",
+		L"Zombie run: the Humvee's nuke costs $2000 a launch, or nothing.");
+	s_zArea = CodeGuiRetailButton(p, pad, at(3), half, row, "GXWorldExplore:ZArea", L"AREA",
+		L"Zombie run: the side of an area. You stay in it until you have killed as many zombies as it has buildings.");
+	s_capLabel = CodeGuiRetailLabel(p, col2, at(3), half, row, "GXWorldExplore:CapLabel", L"");
 	s_capSlider = CodeGuiHSlider(p, pad, at(4), w - 2 * pad, row, "GXWorldExplore:Cap", kCapMin / kCapStep, kCapMax / kCapStep);
 
 	// TIME & LOOK
@@ -553,6 +607,7 @@ static void closeScreen()
 	s_grid = s_mode = s_follow = s_layerBuildings = s_layerRoads = s_layerTrees = s_debugOverlay = s_wireframe = nullptr;
 	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = s_keyDriving = s_horizon = nullptr;
 	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = nullptr;
+	s_zDifficulty = s_zArea = s_nukePrice = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;

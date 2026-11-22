@@ -81,10 +81,15 @@ struct GXWorldSettings
 	Int hazeStrength;			///< 0..100: how thick (hazeVisibilityMetres)
 	Bool traffic;					///< civilian cars drive the roads round the camera (needs roads)
 	Bool ambience;				///< the sounds of the place round the camera: water, meadow, dogs, owls at night, wind up high
+	/// the zombie run: EASY / NORMAL / HARD - the start money, the areas' quota and how soon the harder zombies come
+	enum ZombieDifficulty { Z_EASY = 0, Z_NORMAL = 1, Z_HARD = 2 };
+	Int zombieDifficulty;
+	Int zombieAreaMetres;	///< the zombie run's area side (500 or 1000)
+	Bool nukeFree;				///< the zombie run's nuke costs nothing (else kNukePrice)
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
 		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65),
-		traffic(TRUE), ambience(TRUE) {}
+		traffic(TRUE), ambience(TRUE), zombieDifficulty(Z_NORMAL), zombieAreaMetres(1000), nukeFree(FALSE) {}
 	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE; }
 	/// The distance at which the land is all haze: 150 km at strength 0, 8 km at 100 (even steps on a log scale; the
 	/// haze grows linearly with distance up to it, the same on the near world and the horizon)

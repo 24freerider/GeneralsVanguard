@@ -93,6 +93,8 @@
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/NeutronMissileSlowDeathUpdate.h"
+#include "GameLogic/Module/SpecialPowerModule.h"	// g_gxSpecialPowerGate: the zombie run's nuke price
+#include "Common/SpecialPower.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectIter.h"
 #include "GameLogic/PartitionManager.h"
@@ -192,6 +194,7 @@ const Real kZombieFightRadius = 1000.0f;		// 250 m
 const Int kZombieFightCount = 3;
 const Int kZombieAreaMinQuota = 15, kZombieAreaMaxQuota = 400;	// the zombie run's area quota (ZOMBIE AREAS)
 const Real kZombieAreaMargin = 30.0f;		// the edge the units are held behind, inside the locked area
+const Int kNukePrice = 2000;						// the zombie run's nuke, a launch (GXWorldSettings::nukeFree: nothing)
 
 enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
@@ -759,6 +762,7 @@ private:
 	void zombieKeepInArea();
 	void zombieNotice(const UnicodeString &text, Int seconds);
 	static Int radarAreas(Real *rects, Color *colors, Int max);	///< W3DRadar's gxRadarStreamAreas
+	static Bool nukeGate(Object *owner, const SpecialPowerTemplate *power);	///< g_gxSpecialPowerGate: the nuke's price
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
 	/// a drivable (or, walk: walkable) line of the window (window units); lane: how far right of its middle one keeps
@@ -3456,12 +3460,8 @@ void GXWorldStream::zombieStart()
 	m_zNotice.clear();
 	m_zWave = m_zWaveSize = m_zWaveLeft = 0;
 	m_zBreakUntil = m_zAreaStartFrame = 0;
-	{
-		// ZHE_ZAREA=<metres>: the area's side (a test aid; default 1 km)
-		const char *v = getenv("ZHE_ZAREA");
-		const Int metres = v != nullptr && atoi(v) >= 100 ? atoi(v) : 1000;
-		m_zAreaUnits = metres * 4.0f;
-	}
+	// the area's side (the menu: 500 m or 1 km; ZHE_ZAREA=<metres> any for a test)
+	m_zAreaUnits = (m_settings.zombieAreaMetres >= 100 ? m_settings.zombieAreaMetres : 1000) * 4.0f;
 	if (!m_settings.zombies()) return;
 	Player *zombies = ThePlayerList->findPlayerWithNameKey(NAMEKEY("Zombies"));
 	Player *local = ThePlayerList->getLocalPlayer();
@@ -3469,18 +3469,22 @@ void GXWorldStream::zombieStart()
 		wsLog("zombie run: the base map has no Zombies side (it is not the Z variant): no zombies");
 		return;
 	}
-	// the run starts with 500 (the player buys infantry and upgrades from the Humvee)
+	// the run starts with 500 (the player buys infantry and upgrades from the Humvee): 1000 easy, 300 hard
+	const Int startMoney = m_settings.zombieDifficulty == GXWorldSettings::Z_EASY ? 1000 :
+		m_settings.zombieDifficulty == GXWorldSettings::Z_HARD ? 300 : kZombieStartMoney;
 	Money *money = local->getMoney();
 	if (money != nullptr) {
 		money->withdraw(money->countMoney(), FALSE);
-		money->deposit(kZombieStartMoney, FALSE, FALSE);
+		money->deposit((UnsignedInt)startMoney, FALSE, FALSE);
 	}
+	g_gxSpecialPowerGate = &GXWorldStream::nukeGate;
 	m_zActive = TRUE;
 	m_zStartFrame = TheGameLogic->getFrame();
 	m_zNextFrame = m_zStartFrame;
 	m_zLastHunt = m_zLastCount = m_zStartFrame;
 	m_zRoll = (UnsignedInt)(zombieHash((unsigned long long)m_spawnX * 31ULL + (unsigned long long)m_spawnY) & 0xFFFFFFFFu);
-	wsLog("zombie run: started, limit %d alive, %d to start", m_settings.zombieCap, kZombieStartMoney);
+	wsLog("zombie run: started, limit %d alive, %d to start, difficulty %d, areas %.0f m, nuke %s", m_settings.zombieCap, startMoney,
+		m_settings.zombieDifficulty, m_zAreaUnits / 4.0f, m_settings.nukeFree ? "free" : "$2000");
 }
 
 /** One zombie (or a Bomb Truck) out of a house near the Humvee; FALSE when no house has a place now. */
@@ -3737,7 +3741,11 @@ void GXWorldStream::zombieAreaUpdate()
 	m_zAreaX = ax;
 	m_zAreaY = ay;
 	m_zAreaBuildings = buildings;
-	m_zAreaQuota = buildings < kZombieAreaMinQuota ? kZombieAreaMinQuota : buildings > kZombieAreaMaxQuota ? kZombieAreaMaxQuota : buildings;
+	// the difficulty: half the buildings on easy, half as many again on hard
+	const Real share = m_settings.zombieDifficulty == GXWorldSettings::Z_EASY ? 0.5f :
+		m_settings.zombieDifficulty == GXWorldSettings::Z_HARD ? 1.5f : 1.0f;
+	const Int wanted = (Int)floorf(buildings * share + 0.5f);
+	m_zAreaQuota = wanted < kZombieAreaMinQuota ? kZombieAreaMinQuota : wanted > kZombieAreaMaxQuota ? kZombieAreaMaxQuota : wanted;
 	{
 		const char *v = getenv("ZHE_ZQUOTA");		// a test aid: every area's quota
 		if (v != nullptr && atoi(v) > 0) m_zAreaQuota = atoi(v);
@@ -3907,6 +3915,23 @@ void GXWorldStream::zombieUpdate()
 		}
 	}
 	if (m_zOver) return;
+	// ZHE_TESTNUKE=<seconds>: a test aid - the Humvee fires its nuke 300 m ahead (past its 157 m reach) at that second of
+	// the run, as a click would
+	{
+		static const Int s_testNuke = getenv("ZHE_TESTNUKE") != nullptr ? atoi(getenv("ZHE_TESTNUKE")) : 0;
+		if (s_testNuke > 0 && humvee != nullptr && frame - m_zStartFrame == (UnsignedInt)(s_testNuke * LOGICFRAMES_PER_SECOND)) {
+			SpecialPowerModuleInterface *sp = humvee->findSpecialPowerModuleInterface(SPECIAL_NEUTRON_MISSILE);
+			if (sp != nullptr) {
+				Coord3D at = *humvee->getPosition();
+				at.x += cosf(humvee->getOrientation()) * 1200.0f;
+				at.y += sinf(humvee->getOrientation()) * 1200.0f;
+				at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
+				wsLog("zombie run: test nuke at %.0f,%.0f (money %d)", at.x, at.y,
+					local != nullptr && local->getMoney() != nullptr ? (Int)local->getMoney()->countMoney() : -1);
+				sp->doSpecialPowerAtLocation(&at, 0.0f, 0);
+			}
+		}
+	}
 	// the areas: lock the one entered, clear the locked one, hold the units in it (after the preparation)
 	if (frame - m_zStartFrame >= 11 * LOGICFRAMES_PER_SECOND) {
 		zombieAreaUpdate();
@@ -3918,7 +3943,10 @@ void GXWorldStream::zombieUpdate()
 	// to three more the longer one area lasts (one each 2 minutes), so a long fight still grows harder
 	if (frame - m_zStartFrame < 11 * LOGICFRAMES_PER_SECOND) return;		// the preparation
 	const Int level = m_zAreasCleared + 1;
-	Int phase = 1 + 3 * (level - 1);
+	// easy: the harder zombies a level later; hard: a level sooner
+	const Int offset = m_settings.zombieDifficulty == GXWorldSettings::Z_EASY ? -3 : m_settings.zombieDifficulty == GXWorldSettings::Z_HARD ? 3 : 0;
+	Int phase = 1 + 3 * (level - 1) + offset;
+	if (phase < 1) phase = 1;
 	if (m_zLocked) {
 		const Int extra = (Int)((frame - m_zAreaStartFrame) / (120 * LOGICFRAMES_PER_SECOND));
 		phase += extra < 3 ? extra : 3;
@@ -3974,9 +4002,33 @@ void GXWorldStream::zombieUpdate()
 	}
 }
 
+/** The zombie run's nuke has a price (kNukePrice, unless GXWorldSettings::nukeFree): paid as it is fired, refused
+without the money. Every other special power, and every power outside the run, fires as always. */
+Bool GXWorldStream::nukeGate(Object *owner, const SpecialPowerTemplate *power)
+{
+	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || !self->m_zActive || self->m_settings.nukeFree || owner == nullptr || power == nullptr) return TRUE;
+	if (power->getSpecialPowerType() != SPECIAL_NEUTRON_MISSILE) return TRUE;
+	Player *player = owner->getControllingPlayer();
+	Money *money = player != nullptr ? player->getMoney() : nullptr;
+	if (money == nullptr) return TRUE;
+	UnicodeString text;
+	if ((Int)money->countMoney() < kNukePrice) {
+		text.format(L"The nuke costs $%d - you have $%d", kNukePrice, (Int)money->countMoney());
+		self->zombieNotice(text, 4);
+		return FALSE;
+	}
+	money->withdraw((UnsignedInt)kNukePrice);
+	text.format(L"NUKE LAUNCHED  (-$%d)", kNukePrice);
+	self->zombieNotice(text, 4);
+	wsLog("zombie run: nuke bought for %d", kNukePrice);
+	return TRUE;
+}
+
 void GXWorldStream::zombieEnd()
 {
 	m_zActive = FALSE;
+	g_gxSpecialPowerGate = nullptr;
 	m_zombies.clear();
 	m_zByObject.clear();
 	m_houses.clear();

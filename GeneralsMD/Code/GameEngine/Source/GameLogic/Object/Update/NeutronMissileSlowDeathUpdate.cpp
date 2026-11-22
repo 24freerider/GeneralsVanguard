@@ -86,6 +86,7 @@ NeutronMissileSlowDeathBehaviorModuleData::NeutronMissileSlowDeathBehaviorModule
 	{
 		{ "ScorchMarkSize", INI::parseReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_scorchSize ) },
 		{ "FXList",					INI::parseFXList, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_fxList ) },
+		{ "GXFXScale",			INI::parseReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_gxFXScale ) },	// ZeroHourEarth
 
 		{ "Blast1Enabled", INI::parseBool, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_blastInfo[ NEUTRON_BLAST_1 ].enabled ) },
 		{ "Blast1Delay", INI::parseDurationReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_blastInfo[ NEUTRON_BLAST_1 ].delay ) },
@@ -246,7 +247,10 @@ UpdateSleepTime NeutronMissileSlowDeathBehavior::update()
 		// record the frame
 		m_activationFrame = currFrame;
 
+		// ZeroHourEarth: the visuals at the module's scale (GXFXScale, 1 unless an INI asks), the rest of the game at 1
+		g_gxFXScale = modData->m_gxFXScale > 0.0f ? modData->m_gxFXScale : 1.0f;
 		FXList::doFXPos( modData->m_fxList, &pos );
+		g_gxFXScale = 1.0f;
 	}
 
 	// see if it's time for any explosions
