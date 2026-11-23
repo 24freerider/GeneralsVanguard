@@ -125,8 +125,14 @@ const Kind *kindsOf(Int faction, Int *count)
 
 Bool counts(Object *o)
 {
-	return o != nullptr && !o->isEffectivelyDead() && !o->isKindOf(KINDOF_PROJECTILE) && !o->isKindOf(KINDOF_INERT) &&
-		(o->getAIUpdateInterface() != nullptr || o->isKindOf(KINDOF_STRUCTURE));
+	if (o == nullptr || o->isEffectivelyDead() || o->isKindOf(KINDOF_PROJECTILE) || o->isKindOf(KINDOF_INERT) ||
+			(o->getAIUpdateInterface() == nullptr && !o->isKindOf(KINDOF_STRUCTURE))) return FALSE;
+	// a building's own crew that it makes again and again (a stinger site's soldiers): the building counts, not they
+	if (o->getProducerID() != INVALID_ID && !o->isKindOf(KINDOF_STRUCTURE)) {
+		Object *maker = TheGameLogic->findObjectByID(o->getProducerID());
+		if (maker != nullptr && maker->isKindOf(KINDOF_SPAWNS_ARE_THE_WEAPONS)) return FALSE;
+	}
+	return TRUE;
 }
 }
 
@@ -459,7 +465,16 @@ void GXConquest::takeTown(Town &t, Int newOwner)
 	UnicodeString text;
 	if (newOwner == OWNER_PLAYER) {
 		++m_taken;
-		text.format(L"%ls CAPTURED!  +$%d a minute", t.name.c_str(), 50 + t.people / 20);
+		// the first time a town of 2000 or more is taken: a general's point (one more for 10000 or more)
+		Int points = 0;
+		if (!t.rewarded && t.people >= 2000) {
+			points = t.people >= 10000 ? 2 : 1;
+			t.rewarded = TRUE;
+			Player *me = player();
+			if (me != nullptr) me->addSciencePurchasePoints(points);
+		}
+		if (points > 0) text.format(L"%ls CAPTURED!  +$%d a minute, +%d general's point%ls", t.name.c_str(), 50 + t.people / 20, points, points > 1 ? L"s" : L"");
+		else text.format(L"%ls CAPTURED!  +$%d a minute", t.name.c_str(), 50 + t.people / 20);
 		notice(text, 8);
 	} else {
 		++m_lost;
@@ -712,13 +727,43 @@ void GXConquest::testAid()
 		if (m_testTown < 0 || (TheGameLogic->getFrame() / kSecond) % 5 != 0) return;
 		Town &t = m_towns[m_testTown];
 		if (t.owner == OWNER_PLAYER) { m_testDone = FALSE; m_testTown = -1; return; }	// taken: on to the next one
+		// the squad is gone (nobody of the player's in the town a minute after it was sent): another one
+		if (t.playerNear == 0 && TheGameLogic->getFrame() - m_testSentAt > 60 * kSecond) { m_testDone = FALSE; return; }
 		Coord3D mid;
 		m_host->conquestToWindow(t.ax, t.ay, -1.0e9f, &mid);
 		TheTacticalView->lookAt(&mid);
+		// the enemy left in the town: an idle unit goes at the nearest of it (a defence out of its sight is not found by an
+		// attack-move that has arrived)
+		Object *foe = nullptr;
+		{
+			Real best = 1.0e30f;
+			ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&mid, t.radius * 1.3f, FROM_CENTER_2D, nullptr);
+			MemoryPoolObjectHolder hold(iter);
+			for (Object *o = iter->first(); o != nullptr; o = iter->next()) {
+				if (o->getControllingPlayer() != enemy() || !counts(o)) continue;
+				const Real dx = o->getPosition()->x - mid.x, dy = o->getPosition()->y - mid.y;
+				const Real d2 = (dx * dx + dy * dy) * (o->isKindOf(KINDOF_STRUCTURE) ? 0.01f : 1.0f);	// the defences first
+				if (d2 < best) { best = d2; foe = o; }
+			}
+			if (foe != nullptr && foe->getContainedBy() != nullptr) foe = foe->getContainedBy();	// in a house: the house
+			if ((TheGameLogic->getFrame() / kSecond) % 30 == 0) {		// what still holds the town, for the log
+				std::string what;
+				ObjectIterator *it2 = ThePartitionManager->iterateObjectsInRange(&mid, t.radius, FROM_CENTER_2D, nullptr);
+				MemoryPoolObjectHolder hold2(it2);
+				for (Object *o = it2->first(); o != nullptr; o = it2->next()) {
+					if (o->getControllingPlayer() != enemy() || !counts(o)) continue;
+					what += o->getTemplate()->getName().str();
+					what += o->getContainedBy() != nullptr ? "(inside) " : " ";
+				}
+				log("conquest: test - %s held by: %s", t.nameUtf8.c_str(), what.c_str());
+			}
+		}
 		for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
 			if (o->getControllingPlayer() != player() || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_DOZER) || o->isEffectivelyDead()) continue;
 			AIUpdateInterface *ai = o->getAIUpdateInterface();
-			if (ai != nullptr && !ai->isAttacking() && !ai->isMoving()) ai->aiAttackMoveToPosition(&mid, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+			if (ai == nullptr || ai->isAttacking() || ai->isMoving()) continue;
+			if (foe != nullptr) ai->aiAttackObject(foe, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+			else ai->aiAttackMoveToPosition(&mid, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
 		}
 		return;
 	}
@@ -750,6 +795,7 @@ void GXConquest::testAid()
 	}
 	m_testDone = TRUE;
 	m_testTown = best;
+	m_testSentAt = TheGameLogic->getFrame();
 	log("conquest: test squad of %d sent at %s", made, t.nameUtf8.c_str());
 }
 

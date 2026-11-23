@@ -79,6 +79,7 @@ private:
 		Int owner = OWNER_ENEMY;
 		Int faction = 0;							///< the enemy's army holding it: 0 GLA, 1 China, 2 USA
 		Real radius = 800.0f;					///< world units: its garrison stands within it, its capture counts within it
+		Bool rewarded = FALSE;				///< its general's points were given (once)
 		Bool garrisoned = FALSE;			///< its garrison was made (once, when the window first reached it)
 		Int garrison = 0;							///< units made for it
 		UnsignedInt holdSince = 0;		///< the side about to take it has held its middle alone since this frame
@@ -137,4 +138,5 @@ private:
 	void testAid();
 	Bool m_testDone = FALSE;
 	Int m_testTown = -1;
+	UnsignedInt m_testSentAt = 0;
 };
