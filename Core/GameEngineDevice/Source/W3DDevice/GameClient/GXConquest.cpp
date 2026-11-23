@@ -207,6 +207,10 @@ void GXConquest::end()
 		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_hud[i]);
 	}
 	m_hud.clear();
+	for (size_t i = 0; i < m_labels.size(); ++i) {
+		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_labels[i]);
+	}
+	m_labels.clear();
 	m_towns.clear();
 	m_active = m_regionAsked = m_regionHave = m_startPlaced = m_won = m_defeated = m_testDone = FALSE;
 	m_attack = Attack();
@@ -707,7 +711,7 @@ void GXConquest::testAid()
 		// a unit parked and made again has lost its order: every 5 s the player's idle units go at the town again
 		if (m_testTown < 0 || (TheGameLogic->getFrame() / kSecond) % 5 != 0) return;
 		Town &t = m_towns[m_testTown];
-		if (t.owner == OWNER_PLAYER) return;
+		if (t.owner == OWNER_PLAYER) { m_testDone = FALSE; m_testTown = -1; return; }	// taken: on to the next one
 		Coord3D mid;
 		m_host->conquestToWindow(t.ax, t.ay, -1.0e9f, &mid);
 		TheTacticalView->lookAt(&mid);
@@ -828,6 +832,40 @@ void GXConquest::drawHud(Bool debugOverlay)
 			if (s == nullptr) break;
 			s->setFont(font);
 			m_hud.push_back(s);
+		}
+	}
+	// the towns' names over them, in their owner's colour (a town changing hands: the seconds left)
+	if (TheTacticalView != nullptr) {
+		if (m_labels.size() != m_towns.size()) {
+			for (size_t i = 0; i < m_labels.size(); ++i) TheDisplayStringManager->freeDisplayString(m_labels[i]);
+			m_labels.clear();
+			GameFont *font = TheFontLibrary->getFont(AsciiString("Arial"), 16, TRUE);
+			for (size_t i = 0; i < m_towns.size(); ++i) {
+				DisplayString *s = TheDisplayStringManager->newDisplayString();
+				if (s == nullptr) break;
+				s->setFont(font);
+				m_labels.push_back(s);
+			}
+		}
+		for (size_t i = 0; i < m_labels.size() && i < m_towns.size(); ++i) {
+			const Town &t = m_towns[i];
+			Coord3D mid;
+			if (!m_host->conquestToWindow(t.ax, t.ay, 0.0f, &mid)) continue;
+			mid.z += 120.0f;
+			ICoord2D sp;
+			if (TheTacticalView->worldToScreenTriReturn(&mid, &sp) != View::WTS_INSIDE_FRUSTUM) continue;
+			UnicodeString label;
+			if (t.holder >= 0) {
+				const Int left = (Int)((kHoldFrames - (now - t.holdSince)) / kSecond) + 1;
+				label.format(L"%ls  - %d s", t.name.c_str(), left);
+			} else if (t.owner == OWNER_ENEMY) {
+				label.format(L"%ls (%ls)", t.name.c_str(), kFactionName[t.faction]);
+			} else {
+				label = UnicodeString(t.name.c_str());
+			}
+			m_labels[i]->setText(label);
+			const UnsignedInt colour = t.holder >= 0 ? 0xFFFFDC28 : t.owner == OWNER_PLAYER ? 0xFF60A0FF : 0xFFFF5040;
+			m_labels[i]->draw(sp.x - m_labels[i]->getWidth() / 2, sp.y, colour, 0xFF000000);
 		}
 	}
 	Int y = debugOverlay ? 140 : 40;

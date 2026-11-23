@@ -114,6 +114,7 @@ private:
 	UnsignedInt m_noticeUntil = 0;
 	UnicodeString m_notice;
 	std::vector<DisplayString *> m_hud;
+	std::vector<DisplayString *> m_labels;	///< the towns' names over them
 	UnsignedInt m_roll = 12345u;
 
 	Player *enemy() const;
