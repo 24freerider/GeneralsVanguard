@@ -828,7 +828,10 @@ void GXWorldExploreMenuUpdate()
 	{
 		fillPlaces();
 		s_auto = 0;
-		doStart();
+		// ZHE_MENUHOLD=1: a test aid - stay on the screen (a picture of the menu), no start
+		const char *hold = getenv("ZHE_MENUHOLD");
+		if (hold == nullptr || hold[0] != '1')
+			doStart();
 	}
 	if (TheWorldStream->getSearchSerial() != s_shownSerial)
 		fillPlaces();

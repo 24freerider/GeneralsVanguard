@@ -83,6 +83,7 @@ private:
 		Int garrison = 0;							///< units made for it
 		UnsignedInt holdSince = 0;		///< the side about to take it has held its middle alone since this frame
 		Int holder = -1;							///< that side (Owner), -1: nobody alone
+		UnsignedInt reinforcedAt = 0;	///< short of its garrison since (a unit came back) this frame
 		UnsignedInt alertAt = 0;			///< its garrison was last sent at intruders
 		Int enemyNear = 0, playerNear = 0;	///< counted at the last check (units within radius)
 		Bool inWindow = FALSE;

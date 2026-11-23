@@ -958,8 +958,13 @@ private:
 		Bool selected;				///< it was selected: it is again when it comes back (else the player has lost it)
 		Bool vehicle;					///< it was the test vehicle (m_vehicleID follows it)
 		Int zombie;						///< its record in m_zombies, or -1
+		Bool hasGoal;					///< it was on its way: (gx, gy), absolute - sent there again when it comes back
+		double gx, gy;
 	};
 	std::vector<ParkedUnit> m_parkedUnits;
+	/// restored units whose goal lies past the window: sent on towards it (to the window's edge) after every shift
+	struct FarGoal { ObjectID obj; double gx, gy; double ix, iy; };	///< (ix, iy): the edge point it was last sent to, absolute
+	std::vector<FarGoal> m_farGoals;
 	// NUKE CRATERS: where a nuke went off (world units from the grid's origin), for the rest of the run. Dug into the
 	// chunks' own heights and ground (applyTerrain), so a chunk that comes again - from memory or the server - has it too.
 	struct Crater { double ax, ay; Real radius, depth; };
@@ -1067,6 +1072,7 @@ void GXWorldStream::dropChunks()
 	m_requested.clear();
 	m_createQueue.clear();
 	m_parkedUnits.clear();
+	m_farGoals.clear();
 }
 
 Bool GXWorldStream::haveChunk(const ChunkKey &key)
@@ -2908,6 +2914,24 @@ void GXWorldStream::parkUnitsOutside()
 		u.selected = obj->getDrawable() != nullptr && obj->getDrawable()->isSelected();
 		u.vehicle = obj->getID() == m_vehicleID;
 		u.zombie = -1;
+		// ZeroHourEarth 23/11/2026: its way on (an army marching to a town far off kept stopping where it was parked)
+		u.hasGoal = FALSE;
+		u.gx = u.gy = 0.0;
+		AIUpdateInterface *uai = obj->getAIUpdateInterface();
+		for (size_t f = 0; f < m_farGoals.size(); ++f) {
+			if (m_farGoals[f].obj != obj->getID()) continue;
+			u.hasGoal = TRUE;		// still on its way to a goal past the window
+			u.gx = m_farGoals[f].gx;
+			u.gy = m_farGoals[f].gy;
+		}
+		if (!u.hasGoal && uai != nullptr && uai->isMoving() && uai->getGoalPosition() != nullptr && !obj->isKindOf(KINDOF_STRUCTURE)) {
+			const Coord3D *g = uai->getGoalPosition();
+			if (fabsf(g->x - obj->getPosition()->x) + fabsf(g->y - obj->getPosition()->y) > 50.0f) {
+				u.hasGoal = TRUE;
+				u.gx = (double)m_winCx * chunkUnits + g->x;
+				u.gy = (double)m_winCy * chunkUnits + g->y;
+			}
+		}
 		std::map<ObjectID, Int>::iterator z = m_zByObject.find(obj->getID());
 		if (z != m_zByObject.end()) {		// a zombie: parked, still alive (it counts), not a kill
 			u.zombie = z->second;
@@ -2925,6 +2949,34 @@ void GXWorldStream::parkUnitsOutside()
 
 void GXWorldStream::restoreParkedUnits()
 {
+	// the units on their way past the window: on towards it after a shift (a unit that was ordered elsewhere, or
+	// fights, or has arrived drops out)
+	if (!m_farGoals.empty() && TheGameLogic != nullptr) {
+		const Real chunkUnits = m_n * MAP_XY_FACTOR, extent = m_window * chunkUnits;
+		for (size_t f = 0; f < m_farGoals.size();) {
+			Object *o = TheGameLogic->findObjectByID(m_farGoals[f].obj);
+			AIUpdateInterface *ai = o != nullptr && !o->isEffectivelyDead() ? o->getAIUpdateInterface() : nullptr;
+			Bool drop = ai == nullptr || ai->isAttacking() || (!ai->isMoving() && !ai->isIdle());
+			if (!drop && ai->isMoving() && ai->getGoalPosition() != nullptr) {
+				// the player sent it elsewhere meanwhile: his order stands
+				const double cx = (double)m_winCx * chunkUnits + ai->getGoalPosition()->x, cy = (double)m_winCy * chunkUnits + ai->getGoalPosition()->y;
+				drop = fabs(cx - m_farGoals[f].ix) + fabs(cy - m_farGoals[f].iy) > 60.0;
+			}
+			if (drop) { m_farGoals[f] = m_farGoals.back(); m_farGoals.pop_back(); continue; }
+			Coord3D goal;
+			goal.x = (Real)(m_farGoals[f].gx - (double)m_winCx * chunkUnits);
+			goal.y = (Real)(m_farGoals[f].gy - (double)m_winCy * chunkUnits);
+			const Bool past = goal.x < 0.0f || goal.y < 0.0f || goal.x > extent || goal.y > extent;
+			goal.x = goal.x < 0.0f ? 0.0f : goal.x > extent ? extent : goal.x;
+			goal.y = goal.y < 0.0f ? 0.0f : goal.y > extent ? extent : goal.y;
+			goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
+			ai->aiAttackMoveToPosition(&goal, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+			m_farGoals[f].ix = (double)m_winCx * chunkUnits + goal.x;
+			m_farGoals[f].iy = (double)m_winCy * chunkUnits + goal.y;
+			if (!past) { m_farGoals[f] = m_farGoals.back(); m_farGoals.pop_back(); continue; }
+			++f;
+		}
+	}
 	if (m_parkedUnits.empty() || TheGameLogic == nullptr || ThePlayerList == nullptr) return;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	const Real extent = m_window * chunkUnits;
@@ -2958,6 +3010,28 @@ void GXWorldStream::restoreParkedUnits()
 				m_zByObject[obj->getID()] = u.zombie;
 			}
 			if (u.selected && player == ThePlayerList->getLocalPlayer()) reselect.push_back(obj);
+			// on its way again (an attack-move: what it meets on the way it fights)
+			if (u.hasGoal && u.zombie < 0 && obj->getAIUpdateInterface() != nullptr) {
+				Coord3D goal;
+				goal.x = (Real)(u.gx - (double)m_winCx * chunkUnits);
+				goal.y = (Real)(u.gy - (double)m_winCy * chunkUnits);
+				goal.z = 0.0f;
+				const Real extent = m_window * chunkUnits;
+				const Bool past = goal.x < 0.0f || goal.y < 0.0f || goal.x > extent || goal.y > extent;
+				goal.x = goal.x < 0.0f ? 0.0f : goal.x > extent ? extent : goal.x;
+				goal.y = goal.y < 0.0f ? 0.0f : goal.y > extent ? extent : goal.y;
+				goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
+				obj->getAIUpdateInterface()->aiAttackMoveToPosition(&goal, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+				if (past) {
+					FarGoal fg;
+					fg.obj = obj->getID();
+					fg.gx = u.gx;
+					fg.gy = u.gy;
+					fg.ix = (double)m_winCx * chunkUnits + goal.x;
+					fg.iy = (double)m_winCy * chunkUnits + goal.y;
+					m_farGoals.push_back(fg);
+				}
+			}
 			wsLog("unit restored: %s of player %d at %.0f,%.0f, health %.0f%s", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health,
 				u.vehicle ? " (the test vehicle)" : "");
 		}

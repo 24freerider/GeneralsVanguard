@@ -174,6 +174,10 @@ void GXConquest::start(GXConquestHost *host, const GXWorldSettings &settings)
 	// the first counterattack after 5 minutes (easy 8, hard 3)
 	const Int firstMin = settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 8 : settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 3 : 5;
 	m_nextAttack = m_startFrame + (UnsignedInt)firstMin * 60 * kSecond;
+	{
+		const char *v = getenv("ZHE_CATTACK");		// a test aid: the first counterattack's warning at this second
+		if (v != nullptr && atoi(v) > 0) m_nextAttack = m_startFrame + (UnsignedInt)atoi(v) * kSecond;
+	}
 	double sx = 0.0, sy = 0.0;
 	host->conquestSpawnPoint(&sx, &sy);
 	m_roll = (UnsignedInt)((Int)sx * 31 + (Int)sy) | 1u;
@@ -413,8 +417,33 @@ void GXConquest::makeGarrison(Town &t)
 		}
 		ai->aiGuardPosition(&at, GUARDMODE_NORMAL, CMD_FROM_AI);
 	}
+	// a town of 2000 or more has defences too: one, and one more each 8000 people (at most 4) - only those that need no
+	// power (the enemy has no power plants): GLA stinger sites and tunnels, China's bunkers and America's fire bases,
+	// these two manned by two of its infantry. A town is not taken while one stands.
+	Int defences = 0;
+	if (t.people >= 2000) {
+		Int want2 = 1 + t.people / 8000;
+		want2 = want2 > 4 ? 4 : want2;
+		for (Int i = 0; i < want2; ++i) {
+			const char *tmpl = t.faction == 1 ? "ChinaBunker" : t.faction == 2 ? "AmericaFireBase" : (i % 2 == 0 ? "GLAStingerSite" : "GLATunnelNetwork");
+			Coord3D at;
+			if (!findSpot(mid, t.radius * 0.15f, t.radius * 0.6f, 35.0f, &at)) continue;
+			Object *d = spawn(tmpl, e, at, (Real)rnd(628) / 100.0f);
+			if (d == nullptr) continue;
+			++defences;
+			if (t.faction == 0) continue;
+			const char *crew = t.faction == 1 ? "ChinaInfantryRedguard" : "AmericaInfantryRanger";
+			for (Int k = 0; k < 2; ++k) {
+				Coord3D p;
+				if (!findSpot(at, 50.0f, 90.0f, 8.0f, &p)) continue;
+				Object *c = spawn(crew, e, p, 0.0f);
+				if (c != nullptr && c->getAIUpdateInterface() != nullptr) c->getAIUpdateInterface()->aiEnter(d, CMD_FROM_AI);
+			}
+		}
+	}
 	enemy()->getDefaultTeam()->setActive();
 	t.garrison = made;
+	if (defences > 0) log("conquest: %s has %d defences", t.nameUtf8.c_str(), defences);
 	log("conquest: %s garrisoned - %d %s units (wanted %d)", t.nameUtf8.c_str(), made, kFactionNameA[t.faction], want);
 }
 
@@ -472,6 +501,26 @@ void GXConquest::checkTowns()
 		if (t.owner == OWNER_PLAYER && playerIn == 0 && enemyMid > 0) holder = OWNER_ENEMY;
 		if (holder != t.holder) { t.holder = holder; t.holdSince = now; }
 		if (holder >= 0 && now - t.holdSince >= kHoldFrames) takeTown(t, holder);
+		// REINFORCEMENT: an enemy town short of its garrison (in the window, nobody of the player's in it) gets one unit
+		// back every 2 minutes (easy 3, hard 1:15) - a town left half beaten does not stay so
+		if (t.owner == OWNER_ENEMY && t.garrisoned && playerIn == 0 && enemyIn < t.garrison) {
+			const UnsignedInt every = (m_settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 180 :
+				m_settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 75 : 120) * kSecond;
+			if (t.reinforcedAt == 0) t.reinforcedAt = now;
+			if (now - t.reinforcedAt >= every && enemyUnitsInGame() < m_settings.conquestEnemyCap) {
+				t.reinforcedAt = now;
+				Int kinds = 0;
+				const Kind *table = kindsOf(t.faction, &kinds);
+				const Kind *pick = &table[rnd(2)];		// infantry: a rifleman or a rocket man
+				Coord3D at;
+				if (findSpot(mid, t.radius * 0.1f, t.radius * 0.5f, 10.0f, &at)) {
+					Object *o = spawn(pick->tmpl, e, at, 0.0f);
+					if (o != nullptr && o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiGuardPosition(&at, GUARDMODE_NORMAL, CMD_FROM_AI);
+				}
+			}
+		} else {
+			t.reinforcedAt = 0;
+		}
 		// the garrison at the intruders: every 4 s, every enemy unit of the town attack-moves to the nearest one
 		if (t.owner == OWNER_ENEMY && intruder != nullptr && now - t.alertAt >= 4 * kSecond) {
 			t.alertAt = now;
@@ -546,8 +595,20 @@ void GXConquest::launchAttack()
 {
 	if (m_attack.target < 0 || m_attack.target >= (Int)m_towns.size() || m_attack.from < 0) return;
 	Town &t = m_towns[m_attack.target];
-	const Town &src = m_towns[m_attack.from];
 	if (t.owner != OWNER_PLAYER) return;		// taken meanwhile
+	if (m_towns[m_attack.from].owner != OWNER_ENEMY) {
+		// its source was taken during the warning: the nearest enemy town sends it instead (none left: no attack)
+		Int from = -1;
+		double best = 1.0e30;
+		for (size_t i = 0; i < m_towns.size(); ++i) {
+			if (m_towns[i].owner != OWNER_ENEMY) continue;
+			const double dx = m_towns[i].ax - t.ax, dy = m_towns[i].ay - t.ay;
+			if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; from = (Int)i; }
+		}
+		if (from < 0) return;
+		m_attack.from = from;
+	}
+	const Town &src = m_towns[m_attack.from];
 	Coord3D mid;
 	UnicodeString text;
 	if (m_host->conquestToWindow(t.ax, t.ay, 0.0f, &mid) && m_host->conquestGroundReady(t.ax, t.ay, t.radius)) {
@@ -594,8 +655,9 @@ void GXConquest::launchAttack()
 		log("conquest: %d attackers at %s (in the window)", made, t.nameUtf8.c_str());
 		return;
 	}
-	// reckoned: the player's units parked round the town against the group
-	const Int defence = m_host->conquestParkedNear(t.ax, t.ay, t.radius * 1.5f, player()->getPlayerIndex(), FALSE);
+	// reckoned: the player's units parked round the town, and its militia (one a 500 people, at most 10), against the group
+	const Int militia = t.people / 500 < 10 ? t.people / 500 : 10;
+	const Int defence = m_host->conquestParkedNear(t.ax, t.ay, t.radius * 1.5f, player()->getPlayerIndex(), FALSE) + militia;
 	if (defence >= m_attack.size) {
 		text.format(L"%ls held off an attack of %d (%d defenders).", t.name.c_str(), m_attack.size, defence);
 		notice(text, 6);
@@ -638,7 +700,8 @@ void GXConquest::checkEnd()
 garrison is made, twelve of the player's units appear 300 m from it and attack-move to its middle. */
 void GXConquest::testAid()
 {
-	static const Bool s_on = getenv("ZHE_CTEST") != nullptr && getenv("ZHE_CTEST")[0] == '1';
+	static const char s_mode = getenv("ZHE_CTEST") != nullptr ? getenv("ZHE_CTEST")[0] : '0';	// 1: the nearest town, 2: the nearest of 2000 people or more
+	static const Bool s_on = s_mode == '1' || s_mode == '2';
 	if (!s_on || TheTacticalView == nullptr || TheGameLogic->getFrame() - m_startFrame < 12 * kSecond) return;
 	if (m_testDone) {
 		// a unit parked and made again has lost its order: every 5 s the player's idle units go at the town again
@@ -658,7 +721,7 @@ void GXConquest::testAid()
 	Int best = -1;
 	double bestD = 1.0e30;
 	for (size_t i = 0; i < m_towns.size(); ++i) {
-		if (m_towns[i].owner != OWNER_ENEMY) continue;
+		if (m_towns[i].owner != OWNER_ENEMY || (s_mode == '2' && m_towns[i].people < 2000)) continue;
 		const double dx = m_towns[i].ax - m_towns[0].ax, dy = m_towns[i].ay - m_towns[0].ay;
 		if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = (Int)i; }
 	}
