@@ -764,6 +764,7 @@ set(SIMDIGEST_REGION_FUNCTIONS
     "GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp|Drawable::setInstanceMatrix"
     "GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp|Drawable::setTimeOfDay"
     "GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp|Drawable::updateDrawableSupplyStatus"
+    "GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp|Drawable::gxHasProjectileClipFeedback"
     "GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp|Drawable::friend_lockDirtyStuffForIteration"
     "GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp|Drawable::friend_unlockDirtyStuffForIteration"
     "GeneralsMD/Code/GameEngine/Source/GameClient/Drawable.cpp|Drawable::getDrawModulesNonDirty"

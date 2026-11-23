@@ -349,6 +349,7 @@ public:
 	StealthLookType getStealthLook() const { return m_stealthLook; }
 
 	void updateDrawableClipStatus( UnsignedInt shotsRemaining, UnsignedInt maxShots, WeaponSlotType slot ); ///< This will do the show/hide work if ProjectileBoneFeedbackEnabled is set.
+	Bool gxHasProjectileClipFeedback(); ///< GeneralsX (perf61 R2): whether updateDrawableClipStatus can do anything here (Object::adjustModelConditionForWeaponStatus)
 	void updateDrawableSupplyStatus( Int maxSupply, Int currentSupply ); ///< This will do visual feedback on Supplies carried
 
 	void notifyDrawableDependencyCleared();///< If any of your draw modules were waiting for something, it's ready now.

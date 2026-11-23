@@ -448,11 +448,103 @@ static void PostHostCameraNoticeToChat( LANAPI *lan, GXHostCamNoticeRole role, U
 	lan->OnChat(UnicodeString::TheEmptyString, localIP, msg, LANAPIInterface::LANCHAT_SYSTEM);
 }
 
-void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
+// GeneralsX: The digest LobbySeatProof keeps: every byte of the request from its start through GameToJoin - the type,
+// the names in the header and the whole join body (join-hardening r2). A join request goes out at the fixed legacy
+// wire size, which covers GameToJoin (see LANMessageWireSize), and the sender zeroes the message first, so a lost
+// accept's re-send hashes the same and any changed field does not.
+static void gxJoinRequestDigest( const LANMessage *msg, UnsignedByte *out )
+{
+	const UnsignedByte *start = (const UnsignedByte *)msg;
+	const UnsignedInt len = (UnsignedInt)(((const UnsignedByte *)&msg->GameToJoin - start) + sizeof(msg->GameToJoin));
+	UnsignedByte full[32];
+	LobbyPasswordSha256( start, len, full );
+	memcpy(out, full, LOBBYPW_DIGEST_BYTES);
+}
+
+// GeneralsX: Re-send the accept for a seat this address already holds - our lost accept, or the seat given back after
+// the gates (handleRequestJoin). No setSlot, OnPlayerJoin or warning re-post; the build-kind stamp as in the accept.
+void LANAPI::reacceptSeat( Int seated, UnsignedInt senderIP )
+{
+	LANGameSlot *seatedSlot = m_currentGame->getLANSlot(seated);
+	// Clear the slot's accept. For a true retransmission this is a no-op - the peer has not seen our accept, so it cannot
+	// have readied up. For a crash-and-rejoin inside the 80 s reap window it is the fix: the old session's accept must not
+	// let the host start a match the returning player never re-consented to. Team, colour and start position
+	// deliberately survive - a quick reconnect keeping its seat is a feature; a stale consent is not. The options
+	// rebroadcast below propagates it.
+	seatedSlot->unAccept();
+
+	LANMessage reply;
+	memset(&reply, 0, sizeof(reply));
+	fillInLANMessage( &reply );
+	reply.messageType = LANMessage::MSG_JOIN_ACCEPT;
+	CopyWcharToWindowsWideChar(reply.GameJoined.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameJoined.gameName) - 1);
+	reply.GameJoined.slotPosition = seated;
+	reply.GameJoined.gameIP = m_localIP;
+	reply.GameJoined.playerIP = senderIP;
+	SimulationId::get().toWire( reply.GameJoined.sim );
+	reply.GameJoined.buildTag   = BUILDKIND_WIRE_TAG;
+	reply.GameJoined.buildFlags = gxLocalBuildKind();
+
+	fprintf(stderr, "[LAN] duplicate join request from %d.%d.%d.%d - re-sending accept for slot %d\n",
+		PRINTF_IP_AS_4_INTS(senderIP), seated);
+	fflush(stderr);
+
+	sendMessage(&reply, senderIP);
+	RequestGameOptions(GenerateGameOptionsString(), true);
+}
+
+// GeneralsX: Host: a seat ends, however it comes: its holder's address keeps no challenge, so a delayed answer cannot seat
+// it again. `kicked`: the host took the seat away, and the address is not heard for LOBBYPW_KICK_HOLD_MS, so
+// a join still pending at the kick cannot take it back on a fresh challenge (lead jh-2, jh-3 r1, r2).
+void LANAPI::endHostSeat( Int slot, Bool kicked )
+{
+	m_hostSeatProof[slot].clear();		// an open seat keeps nothing of its last holder
+	m_hostSeatByAdmin[slot] = FALSE;
+	if (kicked && m_hostSeat[slot].ip != 0)
+		m_hostKickHolds.hold( m_hostSeat[slot].ip, timeGetTime() );
+	m_hostSeat[slot].end( m_hostPwChallenges );
+}
+
+// GeneralsX: Host: every seat its holder no longer holds ends as a kick. The lobby UI's player box opens or reassigns a slot
+// directly (LanGameOptionsMenu), and nothing else need say so: this reads the slots as they stand. Run before a request is
+// judged and before a leave is, so a kicked player's late answer finds no challenge, and a kick is never read as a leave
+// (lead jh-2).
+void LANAPI::endRemovedHostSeats()
+{
+	if (m_inLobby || m_currentGame == nullptr || m_currentGame->getIP(0) != m_localIP)
+		return;
+	for (Int s = 0; s < MAX_SLOTS; ++s)
+		if (m_hostSeat[s].ended( m_currentGame->getLANSlot(s)->isHuman(), m_currentGame->getIP(s) ))
+			endHostSeat( s, TRUE );
+}
+
+void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool viaRelay )
 {
 	if (msg->GameToJoin.gameIP != m_localIP)
 	{
 		return; // Not us.  Ignore it.
+	}
+	endRemovedHostSeats();
+	// GeneralsX: Once our match has started every join is refused with RET_GAME_STARTED below, a held address's too: neither
+	// hold applies, so the joiner is told the game began instead of timing out, and no held datagram logs on the match loop
+	// The holds exist to keep a seat from being taken, and a started match gives none.
+	const Bool gameStarted = !m_inLobby && m_currentGame && m_currentGame->getIP(0) == m_localIP && m_currentGame->isGameInProgress();
+	// GeneralsX: An address the host just took out of a seat is not answered while the kick's hold lasts: a join of its
+	// still pending at the kick (its accept lost) would otherwise be offered a fresh challenge and take a seat again. Each
+	// request it sends restarts the hold, so a join kept alive by delayed offers ends in its own timeout, however late they
+	// come; the address is heard again once it has been quiet for LOBBYPW_KICK_HOLD_MS. Logged at most once per
+	// LOBBYPW_LOG_MS, with the count since the last line.
+	if (!gameStarted && m_hostKickHolds.holds( senderIP, timeGetTime() ))
+	{
+		m_hostKickHolds.hold( senderIP, timeGetTime() );
+		UnsignedInt unanswered = 0;
+		if (m_hostKickHolds.log.due( timeGetTime(), unanswered ))
+		{
+			fprintf(stderr, "[LAN] join from %d.%d.%d.%d not answered: the host took it out of a seat moments ago (%u unanswered since the last such line)\n",
+				PRINTF_IP_AS_4_INTS(senderIP), unanswered);
+			fflush(stderr);
+		}
+		return;
 	}
 	LANMessage reply;
 	// GeneralsX: `reply` carries every deny AND the accept in this
@@ -463,9 +555,47 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 	// and independently fixes an existing stack leak onto the LAN broadcast.
 	memset(&reply, 0, sizeof(reply));
 	fillInLANMessage( &reply );
+	Bool adminBypass = FALSE;		// admitted without the password on the relay's word; the room is told below
+	// GeneralsX: What the knock carries: a password answer, a claim to be checked as an admin (no answer), or neither.
+	// An answer to a challenge we no longer hold (consumed, expired, replaced, or another address's) cannot be checked, so
+	// it proves nothing either way: it is treated as no answer - NEEDS_PASSWORD and a fresh challenge, answered
+	// automatically - and only a wrong answer to a live challenge is the terminal BAD_PASSWORD (join-hardening r4).
+	// One clock reading for both looks at the challenge, so it cannot expire between them.
+	const UnsignedInt pwNow = timeGetTime();
+	const Bool pwOffered = (msg->GameToJoin.pwTag == LOBBYPW_WIRE_TAG)
+		&& m_hostPwChallenges.find( msg->GameToJoin.pwChallenge, senderIP, pwNow ) >= 0;
+	// A claim carries no answer: one with password fields filled is malformed and spends nothing (join-hardening r2).
+	static const UnsignedByte s_noAnswer[LOBBYPW_DIGEST_BYTES] = { 0 };
+	const Bool claimsAdmin = (msg->GameToJoin.pwTag == LOBBYPW_ADMIN_TAG)
+		&& msg->GameToJoin.pwChallenge == 0 && LobbyPasswordEqual(msg->GameToJoin.pwResponse, s_noAnswer);
+	// GeneralsX: An address that gave LOBBYPW_WRONG_ANSWERS wrong answers has its ANSWERS go unjudged and unanswered for
+	// LOBBYPW_WRONG_HOLD_MS after each further one (seat-rules review P2-1). A plain knock or an admin claim is no guess and is
+	// handled as ever, so a relay-confirmed admin still gets in. Requests do not restart the hold, which would
+	// cost a guesser nothing (it just waits) and keep a player who retries early held. The guesser picks how often this
+	// fires, so it logs at most once per LOBBYPW_LOG_MS, with the count since the last line.
+	if (!gameStarted && msg->GameToJoin.pwTag == LOBBYPW_WIRE_TAG && m_hostWrongAnswers.holds( senderIP, pwNow ))
+	{
+		UnsignedInt dropped = 0;
+		if (m_hostWrongAnswers.log.due( pwNow, dropped ))
+		{
+			fprintf(stderr, "[LAN] answer from %d.%d.%d.%d not judged: it answered wrongly %d times (%u held answers since the last such line)\n",
+				PRINTF_IP_AS_4_INTS(senderIP), (Int)LOBBYPW_WRONG_ANSWERS, dropped);
+			fflush(stderr);
+		}
+		return;
+	}
+	// The answer is checked once (a right one consumes its challenge), and only from the address it was issued to.
+	auto answered = [&]() -> Bool
+	{
+		return checkPasswordResponse(msg->GameToJoin.pwChallenge, msg->GameToJoin.pwResponse, senderIP, pwNow);
+	};
+	Bool seatedByAnswer = FALSE;	// the gate admitted a right answer: the seat keeps its request, see LobbySeatProof
+	UnsignedByte reqDigest[LOBBYPW_DIGEST_BYTES];
+	gxJoinRequestDigest( msg, reqDigest );
+	Int reclaim = -1;				// a seat this address and name hold, given back only if the request passes every gate
 	if (!m_inLobby && m_currentGame && m_currentGame->getIP(0) == m_localIP)
 	{
-		if (m_currentGame->isGameInProgress())
+		if (gameStarted)
 		{
 			reply.messageType = LANMessage::MSG_JOIN_DENY;
 			reply.GameNotJoined.reason = LANAPIInterface::RET_GAME_STARTED;
@@ -486,30 +616,21 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 					&& m_currentGame->getIP(seated) == senderIP
 					&& seatedSlot->getName().compare(GetWindowsWideCharFieldAsWchar(msg->name)) == 0)
 				{
-					// GeneralsX: Clear the slot's accept.
-					// For a true retransmission this is a no-op - the peer has not seen our accept,
-					// so it cannot have readied up. For a crash-and-rejoin inside the 80 s reap
-					// window it is the fix: the old session's accept must not let the host start a
-					// match the returning player never re-consented to. Team, colour and start
-					// position deliberately survive - a quick reconnect keeping its seat is a
-					// feature; a stale consent is not. The options rebroadcast below propagates it.
-					seatedSlot->unAccept();
-
-					reply.messageType = LANMessage::MSG_JOIN_ACCEPT;
-					CopyWcharToWindowsWideChar(reply.GameJoined.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameJoined.gameName) - 1);
-					reply.GameJoined.slotPosition = seated;
-					reply.GameJoined.gameIP = m_localIP;
-					reply.GameJoined.playerIP = senderIP;
-					SimulationId::get().toWire( reply.GameJoined.sim );
-					reply.GameJoined.buildTag   = BUILDKIND_WIRE_TAG;
-					reply.GameJoined.buildFlags = gxLocalBuildKind();
-
-					fprintf(stderr, "[LAN] duplicate join request from %d.%d.%d.%d - re-sending accept for slot %d\n",
-						PRINTF_IP_AS_4_INTS(senderIP), seated);
-					fflush(stderr);
-
-					sendMessage(&reply, senderIP);
-					RequestGameOptions(GenerateGameOptionsString(), true);
+					// GeneralsX: At a password game only OUR LOST ACCEPT is re-sent here: the request that won this seat with a
+					// right answer, byte for byte, inside LOBBYPW_RESEND_MS (FOLLOWUP item 2). Address and name are all this
+					// path matches, and after a crash the relay can hand the address to someone else behind the same public
+					// IP (relay.js reclaim: same address, no secret), who can type the same name. Anything else - a holder
+					// back after a crash, an admin claim, that someone - passes every gate below like a new join, and only
+					// then gets this seat back (team, colour and start kept), instead of a refusal for the name it holds.
+					if (m_hostPwRequired && !m_hostSeatProof[seated].resent( reqDigest, timeGetTime() ))
+					{
+						reclaim = seated;
+						fprintf(stderr, "[LAN] join from %d.%d.%d.%d matches slot %d's address and name but not the request that won it - judged by the gates\n",
+							PRINTF_IP_AS_4_INTS(senderIP), seated);
+						fflush(stderr);
+						break;
+					}
+					reacceptSeat( seated, senderIP );
 					return;
 				}
 			}
@@ -607,14 +728,37 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 			// nothing. Runs after the SimID check and before the name and slot scans, so a refused joiner never reaches
 			// setSlot. NEEDS_PASSWORD is the honest first knock and is answered automatically; only BAD_PASSWORD
 			// reaches the player as an error.
+			// GeneralsX: THE ADMIN BYPASS (LobbyPassword.h): without a right answer, a joiner the relay names an admin is
+			// admitted. Asked about senderIP, and only when the relay delivered the request (viaRelay), so the address is
+			// the relay's attribution - never anything in the message: a copied admin request proves nothing.
 			if (canJoin && m_hostPwRequired)
 			{
-				const Bool offered = (msg->GameToJoin.pwTag == LOBBYPW_WIRE_TAG);
-				if (!offered || !checkPasswordResponse(msg->GameToJoin.pwChallenge, msg->GameToJoin.pwResponse))
+				const LobbyPwGate pwGate = LobbyPasswordGate( pwOffered, claimsAdmin, answered,
+					[&] { return relayProvesAdmin( senderIP, viaRelay ); } );
+				if (pwGate == LOBBYPW_GATE_DEFER)
+				{
+					fprintf(stderr, "[LAN] join from %d.%d.%d.%d waits: the relay was asked under %d ms ago - judged on its next re-send\n",
+						PRINTF_IP_AS_4_INTS(senderIP), (Int)LOBBYPW_ADMIN_ASK_EVERY_MS);
+					fflush(stderr);
+					return;
+				}
+				adminBypass = (pwGate == LOBBYPW_GATE_ADMIN);
+				seatedByAnswer = (pwGate == LOBBYPW_GATE_OPEN);
+				if (seatedByAnswer)
+					m_hostWrongAnswers.right( senderIP );
+				// Only a wrong answer to a live challenge issued to senderIP is BAD, so this counts only the sender's own guesses.
+				const Bool nowHeld = (pwGate == LOBBYPW_GATE_BAD) && m_hostWrongAnswers.wrong( senderIP, pwNow );
+				if (adminBypass)
+				{
+					fprintf(stderr, "[LAN] admin bypass: %d.%d.%d.%d joins without the lobby password - the relay names it an admin\n",
+						PRINTF_IP_AS_4_INTS(senderIP));
+					fflush(stderr);
+				}
+				else if (pwGate != LOBBYPW_GATE_OPEN)
 				{
 					reply.messageType            = LANMessage::MSG_JOIN_DENY;
-					reply.GameNotJoined.reason   = offered ? LANAPIInterface::RET_BAD_PASSWORD
-														  : LANAPIInterface::RET_NEEDS_PASSWORD;
+					reply.GameNotJoined.reason   = (pwGate == LOBBYPW_GATE_BAD) ? LANAPIInterface::RET_BAD_PASSWORD
+																			: LANAPIInterface::RET_NEEDS_PASSWORD;
 					reply.GameNotJoined.gameIP   = m_localIP;
 					reply.GameNotJoined.playerIP = senderIP;
 					CopyWcharToWindowsWideChar(reply.GameNotJoined.gameName, m_currentGame->getName().str(),
@@ -626,13 +770,20 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 					// consumed challenge and every retry would fail for the wrong reason.
 					reply.GameNotJoined.pwTag       = LOBBYPW_WIRE_TAG;
 					reply.GameNotJoined.pwSalt      = m_hostPwSalt;
-					reply.GameNotJoined.pwChallenge = issuePasswordChallenge();
+					reply.GameNotJoined.pwChallenge = issuePasswordChallenge( senderIP );
 
 					canJoin = false;
 
-					DEBUG_LOG(("LANAPI::handleRequestJoin - join refused from %d.%d.%d.%d: %s",
+					fprintf(stderr, "[LAN] join refused from %d.%d.%d.%d: %s%s%s\n",
 						PRINTF_IP_AS_4_INTS(senderIP),
-						offered ? "wrong password" : "no password supplied"));
+						(pwGate == LOBBYPW_GATE_BAD) ? "wrong password"
+							: (msg->GameToJoin.pwTag == LOBBYPW_WIRE_TAG) ? "an answer to a challenge no longer held" : "no password supplied",
+						claimsAdmin ? ", and the relay names no admin there" : "",
+						(reply.GameNotJoined.pwChallenge == 0) ? " (no challenge could be drawn)" : "");
+					if (nowHeld)
+						fprintf(stderr, "[LAN] %d.%d.%d.%d has answered wrongly %d times: not answered for %d s\n",
+							PRINTF_IP_AS_4_INTS(senderIP), (Int)LOBBYPW_WRONG_ANSWERS, (Int)LOBBYPW_WRONG_HOLD_MS / 1000);
+					fflush(stderr);
 				}
 			}
 
@@ -667,6 +818,26 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 			// are about to be refused for a duplicate name or a full game. They are emitted from
 			// the JOIN_ACCEPT branch below instead, so they appear exactly once, and only about
 			// a peer that actually got into a slot.
+
+			// GeneralsX: A request at a seated address and name that passed every gate above - the holder back after a
+			// crash with the password, or an admin the relay names now - gets its own seat back (FOLLOWUP item 2). Its
+			// request is now the one that won the seat, if an answer won it.
+			if (canJoin && reclaim >= 0)
+			{
+				if (seatedByAnswer)
+					m_hostSeatProof[reclaim].remember( reqDigest, timeGetTime() );
+				else
+					m_hostSeatProof[reclaim].clear();
+				m_hostSeat[reclaim].take( senderIP );
+				reacceptSeat( reclaim, senderIP );
+				// The bypass is never silent: a seat it newly gives is announced, once - not an admin's re-sent claim
+				// for the seat it already holds (join-hardening r2).
+				if (adminBypass && !m_hostSeatByAdmin[reclaim])
+					RequestChat(TheGameText->FETCH_OR_SUBSTITUTE_FORMAT("LAN:AdminJoined", L"Admin %ls joined without the password.",
+						GetWindowsWideCharFieldAsWchar(msg->name)), LANAPIInterface::LANCHAT_SYSTEM);
+				m_hostSeatByAdmin[reclaim] = adminBypass;
+				return;
+			}
 
 // TheSuperHackers @tweak Disables the duplicate serial check
 #if 0
@@ -774,6 +945,13 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 					newSlot.setLastHeard(timeGetTime());
 					newSlot.setSerial(msg->GameToJoin.serial);
 					m_currentGame->setSlot(player,newSlot);
+					// What won it, for the re-accept fast path: the answered request, or nothing (no password, or the bypass).
+					// A new seat starts with nothing of an earlier holder's, however the slot was opened.
+					m_hostSeatProof[player].clear();
+					if (seatedByAnswer)
+						m_hostSeatProof[player].remember( reqDigest, timeGetTime() );
+					m_hostSeatByAdmin[player] = adminBypass;
+					m_hostSeat[player].take( senderIP );
 					DEBUG_LOG(("LANAPI::handleRequestJoin - added player %ls at ip 0x%08x to the game", msg->name, senderIP));
 
 					// GeneralsX: Wrap WideCharWindows with GetWindowsWideCharFieldAsWchar (fighter19 pattern)
@@ -881,6 +1059,15 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP )
 	// player from the MSG_GAME_OPTIONS below.
 	sendMessage(&reply, senderIP);
 	RequestGameOptions(GenerateGameOptionsString(), true);
+
+	// GeneralsX: The admin bypass is never silent - strangers' private games are not entered invisibly. One line to the
+	// whole room, after the accept and the slot list, so the admin is seated and hears it too. Only on an accept: a
+	// bypass refused later (name, full) said nothing, and the re-accept of a lost accept returns above, so it is once.
+	if (adminBypass && reply.messageType == LANMessage::MSG_JOIN_ACCEPT)
+	{
+		RequestChat(TheGameText->FETCH_OR_SUBSTITUTE_FORMAT("LAN:AdminJoined", L"Admin %ls joined without the password.",
+			GetWindowsWideCharFieldAsWchar(msg->name)), LANAPIInterface::LANCHAT_SYSTEM);
+	}
 }
 
 void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP )
@@ -1226,9 +1413,9 @@ void LANAPI::handleJoinDeny( LANMessage *msg, UnsignedInt senderIP )
 			// here and turned straight into a second, answered request. Only a genuinely wrong
 			// password ever reaches the dialog.
 			//
-			// The retry budget is 1 and is reset only by a user-initiated RequestGameJoin. A host
+			// The budgets (LobbyJoinTally) are reset only by a user-initiated RequestGameJoin. A host
 			// that answers every attempt with NEEDS_PASSWORD - broken, or hostile - therefore
-			// costs us exactly one extra datagram, not a loop.
+			// costs us a few datagrams, not a loop.
 			if ((msg->GameNotJoined.reason == LANAPIInterface::RET_NEEDS_PASSWORD
 			  || msg->GameNotJoined.reason == LANAPIInterface::RET_BAD_PASSWORD)
 			 && msg->GameNotJoined.pwTag == LOBBYPW_WIRE_TAG)
@@ -1239,24 +1426,49 @@ void LANAPI::handleJoinDeny( LANMessage *msg, UnsignedInt senderIP )
 				m_joinPwOffered   = (m_joinPwChallenge != 0);
 
 				// Only NEEDS_PASSWORD is retried: BAD_PASSWORD means the held password is wrong, and re-sending it
-				// would just burn the new challenge. Budget is 3: the 1 Hz join-request reassert can make the host
-				// answer several knocks with NEEDS_PASSWORD plus a fresh challenge, and a budget of 1 treated the
-				// second deny as terminal. A hostile host costs three datagrams.
-				if (msg->GameNotJoined.reason == LANAPIInterface::RET_NEEDS_PASSWORD
-					&& m_joinPwOffered && !m_joinPassword.isEmpty() && m_joinPwAutoRetries < 3)
+				// would just burn the new challenge. Up to LOBBYPW_JOIN_ANSWERS answers: the 1 Hz join-request reassert
+				// can make the host answer several knocks with NEEDS_PASSWORD plus a fresh challenge, and a budget of 1
+				// treated the second deny as terminal. A hostile host costs that many datagrams.
+				// GeneralsX: No password to answer with: if the relay names OUR address an admin right now, knock again
+				// claiming it (LOBBYPW_ADMIN_TAG), and the host asks the relay itself - the only knock that costs it a
+				// relay ask, so ordinary joiners never wait behind a flood of them. The same fresh,
+				// nonce-tied GXAKR answer the host trusts, asked about ourselves, once per join: a later claim needs no
+				// second wait, during which the host's accept could queue behind a refusal (join-hardening r2).
+				// A relay that names nobody, or a host that still says no: the normal prompt.
+				// And once an answer or a claim is out, a refusal never ends the join (LobbyJoinTally::needs): it may
+				// answer an earlier request while the accept for a later one is on its way (join-hardening r3, r4).
+				if (msg->GameNotJoined.reason == LANAPIInterface::RET_NEEDS_PASSWORD)
 				{
-					++m_joinPwAutoRetries;
-					DEBUG_LOG(("LANAPI::handleJoinDeny - host wants a password; answering the challenge"));
-
-					// Unicast to the host that refused us rather than re-broadcasting: it is the
-					// only peer that can act on it, and the challenge is worthless to anyone else.
-					sendJoinRequest( msg->GameNotJoined.gameIP, senderIP );
-
-					// Stay in ACT_JOIN and give the second round trip a fresh deadline, otherwise
-					// a join that had already spent most of its timeout on the first knock would
-					// report RET_TIMEOUT while the answer was still in flight.
-					m_expiration = timeGetTime() + m_actionTimeout;
-					return;
+					unsigned char key[32];
+					const Bool mayClaim = m_joinPassword.isEmpty() && m_transport != nullptr && m_transport->isRelayEnabled();
+					const LobbyNeedsStep step = m_joinTally.needs( m_joinPwOffered && !m_joinPassword.isEmpty(), m_joinPwChallenge, mayClaim,
+						timeGetTime(), [&] {
+							if (!m_transport->refreshRelayAdminKeysNow( LOBBYPW_ADMIN_WAIT_MS ))
+								return LOBBYPW_ADMIN_LATER;
+							return m_transport->getRelayAdminKeyForIP( m_transport->getLocalVirtualIP(), key ) ? LOBBYPW_ADMIN_YES : LOBBYPW_ADMIN_NO;
+						} );
+					if (step == LOBBYPW_NEEDS_WAIT)
+					{
+						fprintf(stderr, "[LAN] host wants a password - waiting: an answer or claim of ours is out, or the relay has not said yet\n");
+						fflush(stderr);
+						return;
+					}
+					if (step != LOBBYPW_NEEDS_END)
+					{
+						if (step == LOBBYPW_NEEDS_CLAIM)
+						{
+							m_joinClaimAdmin = TRUE;
+							fprintf(stderr, "[LAN] host wants a password; the relay names us an admin - asking to be checked as one\n");
+							fflush(stderr);
+						}
+						// Unicast to the host that refused us rather than re-broadcasting: it is the only peer that can act
+						// on it, and the challenge is worthless to anyone else. Stay in ACT_JOIN and give the new request a
+						// fresh deadline, otherwise a join that had already spent most of its timeout on the first knock
+						// would report RET_TIMEOUT while the answer was still in flight.
+						sendJoinRequest( msg->GameNotJoined.gameIP, senderIP );
+						m_expiration = timeGetTime() + m_actionTimeout;
+						return;
+					}
 				}
 			}
 
@@ -1324,9 +1536,11 @@ void LANAPI::handleRequestGameLeave( LANMessage *msg, UnsignedInt senderIP )
 					if (AmIHost())
 					{
 						// remove the deadbeat
+						endRemovedHostSeats();				// GeneralsX: a seat the host took away already ended as a kick
 						LANGameSlot slot;
 						slot.setState(SLOT_OPEN);
 						m_currentGame->setSlot( player, slot );
+						endHostSeat( player, FALSE );		// GeneralsX: nor can the join that took it seat it again
 					}
 					// GeneralsX: A remote leave is never ours (update() drops our own
 					// datagrams), but OnPlayerLeave reads our own name as "we are leaving" - and the name is the

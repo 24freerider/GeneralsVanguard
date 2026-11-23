@@ -261,6 +261,10 @@ const UnsignedInt SIMID_WIRE_TAG = 0x53494431u; // 'SID1'
 // the tag is 0 unless deliberately written; a pre-feature peer's dead bytes have a 2^-32 chance
 // of reading as present, and even then the digest that follows cannot match.
 const UnsignedInt LOBBYPW_WIRE_TAG = 0x47585057u; // 'GXPW'
+// GeneralsX: pwTag on a join request that carries NO answer and asks the host to check it as an admin (the admin bypass,
+// LobbyPassword.h). Only these knocks spend a relay ask, so ordinary joiners never wait in that line. A
+// host without the bypass reads it as "no password offered" and answers NEEDS_PASSWORD, the normal prompt.
+const UnsignedInt LOBBYPW_ADMIN_TAG = 0x47585041u; // 'GXPA'
 
 // Build-kind detection, so a lobby can see what its peers run. sourceID digests the simulation source, not the
 // compiled binary, so a debug and a release build of one commit share a sourceID but pace differently.
@@ -1026,6 +1030,19 @@ public:
 
 	Bool isHostingWithPassword() const { return m_hostPwRequired; }
 	Bool isHostingPrivate() const { return m_hostPrivate; }
+#if defined(GX_TEST_INSTRUMENTS)
+	/// GX_TEST_KICK_SLOT (HeadlessMatch, net-kill-gates.sh pw-kick): the host holds the first join request that answers a
+	/// second challenge from one address, as if delayed in flight, and drops its copies. TRUE when `msg` was held or dropped.
+	Bool testHoldLateAnswer( const LANMessage *msg, UnsignedInt senderIP, Bool viaRelay );
+	Bool testReleaseLateAnswer();		///< judges the held request now; FALSE when none was held
+private:
+	LANMessage	m_testLate;
+	UnsignedInt	m_testLateIP;
+	Bool		m_testLateVia;
+	Int			m_testLateState;		///< 0 nothing held, 1 held, 2 released
+	UnsignedInt	m_testFirstAnswer;		///< the first challenge answered to us
+	UnsignedInt	m_testFirstAnswerIP;	///< ...and who answered it: only that address's second answer is held
+#endif
 private:
 
 	// GeneralsX: Password state. See LobbyPassword.h for the protocol.
@@ -1037,9 +1054,13 @@ private:
 	UnsignedByte	m_hostPwVerifier[LOBBYPW_DIGEST_BYTES];
 	/// Challenges handed out and not yet answered. 0 == free slot. Single use: consumed on the
 	/// first response that matches it, so a captured join packet cannot be replayed.
-	UnsignedInt		m_hostPwChallenge[LOBBYPW_CHALLENGE_RING];
-	UnsignedInt		m_hostPwChallengeTime[LOBBYPW_CHALLENGE_RING];
-	Int						m_hostPwChallengeNext;
+	LobbyChallengeRing	m_hostPwChallenges;													///< outstanding challenges, each bound to its address
+	LobbyAdminAsks	m_hostAdminAsks;												///< relayProvesAdmin's ask budget and its line of deferred joiners
+	LobbySeatProof	m_hostSeatProof[MAX_SLOTS];										///< the answered request that won each slot, for the re-accept fast path
+	Bool			m_hostSeatByAdmin[MAX_SLOTS];									///< the bypass gave this seat: the room was told once already
+	LobbySeatHolder	m_hostSeat[MAX_SLOTS];											///< who holds each seat
+	LobbyKickHolds	m_hostKickHolds;												///< the addresses just kicked, not answered for a while
+	LobbyWrongAnswers	m_hostWrongAnswers;											///< wrong password answers per address, and the holds they earn
 	/// TRUE while this host does not want to be listed. Local policy, not part of the game state -
 	/// see the note in RequestGameOptions for why it is not advertised or persisted.
 	Bool					m_hostPrivate;
@@ -1052,7 +1073,8 @@ private:
 	UnsignedInt		m_joinPwSalt;
 	UnsignedInt		m_joinPwChallenge;
 	Bool					m_joinPwOffered;												///< we hold a usable salt/challenge pair
-	Int						m_joinPwAutoRetries;										///< bounded, so a hostile host cannot loop us
+	Bool					m_joinClaimAdmin;												///< the next join request claims admin (no answer); one-shot
+	LobbyJoinTally			m_joinTally;														///< this join's requests, refusals, answers and claims (bounded: a hostile host cannot loop us)
 
 	/// Set when a game is created, cleared once the game-options chat listbox has been told what
 	/// state this lobby is in. Deferred for the same reason the tier2 SimID warnings are - see
@@ -1131,10 +1153,13 @@ protected:
 	/// reassert timer in update() without re-printing the transfer notice or re-arming the burst.
 	void sendHasMapNow();
 	/// Host: mint a fresh single-use challenge and record it. Never returns 0.
-	UnsignedInt issuePasswordChallenge();
+	UnsignedInt issuePasswordChallenge( UnsignedInt ip );
 	/// Host: does `response` answer `challenge` with our verifier? Consumes the challenge on a
 	/// match, so the same packet cannot be replayed.
-	Bool checkPasswordResponse( UnsignedInt challenge, const UnsignedByte *response );
+	Bool checkPasswordResponse( UnsignedInt challenge, const UnsignedByte *response, UnsignedInt ip, UnsignedInt now );
+	/// Host: does the relay's fresh admin answer (GXAKR) name the member at `vip`? The admin bypass - see LobbyPassword.h.
+	/// `vip` must be the address the relay stamped on the datagram (`viaRelay`), never anything the joiner wrote.
+	LobbyAdminAnswer relayProvesAdmin( UnsignedInt vip, Bool viaRelay );
 	/// Bind a new password (or clear it, on an empty string). Derives a fresh salt, so changing
 	/// the password invalidates every response computed against the old one.
 	void setHostPassword( const AsciiString &password );
@@ -1160,7 +1185,10 @@ protected:
 	void handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP );
 	void handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP );
-	void handleRequestJoin( LANMessage *msg, UnsignedInt senderIP );
+	void handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool viaRelay );
+	void reacceptSeat( Int seated, UnsignedInt senderIP );		///< GeneralsX: re-send the accept for a seat senderIP holds
+	void endHostSeat( Int slot, Bool kicked );					///< GeneralsX: a seat ends: a leave, or the host taking it away (kicked)
+	void endRemovedHostSeats();									///< GeneralsX: ends every seat its holder no longer holds, as a kick
 	void handleJoinAccept( LANMessage *msg, UnsignedInt senderIP );
 	void handleJoinDeny( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestGameLeave( LANMessage *msg, UnsignedInt senderIP );

@@ -1510,6 +1510,22 @@ Bool Transport::requestRelayIdentity( const char *relayHost, const char *room,
 	if (relayAddr == 0 || relayAddr == INADDR_NONE)
 		return FALSE;
 
+#if defined(GX_TEST_INSTRUMENTS)
+	// GX_TEST_RELAY_ID=<a.b.c.d> - a TEST INSTRUMENT: no GXWHO; register as this address, the way a client that names the
+	// id it wants does (relay.js lets the same machine claim a lapsed holder's id without its secret). scripts/test/
+	// net-kill-gates.sh pw-seat-takeover: a restarted peer comes back on the crashed holder's address.
+	if (const char *want = getenv("GX_TEST_RELAY_ID"))
+	{
+		const UnsignedInt id = ResolveIP(AsciiString(want));
+		if (id != 0 && id != INADDR_NONE)
+		{
+			fprintf(stderr, "[GXFORGE] relay identity %s taken without GXWHO\n", want);
+			outVirtualIP = id;
+			return TRUE;
+		}
+	}
+#endif
+
 	// A throwaway socket on an ephemeral port. Deliberately NOT the game's port: this runs before
 	// the real transport binds, and reusing 8086 here would collide with it a moment later. The
 	// caller's socket when it hands one in (enterRelayRoom keeps the first ask's endpoint alive
@@ -2049,9 +2065,13 @@ Bool Transport::refreshRelayAdminKeysNow( UnsignedInt timeoutMs )
 {
 	if (!m_relayEnabled || !m_udpsock || m_relayRoom[0] == '\0')
 		return FALSE;
-	static UnsignedInt s_nonceSalt = 0x9E3779B9u;
-	s_nonceSalt = s_nonceSalt * 1664525u + 1013904223u + timeGetTime();
-	m_akqNonce = s_nonceSalt | 1u;			// never 0, which means "nothing asked"
+	// GeneralsX: not an LCG over uptime, which any room member's claim knock makes us reveal once a second (seat-rules review P3-2).
+	// All 32 bits, never 0 (which means "nothing asked") and never the last one, so a late answer to it cannot pass.
+	UnsignedInt nonce;
+	do
+		nonce = LobbyPasswordRandom();
+	while (nonce == 0 || nonce == m_akqNonce);
+	m_akqNonce = nonce;
 	m_akrFresh = FALSE;
 	m_akrCount = 0;
 	char line[80];
@@ -4694,15 +4714,13 @@ Bool Transport::init( UnsignedInt ip, UnsignedShort port )
 	}
 
 	// ------- Clear buffers --------
-	int i=0;
-	for (; i<MAX_MESSAGES; ++i)
-	{
-		m_outBuffer[i].length = 0;
-		m_inBuffer[i].length = 0;
+	// GeneralsX: whole slots, the alignment pad included (NetworkDefs.h), so no slot ever holds an indeterminate byte.
+	memset(m_outBuffer, 0, sizeof(m_outBuffer));
+	memset(m_inBuffer, 0, sizeof(m_inBuffer));
 #if defined(RTS_DEBUG)
-		m_delayedInBuffer[i].message.length = 0;
+	memset(m_delayedInBuffer, 0, sizeof(m_delayedInBuffer));
 #endif
-	}
+	int i=0;
 	for (i=0; i<MAX_TRANSPORT_STATISTICS_SECONDS; ++i)
 	{
 		m_incomingBytes[i] = 0;
@@ -5034,7 +5052,8 @@ Bool Transport::doRecv()
 	// The max game packet size needs to be smaller than max udp payload by sizeof(TransportMessageHeader)
 	// But the max network message size needs to include the bytes of the transport message header and equal the max udp payload
 	// Therefore, when receiving data we use the max udp payload size to receive the game packet payload and network header
-	TransportMessage incomingMessage;
+	// GeneralsX: decryptBuf reads it as UnsignedInt words, and a packed struct alone promises no alignment.
+	alignas(4) TransportMessage incomingMessage;
 	unsigned char *buf = (unsigned char *)&incomingMessage;
 	int len = MAX_NETWORK_MESSAGE_LEN;
 
@@ -5299,6 +5318,7 @@ Bool Transport::doRecv()
 					// below, so simulated latency does not quietly opt out of it.
 					m_delayedInBuffer[bufferIndex].message.addr = senderAddr;
 					m_delayedInBuffer[bufferIndex].message.port = ntohs(from.sin_port);
+					m_delayedInBuffer[bufferIndex].message.viaRelay = fromRelay;
 					memcpy(&m_delayedInBuffer[bufferIndex].message, buf, len);
 					++bufferIndex;
 					break;
@@ -5331,6 +5351,7 @@ Bool Transport::doRecv()
 				// stops short of these fields.
 				m_inBuffer[bufferIndex].addr = senderAddr;
 				m_inBuffer[bufferIndex].port = ntohs(from.sin_port);
+				m_inBuffer[bufferIndex].viaRelay = fromRelay;	// the lobby admin bypass trusts addr only when this is set
 				memcpy(&m_inBuffer[bufferIndex], buf, len);
 				++bufferIndex;
 				break;

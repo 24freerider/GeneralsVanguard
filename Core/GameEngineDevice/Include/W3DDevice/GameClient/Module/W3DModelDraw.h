@@ -383,6 +383,10 @@ public:
 	virtual Bool getCurrentWorldspaceClientBonePositions(const char* boneName, Matrix3D& transform) const override;
 	virtual Bool getProjectileLaunchOffset(const ModelConditionFlags& condition, WeaponSlotType wslot, Int specificBarrelToUse, Matrix3D* launchPos, WhichTurretType tur, Coord3D* turretRotPos, Coord3D* turretPitchPos = nullptr) const override;
 	virtual void updateProjectileClipStatus( UnsignedInt shotsRemaining, UnsignedInt maxShots, WeaponSlotType slot ) override; ///< This will do the show/hide work if ProjectileBoneFeedbackEnabled is set.
+#if RTS_ZEROHOUR
+	/// GeneralsX (perf61 R2): updateProjectileClipStatus returns at once for every slot without ProjectileBoneFeedbackEnabledSlots
+	virtual Bool gxHasProjectileClipFeedback() const override { return getW3DModelDrawModuleData()->m_projectileBoneFeedbackEnabledSlots != 0; }
+#endif
 	virtual void updateDrawModuleSupplyStatus( Int maxSupply, Int currentSupply ) override; ///< This will do visual feedback on Supplies carried
 	virtual void notifyDrawModuleDependencyCleared() override {}///< if you were waiting for something before you drew, it's ready now
 

@@ -660,6 +660,9 @@ public:
 	void reloadAmmo(const Object *source);
 
 	WeaponStatus getStatus() const;
+	/// GeneralsX (perf61 R2): getStatus writes back nothing now, nor at any later frame until fire, reload, pre-attack,
+	/// setClipPercentFull, transferNextShotStatsFrom or a new weapon changes what it reads (ObjectWeaponStatusHelper rests on this)
+	Bool gxIsStatusSettled() const;
 
 	/// Some AI needs to know when the soonest I can possibly next shoot.  Bonuses have been figured into this number already.
 	UnsignedInt getPossibleNextShotFrame() const { return m_whenWeCanFireAgain; }

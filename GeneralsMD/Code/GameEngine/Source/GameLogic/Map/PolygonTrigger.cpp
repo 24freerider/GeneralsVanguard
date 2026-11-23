@@ -39,6 +39,8 @@
 PolygonTrigger *PolygonTrigger::ThePolygonTriggerListPtr = nullptr;
 Int PolygonTrigger::s_currentID = 1;
 UnsignedInt PolygonTrigger::s_gxListGeneration = 1;
+Bool PolygonTrigger::s_gxTriggerGridStale = true;
+Bool PolygonTrigger::s_gxTriggerBoundsDirty = false;
 /**
  PolygonTrigger - Constructor.
 */
@@ -311,6 +313,116 @@ void PolygonTrigger::updateBounds()	const
 
 
 /**
+ PolygonTrigger::gxTriggersNear - GeneralsX (port of Reforged da2d088eb, Olcay Seygan): the triggers whose bounds can hold a
+ point, in list order.
+
+ Every object that moves a whole map unit asked every trigger of the map whether it now stands inside
+ (Object::setTriggerAreaFlagsForChangeInPosition), nearly all of them refusing it on the bounds test that opens pointInTrigger.
+ The answer comes from a grid of those bounds instead, rebuilt when the list or a trigger's points change. pointInTrigger still
+ decides on every trigger listed; a trigger missing from a cell is one whose bounds refuse every point in that cell.
+*/
+const std::vector<const PolygonTrigger*> &PolygonTrigger::gxTriggersNear(const ICoord3D &point)
+{
+	typedef std::vector<const PolygonTrigger*> TriggerList;
+	// Trade-off: at most 4096 cells and 2^18 cell entries (2 MB): a cell grows from 256 units until both fit, or down to one cell
+	// that holds the whole list once (the walk it replaces; a map of more than 2^18 triggers gets that, one
+	// pointer per trigger), so many map-wide triggers cost no more; a smarter index only if such maps appear.
+	enum { GRID_MAX_CELLS = 4096, GRID_MAX_ENTRIES = 1 << 18 };
+	static std::vector<TriggerList> cells;
+	static std::vector<IRegion2D> indexed;	// every trigger's bounds as the grid was built from them, in list order
+	static Int64 loX = 0, loY = 0, cellSize = 256, cellsX = 0, cellsY = 0;
+	static const TriggerList none;
+
+	if (s_gxTriggerBoundsDirty && !s_gxTriggerGridStale)
+	{
+		// only z moved: refresh every dirty trigger's bounds as the walk did (one pass over the list, its cost), and rebuild
+		// only if a refreshed box is not the one the grid was built from (bounds a save left out of step with its points)
+		s_gxTriggerBoundsDirty = false;
+		size_t i = 0;
+		for (const PolygonTrigger *t = getFirstPolygonTrigger(); t; t = t->getNext(), ++i)
+		{
+			if (t->m_boundsNeedsUpdate)
+				t->updateBounds();
+			if (i >= indexed.size() || indexed[i].lo.x != t->m_bounds.lo.x || indexed[i].lo.y != t->m_bounds.lo.y
+					|| indexed[i].hi.x != t->m_bounds.hi.x || indexed[i].hi.y != t->m_bounds.hi.y)
+				s_gxTriggerGridStale = true;
+		}
+		if (i != indexed.size())
+			s_gxTriggerGridStale = true;
+	}
+
+	if (s_gxTriggerGridStale)
+	{
+		s_gxTriggerGridStale = false;	// a flag, not a counter: nothing can wrap round to a stale grid
+		s_gxTriggerBoundsDirty = false;	// the rebuild refreshes every dirty bound
+		cells.clear();
+		indexed.clear();
+		cellsX = cellsY = 0;
+
+		// the bounds pointInTrigger tests, brought up to date as the walk this replaces did on every move: it asked every
+		// trigger (pointInTrigger calls updateBounds on a dirty one), so every trigger's bounds are refreshed here, even one
+		// with no points, and no dirty bit outlives this call that the walk would have cleared
+		Int64 hiX = 0, hiY = 0;
+		Bool any = false;
+		for (const PolygonTrigger *t = getFirstPolygonTrigger(); t; t = t->getNext())
+		{
+			if (t->m_boundsNeedsUpdate)
+				t->updateBounds();
+			indexed.push_back(t->m_bounds);
+			if (t->m_numPoints == 0)
+				continue;		// no edge to cross: pointInTrigger refuses every point
+			if (t->m_bounds.lo.x > t->m_bounds.hi.x || t->m_bounds.lo.y > t->m_bounds.hi.y)
+				continue;		// refuses every point on the bounds test (only a save can hold such bounds)
+			if (!any || t->m_bounds.lo.x < loX) loX = t->m_bounds.lo.x;
+			if (!any || t->m_bounds.lo.y < loY) loY = t->m_bounds.lo.y;
+			if (!any || t->m_bounds.hi.x > hiX) hiX = t->m_bounds.hi.x;
+			if (!any || t->m_bounds.hi.y > hiY) hiY = t->m_bounds.hi.y;
+			any = true;
+		}
+		if (!any)
+			return none;
+
+		cellSize = 256;
+		for (;;)
+		{
+			cellsX = (hiX - loX) / cellSize + 1;
+			cellsY = (hiY - loY) / cellSize + 1;
+			if (cellsX * cellsY <= GRID_MAX_CELLS)
+			{
+				Int64 entries = 0;
+				for (const PolygonTrigger *t = getFirstPolygonTrigger(); t && entries <= GRID_MAX_ENTRIES; t = t->getNext())
+				{
+					if (t->m_numPoints == 0 || t->m_bounds.lo.x > t->m_bounds.hi.x || t->m_bounds.lo.y > t->m_bounds.hi.y)
+						continue;
+					entries += ((t->m_bounds.hi.x - loX) / cellSize - (t->m_bounds.lo.x - loX) / cellSize + 1)
+						* ((t->m_bounds.hi.y - loY) / cellSize - (t->m_bounds.lo.y - loY) / cellSize + 1);
+				}
+				if (entries <= GRID_MAX_ENTRIES || cellsX * cellsY == 1)
+					break;
+			}
+			cellSize *= 2;
+		}
+		cells.resize((size_t)(cellsX * cellsY));
+		for (const PolygonTrigger *t = getFirstPolygonTrigger(); t; t = t->getNext())
+		{
+			if (t->m_numPoints == 0 || t->m_bounds.lo.x > t->m_bounds.hi.x || t->m_bounds.lo.y > t->m_bounds.hi.y)
+				continue;
+			const Int64 x0 = (t->m_bounds.lo.x - loX) / cellSize, x1 = (t->m_bounds.hi.x - loX) / cellSize;
+			const Int64 y0 = (t->m_bounds.lo.y - loY) / cellSize, y1 = (t->m_bounds.hi.y - loY) / cellSize;
+			for (Int64 y = y0; y <= y1; ++y)
+				for (Int64 x = x0; x <= x1; ++x)
+					cells[(size_t)(y * cellsX + x)].push_back(t);
+		}
+	}
+
+	// a point outside every trigger's bounds is outside the grid: no trigger can accept it
+	const Int64 dx = (Int64)point.x - loX, dy = (Int64)point.y - loY;
+	if (cellsX == 0 || dx < 0 || dy < 0 || dx / cellSize >= cellsX || dy / cellSize >= cellsY)
+		return none;
+	return cells[(size_t)((dy / cellSize) * cellsX + dx / cellSize)];
+}
+
+/**
  PolygonTrigger::addPolygonTrigger adds a trigger to the list of triggers.
 */
 void PolygonTrigger::addPolygonTrigger(PolygonTrigger *pTrigger)
@@ -322,6 +434,7 @@ void PolygonTrigger::addPolygonTrigger(PolygonTrigger *pTrigger)
 	pTrigger->m_nextPolygonTrigger = ThePolygonTriggerListPtr;
 	ThePolygonTriggerListPtr = pTrigger;
 	++s_gxListGeneration;
+	s_gxTriggerGridStale = true;	// GeneralsX: gxTriggersNear
 }
 
 /**
@@ -348,6 +461,7 @@ void PolygonTrigger::removePolygonTrigger(PolygonTrigger *pTrigger)
 	}
 	pTrigger->m_nextPolygonTrigger = nullptr;
 	++s_gxListGeneration;
+	s_gxTriggerGridStale = true;	// GeneralsX: gxTriggersNear
 }
 
 /**
@@ -360,6 +474,7 @@ void PolygonTrigger::deleteTriggers()
 	s_currentID = 1;
 	deleteInstance(pList);
 	++s_gxListGeneration;
+	s_gxTriggerGridStale = true;	// GeneralsX: gxTriggersNear
 }
 
 /**
@@ -376,6 +491,7 @@ void PolygonTrigger::addPoint(const ICoord3D &point)
 	m_points[m_numPoints] = point;
 	m_numPoints++;
 	m_boundsNeedsUpdate = true;
+	s_gxTriggerGridStale = true;	// GeneralsX: gxTriggersNear
 }
 
 /**
@@ -394,6 +510,13 @@ void PolygonTrigger::setPoint(const ICoord3D &point, Int ndx)
 	if (ndx>m_numPoints) { // Can't skip points.
 		return;
 	}
+	// GeneralsX: gxTriggersNear. A water level change (TerrainLogic::setWaterHeight, every frame of a scripted transition) moves
+	// z alone: the cells stay, but the bounds go dirty and the walk the grid replaces refreshed them on the next move,
+	// so that is re-checked there; an x or y move rebuilds.
+	if (m_points[ndx].x != point.x || m_points[ndx].y != point.y)
+		s_gxTriggerGridStale = true;
+	else
+		s_gxTriggerBoundsDirty = true;
 	m_points[ndx] = point;
 	m_boundsNeedsUpdate = true;
 }
@@ -421,6 +544,7 @@ void PolygonTrigger::insertPoint(const ICoord3D &point, Int ndx)
 	m_points[ndx] = point;
 	m_numPoints++;
 	m_boundsNeedsUpdate = true;
+	s_gxTriggerGridStale = true;	// GeneralsX: gxTriggersNear
 }
 
 /**
@@ -438,6 +562,7 @@ void PolygonTrigger::deletePoint(Int ndx)
 	}
 	m_numPoints--;
 	m_boundsNeedsUpdate = true;
+	s_gxTriggerGridStale = true;	// GeneralsX: gxTriggersNear
 }
 
 void PolygonTrigger::getCenterPoint(Coord3D* pOutCoord)	const
@@ -571,6 +696,10 @@ void PolygonTrigger::xfer( Xfer *xfer )
 
 	// bounds need update
 	xfer->xferBool( &m_boundsNeedsUpdate );
+
+	// GeneralsX: a load wrote points and bounds straight in (gxTriggersNear)
+	if( xfer->getXferMode() == XFER_LOAD )
+		s_gxTriggerGridStale = true;
 
 }
 

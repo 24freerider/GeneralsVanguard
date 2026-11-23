@@ -1,6 +1,6 @@
 # Lines of code by origin
 
-Measured on `v0.9.79` with [`scripts/tooling/line-origin.py`](../scripts/tooling/line-origin.py). Each line counts
+Measured on `v0.9.80` with [`scripts/tooling/line-origin.py`](../scripts/tooling/line-origin.py). Each line counts
 toward the earliest of these that already has it (whitespace-only edits keep the older owner, as `git blame -w`
 does): EA's release, TheSuperHackers' mainline (merge base `f51b2804`, or `3fcbbb4d` for fixes ported later), the
 Fighter19 → fbraz3 → ammaarreshi line (`c5c8c4d3`), and otherwise this fork. Engine C/C++ is every `.c .cc .cpp .h
@@ -8,15 +8,15 @@ Fighter19 → fbraz3 → ammaarreshi line (`c5c8c4d3`), and otherwise this fork.
 
 | Engine C/C++ | Lines | Share |
 |---|---:|---:|
-| EA's 2003 release | 1,408,065 | 70.8% |
+| EA's 2003 release | 1,408,057 | 70.8% |
 | TheSuperHackers | 216,207 | 10.9% |
-| Fighter19 / fbraz3 / ammaarreshi, not in upstream | 26,979 | 1.4% |
-| This fork | 336,223 | 16.9% |
-| **Total** | **1,987,474** | |
+| Fighter19 / fbraz3 / ammaarreshi, not in upstream | 26,978 | 1.4% |
+| This fork | 337,591 | 17.0% |
+| **Total** | **1,988,833** | |
 
-Of this fork's 336,223 engine lines, 45,529 are vendored third-party code (Vulkan Memory Allocator, volk, AMD
+Of this fork's 337,591 engine lines, 45,529 are vendored third-party code (Vulkan Memory Allocator, volk, AMD
 FidelityFX FSR 1, dr_wav/dr_mp3), 30,576 are SPIR-V shader bytecode generated into headers, 34,867 are tests, and
-225,251 are hand-written engine code. Outside the engine C/C++, most lines are this fork's: the build and packaging
+226,619 are hand-written engine code. Outside the engine C/C++, most lines are this fork's: the build and packaging
 scripts, the data generators, and the generated [`THIRD_PARTY_NOTICES.txt`](../THIRD_PARTY_NOTICES.txt).
 
 To reproduce, fetch the base commits (all public) and run the script:
@@ -24,7 +24,7 @@ To reproduce, fetch the base commits (all public) and run the script:
 ```sh
 git fetch https://github.com/TheSuperHackers/GeneralsGameCode 3fcbbb4dcaabb59db23cbdecd2cd7ee93d599248
 git fetch https://github.com/ammaarreshi/Generals-Mac-iOS-iPad c5c8c4d3e757033d9ab464f6bd6e15e91e0e742f
-python3 scripts/tooling/line-origin.py v0.9.79 \
+python3 scripts/tooling/line-origin.py v0.9.80 \
     EA=0a05454d8574207440a5fb15241b98ad0b435590 \
     TheSuperHackers=f51b28047a8f6f1e3e6f227c32aa96e52d360fef,3fcbbb4dcaabb59db23cbdecd2cd7ee93d599248 \
     lineage=c5c8c4d3e757033d9ab464f6bd6e15e91e0e742f

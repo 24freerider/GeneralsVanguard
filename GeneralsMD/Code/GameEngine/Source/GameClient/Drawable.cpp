@@ -5738,6 +5738,22 @@ void Drawable::updateDrawableClipStatus( UnsignedInt shotsRemaining, UnsignedInt
 
 //-------------------------------------------------------------------------------------------------
 // GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
+// GeneralsX (perf61 R2): whether updateDrawableClipStatus above can do anything - a draw module with projectile bone feedback.
+// Fixed by the drawable's module data; ObjectWeaponStatusHelper may rest only on a drawable without one.
+Bool Drawable::gxHasProjectileClipFeedback()
+{
+	for (DrawModule** dm = getDrawModulesNonDirty(); *dm; ++dm)
+	{
+		const ObjectDrawInterface* di = (*dm)->getObjectDrawInterface();
+		if (di && di->gxHasProjectileClipFeedback())
+			return TRUE;
+	}
+	return FALSE;
+}
+// GX-SIMID-END
+
+//-------------------------------------------------------------------------------------------------
+// GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
 void Drawable::updateDrawableSupplyStatus( Int maxSupply, Int currentSupply )
 {
 	for (DrawModule** dm = getDrawModules(); *dm; ++dm)

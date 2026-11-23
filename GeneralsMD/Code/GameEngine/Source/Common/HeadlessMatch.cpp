@@ -1079,6 +1079,52 @@ Bool HeadlessMatch::driveLobby()
 				return FALSE;
 		}
 
+#if defined(GX_TEST_INSTRUMENTS)
+		// GX_TEST_KICK_SLOT=<n>|none[,<ms>] - a TEST INSTRUMENT (net-kill-gates.sh pw-kick): once the peers accepted, open
+		// slot n the way the lobby UI's player box does (LanGameOptionsMenu.cpp: the slot is changed directly and LANAPI is
+		// not told), or kick nobody ("none", the control). <ms> later (default: past the kick's hold, LOBBYPW_KICK_HOLD_MS)
+		// judge the late answer LANAPI held (testHoldLateAnswer), log every seat, and end without a match.
+		if (const char *kick = getenv("GX_TEST_KICK_SLOT"))
+		{
+			LANGameInfo *game = TheLAN->GetMyGame();
+			const Int n = (strncmp(kick, "none", 4) == 0) ? -1 : atoi(kick);
+			const char *comma = strchr(kick, ',');
+			const UnsignedInt releaseMs = (comma != nullptr) ? (UnsignedInt)atoi(comma + 1) : (UnsignedInt)LOBBYPW_KICK_HOLD_MS + 1000;
+			if (n >= 1 && n < MAX_SLOTS && game->getLANSlot(n)->getState() == SLOT_PLAYER)
+			{
+				UnicodeString name = game->getPlayerName(n);
+				game->getLANSlot(n)->setState(SlotState(SLOT_OPEN));
+				game->resetAccepted();
+				TheLAN->OnPlayerLeave(name);
+				headlessLog("[GXKICK] slot %d opened the way the lobby UI does", n);
+			}
+			else if (n >= 0)
+			{
+				headlessLog("[GXKICK] slot %d holds no player - nothing kicked", n);
+				return FALSE;
+			}
+			UnsignedInt until = timeGetTime() + releaseMs;
+			pumpUntil([&until]{ return (Int)(timeGetTime() - until) >= 0; }, releaseMs + 5000, "the kick to settle");
+			if (!TheLAN->testReleaseLateAnswer())
+			{
+				headlessLog("[GXKICK] no late answer was held");
+				return FALSE;
+			}
+			until = timeGetTime() + 3000;
+			pumpUntil([&until]{ return (Int)(timeGetTime() - until) >= 0; }, 8000, "the late answer to settle");
+			for (Int s = 1; s < MAX_SLOTS; ++s)
+			{
+				const LANGameSlot *slot = game->getLANSlot(s);
+				if (slot->getState() == SLOT_PLAYER)
+					headlessLog("[GXKICK] after the late answer: slot %d player %d.%d.%d.%d", s, PRINTF_IP_AS_4_INTS(slot->getIP()));
+				else if (s == n)
+					headlessLog("[GXKICK] after the late answer: slot %d open", s);
+			}
+			headlessLog("[GXKICK] done - no match");
+			return FALSE;
+		}
+#endif
+
 		// GX_TEAMS=<t0>,<t1>,... - a lobby team per slot, '-' to leave
 		// one alone. Applied only now, because a join replaces the slot
 		// and with it any team set earlier. Then un-accept and re-publish, exactly as a UI team change

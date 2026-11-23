@@ -159,6 +159,14 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	m_hasMapBurstNext = 0;
 	m_hasMapBurstLeft = 0;
 	memset(&m_lastJoinRequest, 0, sizeof(m_lastJoinRequest));
+#if defined(GX_TEST_INSTRUMENTS)
+	memset(&m_testLate, 0, sizeof(m_testLate));
+	m_testLateIP = 0;
+	m_testLateVia = FALSE;
+	m_testLateState = 0;
+	m_testFirstAnswer = 0;
+	m_testFirstAnswerIP = 0;
+#endif
 	m_lastJoinRequestDest = 0;
 	m_lastJoinRequestValid = FALSE;
 	m_joinResendNext = 0;
@@ -207,9 +215,16 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	m_hostPwRequired = FALSE;
 	m_hostPwSalt = 0;
 	memset(m_hostPwVerifier, 0, sizeof(m_hostPwVerifier));
-	memset(m_hostPwChallenge, 0, sizeof(m_hostPwChallenge));
-	memset(m_hostPwChallengeTime, 0, sizeof(m_hostPwChallengeTime));
-	m_hostPwChallengeNext = 0;
+	m_hostPwChallenges.reset();
+	m_hostAdminAsks.reset();
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		m_hostSeatProof[i].clear();
+		m_hostSeatByAdmin[i] = FALSE;
+		m_hostSeat[i].ip = 0;
+	}
+	m_hostKickHolds.reset();
+	m_hostWrongAnswers.reset();
 	m_hostPrivate = FALSE;
 
 	m_joinPassword.clear();
@@ -217,7 +232,8 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	m_joinPwSalt = 0;
 	m_joinPwChallenge = 0;
 	m_joinPwOffered = FALSE;
-	m_joinPwAutoRetries = 0;
+	m_joinClaimAdmin = FALSE;
+	m_joinTally.reset();
 	m_pendingLobbyNotice = FALSE;
 
 	// GeneralsX: Headless and scripted peers have no chat box, so the
@@ -673,7 +689,10 @@ void LANAPI::update()
 		}
 	}
 
-	if( now > m_lastUpdate + LANAPIUpdateDelay)
+	// GeneralsX: Elapsed time, not an absolute tick: `m_lastUpdate + delay` wraps with the 32-bit clock (49.7 days) and the
+	// comparison would then hold the lobby pump for a whole cycle. Likewise the action deadline
+	// and the join re-send below.
+	if( (UnsignedInt)(now - m_lastUpdate) > LANAPIUpdateDelay)
 	{
 		m_lastUpdate = now;
 	}
@@ -765,7 +784,11 @@ void LANAPI::update()
 				// Joining games
 			case LANMessage::MSG_REQUEST_JOIN:				// Let me in!  Let me in!
 				DEBUG_LOG(("LANAPI::update - got a MSG_REQUEST_JOIN from %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(senderIP)));
-				handleRequestJoin( msg, senderIP );
+#if defined(GX_TEST_INSTRUMENTS)
+				if (testHoldLateAnswer( msg, senderIP, m_transport->m_inBuffer[i].viaRelay ))
+					break;
+#endif
+				handleRequestJoin( msg, senderIP, m_transport->m_inBuffer[i].viaRelay );
 				break;
 			case LANMessage::MSG_JOIN_ACCEPT:					// Okay, you can join.
 				DEBUG_LOG(("LANAPI::update - got a MSG_JOIN_ACCEPT from %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(senderIP)));
@@ -929,9 +952,23 @@ void LANAPI::update()
 		sendHasMapNow();
 	}
 
+	// GeneralsX: A seat's lost-accept proof lives LOBBYPW_RESEND_MS, retired here (see LobbySeatProof::expire). The clock is
+	// read here, after this frame's messages were handled above: `now` is from the frame's start, and a proof made in a slow
+	// frame is newer than it (join-hardening r4).
+	// The challenges are swept on the same clock, so an idle ring keeps none past its lifetime.
+	// A kick is found here every frame too (the lobby UI changes the slot directly), so its hold starts when the host
+	// kicked, not at that address's next knock.
+	endRemovedHostSeats();
+	const UnsignedInt proofNow = timeGetTime();
+	for (Int s = 0; s < MAX_SLOTS; ++s)
+		m_hostSeatProof[s].expire(proofNow);
+	m_hostKickHolds.expire(proofNow);
+	m_hostWrongAnswers.expire(proofNow);
+	m_hostPwChallenges.expire(proofNow);
+
 	if ((m_pendingAction == ACT_JOIN || m_pendingAction == ACT_JOINDIRECTCONNECT)
 		&& m_lastJoinRequestValid
-		&& now >= m_joinResendNext && now < m_expiration)
+		&& (Int)(now - m_joinResendNext) >= 0 && (Int)(now - m_expiration) < 0)
 	{
 		m_joinResendNext = now + 1000;
 		fprintf(stderr, "[LAN] re-sending %s (no reply yet)\n",
@@ -1053,7 +1090,7 @@ void LANAPI::update()
 	}
 
 	// Time out old actions
-	if (m_pendingAction != ACT_NONE && now > m_expiration)
+	if (m_pendingAction != ACT_NONE && (Int)(now - m_expiration) >= 0)
 	{
 		switch (m_pendingAction)
 		{
@@ -1152,7 +1189,8 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
 	// GeneralsX: A user-initiated join resets the automatic password
 	// retry budget. Without this, the second game you try in one lobby session would inherit an
 	// exhausted budget from the first and never get past the "needs a password" refusal.
-	m_joinPwAutoRetries = 0;
+	m_joinClaimAdmin = FALSE;
+	m_joinTally.reset();
 
 	sendJoinRequest( game->getSlot(0)->getIP(), ip );
 
@@ -1219,7 +1257,15 @@ void LANAPI::sendJoinRequest( UnsignedInt gameIP, UnsignedInt destIP )
 	// host. The salt and challenge only ever arrive in a refusal from that host, so the first
 	// knock at any game is always password-free - which is exactly what an unprotected game
 	// expects to receive, and is why no advertisement flag is needed anywhere.
-	if (m_joinPwOffered && m_joinPwHost == gameIP && !m_joinPassword.isEmpty())
+	// GeneralsX: Or, instead, claim admin: no answer, "check me" (handleJoinDeny decides, from the relay's word on our
+	// own address). One-shot like the answer; the 1 Hz reassert re-sends these same bytes.
+	if (m_joinClaimAdmin)
+	{
+		msg.GameToJoin.pwTag = LOBBYPW_ADMIN_TAG;
+		m_joinClaimAdmin = FALSE;
+		m_joinTally.claiming();
+	}
+	else if (m_joinPwOffered && m_joinPwHost == gameIP && !m_joinPassword.isEmpty())
 	{
 		UnsignedByte verifier[LOBBYPW_DIGEST_BYTES];
 		LobbyPasswordVerifier( m_joinPwSalt, m_joinPassword.str(), verifier );
@@ -1227,6 +1273,7 @@ void LANAPI::sendJoinRequest( UnsignedInt gameIP, UnsignedInt destIP )
 		msg.GameToJoin.pwTag = LOBBYPW_WIRE_TAG;
 		msg.GameToJoin.pwChallenge = m_joinPwChallenge;
 		memset(verifier, 0, sizeof(verifier));
+		m_joinTally.answering( m_joinPwChallenge );
 
 		// One challenge, one answer. If this one is refused the host mints a new one in the next
 		// refusal; keeping the old one would only ever produce a second identical failure.
@@ -1245,59 +1292,120 @@ void LANAPI::sendJoinRequest( UnsignedInt gameIP, UnsignedInt destIP )
 	m_joinResendNext = timeGetTime() + 1000;
 
 	sendMessage(&msg, destIP);
+#if defined(GX_TEST_INSTRUMENTS)
+	// GX_TEST_KNOCK_TWICE=1 - a TEST INSTRUMENT (net-kill-gates.sh pw-kick): a knock with no answer and no claim goes out
+	// twice, as if the 1 Hz re-send fired before the host's reply came back, so a password host hands this join two challenges.
+	if (msg.GameToJoin.pwTag == 0 && getenv("GX_TEST_KNOCK_TWICE") != NULL)
+	{
+		fprintf(stderr, "[GXKICK] knock sent twice\n");
+		fflush(stderr);
+		sendMessage(&msg, destIP);
+	}
+#endif
 }
 
-// GeneralsX: Host: mint a single-use challenge.
-UnsignedInt LANAPI::issuePasswordChallenge()
+#if defined(GX_TEST_INSTRUMENTS)
+Bool LANAPI::testHoldLateAnswer( const LANMessage *msg, UnsignedInt senderIP, Bool viaRelay )
 {
-	const UnsignedInt challenge = LobbyPasswordRandom();
+	static const Bool on = getenv("GX_TEST_KICK_SLOT") != NULL;
+	if (!on || msg->GameToJoin.pwTag != LOBBYPW_WIRE_TAG || m_testLateState == 2)
+		return FALSE;
+	const UnsignedInt c = msg->GameToJoin.pwChallenge;
+	if (m_testLateState == 1)
+	{
+		if (c != m_testLate.GameToJoin.pwChallenge || senderIP != m_testLateIP)
+			return FALSE;
+		fprintf(stderr, "[GXKICK] a copy of the held answer dropped\n");
+		fflush(stderr);
+		return TRUE;
+	}
+	if (m_testFirstAnswer == 0 || c == m_testFirstAnswer || senderIP != m_testFirstAnswerIP)
+	{
+		if (m_testFirstAnswer == 0)
+			m_testFirstAnswerIP = senderIP;
+		if (senderIP == m_testFirstAnswerIP)
+			m_testFirstAnswer = c;
+		return FALSE;
+	}
+	m_testLate = *msg;
+	m_testLateIP = senderIP;
+	m_testLateVia = viaRelay;
+	m_testLateState = 1;
+	fprintf(stderr, "[GXKICK] holding the answer to challenge %08x from %d.%d.%d.%d (the first answered was %08x)\n",
+		c, PRINTF_IP_AS_4_INTS(senderIP), m_testFirstAnswer);
+	fflush(stderr);
+	return TRUE;
+}
 
-	// A plain ring rather than an LRU: the only way to overflow it is eight simultaneous knocks,
-	// which is more than the lobby has seats, and the cost of dropping the oldest is one extra
-	// round trip for whoever it belonged to.
-	m_hostPwChallenge[m_hostPwChallengeNext] = challenge;
-	m_hostPwChallengeTime[m_hostPwChallengeNext] = timeGetTime();
-	m_hostPwChallengeNext = (m_hostPwChallengeNext + 1) % LOBBYPW_CHALLENGE_RING;
+Bool LANAPI::testReleaseLateAnswer()
+{
+	if (m_testLateState != 1)
+		return FALSE;
+	m_testLateState = 2;
+	fprintf(stderr, "[GXKICK] releasing the held answer to challenge %08x from %d.%d.%d.%d\n",
+		m_testLate.GameToJoin.pwChallenge, PRINTF_IP_AS_4_INTS(m_testLateIP));
+	fflush(stderr);
+	handleRequestJoin( &m_testLate, m_testLateIP, m_testLateVia );
+	return TRUE;
+}
+#endif
 
-	return challenge;
+// GeneralsX: Host: mint a single-use challenge.
+UnsignedInt LANAPI::issuePasswordChallenge( UnsignedInt ip )
+{
+	// GeneralsX: Bound to the address it goes to, a few per address (LobbyChallengeRing): other members' knocks cannot
+	// evict a joiner's live challenge, and a joiner's own re-sends do not void the one it is answering.
+	// 0 when no challenge could be drawn: the refusal then carries none, so that join ends (join-hardening).
+	return m_hostPwChallenges.issue( ip, timeGetTime(), LobbyPasswordRandom );
 }
 
 // GeneralsX: Host: verify one answer. THIS IS THE GATE.
-Bool LANAPI::checkPasswordResponse( UnsignedInt challenge, const UnsignedByte *response )
+Bool LANAPI::checkPasswordResponse( UnsignedInt challenge, const UnsignedByte *response, UnsignedInt ip, UnsignedInt now )
 {
 	if (!m_hostPwRequired || challenge == 0)
 		return FALSE;
 
-	const UnsignedInt now = timeGetTime();
+	// Unknown, consumed, expired, or issued to another address: refused, and the caller mints a fresh one.
+	const Int i = m_hostPwChallenges.find( challenge, ip, now );
+	if (i < 0)
+		return FALSE;
 
-	for (Int i = 0; i < LOBBYPW_CHALLENGE_RING; ++i)
+	UnsignedByte expected[LOBBYPW_DIGEST_BYTES];
+	LobbyPasswordResponse( m_hostPwVerifier, challenge, expected );
+	const Bool ok = LobbyPasswordEqual( expected, response );
+	memset(expected, 0, sizeof(expected));
+
+	// GeneralsX: Single use, right OR wrong: a replay of this packet finds nothing, and a wrong answer leaves no challenge to
+	// guess at again - the refusal hands a fresh one, so every guess costs a round trip (seat-rules review P2-1).
+	m_hostPwChallenges.consume(i);
+
+	return ok;
+}
+
+// GeneralsX: Host: the admin bypass's proof. The relay's answer to a GXAKQ asked now and tied to it by its nonce - the
+// one the start's admin stamp uses - names the live admins in our room (relay.js gxLiveAdmin: the signed moderation
+// document's admin list, not banned, proven on the lobby port). The roster's role letter is NOT that: it is presentation.
+// Only for a request the relay delivered: a direct datagram's source is proven by a pair key, and the previous holder of
+// an address keeps its old key for GX_AUTH_PREV_KEY_MS (the lobby socket never routes direct, so no admin loses by it).
+// The lobby loop waits for an ask, so the relay is asked at most once per LOBBYPW_ADMIN_ASK_EVERY_MS, first come first
+// served (LobbyAdminAsks); a request that is not asked about now is LATER (no reply; the joiner re-sends every second). A
+// held answer is never used, either way: the address may have changed hands since a "yes", and an admin may have arrived
+// since a "no". No relay, not relay-delivered, no answer, or the address not named: NO, and the gate refuses as before.
+LobbyAdminAnswer LANAPI::relayProvesAdmin( UnsignedInt vip, Bool viaRelay )
+{
+	if (m_transport == nullptr || !m_transport->isRelayEnabled())
+		return LOBBYPW_ADMIN_NO;
+	switch (m_hostAdminAsks.plan(vip, viaRelay, timeGetTime()))
 	{
-		if (m_hostPwChallenge[i] != challenge)
-			continue;
-
-		// Expired challenges are dropped rather than compared, so a datagram captured now cannot
-		// be held and used later. timeGetTime wraps every ~49 days; the unsigned subtraction is
-		// correct across the wrap, which a `stored + lifetime < now` comparison would not be.
-		if ((now - m_hostPwChallengeTime[i]) > (UnsignedInt)LOBBYPW_CHALLENGE_LIFETIME_MS)
-		{
-			m_hostPwChallenge[i] = 0;
-			return FALSE;
-		}
-
-		UnsignedByte expected[LOBBYPW_DIGEST_BYTES];
-		LobbyPasswordResponse( m_hostPwVerifier, challenge, expected );
-		const Bool ok = LobbyPasswordEqual( expected, response );
-		memset(expected, 0, sizeof(expected));
-
-		if (ok)
-			m_hostPwChallenge[i] = 0;		// single use - a replay of this packet now finds nothing
-
-		return ok;
+		case LOBBYPW_ADMIN_REFUSE:	return LOBBYPW_ADMIN_NO;
+		case LOBBYPW_ADMIN_DEFER:	return LOBBYPW_ADMIN_LATER;
+		default:					break;
 	}
-
-	// Unknown or already-consumed challenge. Refused, and the caller mints a fresh one in the
-	// refusal so an honest joiner recovers on the next attempt.
-	return FALSE;
+	fprintf(stderr, "[LAN] admin check: asking the relay about %d.%d.%d.%d\n", PRINTF_IP_AS_4_INTS(vip));
+	fflush(stderr);
+	unsigned char key[32];
+	return (m_transport->refreshRelayAdminKeysNow(LOBBYPW_ADMIN_WAIT_MS) && m_transport->getRelayAdminKeyForIP(vip, key))
+		? LOBBYPW_ADMIN_YES : LOBBYPW_ADMIN_NO;
 }
 
 // GeneralsX: Host: bind (or clear) the lobby password.
@@ -1306,9 +1414,13 @@ void LANAPI::setHostPassword( const AsciiString &password )
 	// Every outstanding challenge was minted against the old verifier. Dropping them means a
 	// joiner who is mid-handshake when the host changes the password is refused and retries,
 	// rather than being let in on the password that was just revoked.
-	memset(m_hostPwChallenge, 0, sizeof(m_hostPwChallenge));
-	memset(m_hostPwChallengeTime, 0, sizeof(m_hostPwChallengeTime));
-	m_hostPwChallengeNext = 0;
+	m_hostPwChallenges.reset();
+	// GeneralsX: ...and a seat's lost-accept proof answered the old password: retired too, so a re-send of it is judged
+	// against the new one (join-hardening r1).
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+		m_hostSeatProof[i].clear();
+	// GeneralsX: ...and wrong answers to the old password say nothing about the new one, nor about no password.
+	m_hostWrongAnswers.reset();
 
 	if (password.isEmpty())
 	{
@@ -2086,6 +2198,11 @@ void LANAPI::RequestGameCreate( UnicodeString gameName, Bool isDirectConnect )
 
 	myGame->setSlot(0,newSlot);
 	myGame->setNext(nullptr);
+	m_hostWrongAnswers.reset();	// GeneralsX: a new game, a new password: no count of the last one's guesses
+	// GeneralsX: A new game owes nothing to the last one's seats: an occupant of that one is not kicked from this one.
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+		m_hostSeat[i].ip = 0;
+	m_hostKickHolds.reset();
 	LANPreferences pref;
 
 	AsciiString mapName = pref.getPreferredMap();

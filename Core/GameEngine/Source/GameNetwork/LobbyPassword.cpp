@@ -257,6 +257,7 @@ UnsignedInt LobbyPasswordRandom( void )
 		UnsignedInt64 stackAddress;
 	} seed;
 
+	memset(&seed, 0, sizeof(seed));		// GeneralsX: the padding is hashed too, so it must be defined
 	memcpy(seed.prev, s_state, sizeof(seed.prev));
 	seed.counter = s_counter;
 	seed.wallClock = (UnsignedInt)time(nullptr);

@@ -502,7 +502,8 @@ public:
 	Weapon* getCurrentWeapon(WeaponSlotType* wslot = nullptr);
 	const Weapon* getCurrentWeapon(WeaponSlotType* wslot = nullptr) const;
 	void setFiringConditionForCurrentWeapon() const;
-	void adjustModelConditionForWeaponStatus();	///< Check to see if I should change my model condition.
+	Bool adjustModelConditionForWeaponStatus(Bool gxFromHelper = FALSE);	///< Check to see if I should change my model condition. GeneralsX: TRUE when the next check would change nothing until an attack, a shot, a reload, a new weapon or a new drawable
+	void gxWakeWeaponStatusHelper() const;	///< GeneralsX (perf61 R2): one of my weapons fired - ObjectWeaponStatusHelper::gxWake
 	void fireCurrentWeapon(Object *target);
 	void fireCurrentWeapon(const Coord3D* pos);
 	void preFireCurrentWeapon( const Object *victim );

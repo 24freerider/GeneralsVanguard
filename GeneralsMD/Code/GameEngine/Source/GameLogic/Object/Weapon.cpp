@@ -2077,6 +2077,7 @@ void Weapon::rebuildScatterTargets()
 //-------------------------------------------------------------------------------------------------
 void Weapon::reloadWithBonus(const Object *sourceObj, const WeaponBonus& bonus, Bool loadInstantly)
 {
+	sourceObj->gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): the clip and the wait move (gxIsStatusSettled)
 	if (m_template->getClipSize() > 0
 			&& m_ammoInClip == m_template->getClipSize()
 			&& !sourceObj->isReloadTimeShared())
@@ -2156,6 +2157,7 @@ void Weapon::onWeaponBonusChange(const Object *source)
 
 	if( needUpdate )
 	{
+		source->gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): the wait moves (gxIsStatusSettled)
 		m_whenLastReloadStarted = TheGameLogic->getFrame();
 		m_whenWeCanFireAgain = m_whenLastReloadStarted + newDelay;
 
@@ -2666,6 +2668,9 @@ Bool Weapon::privateFireWeapon(
 	Bool inflictDamage
 )
 {
+	// GeneralsX (perf61 R2): a shot (or the mine-clearing count below) is what ObjectWeaponStatusHelper shows; woken first, so
+	// no return below can miss it
+	sourceObj->gxWakeWeaponStatusHelper();
 	//CRCDEBUG_LOG(("Weapon::privateFireWeapon() for %s", DescribeObject(sourceObj).str()));
 	//USE_PERF_TIMER(fireWeapon)
 	if (projectileID)
@@ -2885,6 +2890,7 @@ void Weapon::preFireWeapon( const Object *source, const Object *victim )
 	Int delay = getPreAttackDelay( source, victim );
 	if( delay > 0 )
 	{
+		source->gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): a pre-attack (gxIsStatusSettled)
 		setStatus( PRE_ATTACK );
 		setPreAttackFinishedFrame( TheGameLogic->getFrame() + delay );
 		if( m_template->isLeechRangeWeapon() )
@@ -2936,6 +2942,16 @@ Object* Weapon::forceFireWeapon( const Object *source, const Coord3D *pos)
 	const Bool ignoreRange = true;
 	privateFireWeapon(source, nullptr, pos, false, ignoreRange, 0, &projectileID, TRUE );
 	return TheGameLogic->findObjectByID( projectileID );
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool Weapon::gxIsStatusSettled() const
+{
+	// past the pre-attack and the wait getStatus computes from the clip and writes it back; with the same value already
+	// there, that write changes nothing, and with nothing past those two frames moving it stays so
+	const UnsignedInt now = TheGameLogic->getFrame();
+	return now >= m_whenPreAttackFinished && now >= m_whenWeCanFireAgain
+		&& m_status == (m_ammoInClip > 0 ? READY_TO_FIRE : OUT_OF_AMMO);
 }
 
 //-------------------------------------------------------------------------------------------------

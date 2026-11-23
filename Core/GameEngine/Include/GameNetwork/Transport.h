@@ -71,8 +71,9 @@ public:
 	Real getUnknownBytesPerSecond();
 	Real getUnknownPacketsPerSecond();
 
-	TransportMessage m_outBuffer[MAX_MESSAGES];
-	TransportMessage m_inBuffer[MAX_MESSAGES];
+	// GeneralsX: word-aligned for encryptBuf/decryptBuf whatever members come before; each slot is whole words (NetworkDefs.h).
+	alignas(4) TransportMessage m_outBuffer[MAX_MESSAGES];
+	alignas(4) TransportMessage m_inBuffer[MAX_MESSAGES];
 
 #if defined(RTS_DEBUG)
 	DelayedTransportMessage m_delayedInBuffer[MAX_MESSAGES];

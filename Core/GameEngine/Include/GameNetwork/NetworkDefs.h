@@ -184,8 +184,12 @@ struct TransportMessage
 	Int length;
 	UnsignedInt addr;
 	UnsignedShort port;
+	Bool viaRelay;		///< GeneralsX: inbound only - the relay delivered it, so addr is the relay's attribution, not a direct datagram's
+	UnsignedByte gxPad[3];	///< GeneralsX: viaRelay made the slot 1417 B; this keeps it a multiple of 4 (below). Never sent: the wire is header + length
 };
 #pragma pack(pop)
+static_assert(sizeof(TransportMessage) % 4 == 0, "every m_outBuffer/m_inBuffer slot must start on a 32-bit word: encryptBuf and "
+	"decryptBuf read the slot as UnsignedInt words, and the struct is packed");
 
 #if defined(RTS_DEBUG)
 #pragma pack(push, 1)

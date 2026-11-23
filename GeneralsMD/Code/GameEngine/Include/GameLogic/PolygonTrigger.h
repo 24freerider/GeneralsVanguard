@@ -88,6 +88,8 @@ protected:
 	static PolygonTrigger* ThePolygonTriggerListPtr;
 	static Int s_currentID; ///< Current id for new triggers.
 	static UnsignedInt s_gxListGeneration; ///< GeneralsX: moves whenever the list changes (ScriptEngine::getQualifiedTriggerAreaForParam)
+	static Bool s_gxTriggerGridStale; ///< GeneralsX: the list or a trigger's points changed since gxTriggersNear built its grid
+	static Bool s_gxTriggerBoundsDirty; ///< GeneralsX: only z moved (setPoint), yet bounds went dirty: gxTriggersNear re-checks them
 
 protected:
 	void reallocate();
@@ -105,6 +107,9 @@ public:
 public:
 	static PolygonTrigger *getFirstPolygonTrigger() {return ThePolygonTriggerListPtr;}
 	static UnsignedInt gxGetListGeneration() { return s_gxListGeneration; }
+	/// GeneralsX (port of Reforged da2d088eb, Olcay Seygan): every trigger whose bounds can hold point, in list order. A trigger
+	/// left out would refuse point in pointInTrigger on its bounds alone, so a walk of these is a walk of the whole list.
+	static const std::vector<const PolygonTrigger*> &gxTriggersNear(const ICoord3D &point);
 	static PolygonTrigger *getPolygonTriggerByID(Int triggerID);
 	static Bool ParsePolygonTriggersDataChunk(DataChunkInput &file, DataChunkInfo *info, void *userData);
 	/// Writes Triggers Info
@@ -114,7 +119,7 @@ public:
 public:
 	static void addPolygonTrigger(PolygonTrigger *pTrigger);
 	static void removePolygonTrigger(PolygonTrigger *pTrigger);
-	void setNextPoly(PolygonTrigger *nextPoly) {m_nextPolygonTrigger = nextPoly;} ///< Link the next map object.
+	void setNextPoly(PolygonTrigger *nextPoly) {m_nextPolygonTrigger = nextPoly; s_gxTriggerGridStale = true;} ///< Link the next map object.
 	void addPoint(const ICoord3D &point);
 	void setPoint(const ICoord3D &point, Int ndx);
 	void insertPoint(const ICoord3D &point, Int ndx);

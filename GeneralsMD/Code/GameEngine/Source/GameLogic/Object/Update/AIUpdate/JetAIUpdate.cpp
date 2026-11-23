@@ -1666,6 +1666,7 @@ public:
 			if (w == nullptr)
 				continue;
 
+			jet->gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): the clip moves (Weapon::gxIsStatusSettled)
 			if (now >= m_reloadDoneFrame)
 				w->setClipPercentFull(1.0f, false);
 			else

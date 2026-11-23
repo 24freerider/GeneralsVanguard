@@ -20,7 +20,8 @@
 // When the network pacer already has a second frame due, the iteration skips its draw and runs a logic-only pass,
 // so the tick sequence is the 1x one. Every tick still needs Network::timeForNewFrame and AllCommandsReady.
 // Bounds: MaxLogicOnlyPassesPerDraw (2) in a row, a draw every MaxUsWithoutDraw (100 ms), no skipping for
-// CpuBoundBackoffUs (1 s) after a pass took a whole frame; pacer debt up to CatchUpDebtFrames (4) instead of retail 2.
+// CpuBoundBackoffUs (1 s) once logic-only passes take a whole frame ON AVERAGE (PassCostWeight) or CpuBoundPassRun times
+// in a row; pacer debt up to CatchUpDebtFrames (4) instead of retail 2.
 // Header only and engine-free: scripts/test/catchup-pacing-test.sh.
 
 #pragma once
@@ -33,7 +34,15 @@ namespace CatchUpPolicy
 	{
 		RetailDebtFrames = 2,			///< Network::timeForNewFrame's forgiveness before catch-up
 		CatchUpDebtFrames = 4,			///< ...and while catch-up is on: enough for a draw of ~3 periods
-		MaxLogicOnlyPassesPerDraw = 2	///< so at most 3 ticks per drawn frame
+		MaxLogicOnlyPassesPerDraw = 2,	///< so at most 3 ticks per drawn frame
+		// The back-off judges an average of logic-only passes, each weighing 1/PassCostWeight. One pass was the old test, and a
+		// lone slow tick (an AI scan frame) is the norm in a big fight: wh1ter0se's checkitout had a >= 16.7 ms tick in 125 of the
+		// 132 seconds whose MEAN tick was 10-13 ms, so catch-up spent those seconds backed off and the draw cost the ticks again.
+		PassCostWeight = 16,
+		// ...and, since an average is slow to see a fight turn CPU-bound (~56 passes from a 5 ms history to 17 ms ones), on this
+		// many logic-only passes over the period in a row: a spike is a lone slow pass, CPU-bound is every pass. 6, not 3: on
+		// the real ticks of checkitout (rendered Mini, minute 6) a run of 3 backed off twice as often while the pass still fit.
+		CpuBoundPassRun = 6
 	};
 	const int64_t MaxUsWithoutDraw = 100000;	///< a draw at least 10 times a second
 	const int64_t CpuBoundBackoffUs = 1000000;
@@ -174,6 +183,10 @@ namespace CatchUpPolicy
 		int64_t lastDecisionUs = 0;
 		int64_t lastDrawUs = 0;
 		int64_t backoffUntilUs = 0;
+		int64_t passCostW = -1;		///< the logic-only pass average x PassCostWeight (us); -1 = none (the next pass seeds it)
+		int64_t passPeriodUs = 0;	///< the period it was kept against
+		int overPasses = 0;			///< logic-only passes over the period in a row
+		int64_t lastPassUs = 0;		///< when the last one was measured: a gap of a back-off's length breaks the row
 	};
 
 	// This iteration draws: an iteration catch-up is not eligible for (not in a match, stalled, fast forward...) counts as
@@ -190,10 +203,36 @@ namespace CatchUpPolicy
 	// TRUE: skip this draw (run a logic-only pass).
 	inline bool skipDraw(Tracker &t, int framesDue, int64_t nowUs, int64_t periodUs)
 	{
-		// The iteration since the last decision was a logic-only pass that took a whole period: the tick and the client
-		// update alone fill it, so skipping draws cannot repay anything.
-		if (t.lastWasSkip && nowUs - t.lastDecisionUs >= periodUs)
-			t.backoffUntilUs = nowUs + CpuBoundBackoffUs;
+		// Logic-only passes take a whole period on average: the tick and the client update alone fill it, so skipping draws
+		// cannot repay anything. The iteration since the last decision was one of them.
+		if (t.lastWasSkip)
+		{
+			const int64_t passUs = nowUs - t.lastDecisionUs;
+			// A new rate (the network's negotiated one, a replay's 0.5x) makes the old average a measure against another
+			// period: start over. Kept x PassCostWeight, so the integer step never stalls it short of a sample just over a
+			// period (it settles at or above the sample).
+			if (periodUs != t.passPeriodUs)
+			{
+				t.passPeriodUs = periodUs;
+				t.passCostW = -1;
+				t.overPasses = 0;
+			}
+			t.passCostW = (t.passCostW < 0) ? passUs * PassCostWeight : t.passCostW + passUs - t.passCostW / PassCostWeight;
+			// "in a row" means passes measured one after another: a stretch with none (a pause, fast forward, a menu - catch-up
+			// was not eligible) starts the row over
+			if (nowUs - t.lastPassUs >= CpuBoundBackoffUs)
+				t.overPasses = 0;
+			t.lastPassUs = nowUs;
+			t.overPasses = (passUs >= periodUs) ? t.overPasses + 1 : 0;
+			if (t.passCostW >= periodUs * PassCostWeight || t.overPasses >= CpuBoundPassRun)
+			{
+				t.backoffUntilUs = nowUs + CpuBoundBackoffUs;
+				// The back-off allows ~1 pass a second, so an average kept through it would take that many seconds to fall
+				// after a fight (or one hitch) ends: the first pass after it starts the average over.
+				t.passCostW = -1;
+				t.overPasses = 0;
+			}
+		}
 		// One frame due is the one this iteration ticks anyway: drawing first loses nothing.
 		const bool skip = framesDue >= 2
 			&& t.passesSinceDraw < MaxLogicOnlyPassesPerDraw

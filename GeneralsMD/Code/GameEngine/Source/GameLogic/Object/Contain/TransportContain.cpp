@@ -315,6 +315,7 @@ void TransportContain::onContaining( Object *rider, Bool wasSelected )
 		{
 			//Transfer the reload time from the rider to the bike
 			bikeWeapon->transferNextShotStatsFrom( *riderWeapon );
+			getObject()->gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): Weapon::gxIsStatusSettled
 		}
 	}
 
@@ -424,6 +425,7 @@ void TransportContain::onRemoving( Object *rider )
 		{
 			//Transfer the reload time from the bike to the rider
 			riderWeapon->transferNextShotStatsFrom( *bikeWeapon );
+			rider->gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): Weapon::gxIsStatusSettled
 		}
 	}
 

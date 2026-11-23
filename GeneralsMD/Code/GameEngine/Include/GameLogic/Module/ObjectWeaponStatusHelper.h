@@ -73,8 +73,17 @@ public:
 
 	virtual UpdateSleepTime update() override
 	{
-		getObject()->adjustModelConditionForWeaponStatus();
 		// unlike other helpers, this one must run every frame.
+		// GeneralsX (perf61 R2, after Reforged 1ca9302a9, Olcay Seygan): every frame but the ones that cannot change anything.
+		// Object::adjustModelConditionForWeaponStatus says whether the next run can change anything; this run sets that verdict
+		// (gxSetRest), any other caller (WeaponSet::chooseWeapon) can only clear it. Until an attack, a shot, a reload, a new weapon
+		// or a new drawable wakes it (gxWake), GameLogic may skip it in place (UpdateModule::m_gxSkip).
+		getObject()->adjustModelConditionForWeaponStatus(TRUE);
 		return UPDATE_SLEEP_NONE;
 	}
+
+	/// GeneralsX (perf61 R2): the next update() may have something to change; see update().
+	void gxWake() { setIdleSkip(FALSE); }
+	/// GeneralsX (perf61 R2): Object::adjustModelConditionForWeaponStatus's verdict on the next update(), after ANY call of it
+	void gxSetRest(Bool rest) { setIdleSkip(rest); }
 };

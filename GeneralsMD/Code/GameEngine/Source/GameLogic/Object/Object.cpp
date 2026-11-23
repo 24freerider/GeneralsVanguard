@@ -611,6 +611,7 @@ void Object::initObject()
 
 	// Everything (like weaponSet flags) is inited, so check if the WeaponSet needs to change.
 	m_weaponSet.updateWeaponSet(this);
+	gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): maybe new weapons
 
 	if( isKindOf( KINDOF_MINE ) || isKindOf( KINDOF_BOOBY_TRAP ) || isKindOf( KINDOF_DEMOTRAP ) )
 	{
@@ -1110,6 +1111,10 @@ void Object::setStatus( ObjectStatusMaskType objectStatus, Bool set )
 
 	if (m_status != oldStatus)
 	{
+		// GeneralsX (perf61 R2): an attack is what ObjectWeaponStatusHelper shows
+		if (m_status.test( OBJECT_STATUS_IS_ATTACKING ) && !oldStatus.test( OBJECT_STATUS_IS_ATTACKING ))
+			gxWakeWeaponStatusHelper();
+
 		// GeneralsX: Player::countObjectsByThingTemplate counts this status per template
 		if (m_team && m_status.test( OBJECT_STATUS_UNDER_CONSTRUCTION ) != oldStatus.test( OBJECT_STATUS_UNDER_CONSTRUCTION ))
 			m_team->getControllingPlayer()->noteMembersChanged();
@@ -2855,8 +2860,12 @@ void Object::setTriggerAreaFlagsForChangeInPosition()
 
 	m_iPos = iPos;
 
-	for (const PolygonTrigger *pTrig = PolygonTrigger::getFirstPolygonTrigger(); pTrig; pTrig = pTrig->getNext())
+	// GeneralsX (port of Reforged da2d088eb, Olcay Seygan): only the triggers whose bounds can hold m_iPos, in list order;
+	// every other one refused it on pointInTrigger's bounds test, so the same triggers enter in the same order.
+	const std::vector<const PolygonTrigger*> &nearby = PolygonTrigger::gxTriggersNear(m_iPos);
+	for (size_t n = 0; n < nearby.size(); ++n)
 	{
+		const PolygonTrigger *pTrig = nearby[n];
 		Bool skip = false;
 		for (i = 0; i < m_numTriggerAreasActive; i++)
 		{
@@ -3194,6 +3203,7 @@ VeterancyLevel Object::getVeterancyLevel() const
 void Object::friend_bindToDrawable( Drawable *draw )
 {
 	m_drawable = draw;
+	gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): another drawable, maybe one with clip feedback
 	if (m_drawable)
 	{
 		ModelConditionFlags set;
@@ -3274,6 +3284,7 @@ void Object::setWeaponSetFlag(WeaponSetType wst)
 {
 	m_curWeaponSetFlags.set(wst);
 	m_weaponSet.updateWeaponSet(this);
+	gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): maybe new weapons
 	if (m_drawable)
 	{
 		m_drawable->setModelConditionState(TheWeaponSetTypeToModelConditionTypeMap[wst]);
@@ -3285,6 +3296,7 @@ void Object::clearWeaponSetFlag(WeaponSetType wst)
 {
 	m_curWeaponSetFlags.set(wst, 0);
 	m_weaponSet.updateWeaponSet(this);
+	gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): maybe new weapons
 	if (m_drawable)
 	{
 		m_drawable->clearModelConditionState(TheWeaponSetTypeToModelConditionTypeMap[wst]);
@@ -4944,9 +4956,18 @@ void Object::clearWeaponBonusCondition(WeaponBonusConditionType wst)
 	that I am concerned with.
 */
 //-------------------------------------------------------------------------------------------------
-void Object::adjustModelConditionForWeaponStatus()
+Bool Object::adjustModelConditionForWeaponStatus(Bool gxFromHelper)
 {
 	UnsignedInt now = TheGameLogic->getFrame();
+
+	// GeneralsX (perf61 R2, after Reforged 1ca9302a9, Olcay Seygan): whether the next run can change anything. Off an attack every
+	// slot's condition is NONE but the current weapon's in the frame it fired, and the clip is shown only to a draw module with
+	// projectile bone feedback (W3DModelDraw, fixed by its module data); what the clip call still writes is each weapon's getStatus
+	// answer, settled below (Weapon::gxIsStatusSettled). So when this run leaves every slot NONE and every weapon settled, the
+	// next one writes nothing until an attack begins (setStatus), a weapon fires, reloads, pre-attacks or has its clip or timers
+	// set (Weapon, JetAIUpdate, TransportContain), the weapon set changes (updateWeaponSet) or a drawable is bound
+	// (friend_bindToDrawable) - each of those wakes ObjectWeaponStatusHelper.
+	Bool atRest = !testStatus( OBJECT_STATUS_IS_ATTACKING ) && (m_drawable == nullptr || !m_drawable->gxHasProjectileClipFeedback());
 
 	for (int i = 0; i < WEAPONSLOT_COUNT; ++i)
 	{
@@ -4956,7 +4977,6 @@ void Object::adjustModelConditionForWeaponStatus()
 			m_lastWeaponCondition[i] = WSF_NONE;
 			continue;
 		}
-
 		WeaponSetConditionType conditionToSet = WSF_INVALID;
 		if (i != m_weaponSet.getCurWeaponSlot())
 		{
@@ -5021,7 +5041,35 @@ void Object::adjustModelConditionForWeaponStatus()
 				}
 			}
 		}
+
+		// GeneralsX (perf61 R2): the clip call above asked getStatus (getRemainingAmmo), which writes its answer back: rest only
+		// once that write is settled for good (gxIsStatusSettled). Never in a frame a weapon fired: a slot switch later in it
+		// (setWeaponLock) makes that weapon current and the next run would show WSF_FIRING; nor on a shot
+		// frame still ahead (only a save file can hold one), which would come due with no wake.
+		if (atRest && (w->getLastShotFrame() >= now || !w->gxIsStatusSettled()))	// (no check once ruled out)
+			atRest = FALSE;
 	}
+	// (without a drawable a weapon's slot is never written, keeps WSF_INVALID and never rests: every peer has one)
+	for (int i = 0; i < WEAPONSLOT_COUNT && atRest; ++i)
+		atRest = m_lastWeaponCondition[i] == WSF_NONE;
+	// the helper's own run sets its verdict; any other caller (WeaponSet::chooseWeapon, after the helper's turn) can only clear
+	// it: such a call can write a condition the helper's next run must clear, and only the helper's run
+	// may decide that nothing is left
+	if (m_wsHelper)
+	{
+		if (gxFromHelper)
+			m_wsHelper->gxSetRest(atRest);
+		else if (!atRest)
+			m_wsHelper->gxWake();
+	}
+	return atRest;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Object::gxWakeWeaponStatusHelper() const
+{
+	if (m_wsHelper)
+		m_wsHelper->gxWake();
 }
 
 //-------------------------------------------------------------------------------------------------
