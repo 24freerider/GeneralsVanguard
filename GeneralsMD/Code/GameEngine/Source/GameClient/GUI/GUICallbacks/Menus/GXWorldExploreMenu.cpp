@@ -70,7 +70,7 @@ static NameKeyType s_buttonID = NAMEKEY_INVALID;
 
 // the settings (kept for the session of the game; GXWorldSettings has the defaults), on four tabs under the place
 static GXWorldSettings s_settings;
-enum { TAB_WORLD = 0, TAB_HUMVEE, TAB_LOOK, TAB_DEV, TAB_COUNT };
+enum { TAB_WORLD = 0, TAB_HUMVEE, TAB_CONQUEST, TAB_LOOK, TAB_DEV, TAB_COUNT };
 static Int s_tab = TAB_WORLD;
 static GameWindow *s_tabs[TAB_COUNT] = {};		///< the tab buttons
 static GameWindow *s_pages[TAB_COUNT] = {};		///< each tab's page: a see-through panel, one shown at a time
@@ -102,13 +102,24 @@ static GameWindow *s_zArea = nullptr;				///< cycles 1 KM / 500 M
 static GameWindow *s_nukePrice = nullptr;			///< NUKE: $2000 / FREE
 static GameWindow *s_capLabel = nullptr;
 static GameWindow *s_capSlider = nullptr;			///< the zombies alive at once, in steps of kCapStep
+// CONQUEST (GXConquest.cpp): the towns round the start are the enemy's
+static GameWindow *s_conquest = nullptr;			///< CONQUEST MODE: ON / OFF (on: the RTS camera, no zombies)
+static GameWindow *s_cArmy = nullptr;				///< YOUR ARMY: USA / CHINA / GLA
+static GameWindow *s_cEnemy = nullptr;				///< ENEMY: GLA / CHINA / USA / MIXED
+static GameWindow *s_cDifficulty = nullptr;		///< EASY / NORMAL / HARD
+static GameWindow *s_cStart = nullptr;				///< START: BASE + $5000 / SQUAD + $2000
+static GameWindow *s_cRegion = nullptr;			///< REGION: 10 / 15 / 25 KM
+static GameWindow *s_cCounter = nullptr;			///< COUNTERATTACKS: ON / OFF
+static GameWindow *s_cCapLabel = nullptr;
+static GameWindow *s_cCapSlider = nullptr;		///< the enemy's units at once, in steps of kCapStep
 // DEVELOPER
 static GameWindow *s_debugOverlay = nullptr;
 static GameWindow *s_wireframe = nullptr;
 static const Int kCapStep = 50;
 static const Int kCapMin = 50, kCapMax = 3000;
+static const Int kConquestCapMax = 1000;
 static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25 };		// 25: the 4 km world (GXWorldStream.cpp, THE BIG WINDOW)
-static const WideChar *const kTabNames[TAB_COUNT] = { L"WORLD", L"HUMVEE", L"TIME & LOOK", L"DEVELOPER" };
+static const WideChar *const kTabNames[TAB_COUNT] = { L"WORLD", L"HUMVEE", L"CONQUEST", L"TIME & LOOK", L"DEVELOPER" };
 
 static void closeScreen();
 static void showSliderLabels();
@@ -204,6 +215,27 @@ static void showSettings()
 			s_nukePrice->winEnable(zombies);
 		}
 	}
+	// CONQUEST
+	{
+		const Bool on = s_settings.conquestMode;
+		static const WideChar *const armies[] = { L"USA", L"CHINA", L"GLA" };
+		static const WideChar *const enemies[] = { L"GLA", L"CHINA", L"USA", L"MIXED" };
+		static const WideChar *const diff[] = { L"EASY", L"NORMAL", L"HARD" };
+		UnicodeString text;
+		setToggle(s_conquest, L"CONQUEST MODE", on);
+		if (s_cArmy != nullptr) { text.format(L"YOUR ARMY: %ls", armies[s_settings.conquestArmy % 3]); GadgetButtonSetText(s_cArmy, text); s_cArmy->winEnable(on); }
+		if (s_cEnemy != nullptr) { text.format(L"ENEMY: %ls", enemies[s_settings.conquestEnemy % 4]); GadgetButtonSetText(s_cEnemy, text); s_cEnemy->winEnable(on); }
+		if (s_cDifficulty != nullptr) { text.format(L"DIFFICULTY: %ls", diff[s_settings.conquestDifficulty % 3]); GadgetButtonSetText(s_cDifficulty, text); s_cDifficulty->winEnable(on); }
+		if (s_cStart != nullptr)
+		{
+			GadgetButtonSetText(s_cStart, UnicodeString(s_settings.conquestStart == GXWorldSettings::START_SQUAD ? L"START: SQUAD + $2000" : L"START: BASE + $5000"));
+			s_cStart->winEnable(on);
+		}
+		if (s_cRegion != nullptr) { text.format(L"REGION: %d KM", s_settings.conquestRegionKm); GadgetButtonSetText(s_cRegion, text); s_cRegion->winEnable(on); }
+		setToggle(s_cCounter, L"COUNTERATTACKS", s_settings.conquestCounter);
+		if (s_cCounter != nullptr) s_cCounter->winEnable(on);
+		if (s_cCapSlider != nullptr) s_cCapSlider->winEnable(on);
+	}
 	// DEVELOPER
 	setToggle(s_debugOverlay, L"DEBUG OVERLAY", s_settings.debugOverlay);
 	setToggle(s_wireframe, L"WIREFRAME", s_settings.wireframe);
@@ -234,6 +266,12 @@ static void showSliderLabels()
 		text.format(L"Zombies alive at once: %d", s_settings.zombieCap);
 		GadgetStaticTextSetText(s_capLabel, text);
 	}
+	if (s_cCapLabel != nullptr)
+	{
+		UnicodeString text;
+		text.format(L"Enemy units at once: %d", s_settings.conquestEnemyCap);
+		GadgetStaticTextSetText(s_cCapLabel, text);
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -246,6 +284,9 @@ static void readSettings()
 	if (s_capSlider) s_settings.zombieCap = GadgetSliderGetPosition(s_capSlider) * kCapStep;
 	if (s_settings.zombieCap < kCapMin) s_settings.zombieCap = kCapMin;
 	if (s_settings.zombieCap > kCapMax) s_settings.zombieCap = kCapMax;
+	if (s_cCapSlider) s_settings.conquestEnemyCap = GadgetSliderGetPosition(s_cCapSlider) * kCapStep;
+	if (s_settings.conquestEnemyCap < kCapMin) s_settings.conquestEnemyCap = kCapMin;
+	if (s_settings.conquestEnemyCap > kConquestCapMax) s_settings.conquestEnemyCap = kConquestCapMax;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -286,7 +327,26 @@ static void settingsFromEnvironment()
 		s_settings.horizon = v[0] != '0';
 	// ZHE_MENUTAB=world|humvee|look|dev: the tab the screen opens on (a test aid for pictures of it)
 	if ((v = getenv("ZHE_MENUTAB")) != nullptr && v[0] != '\0')
-		s_tab = v[0] == 'h' ? TAB_HUMVEE : v[0] == 'l' ? TAB_LOOK : v[0] == 'd' ? TAB_DEV : TAB_WORLD;
+		s_tab = v[0] == 'h' ? TAB_HUMVEE : v[0] == 'c' ? TAB_CONQUEST : v[0] == 'l' ? TAB_LOOK : v[0] == 'd' ? TAB_DEV : TAB_WORLD;
+	// ZHE_CONQUEST=1  ZHE_CARMY=usa|china|gla  ZHE_CENEMY=gla|china|usa|mixed  ZHE_CSTART=base|squad  ZHE_CREGION=<km>
+	// ZHE_CDIFF=easy|normal|hard (the conquest mode, for tests)
+	if ((v = getenv("ZHE_CONQUEST")) != nullptr && v[0] != '\0')
+	{
+		s_settings.conquestMode = v[0] == '1';
+		if (s_settings.conquestMode) { s_settings.zombieMode = FALSE; s_settings.spawnMode = GXWorldSettings::SPAWN_FREE_CAMERA; }
+	}
+	if ((v = getenv("ZHE_CARMY")) != nullptr && v[0] != '\0')
+		s_settings.conquestArmy = (v[0] == 'c' || v[0] == 'C') ? GXWorldSettings::ARMY_CHINA : (v[0] == 'g' || v[0] == 'G') ? GXWorldSettings::ARMY_GLA : GXWorldSettings::ARMY_USA;
+	if ((v = getenv("ZHE_CENEMY")) != nullptr && v[0] != '\0')
+		s_settings.conquestEnemy = (v[0] == 'c' || v[0] == 'C') ? GXWorldSettings::ENEMY_CHINA : (v[0] == 'u' || v[0] == 'U') ? GXWorldSettings::ENEMY_USA :
+			(v[0] == 'm' || v[0] == 'M') ? GXWorldSettings::ENEMY_MIXED : GXWorldSettings::ENEMY_GLA;
+	if ((v = getenv("ZHE_CSTART")) != nullptr && v[0] != '\0')
+		s_settings.conquestStart = (v[0] == 's' || v[0] == 'S') ? GXWorldSettings::START_SQUAD : GXWorldSettings::START_BASE;
+	if ((v = getenv("ZHE_CREGION")) != nullptr && atoi(v) > 0)
+		s_settings.conquestRegionKm = atoi(v);
+	if ((v = getenv("ZHE_CDIFF")) != nullptr && v[0] != '\0')
+		s_settings.conquestDifficulty = (v[0] == 'e' || v[0] == 'E') ? GXWorldSettings::Z_EASY : (v[0] == 'h' || v[0] == 'H') ?
+			GXWorldSettings::Z_HARD : GXWorldSettings::Z_NORMAL;
 	// ZHE_TIMEOFDAY=map|morning|afternoon|evening|night
 	if ((v = getenv("ZHE_TIMEOFDAY")) != nullptr && v[0] != '\0')
 		s_settings.timeOfDay = (v[0] == 'm' && v[1] == 'o') ? 1 : v[0] == 'a' ? 2 : v[0] == 'e' ? 3 : v[0] == 'n' ? 4 : 0;
@@ -402,9 +462,33 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				const Bool on = !(s_settings.zombieMode && s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE);
 				s_settings.zombieMode = on;
 				if (on)
+				{
 					s_settings.spawnMode = GXWorldSettings::SPAWN_VEHICLE;
+					s_settings.conquestMode = FALSE;
+				}
 				showSettings();
 			}
+			else if (control == s_conquest)
+			{
+				// the conquest is an RTS game: the free camera, no zombies
+				s_settings.conquestMode = !s_settings.conquestMode;
+				if (s_settings.conquestMode)
+				{
+					s_settings.zombieMode = FALSE;
+					s_settings.spawnMode = GXWorldSettings::SPAWN_FREE_CAMERA;
+				}
+				showSettings();
+			}
+			else if (control == s_cArmy) { s_settings.conquestArmy = (s_settings.conquestArmy + 1) % 3; showSettings(); }
+			else if (control == s_cEnemy) { s_settings.conquestEnemy = (s_settings.conquestEnemy + 1) % 4; showSettings(); }
+			else if (control == s_cDifficulty) { s_settings.conquestDifficulty = (s_settings.conquestDifficulty + 1) % 3; showSettings(); }
+			else if (control == s_cStart) { s_settings.conquestStart = 1 - s_settings.conquestStart; showSettings(); }
+			else if (control == s_cRegion)
+			{
+				s_settings.conquestRegionKm = s_settings.conquestRegionKm < 15 ? 15 : s_settings.conquestRegionKm < 25 ? 25 : 10;
+				showSettings();
+			}
+			else if (control == s_cCounter) { s_settings.conquestCounter = !s_settings.conquestCounter; showSettings(); }
 			else if (control == s_zDifficulty)
 			{
 				s_settings.zombieDifficulty = (s_settings.zombieDifficulty + 1) % 3;
@@ -509,11 +593,11 @@ static void openScreen()
 
 	// the tabs, and under them the page of the open one
 	const Int tabW = (w - 2 * pad - (TAB_COUNT - 1) * gap) / TAB_COUNT;
-	static const char *const tabIds[TAB_COUNT] = { "GXWorldExplore:TabWorld", "GXWorldExplore:TabHumvee", "GXWorldExplore:TabLook", "GXWorldExplore:TabDev" };
+	static const char *const tabIds[TAB_COUNT] = { "GXWorldExplore:TabWorld", "GXWorldExplore:TabHumvee", "GXWorldExplore:TabConquest", "GXWorldExplore:TabLook", "GXWorldExplore:TabDev" };
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = CodeGuiRetailButton(s_screen, pad + t * (tabW + gap), cy, tabW, row, tabIds[t], kTabNames[t]);
 	cy += row + gap;
-	static const char *const pageIds[TAB_COUNT] = { "GXWorldExplore:PageWorld", "GXWorldExplore:PageHumvee", "GXWorldExplore:PageLook", "GXWorldExplore:PageDev" };
+	static const char *const pageIds[TAB_COUNT] = { "GXWorldExplore:PageWorld", "GXWorldExplore:PageHumvee", "GXWorldExplore:PageConquest", "GXWorldExplore:PageLook", "GXWorldExplore:PageDev" };
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_pages[t] = CodeGuiPanel(s_screen, 0, cy, w, pageH, screenSystem, pageIds[t], WIN_STATUS_SEE_THRU);
 	const Int half = (w - 2 * pad - gap) / 2, col2 = pad + half + gap;
@@ -554,6 +638,25 @@ static void openScreen()
 	s_capLabel = CodeGuiRetailLabel(p, col2, at(3), half, row, "GXWorldExplore:CapLabel", L"");
 	s_capSlider = CodeGuiHSlider(p, pad, at(4), w - 2 * pad, row, "GXWorldExplore:Cap", kCapMin / kCapStep, kCapMax / kCapStep);
 
+	// CONQUEST: the towns round the start are the enemy's - take them
+	p = s_pages[TAB_CONQUEST];
+	s_conquest = CodeGuiRetailButton(p, pad, at(0), half, row, "GXWorldExplore:Conquest", L"CONQUEST MODE",
+		L"The real towns around the start belong to the enemy. Take them: each pays you by its people. RTS camera, no zombies.");
+	s_cArmy = CodeGuiRetailButton(p, col2, at(0), half, row, "GXWorldExplore:CArmy", L"YOUR ARMY",
+		L"Whose army you lead: USA, China or GLA.");
+	s_cEnemy = CodeGuiRetailButton(p, pad, at(1), half, row, "GXWorldExplore:CEnemy", L"ENEMY",
+		L"Whose units hold the towns. Mixed: each town its own.");
+	s_cDifficulty = CodeGuiRetailButton(p, col2, at(1), half, row, "GXWorldExplore:CDifficulty", L"DIFFICULTY",
+		L"Easy: smaller garrisons, rare counterattacks. Hard: bigger garrisons, frequent and bigger counterattacks.");
+	s_cStart = CodeGuiRetailButton(p, pad, at(2), half, row, "GXWorldExplore:CStart", L"START",
+		L"Base: a command centre, a dozer and $5000 - build a base. Squad: a few units and $2000, no base.");
+	s_cRegion = CodeGuiRetailButton(p, col2, at(2), half, row, "GXWorldExplore:CRegion", L"REGION",
+		L"The towns within this distance of the start (at most 24, the biggest).");
+	s_cCounter = CodeGuiRetailButton(p, pad, at(3), half, row, "GXWorldExplore:CCounter", L"COUNTERATTACKS",
+		L"The enemy sends groups to take your towns back - you are warned before they arrive.");
+	s_cCapLabel = CodeGuiRetailLabel(p, col2, at(3), half, row, "GXWorldExplore:CCapLabel", L"");
+	s_cCapSlider = CodeGuiHSlider(p, pad, at(4), w - 2 * pad, row, "GXWorldExplore:CCap", kCapMin / kCapStep, kConquestCapMax / kCapStep);
+
 	// TIME & LOOK
 	p = s_pages[TAB_LOOK];
 	s_timeOfDay = CodeGuiRetailButton(p, pad, at(0), half, row, "GXWorldExplore:TimeOfDay", L"TIME OF DAY",
@@ -578,6 +681,7 @@ static void openScreen()
 	if (s_darkSlider != nullptr) GadgetSliderSetPosition(s_darkSlider, s_settings.darkness);
 	if (s_hazeSlider != nullptr) GadgetSliderSetPosition(s_hazeSlider, s_settings.hazeStrength);
 	if (s_capSlider != nullptr) GadgetSliderSetPosition(s_capSlider, s_settings.zombieCap / kCapStep);
+	if (s_cCapSlider != nullptr) GadgetSliderSetPosition(s_cCapSlider, s_settings.conquestEnemyCap / kCapStep);
 	cy += pageH + gap;
 	showSettings();
 	s_status = CodeGuiRetailLabel(s_screen, pad, cy, w - 2 * pad, row, "GXWorldExplore:Status", L"");
@@ -607,6 +711,7 @@ static void closeScreen()
 	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = s_keyDriving = s_horizon = nullptr;
 	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = nullptr;
 	s_zDifficulty = s_zArea = s_nukePrice = nullptr;
+	s_conquest = s_cArmy = s_cEnemy = s_cDifficulty = s_cStart = s_cRegion = s_cCounter = s_cCapLabel = s_cCapSlider = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;

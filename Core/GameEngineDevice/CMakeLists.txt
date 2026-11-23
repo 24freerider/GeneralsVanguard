@@ -204,6 +204,8 @@ set(GAMEENGINEDEVICE_SRC
     Include/W3DDevice/GameClient/GXWorldStreamNet.h
     Source/W3DDevice/GameClient/GXWorldStreamNet.cpp
     Source/W3DDevice/GameClient/GXWorldStream.cpp
+    Include/W3DDevice/GameClient/GXConquest.h
+    Source/W3DDevice/GameClient/GXConquest.cpp
     Include/W3DDevice/GameClient/GXHorizon.h
     Source/W3DDevice/GameClient/GXHorizon.cpp
     Source/W3DDevice/GameClient/W3DTreeBuffer.cpp

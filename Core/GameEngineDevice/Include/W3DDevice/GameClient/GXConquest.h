@@ -1,0 +1,138 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// FILE: GXConquest.h /////////////////////////////////////////////////////////////////////////////
+// GeneralsX @feature ZeroHourEarth 23/11/2026 World Exploration: THE CONQUEST MODE (GXWorldSettings::conquest).
+// The real towns round the start (worldserver REGION: OSM's named places with their population) belong to the
+// Enemy; the player takes them. GXWorldStream owns it and is its host: it knows the window and talks to the server.
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+#pragma once
+
+#include "Lib/BaseType.h"
+#include "GameClient/GXWorldStream.h"
+#include "GameClient/Color.h"
+
+#include <string>
+#include <vector>
+
+class DisplayString;
+class Object;
+class Player;
+
+/** What the conquest needs from the streaming window (GXWorldStream). Positions the server knows are ABSOLUTE
+world units (the session's grid); the game's are the window's, which move with every shift. */
+class GXConquestHost
+{
+public:
+	virtual ~GXConquestHost() {}
+	/// absolute -> the window; FALSE when the point is not at least `inset` inside it
+	virtual Bool conquestToWindow(double ax, double ay, Real inset, Coord3D *out) const = 0;
+	virtual void conquestToAbsolute(const Coord3D &p, double *ax, double *ay) const = 0;
+	/// the ground round an absolute point is streamed in (its chunks applied): units can stand there
+	virtual Bool conquestGroundReady(double ax, double ay, Real radius) const = 0;
+	virtual unsigned int conquestSend(unsigned short type, const std::string &body) = 0;
+	virtual unsigned int conquestServerProtocol() const = 0;
+	virtual void conquestSpawnPoint(double *ax, double *ay) const = 0;
+	/// a player's units parked outside the window near an absolute point (remove: they are lost)
+	virtual Int conquestParkedNear(double ax, double ay, Real radius, Int playerIndex, Bool remove) = 0;
+	virtual void conquestLog(const char *text) = 0;
+};
+
+class GXConquest
+{
+public:
+	enum { M_REGION = 11, R_REGION = 109 };		// worldserver/server.py, protocol 6
+
+	void start(GXConquestHost *host, const GXWorldSettings &settings);
+	void end();
+	void update();												///< every logic frame
+	void regionReply(unsigned int rid, const std::string &body);	///< R_REGION
+	void drawHud(Bool debugOverlay);
+	Bool active() const { return m_active; }
+	static Int radarAreas(Real *rects, Color *colors, Int max);	///< W3DRadar's gxRadarStreamAreas: the towns
+
+private:
+	enum Owner { OWNER_ENEMY = 0, OWNER_PLAYER = 1 };
+	struct Town
+	{
+		double ax = 0.0, ay = 0.0;		///< its middle, absolute
+		Int people = 0;
+		Int kind = 2;									///< 0 city, 1 town, 2 village
+		std::wstring name;
+		std::string nameUtf8;					///< for the log
+		Int owner = OWNER_ENEMY;
+		Int faction = 0;							///< the enemy's army holding it: 0 GLA, 1 China, 2 USA
+		Real radius = 800.0f;					///< world units: its garrison stands within it, its capture counts within it
+		Bool garrisoned = FALSE;			///< its garrison was made (once, when the window first reached it)
+		Int garrison = 0;							///< units made for it
+		UnsignedInt holdSince = 0;		///< the side about to take it has held its middle alone since this frame
+		Int holder = -1;							///< that side (Owner), -1: nobody alone
+		UnsignedInt alertAt = 0;			///< its garrison was last sent at intruders
+		Int enemyNear = 0, playerNear = 0;	///< counted at the last check (units within radius)
+		Bool inWindow = FALSE;
+	};
+	struct Attack
+	{
+		Int target = -1, from = -1;
+		Int size = 0;
+		UnsignedInt warnAt = 0, arriveAt = 0;
+		Bool warned = FALSE;
+	};
+
+	GXConquestHost *m_host = nullptr;
+	GXWorldSettings m_settings;
+	Bool m_active = FALSE;
+	Bool m_regionAsked = FALSE, m_regionHave = FALSE;
+	unsigned int m_regionRid = 0;
+	UnsignedInt m_regionAskedAt = 0;
+	Bool m_startPlaced = FALSE;
+	UnsignedInt m_startFrame = 0, m_lastIncome = 0, m_lastCheck = 0, m_nextAttack = 0, m_lastEnemyOrder = 0;
+	Int m_income = 0;							///< $ a minute from the player's towns
+	Int m_earned = 0;
+	Int m_taken = 0, m_lost = 0;
+	Bool m_won = FALSE, m_defeated = FALSE;
+	UnsignedInt m_endFrame = 0;
+	std::vector<Town> m_towns;
+	Attack m_attack;
+	UnsignedInt m_noticeUntil = 0;
+	UnicodeString m_notice;
+	std::vector<DisplayString *> m_hud;
+	UnsignedInt m_roll = 12345u;
+
+	Player *enemy() const;
+	Player *player() const;
+	UnsignedInt rnd(UnsignedInt n);
+	void notice(const UnicodeString &text, Int seconds);
+	void log(const char *format, ...);
+	Bool placeStart();
+	void makeGarrison(Town &t);
+	Object *spawn(const char *tmpl, Player *owner, const Coord3D &at, Real angle);
+	Bool clearSpot(const Coord3D &c, Real half) const;
+	Bool findSpot(const Coord3D &around, Real minR, Real maxR, Real half, Coord3D *out);
+	void checkTowns();
+	void takeTown(Town &t, Int newOwner);
+	void payIncome();
+	void attacks();
+	void launchAttack();
+	void checkEnd();
+	Int enemyUnitsInGame() const;
+	void testAid();
+	Bool m_testDone = FALSE;
+	Int m_testTown = -1;
+};

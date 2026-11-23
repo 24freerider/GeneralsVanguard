@@ -57,6 +57,7 @@
 
 #include "W3DDevice/GameClient/GXWorldStreamNet.h"
 #include "W3DDevice/GameClient/GXHorizon.h"
+#include "W3DDevice/GameClient/GXConquest.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 
@@ -129,12 +130,12 @@ namespace
 
 enum
 {
-	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10,
-	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_ERROR = 199
+	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10, M_REGION = 11,
+	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_REGION = 109, R_ERROR = 199
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 5;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN (worldserver/server.py)
+const unsigned int kProtocol = 6;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest (worldserver/server.py)
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 const Int kHorizonStep[3] = { 32, 128, 512 };				// 80 m, 320 m, 1.28 km
@@ -199,7 +200,7 @@ enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
 enum { ROAD_FLAG_BRIDGE = 1 };
 enum { WATER_FLAG_RIVER = 1, WATER_FLAG_FORD = 2 };
-enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4, LAYER_ZOMBIES = 8 };	// 8: the zombie base map (protocol 3)
+enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4, LAYER_ZOMBIES = 8, LAYER_CONQUEST = 16 };	// 8: the zombie base map (protocol 3); 16: the conquest one, its army in bits 5-6 (protocol 6)
 
 void wsLog(const char *format, ...)
 {
@@ -628,7 +629,7 @@ void buildRoadSegments(const RoadJob &job, std::vector<W3DRoadStreamSegment> &se
 } // namespace
 
 // ================================================================================================
-class GXWorldStream : public GXWorldStreamInterface
+class GXWorldStream : public GXWorldStreamInterface, public GXConquestHost
 {
 public:
 	GXWorldStream();
@@ -769,6 +770,17 @@ private:
 	void zombieTownFallback(long long square);
 	void zombieNotice(const UnicodeString &text, Int seconds);
 	static Bool nukeGate(Object *owner, const SpecialPowerTemplate *power);	///< g_gxSpecialPowerGate: the nuke's price
+
+	// ---- the conquest mode (GXConquest.cpp): this window is its host
+	GXConquest m_conquest;
+	virtual Bool conquestToWindow(double ax, double ay, Real inset, Coord3D *out) const override;
+	virtual void conquestToAbsolute(const Coord3D &p, double *ax, double *ay) const override;
+	virtual Bool conquestGroundReady(double ax, double ay, Real radius) const override;
+	virtual unsigned int conquestSend(unsigned short type, const std::string &body) override { return sendMessage(type, body); }
+	virtual unsigned int conquestServerProtocol() const override { return m_serverProtocol; }
+	virtual void conquestSpawnPoint(double *ax, double *ay) const override { *ax = m_spawnX; *ay = m_spawnY; }
+	virtual Int conquestParkedNear(double ax, double ay, Real radius, Int playerIndex, Bool remove) override;
+	virtual void conquestLog(const char *text) override { wsLog("%s", text); }
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
 	/// a drivable (or, walk: walkable) line of the window (window units); lane: how far right of its middle one keeps
@@ -1161,7 +1173,11 @@ AsciiString GXWorldStream::getBaseMapPath() const
 	const Int window = m_hasSession ? m_window : m_settings.window;
 	// the zombie run: its own variant ("Z": the Zombies side and the map.ini of the shop and the zombie types)
 	AsciiString path;
-	if (m_settings.zombies()) {
+	if (m_settings.conquest()) {
+		// the conquest mode: one per army ("C<A|C|G>": the player of that faction and the Enemy side)
+		const char army = "ACG"[m_settings.conquestArmy >= 0 && m_settings.conquestArmy <= 2 ? m_settings.conquestArmy : 0];
+		path.format("Maps\\WorldExploration%dC%c\\WorldExploration%dC%c.map", window, army, window, army);
+	} else if (m_settings.zombies()) {
 		path.format("Maps\\WorldExploration%dZ\\WorldExploration%dZ.map", window, window);
 	} else if (window == 7) {
 		path = "Maps\\WorldExploration\\WorldExploration.map";
@@ -1172,6 +1188,14 @@ AsciiString GXWorldStream::getBaseMapPath() const
 }
 
 // ------------------------------------------------------------------------------------------------ network
+/** OPEN's conquest bits: 16, and the army in bits 5-6 (server.py, protocol 6). */
+static unsigned char openLayersConquest(const GXWorldSettings &s)
+{
+	if (!s.conquest()) return 0;
+	const Int army = s.conquestArmy >= 0 && s.conquestArmy <= 2 ? s.conquestArmy : 0;
+	return (unsigned char)(LAYER_CONQUEST | (army << 5));
+}
+
 void GXWorldStream::connect()
 {
 	if (!m_threadStarted) {
@@ -1295,7 +1319,7 @@ void GXWorldStream::handle(const Message &m)
 			Writer w;
 			w.put<double>(m_openPlace.lat); w.put<double>(m_openPlace.lon); w.str(m_placeName);
 			w.put<unsigned short>((unsigned short)m_window);
-			w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0) | (m_settings.zombies() ? LAYER_ZOMBIES : 0)));
+			w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0) | (m_settings.zombies() ? LAYER_ZOMBIES : 0) | openLayersConquest(m_settings)));
 			m_openRid = sendMessage(M_OPEN, w.b);
 		} else if (m_state == STATE_OFFLINE) {
 			m_state = STATE_READY;
@@ -1409,6 +1433,10 @@ void GXWorldStream::handle(const Message &m)
 		if (m_zActive) zombieTownsReply(r);
 		break;
 
+	case R_REGION:
+		m_conquest.regionReply(m.rid, m.body);
+		break;
+
 	case R_ERROR: {
 		const std::wstring text = GXWorldUtf8ToWide(r.str());
 		wsLog("server error: %ls", text.c_str());
@@ -1447,7 +1475,7 @@ void GXWorldStream::open(Int placeIndex)
 	w.str(GXWorldWideToUtf8(std::wstring(p->name.str())));
 	// protocol 2: the window the player chose and the layers to generate (the server writes the base map to match)
 	w.put<unsigned short>((unsigned short)m_settings.window);
-	w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0) | (m_settings.zombies() ? LAYER_ZOMBIES : 0)));
+	w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0) | (m_settings.zombies() ? LAYER_ZOMBIES : 0) | openLayersConquest(m_settings)));
 	m_hasSession = FALSE;
 	m_openRid = sendMessage(M_OPEN, w.b);
 	m_state = STATE_OPENING;
@@ -2915,6 +2943,8 @@ void GXWorldStream::restoreParkedUnits()
 			pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
 			obj->setOrientation(u.angle);
 			obj->setPosition(&pos);
+			if (obj->isKindOf(KINDOF_STRUCTURE) && TheAI != nullptr && TheAI->pathfinder() != nullptr)
+				TheAI->pathfinder()->addObjectToPathfindMap(obj);		// a building of the player's blocks the way again
 			BodyModuleInterface *body = obj->getBodyModule();
 			if (body != nullptr && u.health > 0.0f && u.health < body->getHealth()) body->internalChangeHealth(u.health - body->getHealth());
 			if (obj->getExperienceTracker() != nullptr && u.veterancy > 0) {
@@ -3322,6 +3352,7 @@ void GXWorldStream::onMapLoaded()
 	ambienceClear(FALSE);
 	gxRadarStreamDots = &GXWorldStream::radarDots;
 	gxRadarStreamAreas = nullptr;		// (the zombie run's areas are gone: its towns are not framed)
+	m_conquest.start(this, m_settings);	// the conquest mode, if it is on (its towns framed on the radar)
 	if (m_settings.traffic && m_settings.roads && !m_settings.zombies()) wsLog("traffic: up to %d cars and %d walkers round the camera", kTrafficCars, kTrafficWalkers);
 	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
 	// limit): a few frames into the game it is brought down to the spawn, once.
@@ -4033,6 +4064,61 @@ void GXWorldStream::zombieUpdate()
 	m_zNextFrame = frame + (out > 0 ? (UnsignedInt)(0.6f * LOGICFRAMES_PER_SECOND) : LOGICFRAMES_PER_SECOND / 2);
 }
 
+// ------------------------------------------------------------------------------------------------ conquest host
+Bool GXWorldStream::conquestToWindow(double ax, double ay, Real inset, Coord3D *out) const
+{
+	const double chunkUnits = (double)m_n * MAP_XY_FACTOR;
+	const Real extent = (Real)(m_window * chunkUnits);
+	out->x = (Real)(ax - (double)m_winCx * chunkUnits);
+	out->y = (Real)(ay - (double)m_winCy * chunkUnits);
+	const Bool inside = out->x >= inset && out->y >= inset && out->x <= extent - inset && out->y <= extent - inset;
+	out->z = inside && TheTerrainLogic != nullptr && out->x >= 0.0f && out->y >= 0.0f && out->x <= extent && out->y <= extent ?
+		TheTerrainLogic->getGroundHeight(out->x, out->y) : 0.0f;
+	return inside;
+}
+
+void GXWorldStream::conquestToAbsolute(const Coord3D &p, double *ax, double *ay) const
+{
+	const double chunkUnits = (double)m_n * MAP_XY_FACTOR;
+	*ax = (double)m_winCx * chunkUnits + p.x;
+	*ay = (double)m_winCy * chunkUnits + p.y;
+}
+
+/** Every chunk of the window within `radius` of an absolute point is applied (its ground and buildings are in). */
+Bool GXWorldStream::conquestGroundReady(double ax, double ay, Real radius) const
+{
+	const double chunkUnits = (double)m_n * MAP_XY_FACTOR;
+	const Int cx0 = (Int)floor((ax - radius) / chunkUnits), cx1 = (Int)floor((ax + radius) / chunkUnits);
+	const Int cy0 = (Int)floor((ay - radius) / chunkUnits), cy1 = (Int)floor((ay + radius) / chunkUnits);
+	for (Int cy = cy0; cy <= cy1; ++cy) {
+		for (Int cx = cx0; cx <= cx1; ++cx) {
+			if (!inWindow(cx, cy)) continue;
+			ChunkKey k; k.cx = cx; k.cy = cy;
+			std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.find(k);
+			if (it == m_chunks.end() || !it->second->applied) return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/** The player's parked units within `radius` of an absolute point (remove: they are lost - a town fallen far away). */
+Int GXWorldStream::conquestParkedNear(double ax, double ay, Real radius, Int playerIndex, Bool remove)
+{
+	Int n = 0;
+	const double r2 = (double)radius * radius;
+	for (size_t i = 0; i < m_parkedUnits.size();) {
+		const ParkedUnit &u = m_parkedUnits[i];
+		const double dx = u.ax - ax, dy = u.ay - ay;
+		if (u.player != playerIndex || dx * dx + dy * dy > r2) { ++i; continue; }
+		++n;
+		if (!remove) { ++i; continue; }
+		wsLog("conquest: parked %s lost with its town", u.tmpl.c_str());
+		m_parkedUnits[i] = m_parkedUnits.back();
+		m_parkedUnits.pop_back();
+	}
+	return n;
+}
+
 /** The zombie run's nuke has a price (kNukePrice, unless GXWorldSettings::nukeFree): paid as it is fired, refused
 without the money. Every other special power, and every power outside the run, fires as always. */
 Bool GXWorldStream::nukeGate(Object *owner, const SpecialPowerTemplate *power)
@@ -4105,6 +4191,28 @@ void GXWorldStream::trafficRoads()
 	m_tRoadsX = focus.x;
 	m_tRoadsY = focus.y;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR, reach = kTrafficReach + chunkUnits;
+	// ZeroHourEarth 23/11/2026: walkers only among the houses (the owner: they strolled across the fields on the
+	// paths between villages). The squares of kHouseCell units that hold a building; a walkable line is kept only in
+	// its runs of points with a building in their square or a square next to it (50 - 100 m).
+	const Real kHouseCell = 200.0f;
+	std::set<long long> houses;
+	auto cellKey = [&](Real x, Real y) { return ((long long)floorf(x / kHouseCell) << 32) ^ ((long long)floorf(y / kHouseCell) & 0xFFFFFFFFLL); };
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+		if (ox + chunkUnits < focus.x - reach || ox > focus.x + reach || oy + chunkUnits < focus.y - reach || oy > focus.y + reach) continue;
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			if (c->objects[i].kind == KIND_BUILDING) houses.insert(cellKey(ox + c->objects[i].x, oy + c->objects[i].y));
+		}
+	}
+	auto amongHouses = [&](Real x, Real y) {
+		const long long gx = (long long)floorf(x / kHouseCell), gy = (long long)floorf(y / kHouseCell);
+		for (long long ix = gx - 1; ix <= gx + 1; ++ix)
+			for (long long iy = gy - 1; iy <= gy + 1; ++iy)
+				if (houses.count((ix << 32) ^ (iy & 0xFFFFFFFFLL))) return true;
+		return false;
+	};
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
@@ -4133,10 +4241,33 @@ void GXWorldStream::trafficRoads()
 				road.walk = kind == 1;
 				road.lane = road.walk ? walkLane : lane;
 				if (road.lane < 0.0f) continue;
-				const Int index = (Int)m_tRoads.size();
-				m_tEnds[kind][trafficKey(road.x.front(), road.y.front())].push_back(index);
-				m_tEnds[kind][trafficKey(road.x.back(), road.y.back())].push_back(index);
-				m_tRoads.push_back(road);
+				if (!road.walk) {
+					const Int index = (Int)m_tRoads.size();
+					m_tEnds[kind][trafficKey(road.x.front(), road.y.front())].push_back(index);
+					m_tEnds[kind][trafficKey(road.x.back(), road.y.back())].push_back(index);
+					m_tRoads.push_back(road);
+					continue;
+				}
+				// a walker's line: its runs among the houses, each a line of its own
+				TrafficRoad run;
+				run.walk = TRUE;
+				run.lane = road.lane;
+				const size_t np = road.x.size();
+				for (size_t p = 0; p <= np; ++p) {
+					if (p < np && amongHouses(road.x[p], road.y[p])) {
+						run.x.push_back(road.x[p]);
+						run.y.push_back(road.y[p]);
+						continue;
+					}
+					if (run.x.size() >= 2) {
+						const Int index = (Int)m_tRoads.size();
+						m_tEnds[kind][trafficKey(run.x.front(), run.y.front())].push_back(index);
+						m_tEnds[kind][trafficKey(run.x.back(), run.y.back())].push_back(index);
+						m_tRoads.push_back(run);
+					}
+					run.x.clear();
+					run.y.clear();
+				}
 			}
 		}
 	}
@@ -4981,6 +5112,7 @@ void GXWorldStream::onGameEnded()
 	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
 	restoreLighting();
 	zombieEnd();
+	m_conquest.end();
 	trafficClear(FALSE);
 	trainClear(FALSE);
 	ambienceClear(FALSE);
@@ -5573,6 +5705,7 @@ void GXWorldStream::logicUpdateBody()
 	m_cost.create = (wsNow() - cq) * 1000.0;
 	m_cost.total += m_cost.create;
 	zombieUpdate();
+	m_conquest.update();
 	trafficUpdate();
 	trainUpdate();
 	ambienceUpdate();
@@ -5639,6 +5772,7 @@ void GXWorldStream::drawOverlay()
 		TheDisplay->drawFillRect(0, 0, TheDisplay->getWidth(), TheDisplay->getHeight(), (alpha << 24) | 0x00060A1C);
 	}
 	if (m_active) drawZombieHud();
+	if (m_active) m_conquest.drawHud(m_settings.debugOverlay);
 	if (!m_settings.debugOverlay || TheTacticalView == nullptr || TheDisplay == nullptr || TheTerrainLogic == nullptr) return;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	const Real size = m_window * chunkUnits;

@@ -39,6 +39,7 @@
 #include "Common/RandomValue.h"
 #include "Common/Recorder.h"
 #include "GameClient/GUICallbacks.h"
+#include "GameClient/GXWorldStream.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/Gadget.h"
@@ -396,6 +397,10 @@ void ToggleQuitMenu()
 				buttonSaveLoadWin->winEnable(TRUE);
 			buttonOptionsWin->winEnable(TRUE);
 		}
+		// GeneralsX @feature ZeroHourEarth 23/11/2026: World Exploration cannot be saved (a save holds the objects, not the
+		// streamed world: the window's place, its ground, the server's session) - its Save/Load button is greyed
+		if (buttonSaveLoadWin && TheWorldStream != nullptr && TheWorldStream->isActive())
+			buttonSaveLoadWin->winEnable(FALSE);
 
 		// Disable the restart, load, save, etc buttons in network games
 		if ( TheGameLogic->isInMultiplayerGame() || TheGameLogic->isInSkirmishGame() )

@@ -1713,11 +1713,20 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 			c1.y = REAL_TO_INT_FLOOR( rects[i * 4 + 3] / cellH );
 			radarToPixel( &c0, &p0, ul.x, ul.y, scaledWidth, scaledHeight );
 			radarToPixel( &c1, &p1, ul.x, ul.y, scaledWidth, scaledHeight );
+			// ZeroHourEarth 23/11/2026: the lines are not clipped by the display - a frame off the radar (a conquest town
+			// kilometres away) was drawn over the battlefield. Cut it to the radar's square; an edge outside it is left out.
+			const Int rx0 = pixelX, ry0 = pixelY, rx1 = pixelX + width - 1, ry1 = pixelY + height - 1;
+			const Int lx = p0.x < p1.x ? p0.x : p1.x, hx = p0.x < p1.x ? p1.x : p0.x;
+			const Int ly = p0.y < p1.y ? p0.y : p1.y, hy = p0.y < p1.y ? p1.y : p0.y;
+			if( hx < rx0 || lx > rx1 || hy < ry0 || ly > ry1 )
+				continue;
+			const Int cx0 = lx < rx0 ? rx0 : lx, cx1 = hx > rx1 ? rx1 : hx;
+			const Int cy0 = ly < ry0 ? ry0 : ly, cy1 = hy > ry1 ? ry1 : hy;
 			const Real w = 2.0f;
-			TheDisplay->drawLine( p0.x, p0.y, p1.x, p0.y, w, colors[i] );
-			TheDisplay->drawLine( p1.x, p0.y, p1.x, p1.y, w, colors[i] );
-			TheDisplay->drawLine( p1.x, p1.y, p0.x, p1.y, w, colors[i] );
-			TheDisplay->drawLine( p0.x, p1.y, p0.x, p0.y, w, colors[i] );
+			if( ly >= ry0 ) TheDisplay->drawLine( cx0, ly, cx1, ly, w, colors[i] );
+			if( hy <= ry1 ) TheDisplay->drawLine( cx0, hy, cx1, hy, w, colors[i] );
+			if( lx >= rx0 ) TheDisplay->drawLine( lx, cy0, lx, cy1, w, colors[i] );
+			if( hx <= rx1 ) TheDisplay->drawLine( hx, cy0, hx, cy1, w, colors[i] );
 		}
 	}
 

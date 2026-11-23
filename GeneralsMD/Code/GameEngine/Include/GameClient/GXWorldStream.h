@@ -86,11 +86,26 @@ struct GXWorldSettings
 	Int zombieDifficulty;
 	Int zombieAreaMetres;	///< the zombie run's area side (500 or 1000)
 	Bool nukeFree;				///< the zombie run's nuke costs nothing (else kNukePrice)
+	/// THE CONQUEST MODE (GXConquest.cpp): the named towns round the start belong to the enemy; take them. RTS camera.
+	enum ConquestArmy { ARMY_USA = 0, ARMY_CHINA = 1, ARMY_GLA = 2 };
+	enum ConquestEnemy { ENEMY_GLA = 0, ENEMY_CHINA = 1, ENEMY_USA = 2, ENEMY_MIXED = 3 };
+	enum ConquestStart { START_BASE = 0, START_SQUAD = 1 };
+	Bool conquestMode;
+	Int conquestArmy;			///< ConquestArmy: the player's faction (the base map's "C<A|C|G>" variant)
+	Int conquestEnemy;		///< ConquestEnemy: whose units hold the towns (MIXED: a town's own pick)
+	Int conquestDifficulty;	///< ZombieDifficulty's values: the garrisons' size, the counterattacks' size and pace
+	Int conquestStart;		///< ConquestStart: a command centre, a dozer and $5000; or a squad and $2000
+	Int conquestRegionKm;	///< the towns within this many km of the start (10, 15, 25)
+	Bool conquestCounter;	///< the enemy sends counterattacks on the player's towns
+	Int conquestEnemyCap;	///< the enemy's units in the game at once (50..1000)
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
 		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65),
-		traffic(TRUE), ambience(TRUE), zombieDifficulty(Z_NORMAL), zombieAreaMetres(1000), nukeFree(FALSE) {}
-	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE; }
+		traffic(TRUE), ambience(TRUE), zombieDifficulty(Z_NORMAL), zombieAreaMetres(1000), nukeFree(FALSE),
+		conquestMode(FALSE), conquestArmy(ARMY_USA), conquestEnemy(ENEMY_GLA), conquestDifficulty(Z_NORMAL),
+		conquestStart(START_BASE), conquestRegionKm(15), conquestCounter(TRUE), conquestEnemyCap(200) {}
+	Bool conquest() const { return conquestMode; }
+	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE && !conquestMode; }
 	/// The distance at which the land is all haze: 150 km at strength 0, 8 km at 100 (even steps on a log scale; the
 	/// haze grows linearly with distance up to it, the same on the near world and the horizon)
 	Real hazeVisibilityMetres() const
