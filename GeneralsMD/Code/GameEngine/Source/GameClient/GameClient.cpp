@@ -136,6 +136,21 @@ extern GameMessageTranslator *gxNewSpectatorHudOrderGate();
 extern Bool gxSkyScriptOff();
 extern void gxSetSkyScriptOff(Bool off);
 
+// GeneralsX @feature ZeroHourEarth 24/11/2026: World Exploration's district map (GXConquestMap.cpp, in the device
+// library) takes the mouse while it is up, and its key. Set by the conquest while it runs; nullptr passes everything.
+Bool (*gxWorldMapInput)(const GameMessage *msg) = nullptr;
+namespace
+{
+class GXWorldMapTranslator : public GameMessageTranslator
+{
+public:
+	virtual GameMessageDisposition translateGameMessage(const GameMessage *msg) override
+	{
+		return gxWorldMapInput != nullptr && msg != nullptr && gxWorldMapInput(msg) ? DESTROY_MESSAGE : KEEP_MESSAGE;
+	}
+};
+}
+
 // GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
 #define DRAWABLE_HASH_SIZE	8192
 
@@ -389,6 +404,8 @@ void GameClient::init()
 		// that reached the world after the hotkeys (26), the orders after every translator that makes one (995). Each keeps every message.
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( gxNewReplayInputTranslator( 0 ),     9 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") WindowTranslator,     10 );
+		// GeneralsX @feature ZeroHourEarth: the district map, after the windows (the control bar keeps its clicks)
+		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") GXWorldMapTranslator,     11 );
 	// GeneralsX: The replay strip draws over the spectator HUD, so it takes the mouse first: the same
 	// priority as the HUD below, attached ahead of it (equal priorities keep attach order). After the windows, so chat still wins.
 	m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( gxNewReplayStripTranslator(),     11 );

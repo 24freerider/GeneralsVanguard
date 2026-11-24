@@ -48,7 +48,9 @@
 #include "W3DDevice/GameClient/GXWorldStreamNet.h"
 
 #include "Common/GameCommon.h"
+#include "Common/GlobalData.h"
 #include "Common/Money.h"
+#include "GameClient/Display.h"
 #include "Common/NameKeyGenerator.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -77,6 +79,7 @@
 #include <cstring>
 
 extern Int (*gxRadarStreamAreas)(Real *rects, Color *colors, Int max);	// W3DRadar.cpp
+extern Bool (*gxWorldMapInput)(const GameMessage *msg);								// GameClient.cpp
 
 namespace
 {
@@ -203,6 +206,14 @@ void GXConquest::start(GXConquestHost *host, const GXWorldSettings &settings)
 	}
 	gxRadarStreamAreas = &GXConquest::radarAreas;
 	s_radarOwner = this;
+	s_current = this;
+	gxWorldMapInput = &GXConquest::mapInput;
+	m_mapAlpha = 0.0f;
+	m_mapPinned = FALSE;
+	m_mapZoom = 1.0f;
+	m_mapFollow = TRUE;
+	m_mapDragging = m_mapDragged = FALSE;
+	m_lastMarch = 0;
 	if (host->conquestServerProtocol() < 6) {
 		notice(UnicodeString(L"The world server is too old for the conquest: start the new one (worldserver/server.py)."), 30);
 		log("conquest: the server speaks protocol %u, the conquest needs 6", host->conquestServerProtocol());
@@ -218,6 +229,11 @@ void GXConquest::end()
 		s_radarOwner = nullptr;
 		if (gxRadarStreamAreas == &GXConquest::radarAreas) gxRadarStreamAreas = nullptr;
 	}
+	if (s_current == this) {
+		s_current = nullptr;
+		if (gxWorldMapInput == &GXConquest::mapInput) gxWorldMapInput = nullptr;
+	}
+	mapEnd();
 	for (size_t i = 0; i < m_hud.size(); ++i) {
 		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_hud[i]);
 	}
@@ -607,6 +623,7 @@ void GXConquest::checkTowns()
 		Real intruderD = 1.0e30f;
 		ObjectID foes[3] = { INVALID_ID, INVALID_ID, INVALID_ID };
 		Object *barracks = nullptr;
+		Int buildingsIn = 0;
 		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&mid, t.radius, FROM_CENTER_2D, nullptr);
 		MemoryPoolObjectHolder hold(iter);
 		for (Object *o = iter->first(); o != nullptr; o = iter->next()) {
@@ -615,6 +632,7 @@ void GXConquest::checkTowns()
 			const Real dx = o->getPosition()->x - mid.x, dy = o->getPosition()->y - mid.y;
 			const Real d = sqrtf(dx * dx + dy * dy);
 			if (who == e) {
+				if (o->isKindOf(KINDOF_STRUCTURE)) ++buildingsIn;
 				if (enemyIn < 3) foes[enemyIn] = o->getContainedBy() != nullptr ? o->getContainedBy()->getID() : o->getID();
 				if (o->isKindOf(KINDOF_FS_BARRACKS)) barracks = o;
 				++enemyIn;
@@ -628,6 +646,7 @@ void GXConquest::checkTowns()
 		}
 		t.enemyNear = enemyIn;
 		t.playerNear = playerIn;
+		if (t.garrisoned) { t.seenUnits = enemyIn - buildingsIn; t.seenBuildings = buildingsIn; }
 		for (Int k = 0; k < 3; ++k) t.lastFoes[k] = enemyIn <= 3 ? foes[k] : INVALID_ID;
 		// the side holding the middle alone
 		Int holder = -1;
@@ -837,6 +856,35 @@ garrison is made, twelve of the player's units appear 300 m from it and attack-m
 void GXConquest::testAid()
 {
 	static const char s_mode = getenv("ZHE_CTEST") != nullptr ? getenv("ZHE_CTEST")[0] : '0';	// 1: the nearest town, 2: the nearest of 2000 people or more
+	// ZHE_CMAP: the district map - 1 pinned (M) from 15 s, 2 the camera raised to half its fade
+	static const char s_map = getenv("ZHE_CMAP") != nullptr ? getenv("ZHE_CMAP")[0] : '0';
+	if (s_map != '0' && TheTacticalView != nullptr && TheGameLogic->getFrame() - m_startFrame == 15 * kSecond) {
+		if (s_map == '1') {
+			mapPinRegion();
+		} else if (s_map == '3') {
+			// the player's units sent to the farthest enemy town (as a right click on the map does), the map up to watch
+			Int farthest = -1;
+			double farD = 0.0;
+			for (size_t i = 1; i < m_towns.size(); ++i) {
+				const double dx = m_towns[i].ax - m_towns[0].ax, dy = m_towns[i].ay - m_towns[0].ay;
+				if (m_towns[i].owner == OWNER_ENEMY && dx * dx + dy * dy > farD) { farD = dx * dx + dy * dy; farthest = (Int)i; }
+			}
+			Int sent = 0;
+			for (Object *o = TheGameLogic->getFirstObject(); o != nullptr && farthest >= 0; o = o->getNextObject()) {
+				if (o->getControllingPlayer() != player() || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_PROJECTILE) ||
+						o->getAIUpdateInterface() == nullptr) continue;
+				m_host->conquestSendFar(o, m_towns[farthest].ax + (double)((Int)rnd(240) - 120), m_towns[farthest].ay + (double)((Int)rnd(240) - 120));
+				++sent;
+			}
+			log("conquest: test - %d units sent to %s", sent, farthest >= 0 ? m_towns[farthest].nameUtf8.c_str() : "-");
+			mapPinRegion();
+		} else if (TheGlobalData->m_maxCameraHeight > 1.0f) {
+			TheTacticalView->setZoom(1560.0f / TheGlobalData->m_maxCameraHeight);		// about 2250 above the ground
+		}
+		log("conquest: test - the district map (%c)", s_map);
+	}
+	if (s_map != '0' && TheTacticalView != nullptr && (TheGameLogic->getFrame() - m_startFrame) % (5 * kSecond) == 0)
+		log("conquest: test - camera height %.0f, map %.2f, scale %.1f", TheTacticalView->getHeightAboveGround(), m_mapAlpha, mapScale());
 	static const Bool s_on = s_mode == '1' || s_mode == '2' || s_mode == '3';
 	if (!s_on || TheTacticalView == nullptr || TheGameLogic->getFrame() - m_startFrame < 12 * kSecond) return;
 	// 3: the camera at the nearest town of 2000 people, then at its last roadblock (no squad)
@@ -961,6 +1009,7 @@ void GXConquest::update()
 	if (!m_regionHave || now - m_lastCheck < kSecond) return;
 	m_lastCheck = now;
 	testAid();
+	marchParked();
 	checkTowns();
 	payIncome();
 	attacks();
@@ -1026,8 +1075,11 @@ void GXConquest::drawHud(Bool debugOverlay)
 			m_hud.push_back(s);
 		}
 	}
+	// the district map, as the camera rises (under the HUD's lines; the labels over the 3D view go with it)
+	mapUpdate();
+	if (m_mapAlpha > 0.0f) drawMap();
 	// the towns' names over them, in their owner's colour (a town changing hands: the seconds left)
-	if (TheTacticalView != nullptr) {
+	if (TheTacticalView != nullptr && m_mapAlpha < 0.3f) {
 		if (m_labels.size() != m_towns.size()) {
 			for (size_t i = 0; i < m_labels.size(); ++i) TheDisplayStringManager->freeDisplayString(m_labels[i]);
 			m_labels.clear();

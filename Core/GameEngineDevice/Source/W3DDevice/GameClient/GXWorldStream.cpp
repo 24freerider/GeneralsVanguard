@@ -781,6 +781,9 @@ private:
 	virtual void conquestSpawnPoint(double *ax, double *ay) const override { *ax = m_spawnX; *ay = m_spawnY; }
 	virtual Int conquestParkedNear(double ax, double ay, Real radius, Int playerIndex, Bool remove) override;
 	virtual Int conquestRoadExits(const Coord3D &mid, Real radius, Real *out, Int max) const override;
+	virtual void conquestParked(Int playerIndex, std::vector<GXParkedView> &out) const override;
+	virtual void conquestParkedMove(Int index, double ax, double ay, Bool hasGoal, double gx, double gy) override;
+	virtual void conquestSendFar(Object *obj, double gx, double gy) override;
 	virtual void conquestLog(const char *text) override { wsLog("%s", text); }
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
@@ -985,6 +988,8 @@ private:
 	std::map<std::string, const W3DTreeDrawModuleData *> m_treeData;	///< per template name (nullptr: not a W3DTreeDraw tree)
 	Int m_unitsParked = 0, m_unitsRestored = 0;
 	void parkUnitsOutside();
+	void parkObjects(const std::vector<Object *> &objs);
+	void edgePark();
 	void restoreParkedUnits();
 
 	// game
@@ -2900,6 +2905,38 @@ void GXWorldStream::parkUnitsOutside()
 				obj->isKindOf(KINDOF_BRIDGE_TOWER)) continue;
 		out.push_back(obj);
 	}
+	parkObjects(out);
+}
+
+/** The conquest's armies marching past the window: one that has come to the window's edge on its way to a far goal
+is parked there with that goal, and the district map marches it on (GXConquest::marchParked). */
+void GXWorldStream::edgePark()
+{
+	if (!m_conquest.active() || m_farGoals.empty() || TheGameLogic == nullptr) return;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	std::vector<Object *> out;
+	for (size_t f = 0; f < m_farGoals.size(); ++f) {
+		Object *o = TheGameLogic->findObjectByID(m_farGoals[f].obj);
+		if (o == nullptr || o->isEffectivelyDead() || o->isDestroyed() || o->isContained()) continue;
+		AIUpdateInterface *ai = o->getAIUpdateInterface();
+		if (ai == nullptr || ai->isAttacking()) continue;
+		const double ax = (double)m_winCx * chunkUnits + o->getPosition()->x, ay = (double)m_winCy * chunkUnits + o->getPosition()->y;
+		if (fabs(ax - m_farGoals[f].ix) + fabs(ay - m_farGoals[f].iy) > 160.0) continue;		// not at the edge yet
+		out.push_back(o);
+	}
+	if (out.empty()) return;
+	parkObjects(out);
+	for (size_t i = 0; i < out.size(); ++i) {
+		for (size_t f = 0; f < m_farGoals.size();) {
+			if (m_farGoals[f].obj == out[i]->getID()) { m_farGoals[f] = m_farGoals.back(); m_farGoals.pop_back(); continue; }
+			++f;
+		}
+	}
+}
+
+void GXWorldStream::parkObjects(const std::vector<Object *> &out)
+{
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	for (size_t i = 0; i < out.size(); ++i) {
 		Object *obj = out[i];
 		ParkedUnit u;
@@ -4192,6 +4229,66 @@ Int GXWorldStream::conquestParkedNear(double ax, double ay, Real radius, Int pla
 		m_parkedUnits.pop_back();
 	}
 	return n;
+}
+
+/** The district map: a player's parked units, as it sees them. */
+void GXWorldStream::conquestParked(Int playerIndex, std::vector<GXParkedView> &out) const
+{
+	out.clear();
+	for (size_t i = 0; i < m_parkedUnits.size(); ++i) {
+		const ParkedUnit &u = m_parkedUnits[i];
+		if (u.player != playerIndex) continue;
+		const ThingTemplate *tmpl = TheThingFactory != nullptr ? TheThingFactory->findTemplate(AsciiString(u.tmpl.c_str()), FALSE) : nullptr;
+		GXParkedView v;
+		v.index = (Int)i;
+		v.ax = u.ax; v.ay = u.ay;
+		v.hasGoal = u.hasGoal;
+		v.gx = u.gx; v.gy = u.gy;
+		v.selected = u.selected;
+		v.infantry = tmpl != nullptr && tmpl->isKindOf(KINDOF_INFANTRY);
+		v.structure = tmpl == nullptr || tmpl->isKindOf(KINDOF_STRUCTURE);
+		out.push_back(v);
+	}
+}
+
+/** The district map's march: a parked unit moved on (or its goal set: a right click on the map). */
+void GXWorldStream::conquestParkedMove(Int index, double ax, double ay, Bool hasGoal, double gx, double gy)
+{
+	if (index < 0 || index >= (Int)m_parkedUnits.size()) return;
+	ParkedUnit &u = m_parkedUnits[(size_t)index];
+	if (ax != u.ax || ay != u.ay) u.angle = (Real)atan2(ay - u.ay, ax - u.ax);
+	u.ax = ax; u.ay = ay;
+	u.hasGoal = hasGoal;
+	u.gx = gx; u.gy = gy;
+}
+
+/** A unit in the game sent to an absolute point: an attack-move there, or past the window to its edge, kept as a far
+goal (on after every shift; the conquest parks it there and marches it on across the map - edgePark). */
+void GXWorldStream::conquestSendFar(Object *obj, double gx, double gy)
+{
+	if (obj == nullptr || obj->getAIUpdateInterface() == nullptr || TheTerrainLogic == nullptr) return;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR, extent = m_window * chunkUnits;
+	for (size_t f = 0; f < m_farGoals.size();) {		// an older far goal of its own goes
+		if (m_farGoals[f].obj == obj->getID()) { m_farGoals[f] = m_farGoals.back(); m_farGoals.pop_back(); continue; }
+		++f;
+	}
+	Coord3D goal;
+	goal.x = (Real)(gx - (double)m_winCx * chunkUnits);
+	goal.y = (Real)(gy - (double)m_winCy * chunkUnits);
+	const Bool past = goal.x < 0.0f || goal.y < 0.0f || goal.x > extent || goal.y > extent;
+	goal.x = goal.x < 0.0f ? 0.0f : goal.x > extent ? extent : goal.x;
+	goal.y = goal.y < 0.0f ? 0.0f : goal.y > extent ? extent : goal.y;
+	goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
+	obj->getAIUpdateInterface()->aiAttackMoveToPosition(&goal, NO_MAX_SHOTS_LIMIT, CMD_FROM_PLAYER);
+	if (past) {
+		FarGoal fg;
+		fg.obj = obj->getID();
+		fg.gx = gx;
+		fg.gy = gy;
+		fg.ix = (double)m_winCx * chunkUnits + goal.x;
+		fg.iy = (double)m_winCy * chunkUnits + goal.y;
+		m_farGoals.push_back(fg);
+	}
 }
 
 /** Where the window's carriageways cross the circle `radius` round `mid`: the conquest's roadblocks. Asphalt first,
@@ -5770,6 +5867,7 @@ void GXWorldStream::logicUpdateBody()
 			requestAround(kPrefetchRing);
 			updateHorizon();
 			checkVehicleSelection();
+			edgePark();						// the conquest's armies at the edge on their way past it
 			parkUnitsOutside();		// a unit that drove off the window's edge by itself
 			restoreParkedUnits();
 

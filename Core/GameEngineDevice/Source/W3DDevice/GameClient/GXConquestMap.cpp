@@ -1,0 +1,613 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// FILE: GXConquestMap.cpp ////////////////////////////////////////////////////////////////////////
+// GeneralsX @feature ZeroHourEarth 24/11/2026 World Exploration, the conquest: THE DISTRICT MAP. The streamed world is
+// only the window round the camera (about 2 km), the region 10 - 25 km: so the region is a 2D map drawn over the game,
+// faded in as the camera rises past kMapFadeFrom (fully up at kMapFadeTo) or pinned with M. The game runs on under it.
+// It shows the towns and their lands (each point of the region belongs to the nearest town, its size counted in),
+// coloured by their owner, what was seen in them, the player's armies - in the game and parked outside the window -
+// with where they are going, and the counterattack due. Its input (GameClient.cpp's gxWorldMapInput, after the window
+// system, so the control bar still works): a click looks there (the camera comes down), a right click sends the
+// selected units (a town under the mouse: its middle), a drag moves the map, the wheel zooms it past where the camera
+// stops. Parked units on their way march on across the map (marchParked) and stop short of an enemy town: the battle
+// is fought for real when the camera goes there.
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+#if RTS_ZEROHOUR
+
+#include "W3DDevice/GameClient/GXConquest.h"
+
+#include "Common/GameCommon.h"
+#include "Common/GlobalData.h"
+#include "Common/MessageStream.h"
+#include "Common/Player.h"
+#include "Common/PlayerList.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
+#include "GameClient/Display.h"
+#include "GameClient/DisplayString.h"
+#include "GameClient/DisplayStringManager.h"
+#include "GameClient/Drawable.h"
+#include "GameClient/GameFont.h"
+#include "GameClient/InGameUI.h"
+#include "GameClient/KeyDefs.h"
+#include "GameClient/View.h"
+#include "GameLogic/AI.h"
+#include "GameLogic/GameLogic.h"
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Object.h"
+#include "GameLogic/TerrainLogic.h"
+#include "GameLogic/Weapon.h"		// NO_MAX_SHOTS_LIMIT
+
+#include <cmath>
+#include <cstdlib>
+#include <map>
+
+GXConquest *GXConquest::s_current = nullptr;
+
+namespace
+{
+const Real kMapFadeFrom = 1800.0f;		// camera height: the map starts to show
+const Real kMapFadeTo = 2700.0f;			// fully up; the camera rises no further while it is (the 3D view's cost grows
+																			// with the height: 144 -> 64 fps at 3000), the wheel zooms the map instead
+const Real kMapMatch = 1.7f;					// the ground the 3D view shows across the screen, by its height (roughly)
+const Real kLookHeight = 1100.0f;			// a click on the map brings the camera down to this
+const UnsignedInt kSecond = LOGICFRAMES_PER_SECOND;
+const Real kInfantrySpeed = 22.0f;		// world units a second, marching outside the window
+const Real kVehicleSpeed = 40.0f;
+
+const WideChar *const kArmyName[3] = { L"GLA", L"China", L"USA" };
+
+Real screenW() { return TheDisplay != nullptr ? (Real)TheDisplay->getWidth() : 1600.0f; }
+Real screenH() { return TheDisplay != nullptr ? (Real)TheDisplay->getHeight() : 900.0f; }
+
+UnsignedInt withAlpha(UnsignedInt argb, Real alpha)
+{
+	const UnsignedInt a = (UnsignedInt)((Real)(argb >> 24) * (alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha));
+	return (a << 24) | (argb & 0x00FFFFFFu);
+}
+
+DisplayString *newString(Int size)
+{
+	DisplayString *s = TheDisplayStringManager->newDisplayString();
+	if (s != nullptr) s->setFont(TheFontLibrary->getFont(AsciiString("Arial"), size, TRUE));
+	return s;
+}
+
+void growPool(std::vector<DisplayString *> &pool, size_t n, Int size)
+{
+	while (pool.size() < n) {
+		DisplayString *s = newString(size);
+		if (s == nullptr) break;
+		pool.push_back(s);
+	}
+}
+
+void freePool(std::vector<DisplayString *> &pool)
+{
+	for (size_t i = 0; i < pool.size(); ++i) if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(pool[i]);
+	pool.clear();
+}
+}
+
+// ------------------------------------------------------------------------------------------------ the view
+Real GXConquest::mapScale() const
+{
+	Real h = TheTacticalView != nullptr ? TheTacticalView->getHeightAboveGround() : kMapFadeTo;
+	if (h < kMapFadeFrom) h = kMapFadeFrom;
+	if (m_mapPinned && h < kMapFadeTo) h = kMapFadeTo;
+	return h * kMapMatch / screenW() * m_mapZoom;
+}
+
+void GXConquest::mapToScreen(double ax, double ay, Real *sx, Real *sy) const
+{
+	const Real s = mapScale();
+	*sx = screenW() * 0.5f + (Real)((ax - m_mapCx) / s);
+	*sy = screenH() * 0.5f - (Real)((ay - m_mapCy) / s);		// north up
+}
+
+void GXConquest::screenToMap(Real sx, Real sy, double *ax, double *ay) const
+{
+	const Real s = mapScale();
+	*ax = m_mapCx + (double)(sx - screenW() * 0.5f) * s;
+	*ay = m_mapCy - (double)(sy - screenH() * 0.5f) * s;
+}
+
+Int GXConquest::mapTownAt(Int sx, Int sy) const
+{
+	Int best = -1;
+	Real bestD = 22.0f * 22.0f;
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		Real x = 0.0f, y = 0.0f;
+		mapToScreen(m_towns[i].ax, m_towns[i].ay, &x, &y);
+		const Real dx = x - (Real)sx, dy = y - (Real)sy, d = dx * dx + dy * dy;
+		if (d < bestD) { bestD = d; best = (Int)i; }
+	}
+	return best;
+}
+
+/** Every frame (from drawHud): the fade follows the camera's height (or the pin), the middle the camera. */
+void GXConquest::mapUpdate()
+{
+	if (TheTacticalView == nullptr) return;
+	const Real h = TheTacticalView->getHeightAboveGround();
+	Real target = (h - kMapFadeFrom) / (kMapFadeTo - kMapFadeFrom);
+	target = target < 0.0f ? 0.0f : target > 1.0f ? 1.0f : target;
+	if (m_mapPinned) target = 1.0f;
+	// the height moves smoothly by itself; the pin is eased in over a few frames
+	if (m_mapAlpha < target) m_mapAlpha = m_mapAlpha + 0.12f > target ? target : m_mapAlpha + 0.12f;
+	else if (m_mapAlpha > target) m_mapAlpha = m_mapAlpha - 0.12f < target ? target : m_mapAlpha - 0.12f;
+	if (m_mapAlpha <= 0.0f) {
+		m_mapFollow = TRUE;
+		m_mapZoom = 1.0f;
+		m_mapDragging = FALSE;
+	}
+	if (m_mapFollow) m_host->conquestToAbsolute(TheTacticalView->getPosition(), &m_mapCx, &m_mapCy);
+}
+
+/** M: the map up, the whole region in view - a little above the middle (the control bar covers the bottom). */
+void GXConquest::mapPinRegion()
+{
+	m_mapPinned = TRUE;
+	const Real half = (Real)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15) * 4000.0f;
+	const Real h = TheTacticalView != nullptr ? TheTacticalView->getHeightAboveGround() : kMapFadeTo;
+	const Real base = (h > kMapFadeTo ? h : kMapFadeTo) * kMapMatch / screenW();
+	const Real zoom = 2.25f * half / (screenH() - 200.0f) / base;
+	m_mapZoom = zoom < 1.0f ? 1.0f : zoom;
+	m_mapFollow = FALSE;
+	if (!m_towns.empty()) {
+		m_mapCx = m_towns[0].ax;
+		m_mapCy = m_towns[0].ay - 90.0 * (double)(base * m_mapZoom);
+	}
+}
+
+void GXConquest::mapLookAt(double ax, double ay)
+{
+	if (TheTacticalView == nullptr) return;
+	Coord3D p;
+	m_host->conquestToWindow(ax, ay, -1.0e9f, &p);
+	TheTacticalView->lookAt(&p);
+	const Real maxH = TheGlobalData->m_maxCameraHeight;
+	if (maxH > 1.0f) TheTacticalView->setZoom((kLookHeight < maxH ? kLookHeight : maxH) / maxH);
+	m_mapPinned = FALSE;
+	m_mapZoom = 1.0f;
+	m_mapFollow = TRUE;
+}
+
+/** A right click: the selected units (in the game, and the parked ones that were selected) go there. A unit in the
+game is sent by the window (past it: to its edge, then parked there and marched on); a parked one marches at once. */
+void GXConquest::mapOrder(double ax, double ay, Int town)
+{
+	Player *me = player();
+	if (me == nullptr || TheInGameUI == nullptr) return;
+	Int sent = 0;
+	const DrawableList *sel = TheInGameUI->getAllSelectedDrawables();
+	if (sel != nullptr) {
+		for (DrawableListCIt it = sel->begin(); it != sel->end(); ++it) {
+			Object *o = (*it) != nullptr ? (*it)->getObject() : nullptr;
+			if (o == nullptr || o->getControllingPlayer() != me || o->isKindOf(KINDOF_STRUCTURE) || o->getAIUpdateInterface() == nullptr) continue;
+			// spread round the point a little (not all on one spot)
+			const double ox = (double)((Int)rnd(240) - 120), oy = (double)((Int)rnd(240) - 120);
+			m_host->conquestSendFar(o, ax + ox, ay + oy);
+			++sent;
+		}
+	}
+	std::vector<GXParkedView> parked;
+	m_host->conquestParked(me->getPlayerIndex(), parked);
+	for (size_t i = 0; i < parked.size(); ++i) {
+		if (!parked[i].selected || parked[i].structure) continue;
+		const double ox = (double)((Int)rnd(240) - 120), oy = (double)((Int)rnd(240) - 120);
+		m_host->conquestParkedMove(parked[i].index, parked[i].ax, parked[i].ay, TRUE, ax + ox, ay + oy);
+		++sent;
+	}
+	UnicodeString text;
+	if (sent == 0) text = L"Select units first, then right-click on the map where they should go.";
+	else if (town >= 0) text.format(L"%d units are on their way to %ls.", sent, m_towns[town].name.c_str());
+	else text.format(L"%d units are on their way.", sent);
+	notice(text, 5);
+	log("conquest: map order - %d units to %.0f,%.0f%s", sent, ax, ay, town >= 0 ? " (a town)" : "");
+}
+
+/** Every second: the player's parked units on their way move on (outside the window nothing else moves them). One
+reaching its goal stops; one coming to an enemy town it is not going to stops at its edge, and so does one going to an
+enemy town: the fight is the real one, when the window comes there. A unit that comes into the window is made again
+by it (GXWorldStream::restoreParkedUnits) and goes on in the game. */
+void GXConquest::marchParked()
+{
+	Player *me = player();
+	if (me == nullptr) return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (m_lastMarch == 0) m_lastMarch = now;
+	const Real seconds = (Real)(now - m_lastMarch) / (Real)kSecond;
+	m_lastMarch = now;
+	if (seconds <= 0.0f) return;
+	std::vector<GXParkedView> parked;
+	m_host->conquestParked(me->getPlayerIndex(), parked);
+	for (size_t i = 0; i < parked.size(); ++i) {
+		const GXParkedView &u = parked[i];
+		if (!u.hasGoal || u.structure) continue;
+		const double dx = u.gx - u.ax, dy = u.gy - u.ay, len = sqrt(dx * dx + dy * dy);
+		const double step = (u.infantry ? kInfantrySpeed : kVehicleSpeed) * seconds;
+		double nx = u.ax, ny = u.ay;
+		Bool going = TRUE;
+		if (len <= step || len < 80.0) { nx = u.gx; ny = u.gy; going = FALSE; }
+		else { nx = u.ax + dx / len * step; ny = u.ay + dy / len * step; }
+		// an enemy town not in the window: stop at its edge
+		for (size_t t = 0; t < m_towns.size() && going; ++t) {
+			const Town &town = m_towns[t];
+			if (town.owner != OWNER_ENEMY || town.inWindow) continue;
+			const double edge = town.radius * 1.3;
+			const double tx = nx - town.ax, ty = ny - town.ay;
+			if (tx * tx + ty * ty > edge * edge) continue;
+			const double ux = u.ax - town.ax, uy = u.ay - town.ay;
+			if (ux * ux + uy * uy <= edge * edge) { nx = u.ax; ny = u.ay; }	// already there: it waits
+			going = FALSE;
+		}
+		if (!going && (nx != u.gx || ny != u.gy)) {
+			m_host->conquestParkedMove(u.index, nx, ny, TRUE, u.gx, u.gy);	// waits at the town (goes on once it is taken)
+			continue;
+		}
+		m_host->conquestParkedMove(u.index, nx, ny, going, u.gx, u.gy);
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ input
+Bool GXConquest::mapInput(const GameMessage *msg)
+{
+	GXConquest *self = s_current;
+	if (self == nullptr || !self->m_active || self->m_host == nullptr || msg == nullptr || TheTacticalView == nullptr) return FALSE;
+	const GameMessage::Type type = msg->getType();
+	if (type == GameMessage::MSG_RAW_KEY_DOWN || type == GameMessage::MSG_RAW_KEY_UP) {
+		if (msg->getArgument(0)->integer != KEY_M) return FALSE;
+		const Int state = msg->getArgument(1)->integer;
+		if (type == GameMessage::MSG_RAW_KEY_DOWN && (state & KEY_STATE_AUTOREPEAT) == 0) {
+			if (self->m_mapAlpha > 0.5f) {
+				// closing: the pin off, and the camera below the fade if it is up there
+				self->m_mapPinned = FALSE;
+				const Real maxH = TheGlobalData->m_maxCameraHeight;
+				if (TheTacticalView->getHeightAboveGround() > kMapFadeFrom && maxH > 1.0f)
+					TheTacticalView->setZoom(kMapFadeFrom * 0.8f / maxH);
+			} else {
+				self->mapPinRegion();
+			}
+		}
+		return TRUE;
+	}
+	if (type <= GameMessage::MSG_RAW_MOUSE_BEGIN || type >= GameMessage::MSG_RAW_MOUSE_END) return FALSE;
+	if (self->m_mapAlpha < 0.5f) return FALSE;		// mostly the game: its own
+	const ICoord2D at = msg->getArgument(0)->pixel;
+	self->m_mouseX = at.x;
+	self->m_mouseY = at.y;
+	const Real s = self->mapScale();
+	switch (type) {
+		case GameMessage::MSG_RAW_MOUSE_POSITION:
+		case GameMessage::MSG_RAW_MOUSE_LEFT_DRAG:
+			if (self->m_mapDragging) {
+				if (abs(at.x - self->m_mapDownX) + abs(at.y - self->m_mapDownY) > 4) self->m_mapDragged = TRUE;
+				if (self->m_mapDragged) {
+					self->m_mapFollow = FALSE;
+					self->m_mapCx = self->m_mapDownCx - (double)(at.x - self->m_mapDownX) * s;
+					self->m_mapCy = self->m_mapDownCy + (double)(at.y - self->m_mapDownY) * s;
+				}
+			}
+			self->m_mapHover = self->mapTownAt(at.x, at.y);
+			return TRUE;
+		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN:
+			self->m_mapDragging = TRUE;
+			self->m_mapDragged = FALSE;
+			self->m_mapDownX = at.x;
+			self->m_mapDownY = at.y;
+			self->m_mapDownCx = self->m_mapCx;
+			self->m_mapDownCy = self->m_mapCy;
+			return TRUE;
+		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
+			if (self->m_mapDragging && !self->m_mapDragged) {
+				const Int town = self->mapTownAt(at.x, at.y);
+				double ax = 0.0, ay = 0.0;
+				if (town >= 0) { ax = self->m_towns[town].ax; ay = self->m_towns[town].ay; }
+				else self->screenToMap((Real)at.x, (Real)at.y, &ax, &ay);
+				self->mapLookAt(ax, ay);
+			}
+			self->m_mapDragging = FALSE;
+			return TRUE;
+		case GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP: {
+			const Int town = self->mapTownAt(at.x, at.y);
+			double ax = 0.0, ay = 0.0;
+			if (town >= 0) { ax = self->m_towns[town].ax; ay = self->m_towns[town].ay; }
+			else self->screenToMap((Real)at.x, (Real)at.y, &ax, &ay);
+			self->mapOrder(ax, ay, town);
+			return TRUE;
+		}
+		case GameMessage::MSG_RAW_MOUSE_WHEEL: {
+			const Real spin = msg->getArgumentCount() >= 2 ? msg->getArgument(1)->real : 0.0f;
+			const Real maxH = TheGlobalData->m_maxCameraHeight;
+			const Real h = TheTacticalView->getHeightAboveGround();
+			const Real half = (Real)(self->m_settings.conquestRegionKm > 0 ? self->m_settings.conquestRegionKm : 15) * 4000.0f;
+			const Real maxZoom = 3.0f * half / screenH() / (kMapFadeTo * kMapMatch / screenW());
+			if (spin < 0.0f) {		// toward the user: out
+				if (!self->m_mapPinned && h < kMapFadeTo && h < maxH * 0.97f) return FALSE;		// the camera rises first
+				self->m_mapZoom *= 1.2f;
+				if (self->m_mapZoom > maxZoom) self->m_mapZoom = maxZoom < 1.0f ? 1.0f : maxZoom;
+				return TRUE;
+			}
+			if (spin > 0.0f) {		// in
+				if (self->m_mapZoom > 1.001f) {
+					self->m_mapZoom /= 1.2f;
+					if (self->m_mapZoom < 1.0f) self->m_mapZoom = 1.0f;
+					return TRUE;
+				}
+				if (self->m_mapPinned) {		// the pin off: the camera takes the wheel from here (down: the map fades)
+					self->m_mapPinned = FALSE;
+					if (h < kMapFadeTo && maxH > 1.0f) TheTacticalView->setZoom(kMapFadeTo / maxH);
+					return TRUE;
+				}
+				return FALSE;
+			}
+			return TRUE;
+		}
+		default:
+			return TRUE;		// the other buttons: the map's, while it is up
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ drawing
+void GXConquest::mapEnd()
+{
+	freePool(m_mapNames);
+	freePool(m_mapInfo);
+	freePool(m_mapArmies);
+	if (m_mapTitle != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_mapTitle);
+	if (m_mapHelp != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_mapHelp);
+	m_mapTitle = m_mapHelp = nullptr;
+	m_mapAlpha = 0.0f;
+	m_mapPinned = FALSE;
+}
+
+void GXConquest::drawMap()
+{
+	if (TheDisplay == nullptr || m_host == nullptr || TheGameLogic == nullptr) return;
+	const Real A = m_mapAlpha;
+	const Real W = screenW(), H = screenH();
+	const Real s = mapScale();
+	const UnsignedInt now = TheGameLogic->getFrame();
+	Player *me = player();
+	const double half = (double)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15) * 4000.0;
+	const double homeX = m_towns.empty() ? m_mapCx : m_towns[0].ax, homeY = m_towns.empty() ? m_mapCy : m_towns[0].ay;
+
+	TheDisplay->beginBatch();
+	// the ground: outside the region darker. While the map fades in, the 3D view shows through: the ground's own
+	// colour comes last (its cube), the lands' colours first
+	const Real G = A * A * A;
+	TheDisplay->drawFillRect(0, 0, (Int)W, (Int)H, withAlpha(0xF0182018u, G));
+
+	// THE LANDS: each cell of the screen belongs to the town nearest it (a bigger town reaches further), within the
+	// region; the cells drawn in runs along each row, the borders where the town changes (darker where the owner does)
+	const Int cell = 10;
+	const Int cols = (Int)W / cell + 1, rows = (Int)H / cell + 1;
+	std::vector<Int> owner((size_t)(cols * rows), -1);
+	for (Int r = 0; r < rows; ++r) {
+		for (Int c = 0; c < cols; ++c) {
+			double ax = 0.0, ay = 0.0;
+			screenToMap((Real)(c * cell + cell / 2), (Real)(r * cell + cell / 2), &ax, &ay);
+			const double hx = ax - homeX, hy = ay - homeY;
+			if (hx * hx + hy * hy > half * half * 1.1) continue;
+			Int best = -1;
+			double bestD = 1.0e30;
+			for (size_t t = 0; t < m_towns.size(); ++t) {
+				const double dx = ax - m_towns[t].ax, dy = ay - m_towns[t].ay;
+				const double d = sqrt(dx * dx + dy * dy) - m_towns[t].radius * 0.8;
+				if (d < bestD) { bestD = d; best = (Int)t; }
+			}
+			owner[(size_t)(r * cols + c)] = best;
+		}
+	}
+	auto landColour = [&](Int t) -> UnsignedInt {
+		if (t < 0) return 0u;
+		const Town &town = m_towns[(size_t)t];
+		// neighbours a shade apart, so each town's land shows
+		static const UnsignedInt kPlayer[3] = { 0x902860C8u, 0x903474DCu, 0x90204FAAu };
+		static const UnsignedInt kEnemy[3] = { 0x90A02828u, 0x90B83A30u, 0x90842020u };
+		if (town.holder >= 0) return 0x90C8A020u;
+		return town.owner == OWNER_PLAYER ? kPlayer[t % 3] : kEnemy[t % 3];
+	};
+	for (Int r = 0; r < rows; ++r) {
+		Int c = 0;
+		while (c < cols) {
+			const Int t = owner[(size_t)(r * cols + c)];
+			Int e = c + 1;
+			while (e < cols && owner[(size_t)(r * cols + e)] == t) ++e;
+			if (t >= 0) {
+				// the region's ground under the colour (a little lighter than outside)
+				TheDisplay->drawFillRect(c * cell, r * cell, (e - c) * cell, cell, withAlpha(0xFF2E3B2Cu, G));
+				TheDisplay->drawFillRect(c * cell, r * cell, (e - c) * cell, cell, withAlpha(landColour(t), A));
+			}
+			c = e;
+		}
+	}
+	for (Int r = 0; r < rows; ++r) {
+		for (Int c = 0; c < cols; ++c) {
+			const Int t = owner[(size_t)(r * cols + c)];
+			const Int right = c + 1 < cols ? owner[(size_t)(r * cols + c + 1)] : t;
+			const Int down = r + 1 < rows ? owner[(size_t)((r + 1) * cols + c)] : t;
+			if (right != t) {
+				const Bool sides = t < 0 || right < 0 || m_towns[(size_t)t].owner != m_towns[(size_t)right].owner;
+				TheDisplay->drawLine((c + 1) * cell, r * cell, (c + 1) * cell, (r + 1) * cell, sides ? 2.0f : 1.0f,
+					withAlpha(sides ? 0xFF101010u : 0xA0181818u, A));
+			}
+			if (down != t) {
+				const Bool sides = t < 0 || down < 0 || m_towns[(size_t)t].owner != m_towns[(size_t)down].owner;
+				TheDisplay->drawLine(c * cell, (r + 1) * cell, (c + 1) * cell, (r + 1) * cell, sides ? 2.0f : 1.0f,
+					withAlpha(sides ? 0xFF101010u : 0xA0181818u, A));
+			}
+		}
+	}
+
+	// a kilometre grid, faint
+	{
+		const double km = 4000.0;
+		double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+		screenToMap(0.0f, H, &x0, &y0);
+		screenToMap(W, 0.0f, &x1, &y1);
+		if ((x1 - x0) / km < 80.0) {
+			for (double gx = floor(x0 / km) * km; gx <= x1; gx += km) {
+				Real sx = 0.0f, sy = 0.0f;
+				mapToScreen(gx, y0, &sx, &sy);
+				TheDisplay->drawLine((Int)sx, 0, (Int)sx, (Int)H, 1.0f, withAlpha(0x18FFFFFFu, A));
+			}
+			for (double gy = floor(y0 / km) * km; gy <= y1; gy += km) {
+				Real sx = 0.0f, sy = 0.0f;
+				mapToScreen(x0, gy, &sx, &sy);
+				TheDisplay->drawLine(0, (Int)sy, (Int)W, (Int)sy, 1.0f, withAlpha(0x18FFFFFFu, A));
+			}
+		}
+	}
+
+	// the counterattack due: a red arrow from its town to its target
+	if (m_attack.target >= 0 && m_attack.from >= 0 && now < m_attack.arriveAt) {
+		Real x0, y0, x1, y1;
+		mapToScreen(m_towns[(size_t)m_attack.from].ax, m_towns[(size_t)m_attack.from].ay, &x0, &y0);
+		mapToScreen(m_towns[(size_t)m_attack.target].ax, m_towns[(size_t)m_attack.target].ay, &x1, &y1);
+		TheDisplay->drawLine((Int)x0, (Int)y0, (Int)x1, (Int)y1, 4.0f, withAlpha(0xE0FF3020u, A));
+		const Real dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy);
+		if (len > 1.0f) {
+			const Real ux = dx / len, uy = dy / len;
+			for (Int k = -1; k <= 1; k += 2) {
+				const Real hx = x1 - ux * 18.0f + (Real)k * uy * 10.0f, hy = y1 - uy * 18.0f - (Real)k * ux * 10.0f;
+				TheDisplay->drawLine((Int)x1, (Int)y1, (Int)hx, (Int)hy, 4.0f, withAlpha(0xE0FF3020u, A));
+			}
+		}
+	}
+
+	// THE ARMIES: the player's units - in the game and parked - gathered by the kilometre square they stand in
+	struct Army { double x = 0.0, y = 0.0; Int n = 0, selected = 0, going = 0; double gx = 0.0, gy = 0.0; };
+	std::map<long long, Army> armies;
+	auto add = [&](double ax, double ay, Bool selected, Bool going, double gx, double gy) {
+		const long long key = ((long long)floor(ax / 4000.0) << 32) ^ ((long long)floor(ay / 4000.0) & 0xFFFFFFFFLL);
+		Army &a = armies[key];
+		a.x += ax; a.y += ay; ++a.n;
+		if (selected) ++a.selected;
+		if (going) { ++a.going; a.gx = gx; a.gy = gy; }
+	};
+	if (me != nullptr) {
+		for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
+			if (o->getControllingPlayer() != me || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_PROJECTILE) ||
+					o->getAIUpdateInterface() == nullptr || o->isEffectivelyDead() || o->isContained()) continue;
+			double ax = 0.0, ay = 0.0;
+			m_host->conquestToAbsolute(*o->getPosition(), &ax, &ay);
+			AIUpdateInterface *ai = o->getAIUpdateInterface();
+			double gx = 0.0, gy = 0.0;
+			Bool going = ai->isMoving() && ai->getGoalPosition() != nullptr;
+			if (going) m_host->conquestToAbsolute(*ai->getGoalPosition(), &gx, &gy);
+			add(ax, ay, o->getDrawable() != nullptr && o->getDrawable()->isSelected(), going, gx, gy);
+		}
+		std::vector<GXParkedView> parked;
+		m_host->conquestParked(me->getPlayerIndex(), parked);
+		for (size_t i = 0; i < parked.size(); ++i) {
+			if (parked[i].structure) continue;
+			add(parked[i].ax, parked[i].ay, parked[i].selected, parked[i].hasGoal, parked[i].gx, parked[i].gy);
+		}
+	}
+	growPool(m_mapArmies, armies.size(), 14);
+	size_t armyIndex = 0;
+	struct ArmyLabel { Int x, y; size_t s; };
+	std::vector<ArmyLabel> armyLabels;
+	for (std::map<long long, Army>::iterator it = armies.begin(); it != armies.end(); ++it) {
+		Army &a = it->second;
+		a.x /= a.n; a.y /= a.n;
+		Real x = 0.0f, y = 0.0f;
+		mapToScreen(a.x, a.y, &x, &y);
+		if (a.going > 0) {
+			Real gx = 0.0f, gy = 0.0f;
+			mapToScreen(a.gx, a.gy, &gx, &gy);
+			TheDisplay->drawLine((Int)x, (Int)y, (Int)gx, (Int)gy, 2.0f, withAlpha(0xC080C0FFu, A));
+			TheDisplay->drawFillRect((Int)gx - 3, (Int)gy - 3, 6, 6, withAlpha(0xFF80C0FFu, A));
+		}
+		const Int r = 7;
+		TheDisplay->drawFillRect((Int)x - r - 2, (Int)y - r - 2, 2 * r + 4, 2 * r + 4, withAlpha(a.selected > 0 ? 0xFFFFE040u : 0xFF000000u, A));
+		TheDisplay->drawFillRect((Int)x - r, (Int)y - r, 2 * r, 2 * r, withAlpha(0xFF3C82FFu, A));
+		if (armyIndex < m_mapArmies.size()) {
+			UnicodeString n;
+			n.format(L"%d", a.n);
+			m_mapArmies[armyIndex]->setText(n);
+			armyLabels.push_back({ (Int)x + r + 4, (Int)y - 8, armyIndex });
+			++armyIndex;
+		}
+	}
+
+	// THE TOWNS: a square by their size, their owner's colour (yellow: changing hands), the one under the mouse ringed
+	growPool(m_mapNames, m_towns.size(), 15);
+	growPool(m_mapInfo, m_towns.size(), 12);
+	struct TownLabel { Int x, y; size_t i; };
+	std::vector<TownLabel> townLabels;
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		const Town &t = m_towns[i];
+		Real x = 0.0f, y = 0.0f;
+		mapToScreen(t.ax, t.ay, &x, &y);
+		if (x < -100.0f || y < -100.0f || x > W + 100.0f || y > H + 100.0f) continue;
+		Int r = 5 + (Int)(sqrtf((Real)t.people) / 14.0f);
+		r = r > 16 ? 16 : r;
+		const UnsignedInt fill = t.holder >= 0 ? 0xFFFFD030u : t.owner == OWNER_PLAYER ? 0xFF4C8CFFu : 0xFFE03C30u;
+		if ((Int)i == m_mapHover) TheDisplay->drawFillRect((Int)x - r - 5, (Int)y - r - 5, 2 * r + 10, 2 * r + 10, withAlpha(0xFFFFFFFFu, A));
+		TheDisplay->drawFillRect((Int)x - r - 2, (Int)y - r - 2, 2 * r + 4, 2 * r + 4, withAlpha(0xFF000000u, A));
+		TheDisplay->drawFillRect((Int)x - r, (Int)y - r, 2 * r, 2 * r, withAlpha(fill, A));
+		if (i == 0) TheDisplay->drawFillRect((Int)x - 2, (Int)y - 2, 4, 4, withAlpha(0xFFFFFFFFu, A));	// the start
+		if (i < m_mapNames.size()) townLabels.push_back({ (Int)x, (Int)y + r + 3, i });
+	}
+	TheDisplay->endBatch();
+
+	// the texts (after the batch: each its own texture)
+	for (size_t k = 0; k < townLabels.size(); ++k) {
+		const Town &t = m_towns[townLabels[k].i];
+		DisplayString *name = m_mapNames[townLabels[k].i];
+		name->setText(UnicodeString(t.name.c_str()));
+		const UnsignedInt colour = t.holder >= 0 ? 0xFFFFE060u : t.owner == OWNER_PLAYER ? 0xFFB8D4FFu : 0xFFFFC0B8u;
+		name->draw(townLabels[k].x - name->getWidth() / 2, townLabels[k].y, withAlpha(colour, A), withAlpha(0xFF000000u, A));
+		// what is known of it: the enemy seen in it, or what it pays
+		UnicodeString info;
+		if (t.holder >= 0) info.format(L"changing hands: %d s", (Int)((20 * kSecond - (now - t.holdSince)) / kSecond) + 1);
+		else if (t.owner == OWNER_PLAYER) info.format(L"%d people  +$%d/min", t.people, 50 + t.people / 20);
+		else if (t.seenUnits >= 0) info.format(L"%ls: %d units, %d buildings", kArmyName[t.faction], t.seenUnits, t.seenBuildings);
+		else info.format(L"%d people  %ls  ?", t.people, kArmyName[t.faction]);
+		// the second line only zoomed in, or for the town under the mouse (else they pile up)
+		if (townLabels[k].i < m_mapInfo.size() && (s < 40.0f || (Int)townLabels[k].i == m_mapHover)) {
+			DisplayString *line = m_mapInfo[townLabels[k].i];
+			line->setText(info);
+			line->draw(townLabels[k].x - line->getWidth() / 2, townLabels[k].y + 17, withAlpha(0xFFD8D8D8u, A), withAlpha(0xFF000000u, A));
+		}
+	}
+	for (size_t k = 0; k < armyLabels.size(); ++k) {
+		m_mapArmies[armyLabels[k].s]->draw(armyLabels[k].x, armyLabels[k].y, withAlpha(0xFFFFFFFFu, A), withAlpha(0xFF000000u, A));
+	}
+	if (m_mapTitle == nullptr) m_mapTitle = newString(18);
+	if (m_mapHelp == nullptr) m_mapHelp = newString(13);
+	if (m_mapTitle != nullptr) {
+		Int mine = 0;
+		for (size_t i = 0; i < m_towns.size(); ++i) if (m_towns[i].owner == OWNER_PLAYER) ++mine;
+		UnicodeString title;
+		title.format(L"THE DISTRICT  -  %d of %d towns yours  -  $%d a minute", mine, (Int)m_towns.size(), m_income);
+		m_mapTitle->setText(title);
+		m_mapTitle->draw((Int)(W * 0.5f) - m_mapTitle->getWidth() / 2, 12, withAlpha(0xFFFFFFFFu, A), withAlpha(0xFF000000u, A));
+	}
+	if (m_mapHelp != nullptr) {
+		m_mapHelp->setText(UnicodeString(L"click: go there    right click: send the selected units    drag: move    wheel: zoom    M: map on / off"));
+		m_mapHelp->draw((Int)(W * 0.5f) - m_mapHelp->getWidth() / 2, (Int)H - 195, withAlpha(0xFFE0E0E0u, A), withAlpha(0xFF000000u, A));
+	}
+}
+
+#endif	// RTS_ZEROHOUR

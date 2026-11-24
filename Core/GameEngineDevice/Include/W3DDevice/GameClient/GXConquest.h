@@ -32,8 +32,20 @@
 #include <vector>
 
 class DisplayString;
+class GameMessage;
 class Object;
 class Player;
+
+/** A unit kept off the map (parked) by the window, as the district map sees it. `index` is good until the next park or
+restore (the same frame). */
+struct GXParkedView
+{
+	Int index;
+	double ax, ay;					///< absolute
+	Bool hasGoal;
+	double gx, gy;
+	Bool selected, infantry, structure;
+};
 
 /** What the conquest needs from the streaming window (GXWorldStream). Positions the server knows are ABSOLUTE
 world units (the session's grid); the game's are the window's, which move with every shift. */
@@ -55,6 +67,11 @@ public:
 	/// where the roads (carriageways, not bridges) cross a circle round `mid` (window units): x, y, the road's heading
 	/// and its width, four floats each, the main roads first; at most `max`, one a direction
 	virtual Int conquestRoadExits(const Coord3D &mid, Real radius, Real *out, Int max) const = 0;
+	/// the district map: a player's parked units; one moved on (its march outside the window); a unit in the game sent
+	/// to an absolute point (past the window: to its edge, then parked there and marched on)
+	virtual void conquestParked(Int playerIndex, std::vector<GXParkedView> &out) const = 0;
+	virtual void conquestParkedMove(Int index, double ax, double ay, Bool hasGoal, double gx, double gy) = 0;
+	virtual void conquestSendFar(Object *obj, double gx, double gy) = 0;
 };
 
 class GXConquest
@@ -91,7 +108,8 @@ private:
 		UnsignedInt alertAt = 0;			///< its garrison was last sent at intruders
 		Int enemyNear = 0, playerNear = 0;	///< counted at the last check (units within radius)
 		Bool inWindow = FALSE;
-		ObjectID lastFoes[3] = {};			// INVALID_ID (0)	///< the enemy left in it, when 3 or fewer (marked)
+		ObjectID lastFoes[3] = {};			// INVALID_ID (0)
+		Int seenUnits = -1, seenBuildings = 0;	///< the enemy in it when the window last had it (-1: never seen)	///< the enemy left in it, when 3 or fewer (marked)
 	};
 	struct Attack
 	{
@@ -142,6 +160,37 @@ private:
 	void checkEnd();
 	Int enemyUnitsInGame() const;
 	void testAid();
+
+	// THE DISTRICT MAP (GXConquestMap.cpp): fades in over the game as the camera rises past kMapFadeFrom (or M pins it),
+	// the region's towns, their lands, the armies and the attacks; a click looks there, a right click sends the selection
+public:
+	static Bool mapInput(const GameMessage *msg);	///< gxWorldMapInput (GameClient.cpp): TRUE takes the message
+	static GXConquest *s_current;										///< the running one (its map takes the input)
+	void mapEnd();																	///< its strings freed
+	void mapPinRegion();														///< M: up, the whole region in view
+	Bool mapUp() const { return m_mapAlpha > 0.01f; }
+private:
+	void mapUpdate();												///< every frame: its fade, its scale
+	void drawMap();
+	void marchParked();											///< every second: the parked units on their way
+	Real mapScale() const;									///< absolute units a pixel
+	void mapToScreen(double ax, double ay, Real *sx, Real *sy) const;
+	void screenToMap(Real sx, Real sy, double *ax, double *ay) const;
+	Int mapTownAt(Int sx, Int sy) const;
+	void mapLookAt(double ax, double ay);
+	void mapOrder(double ax, double ay, Int town);
+	Real m_mapAlpha = 0.0f;
+	Bool m_mapPinned = FALSE;
+	Real m_mapZoom = 1.0f;									///< the wheel's zoom out past where the camera stops
+	Bool m_mapFollow = TRUE;								///< the map's middle follows the camera until it is dragged
+	double m_mapCx = 0.0, m_mapCy = 0.0;
+	Bool m_mapDragging = FALSE, m_mapDragged = FALSE;
+	Int m_mapDownX = 0, m_mapDownY = 0, m_mouseX = 0, m_mouseY = 0;
+	double m_mapDownCx = 0.0, m_mapDownCy = 0.0;
+	Int m_mapHover = -1;
+	std::vector<DisplayString *> m_mapNames, m_mapInfo, m_mapArmies;
+	DisplayString *m_mapTitle = nullptr, *m_mapHelp = nullptr;
+	UnsignedInt m_lastMarch = 0;
 	Bool m_testDone = FALSE;
 	Int m_testTown = -1;
 	UnsignedInt m_testSentAt = 0;
