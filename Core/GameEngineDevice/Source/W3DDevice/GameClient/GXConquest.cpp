@@ -94,6 +94,13 @@ const Kind kChina[] = { { "ChinaInfantryRedguard", 0, 40 }, { "ChinaInfantryTank
 	{ "ChinaTankBattleMaster", 1500, 15 }, { "ChinaVehicleInfernoCannon", 5000, 5 }, { "ChinaTankOverlord", 10000, 6 } };
 const Kind kUSA[] = { { "AmericaInfantryRanger", 0, 40 }, { "AmericaInfantryMissileDefender", 0, 25 }, { "AmericaVehicleHumvee", 0, 15 },
 	{ "AmericaTankCrusader", 1500, 15 }, { "AmericaVehicleTomahawk", 5000, 4 }, { "AmericaTankPaladin", 10000, 8 } };
+// a counterattack's kinds (the owner: tanks, rebels and the technical with its machine gun)
+const Kind kGLAAttack[] = { { "GLATankScorpion", 0, 30 }, { "GLAInfantryRebel", 0, 30 }, { "GLAVehicleTechnical", 0, 25 },
+	{ "GLAInfantryTunnelDefender", 0, 10 }, { "GLATankMarauder", 5000, 12 } };
+const Kind kChinaAttack[] = { { "ChinaTankBattleMaster", 0, 35 }, { "ChinaInfantryRedguard", 0, 30 }, { "ChinaTankGattling", 0, 15 },
+	{ "ChinaInfantryTankHunter", 0, 10 }, { "ChinaTankOverlord", 5000, 6 } };
+const Kind kUSAAttack[] = { { "AmericaTankCrusader", 0, 35 }, { "AmericaInfantryRanger", 0, 30 }, { "AmericaVehicleHumvee", 0, 20 },
+	{ "AmericaInfantryMissileDefender", 0, 10 }, { "AmericaTankPaladin", 5000, 8 } };
 const WideChar *const kFactionName[3] = { L"GLA", L"China", L"USA" };
 const char *const kFactionNameA[3] = { "GLA", "China", "USA" };
 
@@ -486,10 +493,75 @@ void GXConquest::makeGarrison(Town &t)
 			}
 		}
 	}
+	const Int roadblocks = makeRoadblocks(t, mid);
 	enemy()->getDefaultTeam()->setActive();
 	t.garrison = made;
-	log("conquest: %s has %d buildings, %d defences", t.nameUtf8.c_str(), buildings, defences);
+	log("conquest: %s has %d buildings, %d defences, %d roadblocks", t.nameUtf8.c_str(), buildings, defences, roadblocks);
 	log("conquest: %s garrisoned - %d %s units (wanted %d)", t.nameUtf8.c_str(), made, kFactionNameA[t.faction], want);
+}
+
+/** ROADBLOCKS on the roads out of the town, just outside its radius (they do not hold it): sandbags on both kerbs and
+half across the road, tyres and barrels, and its guards - GLA: a stinger site beside the road, rebels and rocket men,
+a quad cannon (a technical in a small town); China: red guards, tank hunters, a gattling tank; America: rangers, missile
+men, a humvee. One in a village, two and one more each 4000 people (at most 5), one a direction. */
+Int GXConquest::makeRoadblocks(Town &t, const Coord3D &mid)
+{
+	Int want = t.people < 800 ? 1 : 2 + t.people / 4000;
+	want = want > 5 ? 5 : want;
+	Real exits[5 * 4];
+	const Int n = m_host->conquestRoadExits(mid, t.radius * 1.15f, exits, want);
+	Player *e = enemy();
+	Player *civ = ThePlayerList->getNeutralPlayer();
+	static const char *const kGuards[3][4] = {
+		{ "GLAInfantryRebel", "GLAInfantryTunnelDefender", "GLAInfantryRebel", "GLAInfantryTunnelDefender" },
+		{ "ChinaInfantryRedguard", "ChinaInfantryTankHunter", "ChinaInfantryRedguard", "ChinaInfantryTankHunter" },
+		{ "AmericaInfantryRanger", "AmericaInfantryMissileDefender", "AmericaInfantryRanger", "AmericaInfantryMissileDefender" } };
+	static const char *const kVehicle[3] = { "GLAVehicleQuadCannon", "ChinaTankGattling", "AmericaVehicleHumvee" };
+	Int made = 0;
+	for (Int i = 0; i < n; ++i) {
+		const Real x = exits[4 * i], y = exits[4 * i + 1], a = exits[4 * i + 2], w = exits[4 * i + 3];
+		// in the window, far enough from its edge for the guards
+		double ax = 0.0, ay = 0.0;
+		Coord3D here; here.x = x; here.y = y; here.z = 0.0f;
+		m_host->conquestToAbsolute(here, &ax, &ay);
+		Coord3D check;
+		if (!m_host->conquestToWindow(ax, ay, 150.0f, &check)) continue;
+		const Real nx = -sinf(a), ny = cosf(a);		// across the road
+		const Real side = rnd(2) == 0 ? 1.0f : -1.0f;
+		auto put = [&](const char *tmpl, Player *owner, Real px, Real py, Real angle) -> Object * {
+			Coord3D p; p.x = px; p.y = py; p.z = 0.0f;
+			return spawn(tmpl, owner, p, angle);
+		};
+		// sandbags along both kerbs, and across one half of the road (one lane stays open)
+		for (Int k = -1; k <= 1; k += 2) put("SandBagWall01", civ, x + nx * k * (w / 2 + 8), y + ny * k * (w / 2 + 8), a + 1.5708f);
+		put("SandBagWall01", civ, x + nx * side * w * 0.15f, y + ny * side * w * 0.15f, a);
+		put("SandBagWall01", civ, x + nx * side * w * 0.40f, y + ny * side * w * 0.40f, a);
+		static const char *const kProps[3] = { "TirePile", "BigWoodenBarrels", "SandbagPile01" };
+		for (Int k = 0; k < 3; ++k) {
+			const Real r = (Real)rnd(628) / 100.0f;
+			put(kProps[k], civ, x + nx * side * (w / 2 + 30) + cosf(r) * 14.0f, y + ny * side * (w / 2 + 30) + sinf(r) * 14.0f, r);
+		}
+		// facing out of the town
+		const Real out = atan2f(y - mid.y, x - mid.x);
+		if (t.faction == 0) {
+			Coord3D s; s.x = x - nx * side * (w / 2 + 55); s.y = y - ny * side * (w / 2 + 55); s.z = 0.0f;
+			Coord3D at;
+			if (findSpot(s, 0.0f, 40.0f, 30.0f, &at) || findSpot(s, 40.0f, 120.0f, 30.0f, &at)) spawn("GLAStingerSite", e, at, out);
+		}
+		for (Int g = 0; g < 4; ++g) {
+			const Real along = (Real)(g - 1.5f) * 14.0f;
+			Object *o = put(kGuards[t.faction][g], e, x + nx * side * (w / 2 + 20) + cosf(a) * along, y + ny * side * (w / 2 + 20) + sinf(a) * along, out);
+			if (o != nullptr && o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiGuardPosition(o->getPosition(), GUARDMODE_NORMAL, CMD_FROM_AI);
+		}
+		// the vehicle on the open half of the road, a little towards the town
+		const char *veh = t.faction == 0 && t.people < 1000 ? "GLAVehicleTechnical" : kVehicle[t.faction];
+		Object *v = put(veh, e, x - nx * side * w * 0.25f - cosf(out) * 40.0f, y - ny * side * w * 0.25f - sinf(out) * 40.0f, out);
+		if (v != nullptr && v->getAIUpdateInterface() != nullptr) v->getAIUpdateInterface()->aiGuardPosition(v->getPosition(), GUARDMODE_NORMAL, CMD_FROM_AI);
+		++made;
+		m_testLookX = ax;		// ZHE_CTEST=3 looks at it
+		m_testLookY = ay;
+	}
+	return made;
 }
 
 void GXConquest::takeTown(Town &t, Int newOwner)
@@ -689,8 +761,9 @@ void GXConquest::launchAttack()
 		}
 		if (!found) found = findSpot(mid, t.radius + 200.0f, t.radius + 700.0f, 10.0f, &at);
 		if (!found) return;
-		Int kinds = 0;
-		const Kind *table = kindsOf(src.faction, &kinds);
+		const Kind *table = src.faction == 1 ? kChinaAttack : src.faction == 2 ? kUSAAttack : kGLAAttack;
+		const Int kinds = src.faction == 1 ? (Int)(sizeof(kChinaAttack) / sizeof(Kind)) :
+			src.faction == 2 ? (Int)(sizeof(kUSAAttack) / sizeof(Kind)) : (Int)(sizeof(kGLAAttack) / sizeof(Kind));
 		Int total = 0;
 		for (Int k = 0; k < kinds; ++k) if (src.people >= table[k].minPeople) total += table[k].weight;
 		Player *e = enemy();
@@ -764,8 +837,15 @@ garrison is made, twelve of the player's units appear 300 m from it and attack-m
 void GXConquest::testAid()
 {
 	static const char s_mode = getenv("ZHE_CTEST") != nullptr ? getenv("ZHE_CTEST")[0] : '0';	// 1: the nearest town, 2: the nearest of 2000 people or more
-	static const Bool s_on = s_mode == '1' || s_mode == '2';
+	static const Bool s_on = s_mode == '1' || s_mode == '2' || s_mode == '3';
 	if (!s_on || TheTacticalView == nullptr || TheGameLogic->getFrame() - m_startFrame < 12 * kSecond) return;
+	// 3: the camera at the nearest town of 2000 people, then at its last roadblock (no squad)
+	if (s_mode == '3' && (m_testLookX != 0.0 || m_testLookY != 0.0)) {
+		Coord3D p;
+		m_host->conquestToWindow(m_testLookX, m_testLookY, -1.0e9f, &p);
+		TheTacticalView->lookAt(&p);
+		return;
+	}
 	if (m_testDone) {
 		// a unit parked and made again has lost its order: every 5 s the player's idle units go at the town again
 		if (m_testTown < 0 || (TheGameLogic->getFrame() / kSecond) % 5 != 0) return;
@@ -834,7 +914,7 @@ void GXConquest::testAid()
 	Int best = -1;
 	double bestD = 1.0e30;
 	for (size_t i = 0; i < m_towns.size(); ++i) {
-		if (m_towns[i].owner != OWNER_ENEMY || (s_mode == '2' && m_towns[i].people < 2000)) continue;
+		if (m_towns[i].owner != OWNER_ENEMY || (s_mode != '1' && m_towns[i].people < 2000)) continue;
 		const double dx = m_towns[i].ax - m_towns[0].ax, dy = m_towns[i].ay - m_towns[0].ay;
 		if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = (Int)i; }
 	}
@@ -843,7 +923,7 @@ void GXConquest::testAid()
 	Coord3D mid;
 	m_host->conquestToWindow(t.ax, t.ay, -1.0e9f, &mid);
 	TheTacticalView->lookAt(&mid);
-	if (!t.garrisoned) return;
+	if (!t.garrisoned || s_mode == '3') return;
 	const Int army = m_settings.conquestArmy >= 0 && m_settings.conquestArmy <= 2 ? m_settings.conquestArmy : 0;
 	const char *const *squad = army == 1 ? kSquadChina : army == 2 ? kSquadGLA : kSquadUSA;
 	Coord3D near1;

@@ -52,6 +52,9 @@ public:
 	/// a player's units parked outside the window near an absolute point (remove: they are lost)
 	virtual Int conquestParkedNear(double ax, double ay, Real radius, Int playerIndex, Bool remove) = 0;
 	virtual void conquestLog(const char *text) = 0;
+	/// where the roads (carriageways, not bridges) cross a circle round `mid` (window units): x, y, the road's heading
+	/// and its width, four floats each, the main roads first; at most `max`, one a direction
+	virtual Int conquestRoadExits(const Coord3D &mid, Real radius, Real *out, Int max) const = 0;
 };
 
 class GXConquest
@@ -127,6 +130,7 @@ private:
 	void log(const char *format, ...);
 	Bool placeStart();
 	void makeGarrison(Town &t);
+	Int makeRoadblocks(Town &t, const Coord3D &mid);
 	Object *spawn(const char *tmpl, Player *owner, const Coord3D &at, Real angle);
 	Bool clearSpot(const Coord3D &c, Real half) const;
 	Bool findSpot(const Coord3D &around, Real minR, Real maxR, Real half, Coord3D *out);
@@ -141,4 +145,5 @@ private:
 	Bool m_testDone = FALSE;
 	Int m_testTown = -1;
 	UnsignedInt m_testSentAt = 0;
+	double m_testLookX = 0.0, m_testLookY = 0.0;	///< the last roadblock made (ZHE_CTEST=3)
 };

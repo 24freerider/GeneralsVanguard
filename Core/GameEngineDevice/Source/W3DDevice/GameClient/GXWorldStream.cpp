@@ -780,6 +780,7 @@ private:
 	virtual unsigned int conquestServerProtocol() const override { return m_serverProtocol; }
 	virtual void conquestSpawnPoint(double *ax, double *ay) const override { *ax = m_spawnX; *ay = m_spawnY; }
 	virtual Int conquestParkedNear(double ax, double ay, Real radius, Int playerIndex, Bool remove) override;
+	virtual Int conquestRoadExits(const Coord3D &mid, Real radius, Real *out, Int max) const override;
 	virtual void conquestLog(const char *text) override { wsLog("%s", text); }
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
@@ -4189,6 +4190,66 @@ Int GXWorldStream::conquestParkedNear(double ax, double ay, Real radius, Int pla
 		wsLog("conquest: parked %s lost with its town", u.tmpl.c_str());
 		m_parkedUnits[i] = m_parkedUnits.back();
 		m_parkedUnits.pop_back();
+	}
+	return n;
+}
+
+/** Where the window's carriageways cross the circle `radius` round `mid`: the conquest's roadblocks. Asphalt first,
+then cobbles and gravel; crossings within 60 degrees (seen from `mid`) of one already taken are skipped. */
+Int GXWorldStream::conquestRoadExits(const Coord3D &mid, Real radius, Real *out, Int max) const
+{
+	struct Exit { Real x, y, heading, width, bearing; Int rank; };
+	std::vector<Exit> found;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		const Chunk *c = it->second;
+		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+		if (ox + chunkUnits < mid.x - radius - 50.0f || ox > mid.x + radius + 50.0f ||
+				oy + chunkUnits < mid.y - radius - 50.0f || oy > mid.y + radius + 50.0f) continue;
+		for (size_t k = 0; k < c->lines.size(); ++k) {
+			const ChunkLine &line = c->lines[k];
+			if ((line.flags & ROAD_FLAG_BRIDGE) || line.points() < 2 || line.tmpl >= c->strings.size()) continue;
+			const std::string &name = c->strings[line.tmpl];
+			Int rank = -1;
+			Real width = 30.0f;
+			if (name == "TwoLaneDarkDotted" || name == "TwoLane") { rank = 0; width = 35.0f; }
+			else if (name == "Cobblestone") rank = 1;
+			else if (name == "GravelRoad" || name == "ConcreteOneLane") { rank = 2; width = 26.0f; }
+			if (rank < 0) continue;
+			for (Int p = 0; p + 1 < line.points(); ++p) {
+				const Real x0 = ox + line.xyz[3 * p], y0 = oy + line.xyz[3 * p + 1];
+				const Real x1 = ox + line.xyz[3 * p + 3], y1 = oy + line.xyz[3 * p + 4];
+				const Real d0 = sqrtf((x0 - mid.x) * (x0 - mid.x) + (y0 - mid.y) * (y0 - mid.y));
+				const Real d1 = sqrtf((x1 - mid.x) * (x1 - mid.x) + (y1 - mid.y) * (y1 - mid.y));
+				if ((d0 < radius) == (d1 < radius) || fabsf(d1 - d0) < 1.0e-3f) continue;
+				const Real t = (radius - d0) / (d1 - d0);
+				Exit e;
+				e.x = x0 + (x1 - x0) * t;
+				e.y = y0 + (y1 - y0) * t;
+				e.heading = atan2f(y1 - y0, x1 - x0);
+				e.width = width;
+				e.bearing = atan2f(e.y - mid.y, e.x - mid.x);
+				e.rank = rank;
+				found.push_back(e);
+			}
+		}
+	}
+	std::stable_sort(found.begin(), found.end(), [](const Exit &a, const Exit &b) { return a.rank < b.rank; });
+	Int n = 0;
+	for (size_t i = 0; i < found.size() && n < max; ++i) {
+		Bool taken = FALSE;
+		for (Int j = 0; j < n && !taken; ++j) {
+			Real d = fabsf(found[i].bearing - atan2f(out[4 * j + 1] - mid.y, out[4 * j] - mid.x));
+			if (d > 3.14159265f) d = 6.2831853f - d;
+			taken = d < 1.047f;		// 60 degrees
+		}
+		if (taken) continue;
+		out[4 * n + 0] = found[i].x;
+		out[4 * n + 1] = found[i].y;
+		out[4 * n + 2] = found[i].heading;
+		out[4 * n + 3] = found[i].width;
+		++n;
 	}
 	return n;
 }
