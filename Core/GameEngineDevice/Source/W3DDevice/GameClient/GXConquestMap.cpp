@@ -32,6 +32,9 @@
 #if RTS_ZEROHOUR
 
 #include "W3DDevice/GameClient/GXConquest.h"
+#include "W3DDevice/GameClient/GXWorldStreamNet.h"		// GXWorldInflate
+#include "WW3D2/texture.h"
+#include "WW3D2/surfaceclass.h"
 
 #include "Common/GameCommon.h"
 #include "Common/GlobalData.h"
@@ -45,6 +48,7 @@
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameFont.h"
+#include "GameClient/Image.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/View.h"
@@ -366,9 +370,89 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 	}
 }
 
+// ------------------------------------------------------------------------------------------------ the picture
+/** R_REGIONMAP: <ddddHHI> its box (world units, absolute), its size, the raw length; then the RGB rows, deflated. */
+void GXConquest::regionMapReply(unsigned int rid, const std::string &body)
+{
+	if (!m_active || rid != m_pictureRid || body.size() < 44) {
+		log("conquest: a district map's picture not taken (rid %u, asked %u, %u bytes)", rid, m_pictureRid, (unsigned)body.size());
+		return;
+	}
+	double box[4];
+	unsigned short w = 0, h = 0;
+	unsigned int raw = 0;
+	memcpy(box, body.data(), 32);
+	memcpy(&w, body.data() + 32, 2);
+	memcpy(&h, body.data() + 34, 2);
+	memcpy(&raw, body.data() + 36, 4);
+	if (w == 0 || h == 0 || w > 4096 || h > 4096 || raw != (unsigned int)w * h * 3) {
+		log("conquest: the district map's picture has a bad head (%u x %u, %u bytes)", (unsigned)w, (unsigned)h, raw);
+		return;
+	}
+	std::vector<unsigned char> rgb(raw);
+	if (!GXWorldInflate((const unsigned char *)body.data() + 40, body.size() - 40, rgb.data(), raw)) {
+		log("conquest: the district map's picture came damaged");
+		return;
+	}
+	m_pictureRgb.swap(rgb);
+	m_pictureW = w;
+	m_pictureH = h;
+	m_pictureX0 = box[0]; m_pictureY0 = box[1]; m_pictureX1 = box[2]; m_pictureY1 = box[3];
+	log("conquest: the district map's picture - %u x %u, %.0f km across", (unsigned)w, (unsigned)h, (box[2] - box[0]) / 4000.0);
+}
+
+/** Its texture, made on the render thread the first time the map is drawn after the picture came. */
+void GXConquest::makePicture()
+{
+	if (m_pictureTexture != nullptr || m_pictureRgb.empty()) return;
+	TextureClass *tex = MSGNEW("TextureClass") TextureClass(m_pictureW, m_pictureH, WW3D_FORMAT_X8R8G8B8, MIP_LEVELS_1);
+	SurfaceClass *surface = tex != nullptr ? tex->Get_Surface_Level() : nullptr;
+	if (surface == nullptr) {
+		if (tex != nullptr) REF_PTR_RELEASE(tex);
+		m_pictureRgb.clear();
+		return;
+	}
+	SurfaceClass::SurfaceDescription desc;
+	surface->Get_Description(desc);
+	int pitch = 0;
+	void *bits = surface->Lock(&pitch);
+	const unsigned int bpp = Get_Bytes_Per_Pixel(desc.Format);
+	if (bits != nullptr) {
+		for (Int y = 0; y < m_pictureH; ++y) {
+			const unsigned char *row = &m_pictureRgb[(size_t)y * m_pictureW * 3];
+			for (Int x = 0; x < m_pictureW; ++x) {
+				const Color c = GameMakeColor(row[3 * x], row[3 * x + 1], row[3 * x + 2], 255);
+				surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(desc.Format, c), bpp, bits, pitch);
+			}
+		}
+		surface->Unlock();
+	}
+	REF_PTR_RELEASE(surface);
+	m_pictureTexture = tex;
+	m_pictureImage = newInstance(Image);
+	Region2D uv;
+	uv.lo.x = 0.0f; uv.lo.y = 0.0f;
+	uv.hi.x = 1.0f; uv.hi.y = 1.0f;
+	m_pictureImage->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+	m_pictureImage->setRawTextureData(m_pictureTexture);
+	m_pictureImage->setUV(&uv);
+	m_pictureImage->setTextureWidth(m_pictureW);
+	m_pictureImage->setTextureHeight(m_pictureH);
+	ICoord2D size;
+	size.x = m_pictureW;
+	size.y = m_pictureH;
+	m_pictureImage->setImageSize(&size);
+	std::vector<unsigned char>().swap(m_pictureRgb);		// the texture has it now
+}
+
 // ------------------------------------------------------------------------------------------------ drawing
 void GXConquest::mapEnd()
 {
+	if (m_pictureImage != nullptr) { deleteInstance(m_pictureImage); m_pictureImage = nullptr; }
+	if (m_pictureTexture != nullptr) REF_PTR_RELEASE(m_pictureTexture);
+	m_pictureTexture = nullptr;
+	std::vector<unsigned char>().swap(m_pictureRgb);
+	m_pictureAsked = FALSE;
 	freePool(m_mapNames);
 	freePool(m_mapInfo);
 	freePool(m_mapArmies);
@@ -390,11 +474,20 @@ void GXConquest::drawMap()
 	const double half = (double)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15) * 4000.0;
 	const double homeX = m_towns.empty() ? m_mapCx : m_towns[0].ax, homeY = m_towns.empty() ? m_mapCy : m_towns[0].ay;
 
-	TheDisplay->beginBatch();
 	// the ground: outside the region darker. While the map fades in, the 3D view shows through: the ground's own
 	// colour comes last (its cube), the lands' colours first
 	const Real G = A * A * A;
 	TheDisplay->drawFillRect(0, 0, (Int)W, (Int)H, withAlpha(0xF0182018u, G));
+	// the region's picture (REGIONMAP: its land, water, roads and hills), when the server sent it
+	makePicture();
+	const Bool picture = m_pictureImage != nullptr;
+	if (picture) {
+		Real px0 = 0.0f, py0 = 0.0f, px1 = 0.0f, py1 = 0.0f;
+		mapToScreen(m_pictureX0, m_pictureY1, &px0, &py0);		// north-west
+		mapToScreen(m_pictureX1, m_pictureY0, &px1, &py1);		// south-east
+		TheDisplay->drawImage(m_pictureImage, (Int)px0, (Int)py0, (Int)px1, (Int)py1, withAlpha(0xFFFFFFFFu, G));
+	}
+	TheDisplay->beginBatch();
 
 	// THE LANDS: each cell of the screen belongs to the town nearest it (a bigger town reaches further), within the
 	// region; the cells drawn in runs along each row, the borders where the town changes (darker where the owner does)
@@ -433,9 +526,13 @@ void GXConquest::drawMap()
 			Int e = c + 1;
 			while (e < cols && owner[(size_t)(r * cols + e)] == t) ++e;
 			if (t >= 0) {
-				// the region's ground under the colour (a little lighter than outside)
-				TheDisplay->drawFillRect(c * cell, r * cell, (e - c) * cell, cell, withAlpha(0xFF2E3B2Cu, G));
-				TheDisplay->drawFillRect(c * cell, r * cell, (e - c) * cell, cell, withAlpha(landColour(t), A));
+				// the region's ground under the colour (a little lighter than outside); over the picture a thinner colour
+				if (!picture) TheDisplay->drawFillRect(c * cell, r * cell, (e - c) * cell, cell, withAlpha(0xFF2E3B2Cu, G));
+				const UnsignedInt colour = landColour(t);
+				TheDisplay->drawFillRect(c * cell, r * cell, (e - c) * cell, cell,
+					withAlpha(picture ? (colour & 0x00FFFFFFu) | 0x44000000u : colour, A));
+			} else if (picture) {
+				TheDisplay->drawFillRect(c * cell, r * cell, (e - c) * cell, cell, withAlpha(0xA0101410u, G));	// outside: dimmed
 			}
 			c = e;
 		}

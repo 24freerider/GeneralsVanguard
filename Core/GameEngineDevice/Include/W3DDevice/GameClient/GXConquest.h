@@ -33,6 +33,8 @@
 
 class DisplayString;
 class GameMessage;
+class Image;
+class TextureClass;
 class Object;
 class Player;
 
@@ -78,6 +80,8 @@ class GXConquest
 {
 public:
 	enum { M_REGION = 11, R_REGION = 109 };		// worldserver/server.py, protocol 6
+	enum { M_REGIONMAP = 12, R_REGIONMAP = 110 };	// protocol 7: the district map's picture (regionmap.py)
+	void regionMapReply(unsigned int rid, const std::string &body);
 
 	void start(GXConquestHost *host, const GXWorldSettings &settings);
 	void end();
@@ -191,6 +195,15 @@ private:
 	std::vector<DisplayString *> m_mapNames, m_mapInfo, m_mapArmies;
 	DisplayString *m_mapTitle = nullptr, *m_mapHelp = nullptr;
 	UnsignedInt m_lastMarch = 0;
+	// its picture (REGIONMAP): asked once the towns are in, made a texture when it is first drawn
+	Bool m_pictureAsked = FALSE;
+	unsigned int m_pictureRid = 0;
+	std::vector<unsigned char> m_pictureRgb;
+	Int m_pictureW = 0, m_pictureH = 0;
+	double m_pictureX0 = 0.0, m_pictureY0 = 0.0, m_pictureX1 = 0.0, m_pictureY1 = 0.0;
+	TextureClass *m_pictureTexture = nullptr;
+	Image *m_pictureImage = nullptr;
+	void makePicture();
 	Bool m_testDone = FALSE;
 	Int m_testTown = -1;
 	UnsignedInt m_testSentAt = 0;

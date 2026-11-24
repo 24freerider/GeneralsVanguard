@@ -214,6 +214,8 @@ void GXConquest::start(GXConquestHost *host, const GXWorldSettings &settings)
 	m_mapFollow = TRUE;
 	m_mapDragging = m_mapDragged = FALSE;
 	m_lastMarch = 0;
+	m_pictureAsked = FALSE;
+	m_pictureRgb.clear();
 	if (host->conquestServerProtocol() < 6) {
 		notice(UnicodeString(L"The world server is too old for the conquest: start the new one (worldserver/server.py)."), 30);
 		log("conquest: the server speaks protocol %u, the conquest needs 6", host->conquestServerProtocol());
@@ -1006,6 +1008,15 @@ void GXConquest::update()
 		m_regionAskedAt = now;
 	}
 	if (!m_startPlaced && now - m_startFrame >= 2 * kSecond) m_startPlaced = placeStart();
+	// the district map's picture, once the towns are in (a server of protocol 7)
+	if (m_regionHave && !m_pictureAsked && m_host->conquestServerProtocol() >= 7) {
+		std::string body;
+		const unsigned short km = (unsigned short)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15), size = 1024;
+		body.append((const char *)&km, 2);
+		body.append((const char *)&size, 2);
+		m_pictureRid = m_host->conquestSend(M_REGIONMAP, body);
+		m_pictureAsked = TRUE;
+	}
 	if (!m_regionHave || now - m_lastCheck < kSecond) return;
 	m_lastCheck = now;
 	testAid();

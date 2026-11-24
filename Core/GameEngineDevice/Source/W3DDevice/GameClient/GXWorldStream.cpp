@@ -131,11 +131,12 @@ namespace
 enum
 {
 	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10, M_REGION = 11,
-	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_REGION = 109, R_ERROR = 199
+	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_REGION = 109,
+	R_REGIONMAP = 110, R_ERROR = 199
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 6;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest (worldserver/server.py)
+const unsigned int kProtocol = 7;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map (worldserver/server.py)
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 const Int kHorizonStep[3] = { 32, 128, 512 };				// 80 m, 320 m, 1.28 km
@@ -1447,6 +1448,10 @@ void GXWorldStream::handle(const Message &m)
 
 	case R_REGION:
 		m_conquest.regionReply(m.rid, m.body);
+		break;
+
+	case R_REGIONMAP:
+		m_conquest.regionMapReply(m.rid, m.body);
 		break;
 
 	case R_ERROR: {
