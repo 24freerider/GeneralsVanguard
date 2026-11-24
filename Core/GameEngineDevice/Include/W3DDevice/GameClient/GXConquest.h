@@ -88,6 +88,7 @@ private:
 		UnsignedInt alertAt = 0;			///< its garrison was last sent at intruders
 		Int enemyNear = 0, playerNear = 0;	///< counted at the last check (units within radius)
 		Bool inWindow = FALSE;
+		ObjectID lastFoes[3] = {};			// INVALID_ID (0)	///< the enemy left in it, when 3 or fewer (marked)
 	};
 	struct Attack
 	{
@@ -116,6 +117,7 @@ private:
 	UnicodeString m_notice;
 	std::vector<DisplayString *> m_hud;
 	std::vector<DisplayString *> m_labels;	///< the towns' names over them
+	std::vector<DisplayString *> m_marks;		///< over the last few enemies of the town nearest the camera
 	UnsignedInt m_roll = 12345u;
 
 	Player *enemy() const;

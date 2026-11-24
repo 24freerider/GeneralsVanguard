@@ -125,7 +125,9 @@ const Kind *kindsOf(Int faction, Int *count)
 
 Bool counts(Object *o)
 {
+	// a hidden trap or mine does not hold a town (the player could not find it)
 	if (o == nullptr || o->isEffectivelyDead() || o->isKindOf(KINDOF_PROJECTILE) || o->isKindOf(KINDOF_INERT) ||
+			o->isKindOf(KINDOF_DEMOTRAP) || o->isKindOf(KINDOF_MINE) || o->isKindOf(KINDOF_BOOBY_TRAP) ||
 			(o->getAIUpdateInterface() == nullptr && !o->isKindOf(KINDOF_STRUCTURE))) return FALSE;
 	// a building's own crew that it makes again and again (a stinger site's soldiers): the building counts, not they
 	if (o->getProducerID() != INVALID_ID && !o->isKindOf(KINDOF_STRUCTURE)) {
@@ -217,6 +219,10 @@ void GXConquest::end()
 		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_labels[i]);
 	}
 	m_labels.clear();
+	for (size_t i = 0; i < m_marks.size(); ++i) {
+		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_marks[i]);
+	}
+	m_marks.clear();
 	m_towns.clear();
 	m_active = m_regionAsked = m_regionHave = m_startPlaced = m_won = m_defeated = m_testDone = FALSE;
 	m_attack = Attack();
@@ -386,8 +392,8 @@ void GXConquest::makeGarrison(Town &t)
 	Coord3D mid;
 	if (!m_host->conquestToWindow(t.ax, t.ay, 200.0f, &mid) || !m_host->conquestGroundReady(t.ax, t.ay, t.radius)) return;
 	t.garrisoned = TRUE;
-	Int want = (Int)floorf((3.0f + sqrtf((Real)t.people) / 4.0f) * difficultyScale(m_settings.conquestDifficulty) + 0.5f);
-	want = want < 3 ? 3 : want > 50 ? 50 : want;
+	Int want = (Int)floorf((4.0f + sqrtf((Real)t.people) / 2.5f) * difficultyScale(m_settings.conquestDifficulty) + 0.5f);
+	want = want < 5 ? 5 : want > 60 ? 60 : want;
 	const Int room = m_settings.conquestEnemyCap - enemyUnitsInGame();
 	if (want > room) want = room > 0 ? room : 0;
 	Int kinds = 0;
@@ -427,21 +433,42 @@ void GXConquest::makeGarrison(Town &t)
 		}
 		ai->aiGuardPosition(&at, GUARDMODE_NORMAL, CMD_FROM_AI);
 	}
-	// a town of 2000 or more has defences too: one, and one more each 8000 people (at most 4) - only those that need no
-	// power (the enemy has no power plants): GLA stinger sites and tunnels, China's bunkers and America's fire bases,
-	// these two manned by two of its infantry. A town is not taken while one stands.
+	// THE OUTPOST: the enemy's buildings in the town, by its size - barracks in every one (its reinforcements come from
+	// them: no barracks, none), a supply depot from 800 people, a factory and a power plant from 1500, more from 5000.
+	// They do nothing else (the enemy has no AI that builds), but a town is not taken while one stands.
+	static const char *const kBase[3][5] = {
+		{ "GLABarracks", "GLASupplyStash", "GLAArmsDealer", "GLAPalace", "GLASupplyStash" },
+		{ "ChinaBarracks", "ChinaSupplyCenter", "ChinaWarFactory", "ChinaPowerPlant", "ChinaPowerPlant" },
+		{ "AmericaBarracks", "AmericaSupplyCenter", "AmericaWarFactory", "AmericaPowerPlant", "AmericaPowerPlant" } };
+	static const Int kBaseFrom[5] = { 0, 800, 1500, 1500, 5000 };
+	Int buildings = 0;
+	for (Int i = 0; i < 5; ++i) {
+		if (t.people < kBaseFrom[i]) continue;
+		Coord3D at;
+		if (!findSpot(mid, t.radius * 0.1f, t.radius * 0.8f, 60.0f, &at) && !findSpot(mid, t.radius * 0.1f, t.radius * 0.9f, 45.0f, &at)) continue;
+		if (spawn(kBase[t.faction][i], e, at, (Real)rnd(628) / 100.0f) != nullptr) ++buildings;
+	}
+	// DEFENCES: one from 800 people, one more each 3000 (at most 6). GLA: stinger sites, tunnels and demo traps; China:
+	// gattling cannons and bunkers, America: patriots and fire bases (the powered ones run on the outpost's power plant;
+	// a town too small for one gets the unpowered kind only); bunkers and fire bases manned by two of its infantry.
+	static const char *const kDefence[3][3] = {
+		{ "GLAStingerSite", "GLATunnelNetwork", "GLAStingerSite" },
+		{ "ChinaGattlingCannon", "ChinaBunker", "ChinaGattlingCannon" },
+		{ "AmericaPatriotBattery", "AmericaFireBase", "AmericaPatriotBattery" } };
 	Int defences = 0;
-	if (t.people >= 2000) {
-		Int want2 = 1 + t.people / 8000;
-		want2 = want2 > 4 ? 4 : want2;
+	if (t.people >= 800) {
+		Int want2 = 1 + (t.people - 800) / 3000;
+		want2 = want2 > 6 ? 6 : want2;
+		const Bool powered = t.faction == 0 || t.people >= kBaseFrom[3];
 		for (Int i = 0; i < want2; ++i) {
-			const char *tmpl = t.faction == 1 ? "ChinaBunker" : t.faction == 2 ? "AmericaFireBase" : (i % 2 == 0 ? "GLAStingerSite" : "GLATunnelNetwork");
+			const Int slot = powered ? i % 3 : 1;
+			const char *tmpl = kDefence[t.faction][slot];
 			Coord3D at;
-			if (!findSpot(mid, t.radius * 0.15f, t.radius * 0.6f, 35.0f, &at)) continue;
+			if (!findSpot(mid, t.radius * 0.15f, t.radius * 0.7f, 35.0f, &at)) continue;
 			Object *d = spawn(tmpl, e, at, (Real)rnd(628) / 100.0f);
 			if (d == nullptr) continue;
 			++defences;
-			if (t.faction == 0) continue;
+			if (t.faction == 0 || slot != 1) continue;
 			const char *crew = t.faction == 1 ? "ChinaInfantryRedguard" : "AmericaInfantryRanger";
 			for (Int k = 0; k < 2; ++k) {
 				Coord3D p;
@@ -450,10 +477,18 @@ void GXConquest::makeGarrison(Town &t)
 				if (c != nullptr && c->getAIUpdateInterface() != nullptr) c->getAIUpdateInterface()->aiEnter(d, CMD_FROM_AI);
 			}
 		}
+		// GLA: demo traps round the middle as well (one each 1500 people, at most 4)
+		if (t.faction == 0) {
+			const Int traps = t.people / 1500 > 4 ? 4 : t.people / 1500;
+			for (Int i = 0; i < traps; ++i) {
+				Coord3D at;
+				if (findSpot(mid, t.radius * 0.1f, t.radius * 0.5f, 12.0f, &at)) spawn("GLADemoTrap", e, at, 0.0f);
+			}
+		}
 	}
 	enemy()->getDefaultTeam()->setActive();
 	t.garrison = made;
-	if (defences > 0) log("conquest: %s has %d defences", t.nameUtf8.c_str(), defences);
+	log("conquest: %s has %d buildings, %d defences", t.nameUtf8.c_str(), buildings, defences);
 	log("conquest: %s garrisoned - %d %s units (wanted %d)", t.nameUtf8.c_str(), made, kFactionNameA[t.faction], want);
 }
 
@@ -498,6 +533,8 @@ void GXConquest::checkTowns()
 		Int enemyIn = 0, playerIn = 0, enemyMid = 0, playerMid = 0;
 		Object *intruder = nullptr;
 		Real intruderD = 1.0e30f;
+		ObjectID foes[3] = { INVALID_ID, INVALID_ID, INVALID_ID };
+		Object *barracks = nullptr;
 		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&mid, t.radius, FROM_CENTER_2D, nullptr);
 		MemoryPoolObjectHolder hold(iter);
 		for (Object *o = iter->first(); o != nullptr; o = iter->next()) {
@@ -505,7 +542,12 @@ void GXConquest::checkTowns()
 			Player *who = o->getControllingPlayer();
 			const Real dx = o->getPosition()->x - mid.x, dy = o->getPosition()->y - mid.y;
 			const Real d = sqrtf(dx * dx + dy * dy);
-			if (who == e) { ++enemyIn; if (d < t.radius * 0.5f) ++enemyMid; }
+			if (who == e) {
+				if (enemyIn < 3) foes[enemyIn] = o->getContainedBy() != nullptr ? o->getContainedBy()->getID() : o->getID();
+				if (o->isKindOf(KINDOF_FS_BARRACKS)) barracks = o;
+				++enemyIn;
+				if (d < t.radius * 0.5f) ++enemyMid;
+			}
 			else if (who == me) {
 				++playerIn;
 				if (d < t.radius * 0.5f) ++playerMid;
@@ -514,6 +556,7 @@ void GXConquest::checkTowns()
 		}
 		t.enemyNear = enemyIn;
 		t.playerNear = playerIn;
+		for (Int k = 0; k < 3; ++k) t.lastFoes[k] = enemyIn <= 3 ? foes[k] : INVALID_ID;
 		// the side holding the middle alone
 		Int holder = -1;
 		if (t.owner == OWNER_ENEMY && enemyIn == 0 && playerMid > 0) holder = OWNER_PLAYER;
@@ -521,8 +564,9 @@ void GXConquest::checkTowns()
 		if (holder != t.holder) { t.holder = holder; t.holdSince = now; }
 		if (holder >= 0 && now - t.holdSince >= kHoldFrames) takeTown(t, holder);
 		// REINFORCEMENT: an enemy town short of its garrison (in the window, nobody of the player's in it) gets one unit
-		// back every 2 minutes (easy 3, hard 1:15) - a town left half beaten does not stay so
-		if (t.owner == OWNER_ENEMY && t.garrisoned && playerIn == 0 && enemyIn < t.garrison) {
+		// back every 2 minutes (easy 3, hard 1:15) from its barracks - a town left half beaten does not stay so, unless
+		// its barracks were destroyed
+		if (t.owner == OWNER_ENEMY && t.garrisoned && playerIn == 0 && enemyIn < t.garrison && barracks != nullptr) {
 			const UnsignedInt every = (m_settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 180 :
 				m_settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 75 : 120) * kSecond;
 			if (t.reinforcedAt == 0) t.reinforcedAt = now;
@@ -532,7 +576,7 @@ void GXConquest::checkTowns()
 				const Kind *table = kindsOf(t.faction, &kinds);
 				const Kind *pick = &table[rnd(2)];		// infantry: a rifleman or a rocket man
 				Coord3D at;
-				if (findSpot(mid, t.radius * 0.1f, t.radius * 0.5f, 10.0f, &at)) {
+				if (findSpot(*barracks->getPosition(), 80.0f, 200.0f, 10.0f, &at)) {
 					Object *o = spawn(pick->tmpl, e, at, 0.0f);
 					if (o != nullptr && o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiGuardPosition(&at, GUARDMODE_NORMAL, CMD_FROM_AI);
 				}
@@ -742,7 +786,7 @@ void GXConquest::testAid()
 			for (Object *o = iter->first(); o != nullptr; o = iter->next()) {
 				if (o->getControllingPlayer() != enemy() || !counts(o)) continue;
 				const Real dx = o->getPosition()->x - mid.x, dy = o->getPosition()->y - mid.y;
-				const Real d2 = (dx * dx + dy * dy) * (o->isKindOf(KINDOF_STRUCTURE) ? 0.01f : 1.0f);	// the defences first
+				const Real d2 = dx * dx + dy * dy;		// the nearest to the middle
 				if (d2 < best) { best = d2; foe = o; }
 			}
 			if (foe != nullptr && foe->getContainedBy() != nullptr) foe = foe->getContainedBy();	// in a house: the house
@@ -753,16 +797,36 @@ void GXConquest::testAid()
 				for (Object *o = it2->first(); o != nullptr; o = it2->next()) {
 					if (o->getControllingPlayer() != enemy() || !counts(o)) continue;
 					what += o->getTemplate()->getName().str();
-					what += o->getContainedBy() != nullptr ? "(inside) " : " ";
+					what += o->getContainedBy() != nullptr ? "(inside)" : "";
+					if (o->getBodyModule() != nullptr) {
+						char hp[32];
+						snprintf(hp, sizeof(hp), "[%d/%d] ", (Int)o->getBodyModule()->getHealth(), (Int)o->getBodyModule()->getMaxHealth());
+						what += hp;
+					} else {
+						what += " ";
+					}
 				}
-				log("conquest: test - %s held by: %s", t.nameUtf8.c_str(), what.c_str());
+				Int idle = 0, busy = 0;
+				for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
+					if (o->getControllingPlayer() != player() || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_PROJECTILE) ||
+							o->getAIUpdateInterface() == nullptr) continue;
+					if (o->getAIUpdateInterface()->isAttacking()) ++busy; else ++idle;
+				}
+				log("conquest: test - %s held by: %s (ours: %d attacking, %d not; target %s)", t.nameUtf8.c_str(), what.c_str(), busy, idle,
+					foe != nullptr ? foe->getTemplate()->getName().str() : "-");
 			}
 		}
 		for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
-			if (o->getControllingPlayer() != player() || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_DOZER) || o->isEffectivelyDead()) continue;
+			if (o->getControllingPlayer() != player() || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_DOZER) || o->isKindOf(KINDOF_PROJECTILE) ||
+					o->isEffectivelyDead()) continue;
 			AIUpdateInterface *ai = o->getAIUpdateInterface();
 			if (ai == nullptr || ai->isAttacking() || ai->isMoving()) continue;
-			if (foe != nullptr) ai->aiAttackObject(foe, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+			if (foe != nullptr) {
+				const Real fx = foe->getPosition()->x - o->getPosition()->x, fy = foe->getPosition()->y - o->getPosition()->y;
+				// far: walk up to it (an attack order from far off is dropped when its approach is not found), near: fire
+				if (fx * fx + fy * fy > 200.0f * 200.0f) ai->aiAttackMoveToPosition(foe->getPosition(), NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+				else ai->aiAttackObject(foe, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+			}
 			else ai->aiAttackMoveToPosition(&mid, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
 		}
 		return;
@@ -856,6 +920,8 @@ void GXConquest::drawHud(Bool debugOverlay)
 				state = L"yours";
 			} else if (!closest->garrisoned) {
 				state = L"enemy - not scouted";
+			} else if (closest->inWindow && closest->enemyNear > 0 && closest->enemyNear <= 3) {
+				state.format(L"enemy (%ls) - the last %d, marked", kFactionName[closest->faction], closest->enemyNear);
 			} else {
 				state.format(L"enemy (%ls) - %d units in town", kFactionName[closest->faction], closest->enemyNear);
 			}
@@ -912,6 +978,28 @@ void GXConquest::drawHud(Bool debugOverlay)
 			m_labels[i]->setText(label);
 			const UnsignedInt colour = t.holder >= 0 ? 0xFFFFDC28 : t.owner == OWNER_PLAYER ? 0xFF60A0FF : 0xFFFF5040;
 			m_labels[i]->draw(sp.x - m_labels[i]->getWidth() / 2, sp.y, colour, 0xFF000000);
+		}
+		// the last few enemies holding the town nearest the camera, marked (a stinger site behind the houses is hard to find)
+		if (closest != nullptr && closest->owner == OWNER_ENEMY && closest->inWindow && closest->enemyNear <= 3) {
+			if (m_marks.empty()) {
+				GameFont *font = TheFontLibrary->getFont(AsciiString("Arial"), 16, TRUE);
+				for (Int i = 0; i < 3; ++i) {
+					DisplayString *s = TheDisplayStringManager->newDisplayString();
+					if (s == nullptr) break;
+					s->setFont(font);
+					s->setText(UnicodeString(L"V  ENEMY  V"));
+					m_marks.push_back(s);
+				}
+			}
+			for (size_t k = 0; k < m_marks.size() && k < 3; ++k) {
+				Object *o = closest->lastFoes[k] != INVALID_ID ? TheGameLogic->findObjectByID(closest->lastFoes[k]) : nullptr;
+				if (o == nullptr || o->isEffectivelyDead()) continue;
+				Coord3D p = *o->getPosition();
+				p.z += o->getGeometryInfo().getMaxHeightAbovePosition() + 20.0f;
+				ICoord2D sp;
+				if (TheTacticalView->worldToScreenTriReturn(&p, &sp) != View::WTS_INSIDE_FRUSTUM) continue;
+				m_marks[k]->draw(sp.x - m_marks[k]->getWidth() / 2, sp.y - 20, 0xFFFF3030, 0xFF000000);
+			}
 		}
 	}
 	Int y = debugOverlay ? 140 : 40;
