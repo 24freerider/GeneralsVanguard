@@ -501,7 +501,8 @@ void GXConquest::mapEnd()
 	freePool(m_mapArmies);
 	if (m_mapTitle != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_mapTitle);
 	if (m_mapHelp != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_mapHelp);
-	m_mapTitle = m_mapHelp = nullptr;
+	if (m_mapAttack != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_mapAttack);
+	m_mapTitle = m_mapHelp = m_mapAttack = nullptr;
 	m_mapAlpha = 0.0f;
 	m_mapPinned = FALSE;
 }
@@ -618,7 +619,25 @@ void GXConquest::drawMap()
 		}
 	}
 
-	// the counterattack due: a red arrow from its town to its target
+	// the roadblocks seen (zoomed in): small red crosses at the town's entrances
+	if (s < 60.0f) {
+		for (size_t i = 0; i < m_towns.size(); ++i) {
+			const Town &t = m_towns[i];
+			if (t.owner != OWNER_ENEMY) continue;
+			for (size_t k = 0; k + 1 < t.blocks.size(); k += 2) {
+				Real x = 0.0f, y = 0.0f;
+				mapToScreen(t.blocks[k], t.blocks[k + 1], &x, &y);
+				TheDisplay->drawLine((Int)x - 5, (Int)y - 5, (Int)x + 5, (Int)y + 5, 3.0f, withAlpha(0xFF200808u, A));
+				TheDisplay->drawLine((Int)x - 5, (Int)y + 5, (Int)x + 5, (Int)y - 5, 3.0f, withAlpha(0xFF200808u, A));
+				TheDisplay->drawLine((Int)x - 4, (Int)y - 4, (Int)x + 4, (Int)y + 4, 1.5f, withAlpha(0xFFFF4030u, A));
+				TheDisplay->drawLine((Int)x - 4, (Int)y + 4, (Int)x + 4, (Int)y - 4, 1.5f, withAlpha(0xFFFF4030u, A));
+			}
+		}
+	}
+
+	// the counterattack due: a red arrow from its town to its target, and the enemy's army on it, marching in as
+	// the warning runs out
+	Int attackX = -10000, attackY = -10000;
 	if (m_attack.target >= 0 && m_attack.from >= 0 && now < m_attack.arriveAt) {
 		Real x0, y0, x1, y1;
 		mapToScreen(m_towns[(size_t)m_attack.from].ax, m_towns[(size_t)m_attack.from].ay, &x0, &y0);
@@ -631,6 +650,17 @@ void GXConquest::drawMap()
 				const Real hx = x1 - ux * 18.0f + (Real)k * uy * 10.0f, hy = y1 - uy * 18.0f - (Real)k * ux * 10.0f;
 				TheDisplay->drawLine((Int)x1, (Int)y1, (Int)hx, (Int)hy, 4.0f, withAlpha(0xE0FF3020u, A));
 			}
+			// the army: from its town to the target's edge over the warning
+			const Real span = (Real)(m_attack.arriveAt > m_attack.warnAt ? m_attack.arriveAt - m_attack.warnAt : 1);
+			Real f = (Real)(now - m_attack.warnAt) / span;
+			f = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+			const Real edge = m_towns[(size_t)m_attack.target].radius * 1.3f / s;		// pixels short of its middle
+			const Real reach = len > edge ? len - edge : 0.0f;
+			const Real ax = x0 + ux * reach * f, ay = y0 + uy * reach * f;
+			TheDisplay->drawFillRect((Int)ax - 9, (Int)ay - 9, 18, 18, withAlpha(0xFF000000u, A));
+			TheDisplay->drawFillRect((Int)ax - 7, (Int)ay - 7, 14, 14, withAlpha(0xFFE03020u, A));
+			attackX = (Int)ax;
+			attackY = (Int)ay;
 		}
 	}
 
@@ -737,6 +767,15 @@ void GXConquest::drawMap()
 			DisplayString *line = m_mapInfo[townLabels[k].i];
 			line->setText(info);
 			line->draw(townLabels[k].x - line->getWidth() / 2, townLabels[k].y + 17, withAlpha(0xFFD8D8D8u, A), withAlpha(0xFF000000u, A));
+		}
+	}
+	if (attackX > -10000) {		// the enemy army's size and the seconds left
+		if (m_mapAttack == nullptr) m_mapAttack = newString(14);
+		if (m_mapAttack != nullptr) {
+			UnicodeString n;
+			n.format(L"%d  -  %d s", m_attack.size, (Int)((m_attack.arriveAt - now) / kSecond) + 1);
+			m_mapAttack->setText(n);
+			m_mapAttack->draw(attackX + 12, attackY - 8, withAlpha(0xFFFF9080u, A), withAlpha(0xFF000000u, A));
 		}
 	}
 	for (size_t k = 0; k < armyLabels.size(); ++k) {

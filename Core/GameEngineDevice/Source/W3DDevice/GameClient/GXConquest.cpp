@@ -582,6 +582,8 @@ Int GXConquest::makeRoadblocks(Town &t, const Coord3D &mid)
 		Object *v = put(veh, e, x - nx * side * w * 0.25f - cosf(out) * 40.0f, y - ny * side * w * 0.25f - sinf(out) * 40.0f, out);
 		if (v != nullptr && v->getAIUpdateInterface() != nullptr) v->getAIUpdateInterface()->aiGuardPosition(v->getPosition(), GUARDMODE_NORMAL, CMD_FROM_AI);
 		++made;
+		t.blocks.push_back(ax);
+		t.blocks.push_back(ay);
 		m_testLookX = ax;		// ZHE_CTEST=3 looks at it
 		m_testLookY = ay;
 	}

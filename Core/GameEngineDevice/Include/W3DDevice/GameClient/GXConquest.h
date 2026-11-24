@@ -116,7 +116,8 @@ private:
 		Int enemyNear = 0, playerNear = 0;	///< counted at the last check (units within radius)
 		Bool inWindow = FALSE;
 		ObjectID lastFoes[3] = {};			// INVALID_ID (0)
-		Int seenUnits = -1, seenBuildings = 0;	///< the enemy in it when the window last had it (-1: never seen)	///< the enemy left in it, when 3 or fewer (marked)
+		Int seenUnits = -1, seenBuildings = 0;	///< the enemy in it when the window last had it (-1: never seen)
+		std::vector<double> blocks;		///< its roadblocks, absolute x, y pairs (the district map marks them)	///< the enemy left in it, when 3 or fewer (marked)
 	};
 	struct Attack
 	{
@@ -196,7 +197,7 @@ private:
 	double m_mapDownCx = 0.0, m_mapDownCy = 0.0;
 	Int m_mapHover = -1;
 	std::vector<DisplayString *> m_mapNames, m_mapInfo, m_mapArmies;
-	DisplayString *m_mapTitle = nullptr, *m_mapHelp = nullptr;
+	DisplayString *m_mapTitle = nullptr, *m_mapHelp = nullptr, *m_mapAttack = nullptr;
 	UnsignedInt m_lastMarch = 0;
 	// its picture (REGIONMAP): asked once the towns are in, made a texture when it is first drawn
 	Bool m_pictureAsked = FALSE;
