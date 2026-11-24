@@ -2930,7 +2930,12 @@ void GXWorldStream::edgePark()
 		AIUpdateInterface *ai = o->getAIUpdateInterface();
 		if (ai == nullptr || ai->isAttacking()) continue;
 		const double ax = (double)m_winCx * chunkUnits + o->getPosition()->x, ay = (double)m_winCy * chunkUnits + o->getPosition()->y;
-		if (fabs(ax - m_farGoals[f].ix) + fabs(ay - m_farGoals[f].iy) > 160.0) continue;		// not at the edge yet
+		// at its edge point, or stopped (houses, a crowd at the point) within 400 of the window's edge
+		const Real extent = m_window * chunkUnits, px = o->getPosition()->x, py = o->getPosition()->y;
+		const Real toEdge = min(min(px, py), min(extent - px, extent - py));
+		const Bool atPoint = fabs(ax - m_farGoals[f].ix) + fabs(ay - m_farGoals[f].iy) <= 160.0;
+		// (one pressing on at the very edge - the border cells, a corner - never stops moving: close is enough)
+		if (!atPoint && !(toEdge < 400.0f && !ai->isMoving()) && !(toEdge < 250.0f)) continue;		// not at the edge yet
 		out.push_back(o);
 	}
 	if (out.empty()) return;
@@ -3003,11 +3008,17 @@ void GXWorldStream::restoreParkedUnits()
 		for (size_t f = 0; f < m_farGoals.size();) {
 			Object *o = TheGameLogic->findObjectByID(m_farGoals[f].obj);
 			AIUpdateInterface *ai = o != nullptr && !o->isEffectivelyDead() ? o->getAIUpdateInterface() : nullptr;
-			Bool drop = ai == nullptr || ai->isAttacking() || (!ai->isMoving() && !ai->isIdle());
+			// ZeroHourEarth 24/11/2026: one fighting on its way keeps its goal (it went on after the fight no more: an
+			// army marching across the district map was left behind a unit at a time); it is sent on once it is done
+			if (ai != nullptr && ai->isAttacking()) { ++f; continue; }
+			// (one that stopped - arrived at the edge in a state neither moving nor idle - keeps it too: edgePark parks it)
+			Bool drop = ai == nullptr;
 			if (!drop && ai->isMoving() && ai->getGoalPosition() != nullptr) {
 				// the player sent it elsewhere meanwhile: his order stands
 				const double cx = (double)m_winCx * chunkUnits + ai->getGoalPosition()->x, cy = (double)m_winCy * chunkUnits + ai->getGoalPosition()->y;
-				drop = fabs(cx - m_farGoals[f].ix) + fabs(cy - m_farGoals[f].iy) > 60.0;
+				// (the pathfinder moves a goal at the window's edge or corner to the nearest cell it can reach - up to
+				// a few hundred units: not the player's new order)
+				drop = fabs(cx - m_farGoals[f].ix) + fabs(cy - m_farGoals[f].iy) > 400.0;
 			}
 			if (drop) { m_farGoals[f] = m_farGoals.back(); m_farGoals.pop_back(); continue; }
 			Coord3D goal;

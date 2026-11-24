@@ -269,13 +269,14 @@ void GXConquest::marchParked()
 	const Real seconds = (Real)(now - m_lastMarch) / (Real)kSecond;
 	m_lastMarch = now;
 	if (seconds <= 0.0f) return;
+	static const double s_fast = getenv("ZHE_MARCHX") != nullptr ? atof(getenv("ZHE_MARCHX")) : 1.0;	// a test aid
 	std::vector<GXParkedView> parked;
 	m_host->conquestParked(me->getPlayerIndex(), parked);
 	for (size_t i = 0; i < parked.size(); ++i) {
 		const GXParkedView &u = parked[i];
 		if (!u.hasGoal || u.structure) continue;
 		const double dx = u.gx - u.ax, dy = u.gy - u.ay, len = sqrt(dx * dx + dy * dy);
-		const double step = (u.infantry ? kInfantrySpeed : kVehicleSpeed) * seconds;
+		const double step = (u.infantry ? kInfantrySpeed : kVehicleSpeed) * seconds * (s_fast > 0.0 ? s_fast : 1.0);
 		double nx = u.ax, ny = u.ay;
 		Bool going = TRUE;
 		if (len <= step || len < 80.0) { nx = u.gx; ny = u.gy; going = FALSE; }

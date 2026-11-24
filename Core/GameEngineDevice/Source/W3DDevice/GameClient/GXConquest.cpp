@@ -913,6 +913,58 @@ void GXConquest::testAid()
 		log("conquest: test - a click on %s, %.1f km away", m_towns[farthest].nameUtf8.c_str(), sqrt(farD) / 4000.0);
 		mapLookAt(m_towns[farthest].ax, m_towns[farthest].ay);
 	}
+	// 5: the march to a battle - at 15 s the player's units go to the nearest enemy town 4 km or more away (past the
+	// window: parked at its edge, marched across the map); once none is left in the game or on its way, a click on it
+	if (s_map == '5' && TheTacticalView != nullptr && m_towns.size() > 1) {
+		const UnsignedInt since = TheGameLogic->getFrame() - m_startFrame;
+		if (since == 15 * kSecond) {
+			m_testTown = -1;
+			double bestD = 1.0e30;
+			for (size_t i = 1; i < m_towns.size(); ++i) {
+				const double dx = m_towns[i].ax - m_towns[0].ax, dy = m_towns[i].ay - m_towns[0].ay, d = sqrt(dx * dx + dy * dy);
+				if (m_towns[i].owner == OWNER_ENEMY && d >= 16000.0 && d < bestD) { bestD = d; m_testTown = (Int)i; }
+			}
+			Int sent = 0;
+			for (Object *o = TheGameLogic->getFirstObject(); o != nullptr && m_testTown >= 0; o = o->getNextObject()) {
+				if (o->getControllingPlayer() != player() || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_PROJECTILE) ||
+						o->getAIUpdateInterface() == nullptr) continue;
+				m_host->conquestSendFar(o, m_towns[m_testTown].ax + (double)((Int)rnd(240) - 120), m_towns[m_testTown].ay + (double)((Int)rnd(240) - 120));
+				++sent;
+			}
+			log("conquest: test - %d units marching to %s, %.1f km", sent, m_testTown >= 0 ? m_towns[m_testTown].nameUtf8.c_str() : "-", bestD / 4000.0);
+			mapPinRegion();
+		} else if (since > 20 * kSecond && since % kSecond == 0 && m_testTown >= 0 && !m_testDone) {
+			// all of them parked and waiting (none in the game, none of the parked still going)
+			Int inGame = 0, going = 0, waiting = 0;
+			std::string who;
+			for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
+				if (o->getControllingPlayer() == player() && !o->isKindOf(KINDOF_STRUCTURE) && !o->isKindOf(KINDOF_PROJECTILE) &&
+						!o->isKindOf(KINDOF_DOZER) && o->getAIUpdateInterface() != nullptr) {
+					++inGame;
+					char line[160];
+					snprintf(line, sizeof(line), "%s at %.0f,%.0f%s%s%s; ", o->getTemplate()->getName().str(), o->getPosition()->x, o->getPosition()->y,
+						o->getAIUpdateInterface()->isMoving() ? " moving" : "", o->getAIUpdateInterface()->isAttacking() ? " attacking" : "",
+						o->getContainedBy() != nullptr ? " inside" : "");
+					who += line;
+				}
+			}
+			if (since % (30 * kSecond) == 0 && inGame > 0) log("conquest: test - in the game: %s", who.c_str());
+			std::vector<GXParkedView> parked;
+			m_host->conquestParked(player()->getPlayerIndex(), parked);
+			const Town &t = m_towns[m_testTown];
+			for (size_t i = 0; i < parked.size(); ++i) {
+				if (parked[i].structure) continue;
+				const double dx = parked[i].ax - t.ax, dy = parked[i].ay - t.ay;
+				if (dx * dx + dy * dy < (t.radius * 1.4) * (t.radius * 1.4)) ++waiting; else ++going;
+			}
+			if (since % (10 * kSecond) == 0) log("conquest: test - marching: %d in the game, %d on the map, %d at %s", inGame, going, waiting, t.nameUtf8.c_str());
+			if (inGame == 0 && going == 0 && waiting > 0) {
+				m_testDone = TRUE;
+				log("conquest: test - %d units wait at %s: a click on it", waiting, t.nameUtf8.c_str());
+				mapLookAt(t.ax, t.ay);
+			}
+		}
+	}
 	if (s_map != '0' && TheTacticalView != nullptr && (TheGameLogic->getFrame() - m_startFrame) % (5 * kSecond) == 0)
 		log("conquest: test - camera height %.0f, map %.2f, scale %.1f", TheTacticalView->getHeightAboveGround(), m_mapAlpha, mapScale());
 	static const Bool s_on = s_mode == '1' || s_mode == '2' || s_mode == '3';
