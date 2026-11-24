@@ -216,6 +216,10 @@ void GXConquest::start(GXConquestHost *host, const GXWorldSettings &settings)
 	m_lastMarch = 0;
 	m_pictureAsked = FALSE;
 	m_pictureRgb.clear();
+	m_bakeAsked = FALSE;
+	m_bakeDone = m_bakeTotal = 0;
+	m_bakeState = -1;
+	m_mapHold = FALSE;
 	if (host->conquestServerProtocol() < 6) {
 		notice(UnicodeString(L"The world server is too old for the conquest: start the new one (worldserver/server.py)."), 30);
 		log("conquest: the server speaks protocol %u, the conquest needs 6", host->conquestServerProtocol());
@@ -511,23 +515,25 @@ void GXConquest::makeGarrison(Town &t)
 			}
 		}
 	}
-	const Int roadblocks = makeRoadblocks(t, mid);
 	enemy()->getDefaultTeam()->setActive();
 	t.garrison = made;
-	log("conquest: %s has %d buildings, %d defences, %d roadblocks", t.nameUtf8.c_str(), buildings, defences, roadblocks);
+	log("conquest: %s has %d buildings, %d defences", t.nameUtf8.c_str(), buildings, defences);
 	log("conquest: %s garrisoned - %d %s units (wanted %d)", t.nameUtf8.c_str(), made, kFactionNameA[t.faction], want);
 }
 
 /** ROADBLOCKS on the roads out of the town, just outside its radius (they do not hold it): sandbags on both kerbs and
 half across the road, tyres and barrels, and its guards - GLA: a stinger site beside the road, rebels and rocket men,
 a quad cannon (a technical in a small town); China: red guards, tank hunters, a gattling tank; America: rangers, missile
-men, a humvee. One in a village, two and one more each 4000 people (at most 5), one a direction. */
+men, a humvee. One at every entrance of the main road (asphalt; a town without one: its lesser roads, one a
+direction), at most 8, within the enemy's unit cap. */
 Int GXConquest::makeRoadblocks(Town &t, const Coord3D &mid)
 {
-	Int want = t.people < 800 ? 1 : 2 + t.people / 4000;
-	want = want > 5 ? 5 : want;
-	Real exits[5 * 4];
-	const Int n = m_host->conquestRoadExits(mid, t.radius * 1.15f, exits, want);
+	// every entrance of the main road (at most 8 - a city's ring), within the enemy's unit cap (five units each)
+	Int want = 8;
+	const Int room = (m_settings.conquestEnemyCap - enemyUnitsInGame()) / 5;
+	if (want > room) want = room > 0 ? room : 0;
+	Real exits[8 * 4];
+	const Int n = want > 0 ? m_host->conquestRoadExits(mid, t.radius * 1.15f, exits, want) : 0;
 	Player *e = enemy();
 	Player *civ = ThePlayerList->getNeutralPlayer();
 	static const char *const kGuards[3][4] = {
@@ -620,6 +626,17 @@ void GXConquest::checkTowns()
 		t.inWindow = m_host->conquestToWindow(t.ax, t.ay, 0.0f, &mid);
 		if (!t.inWindow) { t.holder = -1; t.enemyNear = t.playerNear = 0; continue; }
 		if (!t.garrisoned && t.owner == OWNER_ENEMY) makeGarrison(t);
+		// its roadblocks once the window has all of its edge (the entrances lie past its radius)
+		if (t.garrisoned && !t.blocked && t.owner == OWNER_ENEMY) {
+			Coord3D edge;
+			const Real reach = t.radius * 1.3f;
+			if (m_host->conquestToWindow(t.ax, t.ay, reach, &edge) && m_host->conquestGroundReady(t.ax, t.ay, reach)) {
+				t.blocked = TRUE;
+				const Int blocks = makeRoadblocks(t, mid);
+				enemy()->getDefaultTeam()->setActive();
+				log("conquest: %s has %d roadblocks", t.nameUtf8.c_str(), blocks);
+			}
+		}
 		Int enemyIn = 0, playerIn = 0, enemyMid = 0, playerMid = 0;
 		Object *intruder = nullptr;
 		Real intruderD = 1.0e30f;
@@ -861,7 +878,7 @@ void GXConquest::testAid()
 	// ZHE_CMAP: the district map - 1 pinned (M) from 15 s, 2 the camera raised to half its fade
 	static const char s_map = getenv("ZHE_CMAP") != nullptr ? getenv("ZHE_CMAP")[0] : '0';
 	if (s_map != '0' && TheTacticalView != nullptr && TheGameLogic->getFrame() - m_startFrame == 15 * kSecond) {
-		if (s_map == '1') {
+		if (s_map == '1' || s_map == '4') {
 			mapPinRegion();
 		} else if (s_map == '3') {
 			// the player's units sent to the farthest enemy town (as a right click on the map does), the map up to watch
@@ -884,6 +901,17 @@ void GXConquest::testAid()
 			TheTacticalView->setZoom(1560.0f / TheGlobalData->m_maxCameraHeight);		// about 2250 above the ground
 		}
 		log("conquest: test - the district map (%c)", s_map);
+	}
+	// 4: the map pinned at 15 s, then at 20 s a click on the farthest enemy town (the jump: how long the ground takes)
+	if (s_map == '4' && TheTacticalView != nullptr && TheGameLogic->getFrame() - m_startFrame == 20 * kSecond && m_towns.size() > 1) {
+		size_t farthest = 1;
+		double farD = 0.0;
+		for (size_t i = 1; i < m_towns.size(); ++i) {
+			const double dx = m_towns[i].ax - m_towns[0].ax, dy = m_towns[i].ay - m_towns[0].ay;
+			if (dx * dx + dy * dy > farD) { farD = dx * dx + dy * dy; farthest = i; }
+		}
+		log("conquest: test - a click on %s, %.1f km away", m_towns[farthest].nameUtf8.c_str(), sqrt(farD) / 4000.0);
+		mapLookAt(m_towns[farthest].ax, m_towns[farthest].ay);
 	}
 	if (s_map != '0' && TheTacticalView != nullptr && (TheGameLogic->getFrame() - m_startFrame) % (5 * kSecond) == 0)
 		log("conquest: test - camera height %.0f, map %.2f, scale %.1f", TheTacticalView->getHeightAboveGround(), m_mapAlpha, mapScale());
@@ -1017,6 +1045,16 @@ void GXConquest::update()
 		m_pictureRid = m_host->conquestSend(M_REGIONMAP, body);
 		m_pictureAsked = TRUE;
 	}
+	// and the region's chunks made ahead, 25 x 25 km (the owner: once, kept on disk), so a jump across the map finds
+	// its ground ready
+	static const Bool s_noBake = getenv("ZHE_NOPREBAKE") != nullptr && getenv("ZHE_NOPREBAKE")[0] == '1';	// test aid
+	if (m_regionHave && !m_bakeAsked && !s_noBake && m_host->conquestServerProtocol() >= 7) {
+		std::string body;
+		const unsigned short km = 25;
+		body.append((const char *)&km, 2);
+		m_bakeRid = m_host->conquestSend(M_PREBAKE, body);
+		m_bakeAsked = TRUE;
+	}
 	if (!m_regionHave || now - m_lastCheck < kSecond) return;
 	m_lastCheck = now;
 	testAid();
@@ -1040,6 +1078,11 @@ void GXConquest::drawHud(Bool debugOverlay)
 	if (!m_regionHave) text[0] = L"CONQUEST   looking up the towns of the region...";
 	else text[0].format(L"CONQUEST   towns %d / %d   income $%d / min   time %d:%02d", mine, (Int)m_towns.size(), m_income,
 		seconds / 60, seconds % 60);
+	if (m_bakeState == 0 && m_bakeTotal > 0) {		// the region being made ahead (prebake)
+		UnicodeString bake;
+		bake.format(L"   preparing the region %d %%", (Int)(100ull * m_bakeDone / m_bakeTotal));
+		text[0].concat(bake);
+	}
 	// the town nearest where the camera looks
 	const Town *closest = nullptr;
 	if (TheTacticalView != nullptr && !m_towns.empty()) {

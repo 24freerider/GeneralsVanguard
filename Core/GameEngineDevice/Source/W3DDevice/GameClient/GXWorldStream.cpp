@@ -132,7 +132,7 @@ enum
 {
 	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10, M_REGION = 11,
 	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_REGION = 109,
-	R_REGIONMAP = 110, R_ERROR = 199
+	R_REGIONMAP = 110, R_PREBAKE = 111, R_ERROR = 199
 };
 
 const int kPort = 47800;
@@ -1452,6 +1452,10 @@ void GXWorldStream::handle(const Message &m)
 
 	case R_REGIONMAP:
 		m_conquest.regionMapReply(m.rid, m.body);
+		break;
+
+	case R_PREBAKE:
+		m_conquest.prebakeReply(m.rid, m.body);
 		break;
 
 	case R_ERROR: {
@@ -4337,14 +4341,23 @@ Int GXWorldStream::conquestRoadExits(const Coord3D &mid, Real radius, Real *out,
 			}
 		}
 	}
+	// ZeroHourEarth 24/11/2026 (the owner: a roadblock at every entrance of the main road): every crossing of an asphalt
+	// road is an entrance of its own (only one where a road's pieces cross twice close together); the lesser roads only
+	// when the town has no asphalt road at all, and then one a direction (60 degrees)
 	std::stable_sort(found.begin(), found.end(), [](const Exit &a, const Exit &b) { return a.rank < b.rank; });
+	const Int bestRank = found.empty() ? 0 : found.front().rank;
 	Int n = 0;
 	for (size_t i = 0; i < found.size() && n < max; ++i) {
+		if (found[i].rank != bestRank) break;
 		Bool taken = FALSE;
 		for (Int j = 0; j < n && !taken; ++j) {
-			Real d = fabsf(found[i].bearing - atan2f(out[4 * j + 1] - mid.y, out[4 * j] - mid.x));
-			if (d > 3.14159265f) d = 6.2831853f - d;
-			taken = d < 1.047f;		// 60 degrees
+			const Real dx = found[i].x - out[4 * j], dy = found[i].y - out[4 * j + 1];
+			if (dx * dx + dy * dy < 300.0f * 300.0f) taken = TRUE;		// the same entrance (a dual road, a chunk's seam)
+			if (bestRank > 0) {
+				Real d = fabsf(found[i].bearing - atan2f(out[4 * j + 1] - mid.y, out[4 * j] - mid.x));
+				if (d > 3.14159265f) d = 6.2831853f - d;
+				if (d < 1.047f) taken = TRUE;		// 60 degrees
+			}
 		}
 		if (taken) continue;
 		out[4 * n + 0] = found[i].x;

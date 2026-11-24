@@ -82,6 +82,8 @@ public:
 	enum { M_REGION = 11, R_REGION = 109 };		// worldserver/server.py, protocol 6
 	enum { M_REGIONMAP = 12, R_REGIONMAP = 110 };	// protocol 7: the district map's picture (regionmap.py)
 	void regionMapReply(unsigned int rid, const std::string &body);
+	enum { M_PREBAKE = 13, R_PREBAKE = 111 };			// protocol 7: the region's chunks made ahead (prebake.py)
+	void prebakeReply(unsigned int rid, const std::string &body);
 
 	void start(GXConquestHost *host, const GXWorldSettings &settings);
 	void end();
@@ -105,6 +107,7 @@ private:
 		Real radius = 800.0f;					///< world units: its garrison stands within it, its capture counts within it
 		Bool rewarded = FALSE;				///< its general's points were given (once)
 		Bool garrisoned = FALSE;			///< its garrison was made (once, when the window first reached it)
+		Bool blocked = FALSE;					///< its roadblocks were made (once, when the window had all its edge)
 		Int garrison = 0;							///< units made for it
 		UnsignedInt holdSince = 0;		///< the side about to take it has held its middle alone since this frame
 		Int holder = -1;							///< that side (Owner), -1: nobody alone
@@ -204,6 +207,15 @@ private:
 	TextureClass *m_pictureTexture = nullptr;
 	Image *m_pictureImage = nullptr;
 	void makePicture();
+	// the prebake (PREBAKE): asked with the picture, its progress on the HUD
+	Bool m_bakeAsked = FALSE;
+	unsigned int m_bakeRid = 0;
+	UnsignedInt m_bakeDone = 0, m_bakeTotal = 0;
+	Int m_bakeState = -1;									///< -1 not heard, 0 running, 1 done, 2 stopped
+	// after a click on the map the map stays up until the ground there is in (or 12 s)
+	Bool m_mapHold = FALSE;
+	double m_mapHoldX = 0.0, m_mapHoldY = 0.0;
+	UnsignedInt m_mapHoldSince = 0;
 	Bool m_testDone = FALSE;
 	Int m_testTown = -1;
 	UnsignedInt m_testSentAt = 0;

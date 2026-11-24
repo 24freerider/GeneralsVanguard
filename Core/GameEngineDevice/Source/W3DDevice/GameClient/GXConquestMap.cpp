@@ -154,9 +154,26 @@ void GXConquest::mapUpdate()
 	Real target = (h - kMapFadeFrom) / (kMapFadeTo - kMapFadeFrom);
 	target = target < 0.0f ? 0.0f : target > 1.0f ? 1.0f : target;
 	if (m_mapPinned) target = 1.0f;
-	// the height moves smoothly by itself; the pin is eased in over a few frames
-	if (m_mapAlpha < target) m_mapAlpha = m_mapAlpha + 0.12f > target ? target : m_mapAlpha + 0.12f;
-	else if (m_mapAlpha > target) m_mapAlpha = m_mapAlpha - 0.12f < target ? target : m_mapAlpha - 0.12f;
+	// after a click: the map stays up until the ground where the camera went is in (no flat empty land), 12 s at most
+	if (m_mapHold) {
+		// (the window has to have come there first: ground ready counts only the window's chunks)
+		Coord3D there;
+		const Bool ready = m_host->conquestToWindow(m_mapHoldX, m_mapHoldY, 700.0f, &there) &&
+			m_host->conquestGroundReady(m_mapHoldX, m_mapHoldY, 700.0f);
+		if (ready || TheGameLogic->getFrame() - m_mapHoldSince > 12 * kSecond) {
+			m_mapHold = FALSE;
+			m_mapZoom = 1.0f;		// down with the camera now
+			m_mapFollow = TRUE;
+			log("conquest: the map's jump - the ground %s after %.1f s", ready ? "in" : "still coming",
+				(Real)(TheGameLogic->getFrame() - m_mapHoldSince) / (Real)kSecond);
+		} else {
+			target = 1.0f;
+		}
+	}
+	// the height moves smoothly by itself; the pin and the hold ease in and out over a few frames
+	const Real step = m_mapHold || m_mapPinned ? 0.12f : 0.06f;
+	if (m_mapAlpha < target) m_mapAlpha = m_mapAlpha + step > target ? target : m_mapAlpha + step;
+	else if (m_mapAlpha > target) m_mapAlpha = m_mapAlpha - step < target ? target : m_mapAlpha - step;
 	if (m_mapAlpha <= 0.0f) {
 		m_mapFollow = TRUE;
 		m_mapZoom = 1.0f;
@@ -189,9 +206,20 @@ void GXConquest::mapLookAt(double ax, double ay)
 	TheTacticalView->lookAt(&p);
 	const Real maxH = TheGlobalData->m_maxCameraHeight;
 	if (maxH > 1.0f) TheTacticalView->setZoom((kLookHeight < maxH ? kLookHeight : maxH) / maxH);
+	// the map keeps its view while the ground there comes (mapUpdate lets it go and follow the camera down after)
+	if (m_mapAlpha > 0.5f) {
+		m_mapZoom = mapScale() / ((kLookHeight > kMapFadeFrom ? kLookHeight : kMapFadeFrom) * kMapMatch / screenW());
+		if (m_mapZoom < 1.0f) m_mapZoom = 1.0f;
+		m_mapFollow = FALSE;
+	} else {
+		m_mapZoom = 1.0f;
+		m_mapFollow = TRUE;
+	}
 	m_mapPinned = FALSE;
-	m_mapZoom = 1.0f;
-	m_mapFollow = TRUE;
+	m_mapHold = TRUE;
+	m_mapHoldX = ax;
+	m_mapHoldY = ay;
+	m_mapHoldSince = TheGameLogic->getFrame();
 }
 
 /** A right click: the selected units (in the game, and the parked ones that were selected) go there. A unit in the
@@ -399,6 +427,20 @@ void GXConquest::regionMapReply(unsigned int rid, const std::string &body)
 	m_pictureH = h;
 	m_pictureX0 = box[0]; m_pictureY0 = box[1]; m_pictureX1 = box[2]; m_pictureY1 = box[3];
 	log("conquest: the district map's picture - %u x %u, %.0f km across", (unsigned)w, (unsigned)h, (box[2] - box[0]) / 4000.0);
+}
+
+/** R_PREBAKE: <IIB> chunks on disk, of how many, the state (0 running, 1 done, 2 stopped). */
+void GXConquest::prebakeReply(unsigned int rid, const std::string &body)
+{
+	if (!m_active || rid != m_bakeRid || body.size() < 9) return;
+	unsigned int done = 0, total = 0;
+	memcpy(&done, body.data(), 4);
+	memcpy(&total, body.data() + 4, 4);
+	const Int state = (Int)(unsigned char)body[8];
+	if (state != m_bakeState) log("conquest: the region made ahead - %u / %u chunks, state %d", done, total, state);
+	m_bakeDone = done;
+	m_bakeTotal = total;
+	m_bakeState = state;
 }
 
 /** Its texture, made on the render thread the first time the map is drawn after the picture came. */
@@ -666,6 +708,14 @@ void GXConquest::drawMap()
 		if (i == 0) TheDisplay->drawFillRect((Int)x - 2, (Int)y - 2, 4, 4, withAlpha(0xFFFFFFFFu, A));	// the start
 		if (i < m_mapNames.size()) townLabels.push_back({ (Int)x, (Int)y + r + 3, i });
 	}
+	// where the camera is going after a click: a pulsing frame until the ground there is in
+	if (m_mapHold) {
+		Real x = 0.0f, y = 0.0f;
+		mapToScreen(m_mapHoldX, m_mapHoldY, &x, &y);
+		const Int pulse = 14 + (Int)((now / 2) % 12);
+		TheDisplay->drawOpenRect((Int)x - pulse, (Int)y - pulse, 2 * pulse, 2 * pulse, 3.0f, withAlpha(0xFFFFFFFFu, A));
+		TheDisplay->drawOpenRect((Int)x - pulse - 3, (Int)y - pulse - 3, 2 * pulse + 6, 2 * pulse + 6, 1.0f, withAlpha(0xFF000000u, A));
+	}
 	TheDisplay->endBatch();
 
 	// the texts (after the batch: each its own texture)
@@ -702,7 +752,8 @@ void GXConquest::drawMap()
 		m_mapTitle->draw((Int)(W * 0.5f) - m_mapTitle->getWidth() / 2, 12, withAlpha(0xFFFFFFFFu, A), withAlpha(0xFF000000u, A));
 	}
 	if (m_mapHelp != nullptr) {
-		m_mapHelp->setText(UnicodeString(L"click: go there    right click: send the selected units    drag: move    wheel: zoom    M: map on / off"));
+		if (m_mapHold) m_mapHelp->setText(UnicodeString(L"the camera is going there - its ground is coming..."));
+		else m_mapHelp->setText(UnicodeString(L"click: go there    right click: send the selected units    drag: move    wheel: zoom    M: map on / off"));
 		m_mapHelp->draw((Int)(W * 0.5f) - m_mapHelp->getWidth() / 2, (Int)H - 195, withAlpha(0xFFE0E0E0u, A), withAlpha(0xFF000000u, A));
 	}
 }
