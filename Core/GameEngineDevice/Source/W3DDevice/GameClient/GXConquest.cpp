@@ -74,6 +74,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Weapon.h"		// NO_MAX_SHOTS_LIMIT
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -651,7 +652,8 @@ void GXConquest::checkTowns()
 		Real intruderD = 1.0e30f;
 		ObjectID foes[3] = { INVALID_ID, INVALID_ID, INVALID_ID };
 		Object *barracks = nullptr;
-		Int buildingsIn = 0;
+		Int buildingsIn = 0, inHouses = 0, outside = 0;
+		std::vector<Object *> houseHeld;		// the enemy's soldiers in the town's own (civilian) houses
 		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&mid, t.radius, FROM_CENTER_2D, nullptr);
 		MemoryPoolObjectHolder hold(iter);
 		for (Object *o = iter->first(); o != nullptr; o = iter->next()) {
@@ -661,6 +663,15 @@ void GXConquest::checkTowns()
 			const Real d = sqrtf(dx * dx + dy * dy);
 			if (who == e) {
 				if (o->isKindOf(KINDOF_STRUCTURE)) ++buildingsIn;
+				// a house of the town its soldiers hold (a townsfolk's building - the soldiers inside are in no range search:
+				// they are counted by the house)
+				if (o->isKindOf(KINDOF_STRUCTURE) && o->getContain() != nullptr && o->getContain()->getContainCount() > 0 &&
+						o->getTemplate() != nullptr && (o->getTemplate()->getDefaultOwningSide().isEmpty() ||
+						o->getTemplate()->getDefaultOwningSide().compareNoCase("Civilian") == 0)) {
+					inHouses += (Int)o->getContain()->getContainCount();
+					houseHeld.push_back(o);
+				}
+				else if (o->getContainedBy() == nullptr && !o->isKindOf(KINDOF_STRUCTURE)) ++outside;
 				if (enemyIn < 3) foes[enemyIn] = o->getContainedBy() != nullptr ? o->getContainedBy()->getID() : o->getID();
 				if (o->isKindOf(KINDOF_FS_BARRACKS)) barracks = o;
 				++enemyIn;
@@ -674,6 +685,47 @@ void GXConquest::checkTowns()
 		}
 		t.enemyNear = enemyIn;
 		t.playerNear = playerIn;
+		t.inHouses = inHouses;
+		// THE HOUSES GIVE UP: none of the enemy left out in the town, only its soldiers in the townsfolk's houses, and the
+		// player in town - after a while (by the difficulty) they surrender: half of them come over to the player (they
+		// hold their house for him now), the rest lay down their arms and go; $50 for each
+		if (t.owner == OWNER_ENEMY && t.garrisoned && inHouses > 0 && outside == 0 && playerIn > 0) {
+			const Int wait = m_settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 40 :
+				m_settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 90 : 60;
+			if (t.surrenderSince == 0) {
+				t.surrenderSince = now;
+				UnicodeString text;
+				text.format(L"%ls: only %d soldiers in its houses hold out - hold the town %d s and they give up!", t.name.c_str(), inHouses, wait);
+				notice(text, 8);
+				log("conquest: %s - %d in houses, the rest beaten: they give up in %d s", t.nameUtf8.c_str(), inHouses, wait);
+			} else if (now - t.surrenderSince >= (UnsignedInt)wait * kSecond) {
+				t.surrenderSince = 0;
+				// house by house (one house, one side): every other house comes over, house and all; the rest give up
+				Int over = 0, gone = 0;
+				for (size_t q = 0; q < houseHeld.size(); ++q) {
+					Object *h = houseHeld[q];
+					const ContainedItemsList *items = h->getContain() != nullptr ? h->getContain()->getContainedItemsList() : nullptr;
+					if (items == nullptr) continue;
+					const std::vector<Object *> inside(items->begin(), items->end());		// (a copy: the list changes)
+					const Bool comeOver = me != nullptr && q % 2 == 0;
+					for (size_t k = 0; k < inside.size(); ++k) {
+						Object *s = inside[k];
+						if (s == nullptr || s->isEffectivelyDead() || s->isDestroyed()) continue;
+						if (comeOver) { s->setTeam(me->getDefaultTeam()); ++over; }		// he comes over
+						else { TheGameLogic->destroyObject(s); ++gone; }						// he lays down his arms
+					}
+					if (comeOver) h->setTeam(me->getDefaultTeam());		// their house is held for the player now
+				}
+				if (me != nullptr && me->getMoney() != nullptr) me->getMoney()->deposit((UnsignedInt)(50 * (over + gone)), FALSE);
+				UnicodeString text;
+				text.format(L"%ls: the houses surrender!  %d come over to you, %d lay down their arms  (+$%d)", t.name.c_str(), over, gone,
+					50 * (over + gone));
+				notice(text, 8);
+				log("conquest: %s - the houses surrender: %d over, %d gone", t.nameUtf8.c_str(), over, gone);
+			}
+		} else {
+			t.surrenderSince = 0;
+		}
 		if (t.garrisoned) { t.seenUnits = enemyIn - buildingsIn; t.seenBuildings = buildingsIn; }
 		for (Int k = 0; k < 3; ++k) t.lastFoes[k] = enemyIn <= 3 ? foes[k] : INVALID_ID;
 		// the side holding the middle alone
@@ -1264,8 +1316,17 @@ void GXConquest::drawHud(Bool debugOverlay)
 				state = L"yours";
 			} else if (!closest->garrisoned) {
 				state = L"enemy - not scouted";
+			} else if (closest->inWindow && closest->surrenderSince != 0) {
+				const Int wait = m_settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 40 :
+					m_settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 90 : 60;
+				const Int left = wait - (Int)((now - closest->surrenderSince) / kSecond);
+				state.format(L"enemy (%ls) - only %d in houses: they give up in %d s", kFactionName[closest->faction], closest->inHouses,
+					left > 0 ? left : 0);
 			} else if (closest->inWindow && closest->enemyNear > 0 && closest->enemyNear <= 3) {
 				state.format(L"enemy (%ls) - the last %d, marked", kFactionName[closest->faction], closest->enemyNear);
+			} else if (closest->inWindow && closest->inHouses > 0) {
+				state.format(L"enemy (%ls) - %d units in town, %d of them in houses", kFactionName[closest->faction], closest->enemyNear,
+					closest->inHouses);
 			} else {
 				state.format(L"enemy (%ls) - %d units in town", kFactionName[closest->faction], closest->enemyNear);
 			}
