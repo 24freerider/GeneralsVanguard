@@ -3574,6 +3574,13 @@ void GXWorldStream::applyWorldLook()
 		else ThePartitionManager->revealMapForPlayerPermanently(p);
 	}
 	m_lightSaved = FALSE;
+	// ZHE_NOVOLSHADOW=1 (a test aid): no volume shadows - the "black houses" (25/11/2026: solid black boxes over some
+	// buildings' walls and beside them, gone with the volumes off; not their own shadows: turned off one by one they
+	// stay - the renderer's stencil pass, to be looked into)
+	if (getenv("ZHE_NOVOLSHADOW") != nullptr && getenv("ZHE_NOVOLSHADOW")[0] == '1' && TheWritableGlobalData != nullptr) {
+		TheWritableGlobalData->m_useShadowVolumes = FALSE;
+		wsLog("test: no volume shadows");
+	}
 	// the darkness is a veil over the drawn world (drawOverlay), not the scene's lights any more: dimmed lights left
 	// the buildings black on a bright ground and went wrong when the world shifted
 	if (TheWritableGlobalData == nullptr || TRUE) return;
