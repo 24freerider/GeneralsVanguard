@@ -3525,7 +3525,13 @@ void GXWorldStream::onMapLoaded()
 		unit = spawnUnit(kVehicle, m_spawnHeading);
 		if (unit != nullptr) m_vehicleID = unit->getID();
 	} else {
-		unit = spawnUnit(kScout, m_spawnHeading);
+		// the conquest: the scout is the player's army's own builder (an American dozer let a Chinese or GLA player build
+		// American; with the squad start it is the only builder)
+		const char *scout = kScout;
+		if (m_settings.conquestMode)
+			scout = m_settings.conquestArmy == GXWorldSettings::ARMY_CHINA ? "ChinaVehicleDozer" :
+				m_settings.conquestArmy == GXWorldSettings::ARMY_GLA ? "GLAInfantryWorker" : kScout;
+		unit = spawnUnit(scout, m_spawnHeading);
 	}
 	if (TheTacticalView != nullptr && unit != nullptr) {
 		TheTacticalView->lookAt(unit->getPosition());
