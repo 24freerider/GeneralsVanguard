@@ -952,7 +952,7 @@ void GXConquest::testAid()
 	}
 	// 5: the march to a battle - at 15 s the player's units go to the nearest enemy town 4 km or more away (past the
 	// window: parked at its edge, marched across the map); once none is left in the game or on its way, a click on it
-	if (s_map == '5' && TheTacticalView != nullptr && m_towns.size() > 1) {
+	if ((s_map == '5' || s_map == '7') && TheTacticalView != nullptr && m_towns.size() > 1) {
 		const UnsignedInt since = TheGameLogic->getFrame() - m_startFrame;
 		// a death of the marching squad, by what (a unit gone without one was parked)
 		{
@@ -1000,6 +1000,7 @@ void GXConquest::testAid()
 		} else if (since > 20 * kSecond && since % kSecond == 0 && m_testTown >= 0 && !m_testDone) {
 			// all of them parked and waiting (none in the game, none of the parked still going)
 			Int inGame = 0, going = 0, waiting = 0;
+			double waitX = 0.0, waitY = 0.0;
 			std::string who;
 			for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
 				if (o->getControllingPlayer() == player() && !o->isKindOf(KINDOF_STRUCTURE) && !o->isKindOf(KINDOF_PROJECTILE) &&
@@ -1022,10 +1023,23 @@ void GXConquest::testAid()
 					log("conquest: test - parked %s at %.0f,%.0f, goal %d %.0f,%.0f, speed %.0f", parked[i].infantry ? "infantry" : "vehicle",
 						parked[i].ax, parked[i].ay, (Int)parked[i].hasGoal, parked[i].gx, parked[i].gy, parked[i].speed);
 				const double dx = parked[i].ax - t.ax, dy = parked[i].ay - t.ay;
-				if (dx * dx + dy * dy < (t.radius * 1.4) * (t.radius * 1.4)) ++waiting; else ++going;
+				if (dx * dx + dy * dy < (t.radius * 1.4) * (t.radius * 1.4)) {
+					if (waiting++ == 0) { waitX = parked[i].ax; waitY = parked[i].ay; }
+				}
+				else ++going;
 			}
 			if (since % (10 * kSecond) == 0) log("conquest: test - marching: %d in the game, %d on the map, %d at %s", inGame, going, waiting, t.nameUtf8.c_str());
-			if (inGame == 0 && going == 0 && waiting > 0) {
+			// 7: the first to wait there are picked by a click on their army's square and sent home
+			static Bool s_picked = FALSE;
+			if (s_map == '7' && waiting > 0 && !s_picked) {
+				s_picked = TRUE;
+				Real sx = 0.0f, sy = 0.0f;
+				mapToScreen(waitX, waitY, &sx, &sy);
+				const Bool picked = mapSelectArmy((Int)sx, (Int)sy);
+				log("conquest: test - a click on the army at %.0f,%.0f (screen %.0f,%.0f): %s", waitX, waitY, sx, sy, picked ? "picked" : "missed");
+				mapOrder(m_towns[0].ax, m_towns[0].ay, 0);
+			}
+			if (s_map == '5' && inGame == 0 && going == 0 && waiting > 0) {
 				m_testDone = TRUE;
 				log("conquest: test - %d units wait at %s: a click on it", waiting, t.nameUtf8.c_str());
 				mapLookAt(t.ax, t.ay);

@@ -817,6 +817,10 @@ private:
 	virtual void conquestParked(Int playerIndex, std::vector<GXParkedView> &out) const override;
 	virtual void conquestParkedMove(Int index, double ax, double ay, Bool hasGoal, double gx, double gy) override;
 	virtual void conquestSendFar(Object *obj, double gx, double gy) override;
+	virtual void conquestParkedSelect(Int index, Bool selected) override
+	{
+		if (index >= 0 && index < (Int)m_parkedUnits.size()) m_parkedUnits[(size_t)index].selected = selected;
+	}
 	virtual void conquestLog(const char *text) override { wsLog("%s", text); }
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera

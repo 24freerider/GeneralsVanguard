@@ -75,6 +75,8 @@ public:
 	virtual void conquestParked(Int playerIndex, std::vector<GXParkedView> &out) const = 0;
 	virtual void conquestParkedMove(Int index, double ax, double ay, Bool hasGoal, double gx, double gy) = 0;
 	virtual void conquestSendFar(Object *obj, double gx, double gy) = 0;
+	/// the district map: a parked unit picked (a click on its army) or not
+	virtual void conquestParkedSelect(Int index, Bool selected) = 0;
 };
 
 class GXConquest
@@ -189,6 +191,10 @@ private:
 	void mapToScreen(double ax, double ay, Real *sx, Real *sy) const;
 	void screenToMap(Real sx, Real sy, double *ax, double *ay) const;
 	Int mapTownAt(Int sx, Int sy) const;
+	/// a left click on an army's square on the map: its units (in the game and parked) become the selection
+	Bool mapSelectArmy(Int sx, Int sy);
+	struct ArmyHit { Int x, y; long long key; };
+	std::vector<ArmyHit> m_mapArmyHits;		///< the armies' squares as drawn last (screen), by their kilometre square
 	void mapLookAt(double ax, double ay);
 	void mapOrder(double ax, double ay, Int town);
 	Real m_mapAlpha = 0.0f;

@@ -23,7 +23,8 @@
 // It shows the towns and their lands (each point of the region belongs to the nearest town, its size counted in),
 // coloured by their owner, what was seen in them, the player's armies - in the game and parked outside the window -
 // with where they are going, and the counterattack due. Its input (GameClient.cpp's gxWorldMapInput, after the window
-// system, so the control bar still works): a click looks there (the camera comes down), a right click sends the
+// system, so the control bar still works): a click looks there (the camera comes down), a click on an army's square
+// picks its units (in the game and parked: an army far off is ordered without going there), a right click sends the
 // selected units (a town under the mouse: its middle), a drag moves the map, the wheel zooms it past where the camera
 // stops. Parked units on their way march on across the map (marchParked) and stop short of an enemy town: the battle
 // is fought for real when the camera goes there.
@@ -235,6 +236,59 @@ void GXConquest::mapLookAt(double ax, double ay)
 	m_mapHoldSince = TheGameLogic->getFrame();
 }
 
+/** The map's armies: the player's units gathered by the kilometre square (absolute) they stand in. */
+static long long armyKey(double ax, double ay)
+{
+	return ((long long)floor(ax / 4000.0) << 32) ^ ((long long)floor(ay / 4000.0) & 0xFFFFFFFFLL);
+}
+
+/** A left click on an army's square: the player's units of its kilometre square - in the game and parked - become the
+selection (the others are let go), ready for a right click. Off the squares: FALSE (the click looks there). */
+Bool GXConquest::mapSelectArmy(Int sx, Int sy)
+{
+	Player *me = player();
+	if (me == nullptr || TheInGameUI == nullptr || TheMessageStream == nullptr) return FALSE;
+	const ArmyHit *hit = nullptr;
+	Int best = 13 * 13;		// a little past the square's edge (7 + 2 border)
+	for (size_t i = 0; i < m_mapArmyHits.size(); ++i) {
+		const Int dx = m_mapArmyHits[i].x - sx, dy = m_mapArmyHits[i].y - sy;
+		if (dx * dx + dy * dy <= best) { best = dx * dx + dy * dy; hit = &m_mapArmyHits[i]; }
+	}
+	if (hit == nullptr) return FALSE;
+	const long long key = hit->key;
+	TheInGameUI->deselectAllDrawables();
+	GameMessage *group = nullptr;
+	Int inGame = 0, away = 0;
+	for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
+		if (o->getControllingPlayer() != me || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_PROJECTILE) ||
+				o->getAIUpdateInterface() == nullptr || o->isEffectivelyDead() || o->isContained() || o->getDrawable() == nullptr) continue;
+		double ax = 0.0, ay = 0.0;
+		m_host->conquestToAbsolute(*o->getPosition(), &ax, &ay);
+		if (armyKey(ax, ay) != key) continue;
+		TheInGameUI->selectDrawable(o->getDrawable());
+		// the command translator gives orders only to a group it has seen made (as a box selection makes it)
+		if (group == nullptr) {
+			group = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP);
+			group->appendBooleanArgument(TRUE);
+		}
+		group->appendObjectIDArgument(o->getID());
+		++inGame;
+	}
+	std::vector<GXParkedView> parked;
+	m_host->conquestParked(me->getPlayerIndex(), parked);
+	for (size_t i = 0; i < parked.size(); ++i) {
+		if (parked[i].structure) continue;
+		const Bool mine = armyKey(parked[i].ax, parked[i].ay) == key;
+		if (mine) ++away;
+		if (mine != parked[i].selected) m_host->conquestParkedSelect(parked[i].index, mine);
+	}
+	UnicodeString text;
+	text.format(L"%d units picked - right-click on the map where they should go.", inGame + away);
+	notice(text, 5);
+	log("conquest: map - an army picked: %d in the game, %d parked", inGame, away);
+	return TRUE;
+}
+
 /** A right click: the selected units (in the game, and the parked ones that were selected) go there. A unit in the
 game is sent by the window (past it: to its edge, then parked there and marched on); a parked one marches at once. */
 void GXConquest::mapOrder(double ax, double ay, Int town)
@@ -262,7 +316,7 @@ void GXConquest::mapOrder(double ax, double ay, Int town)
 		++sent;
 	}
 	UnicodeString text;
-	if (sent == 0) text = L"Select units first, then right-click on the map where they should go.";
+	if (sent == 0) text = L"Pick units first (click an army on the map, or select them), then right-click where they should go.";
 	else if (town >= 0) text.format(L"%d units are on their way to %ls.", sent, m_towns[town].name.c_str());
 	else text.format(L"%d units are on their way.", sent);
 	notice(text, 5);
@@ -385,6 +439,10 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 			self->m_mapDownCy = self->m_mapCy;
 			return TRUE;
 		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
+			if (self->m_mapDragging && !self->m_mapDragged && self->mapSelectArmy(at.x, at.y)) {
+				self->m_mapDragging = FALSE;		// an army picked: the camera stays
+				return TRUE;
+			}
 			if (self->m_mapDragging && !self->m_mapDragged) {
 				const Int town = self->mapTownAt(at.x, at.y);
 				double ax = 0.0, ay = 0.0;
@@ -779,8 +837,7 @@ void GXConquest::drawMap()
 	struct Army { double x = 0.0, y = 0.0; Int n = 0, selected = 0, going = 0; double gx = 0.0, gy = 0.0; };
 	std::map<long long, Army> armies;
 	auto add = [&](double ax, double ay, Bool selected, Bool going, double gx, double gy) {
-		const long long key = ((long long)floor(ax / 4000.0) << 32) ^ ((long long)floor(ay / 4000.0) & 0xFFFFFFFFLL);
-		Army &a = armies[key];
+		Army &a = armies[armyKey(ax, ay)];
 		a.x += ax; a.y += ay; ++a.n;
 		if (selected) ++a.selected;
 		if (going) { ++a.going; a.gx = gx; a.gy = gy; }
@@ -805,6 +862,7 @@ void GXConquest::drawMap()
 		}
 	}
 	growPool(m_mapArmies, armies.size(), 14);
+	m_mapArmyHits.clear();
 	size_t armyIndex = 0;
 	struct ArmyLabel { Int x, y; size_t s; };
 	std::vector<ArmyLabel> armyLabels;
@@ -820,6 +878,7 @@ void GXConquest::drawMap()
 			TheDisplay->drawFillRect((Int)gx - 3, (Int)gy - 3, 6, 6, withAlpha(0xFF80C0FFu, A));
 		}
 		const Int r = 7;
+		m_mapArmyHits.push_back({ (Int)x, (Int)y, it->first });
 		TheDisplay->drawFillRect((Int)x - r - 2, (Int)y - r - 2, 2 * r + 4, 2 * r + 4, withAlpha(a.selected > 0 ? 0xFFFFE040u : 0xFF000000u, A));
 		TheDisplay->drawFillRect((Int)x - r, (Int)y - r, 2 * r, 2 * r, withAlpha(0xFF3C82FFu, A));
 		if (armyIndex < m_mapArmies.size()) {
@@ -904,7 +963,7 @@ void GXConquest::drawMap()
 	}
 	if (m_mapHelp != nullptr) {
 		if (m_mapHold) m_mapHelp->setText(UnicodeString(L"the camera is going there - its ground is coming..."));
-		else m_mapHelp->setText(UnicodeString(L"click: go there    right click: send the selected units    drag: move    wheel: zoom    M: map on / off"));
+		else m_mapHelp->setText(UnicodeString(L"click: go there    click an army: pick it    right click: send the picked units    drag: move    wheel: zoom    M: map on / off"));
 		m_mapHelp->draw((Int)(W * 0.5f) - m_mapHelp->getWidth() / 2, (Int)H - 195, withAlpha(0xFFE0E0E0u, A), withAlpha(0xFF000000u, A));
 	}
 }
