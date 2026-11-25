@@ -5518,10 +5518,15 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 
 	// 1. the ground: slide it, then write the strip that came in from the chunks already in memory
 	map->streamScroll(dcx * m_n, dcy * m_n);
+	const double tHeights = wsNow();
 	if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->shiftTerrainCache(dcx * m_n, dcy * m_n);
+	const double tCache = wsNow();
 	// ZeroHourEarth 21/11/2026: the drawn terrain slides with the map (its ring origin; HeightMapRenderObjClass::
 	// streamShiftDrawn) - only the cells that came in and the seams are written again, not the whole window (~56 ms)
 	const Bool drawnSlid = TheTerrainRenderObject != nullptr && TheTerrainRenderObject->streamShiftDrawn(dcx * m_n, dcy * m_n);
+	static const Bool s_traceScroll = getenv("ZHE_TRACE") != nullptr;
+	if (s_traceScroll) wsLog("shift scroll: heights %.1f, path cache %.1f, drawn %.1f ms", (tHeights - t0) * 1000.0,
+		(tCache - tHeights) * 1000.0, (wsNow() - tCache) * 1000.0);
 	const size_t cellsBefore = m_terrainCells.size();
 	for (size_t k = 0; k < cellsBefore; ++k) {		// still waiting: the same ground at its new cells
 		IRegion2D &r = m_terrainCells[k];

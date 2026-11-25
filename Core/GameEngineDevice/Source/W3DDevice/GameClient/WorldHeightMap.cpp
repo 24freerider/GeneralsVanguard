@@ -2623,8 +2623,10 @@ void WorldHeightMap::initCliffFlagsFromHeights()
 {
 	Int xIndex, yIndex;
 
-	for (xIndex=0; xIndex<m_width-1; xIndex++) {
-		for (yIndex=0; yIndex<m_height-1; yIndex++) {
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: row by row (the heights are stored a row after a row; column by column was
+	// a cache miss a cell - most of a World Exploration shift's 16 ms slide). Each cell's flag is its own: the same flags.
+	for (yIndex=0; yIndex<m_height-1; yIndex++) {
+		for (xIndex=0; xIndex<m_width-1; xIndex++) {
 			setCellCliffFlagFromHeights(xIndex, yIndex);
 		}
 	}
@@ -2682,18 +2684,38 @@ static void streamScrollArray(T *a, Int width, Int height, Int dx, Int dy)
 		// value wanted (the nearest valid row), so copying from it is still right
 		T *dst = a + (size_t)y * width;
 		const T *src = a + (size_t)sy * width;
+		// GeneralsX @perf ZeroHourEarth 25/11/2026: the row's body in one memmove, its far end filled with the nearest
+		// source cell - what the cell-by-cell walk gave (the edge cell is taken before the move can reach it, as the walk
+		// read it before overwriting it), also within one row (dy == 0)
 		if (dx >= 0) {
-			for (Int x = 0; x < width; x++) {
-				Int sx = x + dx;
-				if (sx > width - 1) sx = width - 1;
-				dst[x] = src[sx];
-			}
+			const T edge = src[width - 1];
+			const Int body = width - dx > 0 ? width - dx : 0;
+			if (body > 0) memmove(dst, src + dx, (size_t)body * sizeof(T));
+			for (Int x = body; x < width; x++) dst[x] = edge;
 		} else {
-			for (Int x = width - 1; x >= 0; x--) {
-				Int sx = x + dx;
-				if (sx < 0) sx = 0;
-				dst[x] = src[sx];
-			}
+			const T edge = src[0];
+			const Int body = width + dx > 0 ? width + dx : 0;
+			if (body > 0) memmove(dst + (width - body), src, (size_t)body * sizeof(T));
+			for (Int x = 0; x < width - body; x++) dst[x] = edge;
+		}
+	}
+}
+
+/** streamScrollArray as it was, cell by cell (ZHE_SCROLLCHECK=1 compares the two). */
+template <typename T>
+static void streamScrollArrayByCell(T *a, Int width, Int height, Int dx, Int dy)
+{
+	const Int yStart = dy >= 0 ? 0 : height - 1, yEnd = dy >= 0 ? height : -1, yStep = dy >= 0 ? 1 : -1;
+	for (Int y = yStart; y != yEnd; y += yStep) {
+		Int sy = y + dy;
+		if (sy < 0) sy = 0;
+		if (sy > height - 1) sy = height - 1;
+		T *dst = a + (size_t)y * width;
+		const T *src = a + (size_t)sy * width;
+		if (dx >= 0) {
+			for (Int x = 0; x < width; x++) { Int sx = x + dx; if (sx > width - 1) sx = width - 1; dst[x] = src[sx]; }
+		} else {
+			for (Int x = width - 1; x >= 0; x--) { Int sx = x + dx; if (sx < 0) sx = 0; dst[x] = src[sx]; }
 		}
 	}
 }
@@ -2702,6 +2724,15 @@ void WorldHeightMap::streamScroll(Int dx, Int dy)
 {
 	if (m_data == nullptr || (dx == 0 && dy == 0)) {
 		return;
+	}
+	static const Bool s_check = getenv("ZHE_SCROLLCHECK") != nullptr && getenv("ZHE_SCROLLCHECK")[0] == '1';
+	if (s_check) {
+		std::vector<HeightSample> mine(m_data, m_data + (size_t)m_width * m_height), old = mine;
+		streamScrollArray(mine.data(), m_width, m_height, dx, dy);
+		streamScrollArrayByCell(old.data(), m_width, m_height, dx, dy);
+		Int diff = 0;
+		for (size_t k = 0; k < mine.size(); ++k) if (memcmp(&mine[k], &old[k], sizeof(HeightSample)) != 0) ++diff;
+		fprintf(stderr, "[WORLD] scroll check (%d,%d): %d of %d heights different\n", dx, dy, diff, (Int)mine.size());
 	}
 	streamScrollArray(m_data, m_width, m_height, dx, dy);
 	streamScrollArray(m_tileNdxes, m_width, m_height, dx, dy);
