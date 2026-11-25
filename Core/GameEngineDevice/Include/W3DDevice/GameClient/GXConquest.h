@@ -177,6 +177,8 @@ public:
 	void mapEnd();																	///< its strings freed
 	void mapPinRegion();														///< M: up, the whole region in view
 	Bool mapUp() const { return m_mapAlpha > 0.01f; }
+	/// W3DView::draw: the map is fully up and opaque, so the 3D scene under it is not drawn (the game runs on)
+	static Bool mapCoversScreen();
 private:
 	void mapUpdate();												///< every frame: its fade, its scale
 	void drawMap();
@@ -196,6 +198,12 @@ private:
 	Int m_mapDownX = 0, m_mapDownY = 0, m_mouseX = 0, m_mouseY = 0;
 	double m_mapDownCx = 0.0, m_mapDownCy = 0.0;
 	Int m_mapHover = -1;
+	// the lands' cells (which town each 10 px cell of the screen belongs to), kept while the view stays put
+	std::vector<Int> m_landOwner;
+	double m_landCx = 0.0, m_landCy = 0.0;
+	Real m_landScale = 0.0f;
+	Int m_landCols = 0, m_landRows = 0;
+	size_t m_landTowns = 0;
 	std::vector<DisplayString *> m_mapNames, m_mapInfo, m_mapArmies;
 	DisplayString *m_mapTitle = nullptr, *m_mapHelp = nullptr, *m_mapAttack = nullptr;
 	UnsignedInt m_lastMarch = 0, m_lastArrivalNotice = 0;

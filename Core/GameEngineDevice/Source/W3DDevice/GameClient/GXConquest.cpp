@@ -253,6 +253,8 @@ void GXConquest::end()
 	}
 	m_marks.clear();
 	m_towns.clear();
+	m_landOwner.clear();
+	m_landTowns = 0;
 	m_active = m_regionAsked = m_regionHave = m_startPlaced = m_won = m_defeated = m_testDone = FALSE;
 	m_attack = Attack();
 	m_income = m_earned = m_taken = m_lost = 0;
@@ -877,7 +879,7 @@ garrison is made, twelve of the player's units appear 300 m from it and attack-m
 void GXConquest::testAid()
 {
 	static const char s_mode = getenv("ZHE_CTEST") != nullptr ? getenv("ZHE_CTEST")[0] : '0';	// 1: the nearest town, 2: the nearest of 2000 people or more
-	// ZHE_CMAP: the district map - 1 pinned (M) from 15 s, 2 the camera raised to half its fade
+	// ZHE_CMAP: the district map - 1 pinned (M) from 15 s, 2 the camera raised to half its fade, 6 to the top
 	static const char s_map = getenv("ZHE_CMAP") != nullptr ? getenv("ZHE_CMAP")[0] : '0';
 	if (s_map != '0' && TheTacticalView != nullptr && TheGameLogic->getFrame() - m_startFrame == 15 * kSecond) {
 		if (s_map == '1' || s_map == '4') {
@@ -899,6 +901,9 @@ void GXConquest::testAid()
 			}
 			log("conquest: test - %d units sent to %s", sent, farthest >= 0 ? m_towns[farthest].nameUtf8.c_str() : "-");
 			mapPinRegion();
+		} else if (s_map == '6' && TheGlobalData->m_maxCameraHeight > 1.0f) {
+			// 6: the camera as high as the player's wheel takes it (kMapFadeTo) - the map up by the height (its frame time)
+			TheTacticalView->setZoom(2700.0f / TheGlobalData->m_maxCameraHeight);
 		} else if (TheGlobalData->m_maxCameraHeight > 1.0f) {
 			TheTacticalView->setZoom(1560.0f / TheGlobalData->m_maxCameraHeight);		// about 2250 above the ground
 		}

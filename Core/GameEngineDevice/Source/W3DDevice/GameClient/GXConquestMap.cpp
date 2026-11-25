@@ -59,6 +59,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Weapon.h"		// NO_MAX_SHOTS_LIMIT
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -77,6 +78,7 @@ const Real kInfantrySpeed = 22.0f;		// world units a second, marching outside th
 const Real kVehicleSpeed = 40.0f;
 
 const WideChar *const kArmyName[3] = { L"GLA", L"China", L"USA" };
+std::chrono::steady_clock::time_point s_mapDrawnAt;	///< the last drawMap (mapCoversScreen)
 
 Real screenW() { return TheDisplay != nullptr ? (Real)TheDisplay->getWidth() : 1600.0f; }
 Real screenH() { return TheDisplay != nullptr ? (Real)TheDisplay->getHeight() : 900.0f; }
@@ -144,6 +146,17 @@ Int GXConquest::mapTownAt(Int sx, Int sy) const
 		if (d < bestD) { bestD = d; best = (Int)i; }
 	}
 	return best;
+}
+
+/** The 3D view under the fully up map is not drawn: at the map's height it is the dearest part of the frame (144 ->
+64 fps at 3000) and none of it shows. ZHE_MAPDRAW3D=1 draws it anyway (to compare). */
+Bool GXConquest::mapCoversScreen()
+{
+	static const Bool s_draw3d = getenv("ZHE_MAPDRAW3D") != nullptr && getenv("ZHE_MAPDRAW3D")[0] == '1';
+	// only while the map is really being drawn (a frame without the HUD - a menu over it - must not stay empty)
+	const Bool drawnLately = s_mapDrawnAt.time_since_epoch().count() != 0 &&
+		std::chrono::steady_clock::now() - s_mapDrawnAt < std::chrono::milliseconds(250);
+	return !s_draw3d && drawnLately && s_current != nullptr && s_current->m_active && s_current->m_mapAlpha >= 1.0f;
 }
 
 /** Every frame (from drawHud): the fade follows the camera's height (or the pin), the middle the camera. */
@@ -522,6 +535,7 @@ void GXConquest::mapEnd()
 void GXConquest::drawMap()
 {
 	if (TheDisplay == nullptr || m_host == nullptr || TheGameLogic == nullptr) return;
+	s_mapDrawnAt = std::chrono::steady_clock::now();
 	const Real A = m_mapAlpha;
 	const Real W = screenW(), H = screenH();
 	const Real s = mapScale();
@@ -533,7 +547,8 @@ void GXConquest::drawMap()
 	// the ground: outside the region darker. While the map fades in, the 3D view shows through: the ground's own
 	// colour comes last (its cube), the lands' colours first
 	const Real G = A * A * A;
-	TheDisplay->drawFillRect(0, 0, (Int)W, (Int)H, withAlpha(0xF0182018u, G));
+	// fully up it is opaque: the 3D scene under it is not drawn then (mapCoversScreen), nothing old may show through
+	TheDisplay->drawFillRect(0, 0, (Int)W, (Int)H, withAlpha(A >= 1.0f ? 0xFF182018u : 0xF0182018u, G));
 	// the region's picture (REGIONMAP: its land, water, roads and hills), when the server sent it
 	makePicture();
 	const Bool picture = m_pictureImage != nullptr;
@@ -549,23 +564,39 @@ void GXConquest::drawMap()
 	// region; the cells drawn in runs along each row, the borders where the town changes (darker where the owner does)
 	const Int cell = 10;
 	const Int cols = (Int)W / cell + 1, rows = (Int)H / cell + 1;
-	std::vector<Int> owner((size_t)(cols * rows), -1);
-	for (Int r = 0; r < rows; ++r) {
-		for (Int c = 0; c < cols; ++c) {
-			double ax = 0.0, ay = 0.0;
-			screenToMap((Real)(c * cell + cell / 2), (Real)(r * cell + cell / 2), &ax, &ay);
-			const double hx = ax - homeX, hy = ay - homeY;
-			if (hx * hx + hy * hy > half * half * 1.1) continue;
-			Int best = -1;
-			double bestD = 1.0e30;
-			for (size_t t = 0; t < m_towns.size(); ++t) {
-				const double dx = ax - m_towns[t].ax, dy = ay - m_towns[t].ay;
-				const double d = sqrt(dx * dx + dy * dy) - m_towns[t].radius * 0.8;
-				if (d < bestD) { bestD = d; best = (Int)t; }
+	// (cells x towns is ~1.5 million distances at 110 towns: kept while the view stays put, and a town's square root
+	// taken only when it can beat the best so far - the same answer)
+	if (m_landOwner.size() != (size_t)(cols * rows) || m_landCols != cols || m_landRows != rows || m_landCx != m_mapCx ||
+			m_landCy != m_mapCy || m_landScale != s || m_landTowns != m_towns.size()) {
+		m_landOwner.assign((size_t)(cols * rows), -1);
+		m_landCols = cols;
+		m_landRows = rows;
+		m_landCx = m_mapCx;
+		m_landCy = m_mapCy;
+		m_landScale = s;
+		m_landTowns = m_towns.size();
+		for (Int r = 0; r < rows; ++r) {
+			for (Int c = 0; c < cols; ++c) {
+				double ax = 0.0, ay = 0.0;
+				screenToMap((Real)(c * cell + cell / 2), (Real)(r * cell + cell / 2), &ax, &ay);
+				const double hx = ax - homeX, hy = ay - homeY;
+				if (hx * hx + hy * hy > half * half * 1.1) continue;
+				Int best = -1;
+				double bestD = 1.0e30;
+				for (size_t t = 0; t < m_towns.size(); ++t) {
+					// d = distance - reach beats bestD only while distance < bestD + reach
+					const double reach = m_towns[t].radius * 0.8, lim = bestD + reach;
+					if (lim <= 0.0) continue;
+					const double dx = ax - m_towns[t].ax, dy = ay - m_towns[t].ay, d2 = dx * dx + dy * dy;
+					if (d2 >= lim * lim) continue;
+					bestD = sqrt(d2) - reach;
+					best = (Int)t;
+				}
+				m_landOwner[(size_t)(r * cols + c)] = best;
 			}
-			owner[(size_t)(r * cols + c)] = best;
 		}
 	}
+	const std::vector<Int> &owner = m_landOwner;
 	auto landColour = [&](Int t) -> UnsignedInt {
 		if (t < 0) return 0u;
 		const Town &town = m_towns[(size_t)t];

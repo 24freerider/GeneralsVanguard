@@ -43,6 +43,7 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "Lib/BaseType.h"
 #include "W3DDevice/GameClient/GXHorizon.h"	// GeneralsX @feature ZeroHourEarth: the far land after the scene
+#include "W3DDevice/GameClient/GXConquest.h"	// GeneralsX @feature ZeroHourEarth: no scene under the district map
 
 #include "Common/BuildAssistant.h"
 #include "Common/FramePacer.h"
@@ -2594,6 +2595,11 @@ void W3DView::draw()
 			}
 		}
 	}
+
+	// GeneralsX @feature ZeroHourEarth 25/11/2026: the conquest's district map fully up and opaque over the tactical
+	// view: its 3D scene is not drawn (none of it would show; at the map's height it is the dearest part of the frame)
+	if (!skipRender && this == TheTacticalView && GXConquest::mapCoversScreen())
+		skipRender = true;
 
 	if (!skipRender)
 	{
