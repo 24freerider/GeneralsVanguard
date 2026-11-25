@@ -1799,6 +1799,19 @@ void BaseHeightMapRenderObjClass::recordShoreLineSortInfos()
 
 void BaseHeightMapRenderObjClass::updateShorelineTile(Int i, Int j, Int border, WorldHeightMap *pMap)
 {
+	const Real X0=(i-border)*MAP_XY_FACTOR;
+	const Real Y0=(j-border)*MAP_XY_FACTOR;
+	const Real X1=(i-border+1)*MAP_XY_FACTOR;
+	const Real Y1=(j-border+1)*MAP_XY_FACTOR;
+	const Real z0 = TheWaterRenderObj->getWaterHeight(X0,Y0);
+	const Real z1 = TheWaterRenderObj->getWaterHeight(X1,Y0);
+	const Real z2 = TheWaterRenderObj->getWaterHeight(X1,Y1);
+	const Real z3 = TheWaterRenderObj->getWaterHeight(X0,Y1);
+	updateShorelineTileZ(i, j, border, pMap, z0, z1, z2, z3);
+}
+
+void BaseHeightMapRenderObjClass::updateShorelineTileZ(Int i, Int j, Int border, WorldHeightMap *pMap, Real z0, Real z1, Real z2, Real z3)
+{
 	Int waterSide;
 	Real waterZ0,waterZ1,waterZ2,waterZ3;
 	Real terrainZ0, terrainZ1, terrainZ2, terrainZ3;
@@ -1811,12 +1824,12 @@ void BaseHeightMapRenderObjClass::updateShorelineTile(Int i, Int j, Int border, 
 
 	Real X0=(i-border)*MAP_XY_FACTOR;
 	Real Y0=(j-border)*MAP_XY_FACTOR;
-	waterSide=(waterZ0=TheWaterRenderObj->getWaterHeight(X0,Y0)) > ((terrainZ0=pMap->getHeightScale()*pMap->getHeight(i,j)));
+	waterSide=(waterZ0=z0) > ((terrainZ0=pMap->getHeightScale()*pMap->getHeight(i,j)));
 	Real X1=(i-border+1)*MAP_XY_FACTOR;
 	Real Y1=(j-border+1)*MAP_XY_FACTOR;
-	waterSide |=((waterZ1=TheWaterRenderObj->getWaterHeight(X1,Y0)) > ((terrainZ1=pMap->getHeightScale()*pMap->getHeight(i+1,j)))) << 1;
-	waterSide |=((waterZ2=TheWaterRenderObj->getWaterHeight(X1,Y1)) > ((terrainZ2=pMap->getHeightScale()*pMap->getHeight(i+1,j+1)))) << 2;
-	waterSide |=((waterZ3=TheWaterRenderObj->getWaterHeight(X0,Y1)) > ((terrainZ3=pMap->getHeightScale()*pMap->getHeight(i,j+1)))) << 3;
+	waterSide |=((waterZ1=z1) > ((terrainZ1=pMap->getHeightScale()*pMap->getHeight(i+1,j)))) << 1;
+	waterSide |=((waterZ2=z2) > ((terrainZ2=pMap->getHeightScale()*pMap->getHeight(i+1,j+1)))) << 2;
+	waterSide |=((waterZ3=z3) > ((terrainZ3=pMap->getHeightScale()*pMap->getHeight(i,j+1)))) << 3;
 
 	if (!waterSide || (waterZ0*waterZ1*waterZ2*waterZ3) <= 0)
 		return;	//all verts are on positive (surface) side of water so don't need blending.  Or one of them is outside the water plane bounds (waterHeight <= 0!)
@@ -2831,18 +2844,51 @@ void BaseHeightMapRenderObjClass::streamWaterChanged(const Int *boxes, Int count
 		const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
 		m_gxShoreSeen.assign((size_t)(w * h), 0);		// kept: streamWaterAdded adds to it
 		std::vector<UnsignedByte> &seen = m_gxShoreSeen;
+		// GeneralsX @perf ZeroHourEarth 25/11/2026: a box's corners' water heights looked up once each, when a tile first
+		// needs them (a corner is shared by four tiles; the lookup was most of this - 18-38 ms a shift); the tiles as before
+		std::vector<Real> corner;
+		const Real kUnknown = -1.0e30f;
 		for (Int k = 0; k < count; k++) {
 			const Int *b = boxes + 4 * k;
 			const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
 			const Int j0 = std::max((Int)(b[1] / MAP_XY_FACTOR) + border - 1, 0), j1 = std::min((Int)(b[3] / MAP_XY_FACTOR) + border + 2, h);
+			if (i0 >= i1 || j0 >= j1) continue;
+			const Int cw = i1 - i0 + 1;		// the box's corners: i0..i1, j0..j1
+			corner.assign((size_t)cw * (j1 - j0 + 1), kUnknown);
+			auto zAt = [&](Int vi, Int vj) -> Real {
+				Real &z = corner[(size_t)(vj - j0) * cw + (vi - i0)];
+				if (z == kUnknown) z = TheWaterRenderObj->getWaterHeight((vi - border) * MAP_XY_FACTOR, (vj - border) * MAP_XY_FACTOR);
+				return z;
+			};
 			for (Int j = j0; j < j1; j++) {
 				for (Int i = i0; i < i1; i++) {
 					UnsignedByte &s = seen[(size_t)(j * w + i)];
 					if (s) continue;
 					s = 1;
-					updateShorelineTile(i, j, border, m_map);
+					updateShorelineTileZ(i, j, border, m_map, zAt(i, j), zAt(i + 1, j), zAt(i + 1, j + 1), zAt(i, j + 1));
 				}
 			}
+		}
+		// ZHE_SHORECHECK=1 (a test aid): the tiles again by updateShorelineTile itself, compared byte for byte
+		static const Bool s_check = getenv("ZHE_SHORECHECK") != nullptr && getenv("ZHE_SHORECHECK")[0] == '1';
+		if (s_check) {
+			std::vector<shoreLineTileInfo> mine(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles);
+			m_numShoreLineTiles = 0;
+			std::vector<UnsignedByte> seen2((size_t)(w * h), 0);
+			for (Int k = 0; k < count; k++) {
+				const Int *b = boxes + 4 * k;
+				const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
+				const Int j0 = std::max((Int)(b[1] / MAP_XY_FACTOR) + border - 1, 0), j1 = std::min((Int)(b[3] / MAP_XY_FACTOR) + border + 2, h);
+				for (Int j = j0; j < j1; j++)
+					for (Int i = i0; i < i1; i++) {
+						if (seen2[(size_t)(j * w + i)]) continue;
+						seen2[(size_t)(j * w + i)] = 1;
+						updateShorelineTile(i, j, border, m_map);
+					}
+			}
+			const Bool same = (size_t)m_numShoreLineTiles == mine.size() &&
+				memcmp(mine.data(), m_shoreLineTilePositions, mine.size() * sizeof(shoreLineTileInfo)) == 0;
+			fprintf(stderr, "[WORLD] shoreline check: %d tiles, %s\n", (Int)mine.size(), same ? "the same" : "DIFFERENT");
 		}
 		const Bool xMajor = (m_map->getXExtent() - 1) > (m_map->getYExtent() - 1);
 		if (xMajor)

@@ -2041,6 +2041,7 @@ void GXWorldStream::rebuildWater()
 	m_waterFull = FALSE;
 	m_waterNew.clear();
 	g_gxStreamWaterLookup = &GXWorldStream::waterLookup;
+	const double tAreas = wsNow();
 	if (TheTerrainRenderObject != nullptr) {
 		std::vector<Int> boxes;
 		boxes.reserve(m_waterTriggers.size() * 4);
@@ -2053,6 +2054,9 @@ void GXWorldStream::rebuildWater()
 		TheTerrainRenderObject->streamWaterChanged(boxes.empty() ? nullptr : boxes.data(), (Int)(boxes.size() / 4));
 	}
 	m_lastWaterMs = (wsNow() - t0) * 1000.0;
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	if (s_trace) wsLog("water rebuilt whole: %d areas, %.1f ms the areas, %.1f ms the drawn water", (Int)m_waterTriggers.size(),
+		(tAreas - t0) * 1000.0, (wsNow() - tAreas) * 1000.0);
 }
 
 /** A chunk's water rectangles as water areas: into its slot of the grid and onto the end of our trigger chain (the
@@ -5616,6 +5620,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	++m_roadSerial;					// road pieces on their way from the worker were made for the window before the shift
 	terrainChanged(TRUE);
 	m_pathsDirty = FALSE;
+	const double tPathsDone = wsNow();
 	updateObjectRing();
 	for (size_t g = 0; g < goals.size(); ++g) {
 		Object *obj = TheGameLogic->findObjectByID(goals[g].first);
@@ -5680,12 +5685,14 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	++m_shifts;
 	wsLog("shift %d (%+d,%+d): window at %d,%d, strip %d chunk(s) written, %d missing, %d bridge(s), %d water area(s) (%.1f ms), "
 		"%d trees (%.1f ms), memory %d + %d parked (%d parked now, %d taken back, %d asked again), %.1f ms "
-		"(scroll %.1f, strip %.1f, objects %.1f, bridges %.1f, visual %.1f, paths %.1f, roads moved %.1f, radar %.1f)",
+		"(scroll %.1f, strip %.1f, objects %.1f, bridges %.1f, visual %.1f, paths %.1f, units %.1f, roads moved %.1f, radar %.1f, "
+		"horizon and chunks %.1f)",
 		m_shifts, dcx, dcy, m_winCx, m_winCy, written, missing, m_bridges, (Int)m_waterTriggers.size(), m_lastWaterMs,
 		m_treesDrawn, m_lastTreeMs,
 		(Int)m_chunks.size(), (Int)m_parked.size(), parked, m_unparked, m_rerequested, (wsNow() - t0) * 1000.0,
 		(tScroll - t0) * 1000.0, (tStrip - tScroll) * 1000.0, (tObjects - tStrip) * 1000.0, (tBridges - tObjects) * 1000.0,
-		m_lastVisualMs, m_lastPathMs, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
+		m_lastVisualMs, m_lastPathMs, (tTerrain - tPathsDone) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0,
+		(wsNow() - tRadar) * 1000.0);
 	wsLog("shift %d: chunks written in %.1f ms heights (craters too), %.1f ground, %.1f blend, %.1f cliffs", m_shifts,
 		m_applyMs[0], m_applyMs[1], m_applyMs[2], m_applyMs[3]);
 	m_applyMs[0] = m_applyMs[1] = m_applyMs[2] = m_applyMs[3] = 0.0;

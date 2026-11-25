@@ -237,6 +237,9 @@ public:
 	W3DShroud *getShroud()	{return m_shroud;}
 	void updateShorelineTiles(Int minX, Int minY, Int maxX, Int maxY, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
 	void updateShorelineTile(Int X, Int Y, Int Border, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
+	/// GeneralsX @perf ZeroHourEarth: updateShorelineTile with its corners' water heights given (z0 its (X, Y) corner, z1
+	/// (X+1, Y), z2 (X+1, Y+1), z3 (X, Y+1)) - a caller that has them for a whole area looks each corner up once
+	void updateShorelineTileZ(Int X, Int Y, Int Border, WorldHeightMap *pMap, Real z0, Real z1, Real z2, Real z3);
 	void recordShoreLineSortInfos();
 	void updateViewImpassableAreas(Bool partial = FALSE, Int minX = 0, Int maxX = 0, Int minY = 0, Int maxY = 0);
 	void clearAllScorches();
