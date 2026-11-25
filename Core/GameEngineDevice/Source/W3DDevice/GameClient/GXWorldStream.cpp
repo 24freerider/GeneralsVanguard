@@ -107,6 +107,7 @@
 
 #include "Common/GameEngine.h"
 #include "GameClient/KeyDefs.h"
+#include "W3DDevice/GameClient/W3DShadow.h"
 
 extern Bool gxWorldKeyHeld(Int key);		// GameClient.cpp: from the raw key messages, on every system
 extern void gxWorldKeysReleased();
@@ -3574,9 +3575,16 @@ void GXWorldStream::applyWorldLook()
 		else ThePartitionManager->revealMapForPlayerPermanently(p);
 	}
 	m_lightSaved = FALSE;
-	// ZHE_NOVOLSHADOW=1 (a test aid): no volume shadows - the "black houses" (25/11/2026: solid black boxes over some
-	// buildings' walls and beside them, gone with the volumes off; not their own shadows: turned off one by one they
-	// stay - the renderer's stencil pass, to be looked into)
+	// ZeroHourEarth 25/11/2026: THE BLACK HOUSES. The base maps (worldserver/worldmap.py, from generator/template.map)
+	// carry the shadow colour 0x80000000 - RGB black: the shadow pass darkened everything in a volume shadow to black,
+	// the walls turned from the sun and the ground behind every building. The engine's own default (W3DShadowManager,
+	// 0x7fa0a0a0: down to ~63 %) instead; ZHE_SHADOWCOLOR=<hex ARGB> sets another (a test aid).
+	if (TheW3DShadowManager != nullptr) {
+		const char *e = getenv("ZHE_SHADOWCOLOR");
+		TheW3DShadowManager->setShadowColor(e != nullptr ? (UnsignedInt)strtoul(e, nullptr, 16) : 0x7fa0a0a0u);
+		wsLog("the shadow colour %08x", TheW3DShadowManager->getShadowColor());
+	}
+	// ZHE_NOVOLSHADOW=1 (a test aid): no volume shadows
 	if (getenv("ZHE_NOVOLSHADOW") != nullptr && getenv("ZHE_NOVOLSHADOW")[0] == '1' && TheWritableGlobalData != nullptr) {
 		TheWritableGlobalData->m_useShadowVolumes = FALSE;
 		wsLog("test: no volume shadows");
