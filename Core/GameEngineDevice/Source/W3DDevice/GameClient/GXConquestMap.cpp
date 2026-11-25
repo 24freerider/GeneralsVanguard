@@ -272,6 +272,7 @@ void GXConquest::marchParked()
 	static const double s_fast = getenv("ZHE_MARCHX") != nullptr ? atof(getenv("ZHE_MARCHX")) : 1.0;	// a test aid
 	std::vector<GXParkedView> parked;
 	m_host->conquestParked(me->getPlayerIndex(), parked);
+	std::vector<Int> arrived(m_towns.size(), 0);		// units that came to an enemy town's edge this second
 	for (size_t i = 0; i < parked.size(); ++i) {
 		const GXParkedView &u = parked[i];
 		if (!u.hasGoal || u.structure) continue;
@@ -290,6 +291,7 @@ void GXConquest::marchParked()
 			if (tx * tx + ty * ty > edge * edge) continue;
 			const double ux = u.ax - town.ax, uy = u.ay - town.ay;
 			if (ux * ux + uy * uy <= edge * edge) { nx = u.ax; ny = u.ay; }	// already there: it waits
+			else ++arrived[t];																								// comes there now
 			going = FALSE;
 		}
 		if (!going && (nx != u.gx || ny != u.gy)) {
@@ -297,6 +299,16 @@ void GXConquest::marchParked()
 			continue;
 		}
 		m_host->conquestParkedMove(u.index, nx, ny, going, u.gx, u.gy);
+	}
+	// the player told: an army has come to an enemy town and waits (the fight is when the camera goes there)
+	for (size_t t = 0; t < arrived.size(); ++t) {
+		if (arrived[t] == 0) continue;
+		if (now - m_lastArrivalNotice < 8 * kSecond) continue;
+		m_lastArrivalNotice = now;
+		UnicodeString text;
+		text.format(L"Your units have come to %ls and wait at its edge - click it on the map (M) to fight there.", m_towns[t].name.c_str());
+		notice(text, 8);
+		log("conquest: %d units came to %s", arrived[t], m_towns[t].nameUtf8.c_str());
 	}
 }
 

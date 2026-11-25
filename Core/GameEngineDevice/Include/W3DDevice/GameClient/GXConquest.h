@@ -198,7 +198,7 @@ private:
 	Int m_mapHover = -1;
 	std::vector<DisplayString *> m_mapNames, m_mapInfo, m_mapArmies;
 	DisplayString *m_mapTitle = nullptr, *m_mapHelp = nullptr, *m_mapAttack = nullptr;
-	UnsignedInt m_lastMarch = 0;
+	UnsignedInt m_lastMarch = 0, m_lastArrivalNotice = 0;
 	// its picture (REGIONMAP): asked once the towns are in, made a texture when it is first drawn
 	Bool m_pictureAsked = FALSE;
 	unsigned int m_pictureRid = 0;
