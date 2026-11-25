@@ -80,7 +80,7 @@ class GXConquest
 {
 public:
 	enum { M_REGION = 11, R_REGION = 109 };		// worldserver/server.py, protocol 6
-	enum { M_REGIONMAP = 12, R_REGIONMAP = 110 };	// protocol 7: the district map's picture (regionmap.py)
+	enum { M_REGIONMAP = 12, R_REGIONMAP = 110 };	// protocol 7: the district map's picture (regionmap.py); 8: its detail
 	void regionMapReply(unsigned int rid, const std::string &body);
 	enum { M_PREBAKE = 13, R_PREBAKE = 111 };			// protocol 7: the region's chunks made ahead (prebake.py)
 	void prebakeReply(unsigned int rid, const std::string &body);
@@ -207,15 +207,29 @@ private:
 	std::vector<DisplayString *> m_mapNames, m_mapInfo, m_mapArmies;
 	DisplayString *m_mapTitle = nullptr, *m_mapHelp = nullptr, *m_mapAttack = nullptr;
 	UnsignedInt m_lastMarch = 0, m_lastArrivalNotice = 0;
-	// its picture (REGIONMAP): asked once the towns are in, made a texture when it is first drawn
+	// its pictures (REGIONMAP): the region's, asked once the towns are in; protocol 8: a sharper one of the few km round
+	// the map's middle while it is zoomed in (its buildings, streets), asked again as the middle moves. Each made a
+	// texture when it is first drawn.
+	struct Picture
+	{
+		unsigned int rid = 0;
+		std::vector<unsigned char> rgb;
+		Int w = 0, h = 0;
+		double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;			///< the box of the texture's picture (absolute)
+		double nx0 = 0.0, ny0 = 0.0, nx1 = 0.0, ny1 = 0.0;	///< the box of rgb's, not made yet
+		TextureClass *texture = nullptr;
+		Image *image = nullptr;
+		const char *take(const std::string &body);	///< R_REGIONMAP's body into rgb (the old texture stays until make); why not
+		Bool ready() const { return image != nullptr; }
+		void make();													///< rgb -> its texture (the render thread)
+		void release();
+	};
+	Picture m_picture, m_detail;
 	Bool m_pictureAsked = FALSE;
-	unsigned int m_pictureRid = 0;
-	std::vector<unsigned char> m_pictureRgb;
-	Int m_pictureW = 0, m_pictureH = 0;
-	double m_pictureX0 = 0.0, m_pictureY0 = 0.0, m_pictureX1 = 0.0, m_pictureY1 = 0.0;
-	TextureClass *m_pictureTexture = nullptr;
-	Image *m_pictureImage = nullptr;
-	void makePicture();
+	Bool m_detailWaiting = FALSE;						///< one asked at a time
+	UnsignedInt m_detailAskedAt = 0;
+	double m_detailCx = 0.0, m_detailCy = 0.0;	///< the middle of the last one asked
+	void askDetail();												///< every frame the map is up
 	// the prebake (PREBAKE): asked with the picture, its progress on the HUD
 	Bool m_bakeAsked = FALSE;
 	unsigned int m_bakeRid = 0;

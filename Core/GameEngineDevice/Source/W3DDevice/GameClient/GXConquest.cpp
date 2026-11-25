@@ -215,7 +215,10 @@ void GXConquest::start(GXConquestHost *host, const GXWorldSettings &settings)
 	m_mapDragging = m_mapDragged = FALSE;
 	m_lastMarch = 0;
 	m_pictureAsked = FALSE;
-	m_pictureRgb.clear();
+	m_picture.rgb.clear();
+	m_detail.rgb.clear();
+	m_detailWaiting = FALSE;
+	m_detailAskedAt = 0;
 	m_bakeAsked = FALSE;
 	m_bakeDone = m_bakeTotal = 0;
 	m_bakeState = -1;
@@ -1103,7 +1106,7 @@ void GXConquest::update()
 		const unsigned short km = (unsigned short)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15), size = 1024;
 		body.append((const char *)&km, 2);
 		body.append((const char *)&size, 2);
-		m_pictureRid = m_host->conquestSend(M_REGIONMAP, body);
+		m_picture.rid = m_host->conquestSend(M_REGIONMAP, body);
 		m_pictureAsked = TRUE;
 	}
 	// and the region's chunks made ahead, 25 x 25 km (the owner: once, kept on disk), so a jump across the map finds

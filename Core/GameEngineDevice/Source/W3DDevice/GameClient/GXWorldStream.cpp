@@ -166,7 +166,7 @@ enum
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 7;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map (worldserver/server.py)
+const unsigned int kProtocol = 8;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail (worldserver/server.py)
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 const Int kHorizonStep[3] = { 32, 128, 512 };				// 80 m, 320 m, 1.28 km

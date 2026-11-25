@@ -428,31 +428,39 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 /** R_REGIONMAP: <ddddHHI> its box (world units, absolute), its size, the raw length; then the RGB rows, deflated. */
 void GXConquest::regionMapReply(unsigned int rid, const std::string &body)
 {
-	if (!m_active || rid != m_pictureRid || body.size() < 44) {
-		log("conquest: a district map's picture not taken (rid %u, asked %u, %u bytes)", rid, m_pictureRid, (unsigned)body.size());
+	Picture *p = !m_active ? nullptr : rid == m_picture.rid ? &m_picture : rid == m_detail.rid ? &m_detail : nullptr;
+	if (p == nullptr) {
+		log("conquest: a district map's picture not taken (rid %u, %u bytes)", rid, (unsigned)body.size());
 		return;
 	}
+	if (p == &m_detail) m_detailWaiting = FALSE;
+	const char *bad = p->take(body);
+	if (bad != nullptr)
+		log("conquest: a district map's picture not taken: %s", bad);
+	else
+		log("conquest: the district map's %s - %d x %d, %.1f km across", p == &m_detail ? "detail" : "picture", p->w, p->h,
+			(p->nx1 - p->nx0) / 4000.0);
+}
+
+const char *GXConquest::Picture::take(const std::string &body)
+{
+	if (body.size() < 44) return "too short";
 	double box[4];
-	unsigned short w = 0, h = 0;
+	unsigned short pw = 0, ph = 0;
 	unsigned int raw = 0;
 	memcpy(box, body.data(), 32);
-	memcpy(&w, body.data() + 32, 2);
-	memcpy(&h, body.data() + 34, 2);
+	memcpy(&pw, body.data() + 32, 2);
+	memcpy(&ph, body.data() + 34, 2);
 	memcpy(&raw, body.data() + 36, 4);
-	if (w == 0 || h == 0 || w > 4096 || h > 4096 || raw != (unsigned int)w * h * 3) {
-		log("conquest: the district map's picture has a bad head (%u x %u, %u bytes)", (unsigned)w, (unsigned)h, raw);
-		return;
-	}
-	std::vector<unsigned char> rgb(raw);
-	if (!GXWorldInflate((const unsigned char *)body.data() + 40, body.size() - 40, rgb.data(), raw)) {
-		log("conquest: the district map's picture came damaged");
-		return;
-	}
-	m_pictureRgb.swap(rgb);
-	m_pictureW = w;
-	m_pictureH = h;
-	m_pictureX0 = box[0]; m_pictureY0 = box[1]; m_pictureX1 = box[2]; m_pictureY1 = box[3];
-	log("conquest: the district map's picture - %u x %u, %.0f km across", (unsigned)w, (unsigned)h, (box[2] - box[0]) / 4000.0);
+	if (pw == 0 || ph == 0 || pw > 4096 || ph > 4096 || raw != (unsigned int)pw * ph * 3) return "a bad head";
+	std::vector<unsigned char> data(raw);
+	if (!GXWorldInflate((const unsigned char *)body.data() + 40, body.size() - 40, data.data(), raw)) return "damaged";
+	rgb.swap(data);
+	w = pw;
+	h = ph;
+	// the box goes with the texture: kept apart until make() (the old picture stays where it was meanwhile)
+	nx0 = box[0]; ny0 = box[1]; nx1 = box[2]; ny1 = box[3];
+	return nullptr;
 }
 
 /** R_PREBAKE: <IIB> chunks on disk, of how many, the state (0 running, 1 done, 2 stopped). */
@@ -470,14 +478,14 @@ void GXConquest::prebakeReply(unsigned int rid, const std::string &body)
 }
 
 /** Its texture, made on the render thread the first time the map is drawn after the picture came. */
-void GXConquest::makePicture()
+void GXConquest::Picture::make()
 {
-	if (m_pictureTexture != nullptr || m_pictureRgb.empty()) return;
-	TextureClass *tex = MSGNEW("TextureClass") TextureClass(m_pictureW, m_pictureH, WW3D_FORMAT_X8R8G8B8, MIP_LEVELS_1);
+	if (rgb.empty()) return;
+	TextureClass *tex = MSGNEW("TextureClass") TextureClass(w, h, WW3D_FORMAT_X8R8G8B8, MIP_LEVELS_1);
 	SurfaceClass *surface = tex != nullptr ? tex->Get_Surface_Level() : nullptr;
 	if (surface == nullptr) {
 		if (tex != nullptr) REF_PTR_RELEASE(tex);
-		m_pictureRgb.clear();
+		rgb.clear();
 		return;
 	}
 	SurfaceClass::SurfaceDescription desc;
@@ -486,9 +494,9 @@ void GXConquest::makePicture()
 	void *bits = surface->Lock(&pitch);
 	const unsigned int bpp = Get_Bytes_Per_Pixel(desc.Format);
 	if (bits != nullptr) {
-		for (Int y = 0; y < m_pictureH; ++y) {
-			const unsigned char *row = &m_pictureRgb[(size_t)y * m_pictureW * 3];
-			for (Int x = 0; x < m_pictureW; ++x) {
+		for (Int y = 0; y < h; ++y) {
+			const unsigned char *row = &rgb[(size_t)y * w * 3];
+			for (Int x = 0; x < w; ++x) {
 				const Color c = GameMakeColor(row[3 * x], row[3 * x + 1], row[3 * x + 2], 255);
 				surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(desc.Format, c), bpp, bits, pitch);
 			}
@@ -496,31 +504,74 @@ void GXConquest::makePicture()
 		surface->Unlock();
 	}
 	REF_PTR_RELEASE(surface);
-	m_pictureTexture = tex;
-	m_pictureImage = newInstance(Image);
+	release();		// the old picture (its rgb is the new one's, kept)
+	texture = tex;
+	image = newInstance(Image);
 	Region2D uv;
 	uv.lo.x = 0.0f; uv.lo.y = 0.0f;
 	uv.hi.x = 1.0f; uv.hi.y = 1.0f;
-	m_pictureImage->setStatus(IMAGE_STATUS_RAW_TEXTURE);
-	m_pictureImage->setRawTextureData(m_pictureTexture);
-	m_pictureImage->setUV(&uv);
-	m_pictureImage->setTextureWidth(m_pictureW);
-	m_pictureImage->setTextureHeight(m_pictureH);
+	image->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+	image->setRawTextureData(texture);
+	image->setUV(&uv);
+	image->setTextureWidth(w);
+	image->setTextureHeight(h);
 	ICoord2D size;
-	size.x = m_pictureW;
-	size.y = m_pictureH;
-	m_pictureImage->setImageSize(&size);
-	std::vector<unsigned char>().swap(m_pictureRgb);		// the texture has it now
+	size.x = w;
+	size.y = h;
+	image->setImageSize(&size);
+	x0 = nx0; y0 = ny0; x1 = nx1; y1 = ny1;
+	std::vector<unsigned char>().swap(rgb);		// the texture has it now
+}
+
+void GXConquest::Picture::release()
+{
+	if (image != nullptr) { deleteInstance(image); image = nullptr; }
+	if (texture != nullptr) REF_PTR_RELEASE(texture);
+	texture = nullptr;
+}
+
+/** Protocol 8: while the map is zoomed in past what the region's picture shows sharp, a picture of the few km round
+its middle (the server draws it from the street-level tiles: buildings, streets); asked again when the middle has
+moved a quarter of the way out of the last one, one at a time, at most every 1.5 s. */
+void GXConquest::askDetail()
+{
+	if (m_host == nullptr || m_host->conquestServerProtocol() < 8 || !m_picture.ready()) return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (m_detailWaiting && now - m_detailAskedAt > 20 * kSecond) m_detailWaiting = FALSE;		// no answer (an error)
+	if (m_detailWaiting) return;
+	if (m_detailAskedAt != 0 && now - m_detailAskedAt < 3 * kSecond / 2) return;
+	const double regionPx = (m_picture.x1 - m_picture.x0) / (double)(m_picture.w > 0 ? m_picture.w : 1);
+	if ((double)mapScale() > regionPx * 0.25) return;		// the region's picture is sharp enough
+	const double kHalf = 2000.0 * 4.0;		// 2 km each way (world units)
+	if (m_detailAskedAt != 0) {
+		const double dx = m_mapCx - m_detailCx, dy = m_mapCy - m_detailCy;
+		if (fabs(dx) < kHalf * 0.25 && fabs(dy) < kHalf * 0.25) return;
+	}
+	std::string body;
+	const unsigned short km = (unsigned short)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15), size = 2048;
+	const unsigned short halfM = 2000;
+	body.append((const char *)&km, 2);
+	body.append((const char *)&size, 2);
+	body.append((const char *)&m_mapCx, 8);
+	body.append((const char *)&m_mapCy, 8);
+	body.append((const char *)&halfM, 2);
+	m_detail.rid = m_host->conquestSend(M_REGIONMAP, body);
+	m_detailWaiting = TRUE;
+	m_detailAskedAt = now;
+	m_detailCx = m_mapCx;
+	m_detailCy = m_mapCy;
 }
 
 // ------------------------------------------------------------------------------------------------ drawing
 void GXConquest::mapEnd()
 {
-	if (m_pictureImage != nullptr) { deleteInstance(m_pictureImage); m_pictureImage = nullptr; }
-	if (m_pictureTexture != nullptr) REF_PTR_RELEASE(m_pictureTexture);
-	m_pictureTexture = nullptr;
-	std::vector<unsigned char>().swap(m_pictureRgb);
+	m_picture.release();
+	m_detail.release();
+	std::vector<unsigned char>().swap(m_picture.rgb);
+	std::vector<unsigned char>().swap(m_detail.rgb);
 	m_pictureAsked = FALSE;
+	m_detailWaiting = FALSE;
+	m_detailAskedAt = 0;
 	freePool(m_mapNames);
 	freePool(m_mapInfo);
 	freePool(m_mapArmies);
@@ -550,13 +601,20 @@ void GXConquest::drawMap()
 	// fully up it is opaque: the 3D scene under it is not drawn then (mapCoversScreen), nothing old may show through
 	TheDisplay->drawFillRect(0, 0, (Int)W, (Int)H, withAlpha(A >= 1.0f ? 0xFF182018u : 0xF0182018u, G));
 	// the region's picture (REGIONMAP: its land, water, roads and hills), when the server sent it
-	makePicture();
-	const Bool picture = m_pictureImage != nullptr;
-	if (picture) {
+	// and over it, zoomed in, the sharper picture of the few km round the middle (askDetail)
+	m_picture.make();
+	m_detail.make();
+	askDetail();
+	const Bool picture = m_picture.ready();
+	for (Int k = 0; k < 2; ++k) {
+		const Picture &p = k == 0 ? m_picture : m_detail;
+		if (!p.ready()) continue;
+		if (k == 1 && (double)s > (p.x1 - p.x0) / (double)(p.w > 0 ? p.w : 1) * 4.0) continue;	// too small to matter
 		Real px0 = 0.0f, py0 = 0.0f, px1 = 0.0f, py1 = 0.0f;
-		mapToScreen(m_pictureX0, m_pictureY1, &px0, &py0);		// north-west
-		mapToScreen(m_pictureX1, m_pictureY0, &px1, &py1);		// south-east
-		TheDisplay->drawImage(m_pictureImage, (Int)px0, (Int)py0, (Int)px1, (Int)py1, withAlpha(0xFFFFFFFFu, G));
+		mapToScreen(p.x0, p.y1, &px0, &py0);		// north-west
+		mapToScreen(p.x1, p.y0, &px1, &py1);		// south-east
+		if (px1 < 0.0f || py1 < 0.0f || px0 > W || py0 > H) continue;
+		TheDisplay->drawImage(p.image, (Int)px0, (Int)py0, (Int)px1, (Int)py1, withAlpha(0xFFFFFFFFu, G));
 	}
 	TheDisplay->beginBatch();
 
