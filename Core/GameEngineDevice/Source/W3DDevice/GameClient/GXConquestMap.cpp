@@ -299,7 +299,9 @@ void GXConquest::marchParked()
 		Bool going = TRUE;
 		if (len <= step || len < 80.0) { nx = u.gx; ny = u.gy; going = FALSE; }
 		else { nx = u.ax + dx / len * step; ny = u.ay + dy / len * step; }
-		// an enemy town not in the window: stop at its edge
+		// an enemy town not in the window: stop at its edge, and wait there. One inside it that marches AWAY from it to a
+		// goal elsewhere goes on out (a town taken round it: the squad gone from home, a counterattack took the town it was
+		// still leaving, and it stood there for good); one heading in or through it still waits.
 		for (size_t t = 0; t < m_towns.size() && going; ++t) {
 			const Town &town = m_towns[t];
 			if (town.owner != OWNER_ENEMY || town.inWindow) continue;
@@ -307,7 +309,11 @@ void GXConquest::marchParked()
 			const double tx = nx - town.ax, ty = ny - town.ay;
 			if (tx * tx + ty * ty > edge * edge) continue;
 			const double ux = u.ax - town.ax, uy = u.ay - town.ay;
-			if (ux * ux + uy * uy <= edge * edge) { nx = u.ax; ny = u.ay; }	// already there: it waits
+			if (ux * ux + uy * uy <= edge * edge) {
+				const double gx = u.gx - town.ax, gy = u.gy - town.ay;
+				if (gx * gx + gy * gy > edge * edge && tx * tx + ty * ty > ux * ux + uy * uy) continue;	// leaving it: on
+				nx = u.ax; ny = u.ay;																				// already there: it waits
+			}
 			else ++arrived[t];																								// comes there now
 			going = FALSE;
 		}

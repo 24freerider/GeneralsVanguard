@@ -95,6 +95,7 @@
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/NeutronMissileSlowDeathUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"	// g_gxSpecialPowerGate: the zombie run's nuke price
+#include "GameLogic/Module/SquishCollide.h"		// g_gxNoSquishBy: the traffic squishes nobody
 #include "Common/SpecialPower.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectIter.h"
@@ -801,6 +802,7 @@ private:
 	void zombieTownFallback(long long square);
 	void zombieNotice(const UnicodeString &text, Int seconds);
 	static Bool nukeGate(Object *owner, const SpecialPowerTemplate *power);	///< g_gxSpecialPowerGate: the nuke's price
+	static Bool noSquishBy(const Object *crusher);	///< g_gxNoSquishBy: a traffic car squishes nobody
 
 	// ---- the conquest mode (GXConquest.cpp): this window is its host
 	GXConquest m_conquest;
@@ -3534,6 +3536,7 @@ void GXWorldStream::onMapLoaded()
 	trainClear(FALSE);
 	ambienceClear(FALSE);
 	gxRadarStreamDots = &GXWorldStream::radarDots;
+	g_gxNoSquishBy = &GXWorldStream::noSquishBy;
 	gxRadarStreamAreas = nullptr;		// (the zombie run's areas are gone: its towns are not framed)
 	m_conquest.start(this, m_settings);	// the conquest mode, if it is on (its towns framed on the radar)
 	if (m_settings.traffic && m_settings.roads && !m_settings.zombies()) wsLog("traffic: up to %d cars and %d walkers round the camera", kTrafficCars, kTrafficWalkers);
@@ -5205,6 +5208,18 @@ void GXWorldStream::trainClear(Bool destroy)
 /** The local player's units for the radar's dots (W3DRadar, gxRadarStreamDots): every one parked off the window (drawn
 wherever it falls, held on the edge), and every one on it (drawn only when off the part the radar shows). Window
 coordinates. */
+// g_gxNoSquishBy: a traffic car (not a walker) runs over nobody - a neutral car is no ally of the player, so SquishCollide
+// let it kill the player's marching infantry on the road. Up to kTrafficCars + walkers to look through, at a collision.
+Bool GXWorldStream::noSquishBy(const Object *crusher)
+{
+	const GXWorldStream *self = static_cast<const GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || !self->m_active || crusher == nullptr) return FALSE;
+	const ObjectID id = crusher->getID();
+	for (size_t i = 0; i < self->m_tCars.size(); ++i)
+		if (self->m_tCars[i].obj == id) return !self->m_tCars[i].walk;
+	return FALSE;
+}
+
 Int GXWorldStream::radarDots(Coord3D *pos, Bool *always, Int max)
 {
 	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
@@ -5444,6 +5459,7 @@ void GXWorldStream::onGameEnded()
 	trainClear(FALSE);
 	ambienceClear(FALSE);
 	gxRadarStreamDots = nullptr;
+	g_gxNoSquishBy = nullptr;
 	gxRadarStreamAreas = nullptr;
 	clearWater();
 	g_gxNukeDetonated = nullptr;

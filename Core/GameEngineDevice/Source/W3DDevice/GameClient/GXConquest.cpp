@@ -65,6 +65,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectIter.h"
@@ -929,6 +930,33 @@ void GXConquest::testAid()
 	// window: parked at its edge, marched across the map); once none is left in the game or on its way, a click on it
 	if (s_map == '5' && TheTacticalView != nullptr && m_towns.size() > 1) {
 		const UnsignedInt since = TheGameLogic->getFrame() - m_startFrame;
+		// a death of the marching squad, by what (a unit gone without one was parked)
+		{
+			static std::vector<ObjectID> s_watched;
+			static std::vector<std::string> s_names;
+			if (s_watched.empty() && since > 15 * kSecond && since < 20 * kSecond) {
+				for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject())
+					if (o->getControllingPlayer() == player() && !o->isKindOf(KINDOF_STRUCTURE) && o->getAIUpdateInterface() != nullptr) {
+						s_watched.push_back(o->getID());
+						s_names.push_back(o->getTemplate()->getName().str());
+					}
+				log("conquest: test - watching %d units", (Int)s_watched.size());
+			}
+			for (size_t i = 0; i < s_watched.size(); ) {
+				Object *o = TheGameLogic->findObjectByID(s_watched[i]);
+				if (o != nullptr && !o->isEffectivelyDead()) { ++i; continue; }
+				if (o == nullptr) log("conquest: test - %s gone (no death seen)", s_names[i].c_str());
+				else {
+					const DamageInfo *last = o->getBodyModule() != nullptr ? o->getBodyModule()->getLastDamageInfo() : nullptr;
+					const Object *src = last != nullptr ? TheGameLogic->findObjectByID(last->in.m_sourceID) : nullptr;
+					log("conquest: test - %s died at %.0f,%.0f, by %s (player %d)", o->getTemplate()->getName().str(),
+						o->getPosition()->x, o->getPosition()->y, src != nullptr ? src->getTemplate()->getName().str() : "?",
+						src != nullptr && src->getControllingPlayer() != nullptr ? src->getControllingPlayer()->getPlayerIndex() : -1);
+				}
+				s_watched.erase(s_watched.begin() + i);
+				s_names.erase(s_names.begin() + i);
+			}
+		}
 		if (since == 15 * kSecond) {
 			m_testTown = -1;
 			double bestD = 1.0e30;
@@ -966,6 +994,9 @@ void GXConquest::testAid()
 			const Town &t = m_towns[m_testTown];
 			for (size_t i = 0; i < parked.size(); ++i) {
 				if (parked[i].structure) continue;
+				if (since % (30 * kSecond) == 0)
+					log("conquest: test - parked %s at %.0f,%.0f, goal %d %.0f,%.0f, speed %.0f", parked[i].infantry ? "infantry" : "vehicle",
+						parked[i].ax, parked[i].ay, (Int)parked[i].hasGoal, parked[i].gx, parked[i].gy, parked[i].speed);
 				const double dx = parked[i].ax - t.ax, dy = parked[i].ay - t.ay;
 				if (dx * dx + dy * dy < (t.radius * 1.4) * (t.radius * 1.4)) ++waiting; else ++going;
 			}
