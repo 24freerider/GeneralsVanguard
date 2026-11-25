@@ -403,7 +403,8 @@ void GXConquest::sitesReply(unsigned int rid, const std::string &body)
 		t.name = wname;
 		t.nameUtf8 = name;
 		const double hx = x - home.ax, hy = y - home.ay;
-		const Bool mine = hx * hx + hy * hy < (double)(home.radius * 1.5f) * (home.radius * 1.5f);
+		static const Bool s_give = getenv("ZHE_CGIVESITES") != nullptr && getenv("ZHE_CGIVESITES")[0] == '1';	// a test aid: all the player's
+		const Bool mine = s_give || hx * hx + hy * hy < (double)(home.radius * 1.5f) * (home.radius * 1.5f);
 		t.owner = mine ? OWNER_PLAYER : OWNER_ENEMY;
 		t.garrisoned = mine;
 		m_towns.push_back(t);
@@ -445,7 +446,7 @@ void GXConquest::siteEffects()
 		Town &t = m_towns[i];
 		if (t.site == SITE_NONE || t.owner != OWNER_PLAYER) continue;
 		// AIRFIELD: an airlift every 3 minutes - four soldiers landed at it
-		if (t.site == SITE_AIRPORT && now - m_siteTick[SITE_AIRPORT] >= 180 * kSecond) {
+		if (t.site == SITE_AIRPORT && (m_siteTick[SITE_AIRPORT] == 0 || now - m_siteTick[SITE_AIRPORT] >= 180 * kSecond)) {
 			m_siteTick[SITE_AIRPORT] = now;
 			for (Int k = 0; k < 4; ++k) deliver(t, kPara[army()]);
 			UnicodeString text;
@@ -454,7 +455,7 @@ void GXConquest::siteEffects()
 			log("conquest: airlift at %s", t.nameUtf8.c_str());
 		}
 		// MILITARY BASE: its depots - two tanks every 4 minutes
-		if (t.site == SITE_MILITARY && now - m_siteTick[SITE_MILITARY] >= 240 * kSecond) {
+		if (t.site == SITE_MILITARY && (m_siteTick[SITE_MILITARY] == 0 || now - m_siteTick[SITE_MILITARY] >= 240 * kSecond)) {
 			m_siteTick[SITE_MILITARY] = now;
 			for (Int k = 0; k < 2; ++k) deliver(t, kArmour[army()]);
 			UnicodeString text;
@@ -790,6 +791,7 @@ void GXConquest::takeTown(Town &t, Int newOwner)
 				Player *me = player();
 				if (me != nullptr) me->addSciencePurchasePoints(1);
 			}
+			if (t.site == SITE_AIRPORT || t.site == SITE_MILITARY) m_siteTick[t.site] = 0;		// its first help at once
 			static const WideChar *const kWhat[SITE_KINDS] = { L"",
 				L"the enemy's defences lose their power while you hold as many plants as he does",
 				L"an airlift of soldiers every 3 minutes, a general's point",
@@ -1813,11 +1815,16 @@ void GXConquest::drawHud(Bool debugOverlay)
 	const UnsignedInt end = (m_won || m_defeated) ? m_endFrame : now;
 	const Int seconds = (Int)((end - m_startFrame) / kSecond);
 	UnicodeString text[4];
-	Int mine = 0;
-	for (size_t i = 0; i < m_towns.size(); ++i) if (m_towns[i].owner == OWNER_PLAYER) ++mine;
+	Int mine = 0, towns = 0, sitesMine = 0, sites = 0;
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		const Bool site = m_towns[i].site != SITE_NONE;
+		(site ? sites : towns) += 1;
+		if (m_towns[i].owner == OWNER_PLAYER) (site ? sitesMine : mine) += 1;
+	}
 	if (!m_regionHave) text[0] = L"CONQUEST   looking up the towns of the region...";
-	else text[0].format(L"CONQUEST   towns %d / %d   income $%d / min   time %d:%02d", mine, (Int)m_towns.size(), m_income,
-		seconds / 60, seconds % 60);
+	else if (sites > 0) text[0].format(L"CONQUEST   towns %d / %d   sites %d / %d   income $%d / min   time %d:%02d", mine, towns, sitesMine, sites,
+		m_income, seconds / 60, seconds % 60);
+	else text[0].format(L"CONQUEST   towns %d / %d   income $%d / min   time %d:%02d", mine, towns, m_income, seconds / 60, seconds % 60);
 	if (m_bakeState == 0 && m_bakeTotal > 0) {		// the region being made ahead (prebake)
 		UnicodeString bake;
 		bake.format(L"   preparing the region %d %%", (Int)(100ull * m_bakeDone / m_bakeTotal));

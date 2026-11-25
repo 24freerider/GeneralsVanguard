@@ -1125,10 +1125,15 @@ void GXConquest::drawMap()
 	if (m_mapTitle == nullptr) m_mapTitle = newString(18);
 	if (m_mapHelp == nullptr) m_mapHelp = newString(13);
 	if (m_mapTitle != nullptr) {
-		Int mine = 0;
-		for (size_t i = 0; i < m_towns.size(); ++i) if (m_towns[i].owner == OWNER_PLAYER) ++mine;
+		Int mine = 0, towns = 0, sitesMine = 0, sites = 0;
+		for (size_t i = 0; i < m_towns.size(); ++i) {
+			const Bool site = m_towns[i].site != SITE_NONE;
+			(site ? sites : towns) += 1;
+			if (m_towns[i].owner == OWNER_PLAYER) (site ? sitesMine : mine) += 1;
+		}
 		UnicodeString title;
-		title.format(L"THE DISTRICT  -  %d of %d towns yours  -  $%d a minute", mine, (Int)m_towns.size(), m_income);
+		if (sites > 0) title.format(L"THE DISTRICT  -  towns %d / %d, sites %d / %d yours  -  $%d a minute", mine, towns, sitesMine, sites, m_income);
+		else title.format(L"THE DISTRICT  -  %d of %d towns yours  -  $%d a minute", mine, towns, m_income);
 		m_mapTitle->setText(title);
 		m_mapTitle->draw((Int)(W * 0.5f) - m_mapTitle->getWidth() / 2, 12, withAlpha(0xFFFFFFFFu, A), withAlpha(0xFF000000u, A));
 	}
