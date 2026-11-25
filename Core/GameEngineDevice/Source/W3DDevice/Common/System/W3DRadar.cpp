@@ -1151,6 +1151,12 @@ void W3DRadar::buildTerrainTexture( TerrainLogic *terrain )
 	void *pBits = surface->Lock(&pitch);
 	const unsigned int bytesPerPixel = Get_Bytes_Per_Pixel(surfaceDesc.Format);
 
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: a pixel's own terrain colour (its ground's colour for its height) is the
+	// same whichever neighbour averages it in: worked out once, the first time, and summed in the same order as before -
+	// the same texture, with a ninth of the lookups (World Exploration rebuilds the radar at every shift: 8 ms)
+	std::vector<RGBColor> gxTerrainColor((size_t)m_textureWidth * m_textureHeight);
+	std::vector<UnsignedByte> gxHaveColor((size_t)m_textureWidth * m_textureHeight, 0);
+
 	for( y = 0; y < m_textureHeight; y++ )
 	{
 
@@ -1265,10 +1271,12 @@ void W3DRadar::buildTerrainTexture( TerrainLogic *terrain )
 							if( i >= 0 && i < m_textureWidth )
 							{
 
-								// the the world point we are concerned with
+								// the the world point we are concerned with (a pixel whose colour is known needs it no more:
+								// a bridge's colour does not use it)
 								radarPoint.x = i;
 								radarPoint.y = j;
-								radarToWorld( &radarPoint, &worldPoint );
+								if( workingBridge || !gxHaveColor[ (size_t)j * m_textureWidth + i ] )
+									radarToWorld( &radarPoint, &worldPoint );
 
 								// get the color we're going to use here
 								if( workingBridge )
@@ -1301,13 +1309,25 @@ void W3DRadar::buildTerrainTexture( TerrainLogic *terrain )
 								}
 								else
 								{
+									const size_t at = (size_t)j * m_textureWidth + i;
+									if( gxHaveColor[ at ] )
+									{
+										color = gxTerrainColor[ at ];
+									}
+									else
+									{
 
-									// get the color at this point
-									TheTerrainVisual->getTerrainColorAt( worldPoint.x, worldPoint.y, &color );
+										// get the color at this point
+										TheTerrainVisual->getTerrainColorAt( worldPoint.x, worldPoint.y, &color );
 
-									// interpolate the color for height
-									interpolateColorForHeight( &color, worldPoint.z, getTerrainAverageZ(),
-																						 m_mapExtent.hi.z, m_mapExtent.lo.z );
+										// interpolate the color for height
+										interpolateColorForHeight( &color, worldPoint.z, getTerrainAverageZ(),
+																							 m_mapExtent.hi.z, m_mapExtent.lo.z );
+
+										gxTerrainColor[ at ] = color;
+										gxHaveColor[ at ] = 1;
+
+									}
 
 								}
 
