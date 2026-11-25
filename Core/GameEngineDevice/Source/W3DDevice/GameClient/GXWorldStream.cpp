@@ -3285,7 +3285,6 @@ void GXWorldStream::driveWithKeys()
 	// reach (a new order every time would restart the aiming); out of reach or dead, the next one, or none.
 	if (frame - m_turretAimFrame >= 10 && ThePartitionManager != nullptr) {
 		m_turretAimFrame = frame;
-		const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
 		const Weapon *weapon = vehicle->getCurrentWeapon();
 		if (weapon != nullptr) {
 			const Real range = weapon->getAttackRange(vehicle);
@@ -3307,19 +3306,21 @@ void GXWorldStream::driveWithKeys()
 				}
 				m_turretTarget = target != nullptr ? target->getID() : INVALID_ID;
 			}
-			// [TURRET] once a second while arrow-driving: the turret in logic (W3DModelDraw's [TURRETDRAW] has it as drawn)
-			if (frame % 30 == 0) {
-				Real ta = 0.0f, tp = 0.0f;
-				Object *now = nullptr;
-				if (tur != TURRET_INVALID) {
-					ai->getTurretRotAndPitch(tur, &ta, &tp);
-					now = ai->getTurretTargetObject(tur, FALSE);
-				}
-				wsLog("[TURRET] frame %u: slot %d, ours %u, turret's %u, logic angle %.2f, hull %.2f, speed %.2f, ai state %d",
-					frame, (Int)tur, (UnsignedInt)m_turretTarget, now != nullptr ? (UnsignedInt)now->getID() : 0u, ta,
-					vehicle->getOrientation(), v, (Int)ai->getAIStateType());
-			}
 		}
+	}
+	// [TURRET] once a second while arrow-driving: the turret in logic (W3DModelDraw's [TURRETDRAW] has it as drawn).
+	// Its own test of the frame (inside the every-10-frames aiming above, frame % 30 rarely held).
+	if (frame % 30 == 0) {
+		const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
+		Real ta = 0.0f, tp = 0.0f;
+		Object *now = nullptr;
+		if (tur != TURRET_INVALID) {
+			ai->getTurretRotAndPitch(tur, &ta, &tp);
+			now = ai->getTurretTargetObject(tur, FALSE);
+		}
+		wsLog("[TURRET] frame %u: slot %d, ours %u, turret's %u, logic angle %.2f, hull %.2f, speed %.2f, ai state %d",
+			frame, (Int)tur, (UnsignedInt)m_turretTarget, now != nullptr ? (UnsignedInt)now->getID() : 0u, ta,
+			vehicle->getOrientation(), v, (Int)ai->getAIStateType());
 	}
 	// steering: a car turns as it rolls (reversing, the other way round); standing, a slow turn on the spot
 	const Real roll = fabsf(v) / kTop;
