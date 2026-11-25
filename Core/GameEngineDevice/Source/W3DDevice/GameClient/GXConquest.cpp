@@ -910,6 +910,8 @@ void GXConquest::testAid()
 		double farD = 0.0;
 		for (size_t i = 1; i < m_towns.size(); ++i) {
 			const double dx = m_towns[i].ax - m_towns[0].ax, dy = m_towns[i].ay - m_towns[0].ay;
+			// within the prebake's square (25 km: 12.5 each way, less a window's half)
+			if (fabs(dx) > 11.0 * 4000.0 || fabs(dy) > 11.0 * 4000.0) continue;
 			if (dx * dx + dy * dy > farD) { farD = dx * dx + dy * dy; farthest = i; }
 		}
 		log("conquest: test - a click on %s, %.1f km away", m_towns[farthest].nameUtf8.c_str(), sqrt(farD) / 4000.0);

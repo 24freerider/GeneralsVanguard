@@ -5808,7 +5808,20 @@ void GXWorldStream::logicUpdateBody()
 		// stretched); until then the camera is held short of it and the chunks are asked for (nearest first)
 		Bool readyE = TRUE, readyW = TRUE, readyN = TRUE, readyS = TRUE;
 		Int dcx = 0, dcy = 0;
-		if (bigWindow()) {
+		// ZeroHourEarth 25/11/2026: A JUMP (the district map's click, a far lookAt): the camera a whole window or more
+		// past the window. It went one chunk a shift, each waiting for its strip - over 80 shifts for 14 km, the map held
+		// 12 s and more. Now every chunk of the window there is asked for, and once they are all in memory the window
+		// moves there in one shift (the camera waits outside meanwhile: the map covers it)
+		const Int jfx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), jfy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
+		const Int jx = jfx - mid, jy = jfy - mid;
+		const Bool jumping = abs(jx) > m_window || abs(jy) > m_window;
+		if (jumping) {
+			if (stripReady(jx, jy)) {
+				wsLog("jump: the window moves %d,%d chunks at once", jx, jy);
+				shiftWorld(jx, jy);
+				focusPoint(&focus, &heading);
+			}
+		} else if (bigWindow()) {
 			// the big window: nothing moves while the camera is more than kEdgeMargin chunks from every edge; past that,
 			// the shift brings its chunk back to the middle - once every chunk that shift brings in is in memory
 			const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
@@ -5834,7 +5847,7 @@ void GXWorldStream::logicUpdateBody()
 		if ((dcx > 0 && !readyE) || (dcx < 0 && !readyW)) dcx = 0;
 		if ((dcy > 0 && !readyN) || (dcy < 0 && !readyS)) dcy = 0;
 		if (dcx != 0 && dcy != 0 && !stripReady(dcx, dcy)) dcy = 0;		// the corner chunk: x now, y when it comes
-		m_edgeBlocked = wantedShift && dcx == 0 && dcy == 0;
+		m_edgeBlocked = (wantedShift && dcx == 0 && dcy == 0) || jumping;
 		if (dcx != 0 || dcy != 0) {
 			shiftWorld(dcx, dcy);
 			focusPoint(&focus, &heading);
