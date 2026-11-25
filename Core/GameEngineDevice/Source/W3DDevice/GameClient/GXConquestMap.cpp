@@ -368,15 +368,54 @@ void GXConquest::marchParked()
 	static const double s_fast = getenv("ZHE_MARCHX") != nullptr ? atof(getenv("ZHE_MARCHX")) : 1.0;	// a test aid
 	std::vector<GXParkedView> parked;
 	m_host->conquestParked(me->getPlayerIndex(), parked);
+	const Int stations = sitesOwned(SITE_STATION, OWNER_PLAYER);
+	// THE ENEMY'S ARMIES march too: straight at their goal at their kind's pace; they stop at it (enemyArrivals
+	// storms or garrisons) - or meet the player's on the way (fieldBattles)
+	Player *e = enemy();
+	// ENGAGED: an army within 1.5 km of the other side's halts and fights it out (fieldBattles) - they no longer pass
+	// through each other
+	std::vector<std::pair<double, double> > foesMarching;
+	auto engaged = [](double x, double y, const std::vector<std::pair<double, double> > &others) {
+		for (size_t k = 0; k < others.size(); ++k) {
+			const double dx = others[k].first - x, dy = others[k].second - y;
+			if (dx * dx + dy * dy < 6000.0 * 6000.0) return TRUE;
+		}
+		return FALSE;
+	};
+	if (e != nullptr) {
+		std::vector<GXParkedView> theirs;
+		m_host->conquestParked(e->getPlayerIndex(), theirs);
+		std::vector<std::pair<double, double> > mine;
+		for (size_t i = 0; i < parked.size(); ++i) if (!parked[i].structure) mine.push_back(std::make_pair(parked[i].ax, parked[i].ay));
+		for (size_t i = 0; i < theirs.size(); ++i) if (theirs[i].hasGoal && !theirs[i].structure) foesMarching.push_back(std::make_pair(theirs[i].ax, theirs[i].ay));
+		for (size_t i = 0; i < theirs.size(); ++i) {
+			const GXParkedView &u = theirs[i];
+			if (!u.hasGoal || u.structure) continue;
+			if (engaged(u.ax, u.ay, mine)) continue;
+			const double dx = u.gx - u.ax, dy = u.gy - u.ay, len = sqrt(dx * dx + dy * dy);
+			// (an army the commander raised has no speed of its own: a column on the roads, ~25 km/h)
+			Real speed = u.speed > 1.0f ? u.speed * 0.75f : 28.0f;
+			speed = speed < 8.0f ? 8.0f : speed > 90.0f ? 90.0f : speed;
+			const double step = speed * seconds * (s_fast > 0.0 ? s_fast : 1.0);
+			if (len <= 200.0) continue;					// there: its arrival is worked out (enemyArrivals)
+			const double go = len - 150.0 < step ? len - 150.0 : step;
+			m_host->conquestParkedMove(u.index, u.ax + dx / len * go, u.ay + dy / len * go, TRUE, u.gx, u.gy);
+			if (i == 0 && (now / kSecond) % 10 == 0)
+				log("conquest: an enemy army marching at %.0f,%.0f, %.0f to go (%d on the map)", u.ax, u.ay, len, (Int)theirs.size());
+		}
+	}
 	std::vector<Int> arrived(m_towns.size(), 0);		// units that came to an enemy town's edge this second
 	for (size_t i = 0; i < parked.size(); ++i) {
 		const GXParkedView &u = parked[i];
 		if (!u.hasGoal || u.structure) continue;
+		if (engaged(u.ax, u.ay, foesMarching)) continue;		// in a field battle: it holds its ground
 		const double dx = u.gx - u.ax, dy = u.gy - u.ay, len = sqrt(dx * dx + dy * dy);
 		// its own top speed, three quarters of it (the map's way is straight, the real one winds and climbs); one
 		// parked before its speed was kept: by its kind
 		Real speed = u.speed > 1.0f ? u.speed * 0.75f : (u.infantry ? kInfantrySpeed : kVehicleSpeed);
 		speed = speed < 8.0f ? 8.0f : speed > 90.0f ? 90.0f : speed;
+		// the railway: each station of the player's a quarter faster on the map (at most a half)
+		speed *= 1.0f + 0.25f * (Real)(stations < 2 ? stations : 2);
 		const double step = speed * seconds * (s_fast > 0.0 ? s_fast : 1.0);
 		double nx = u.ax, ny = u.ay;
 		Bool going = TRUE;
@@ -672,6 +711,7 @@ void GXConquest::mapEnd()
 	freePool(m_mapNames);
 	freePool(m_mapInfo);
 	freePool(m_mapArmies);
+	freePool(m_mapFoes);
 	if (m_mapTitle != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_mapTitle);
 	if (m_mapHelp != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_mapHelp);
 	if (m_mapAttack != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_mapAttack);
@@ -919,6 +959,54 @@ void GXConquest::drawMap()
 		}
 	}
 
+	// THE ENEMY'S ARMIES on the move (its commander's): red, by the kilometre square, an arrow to where they go. Seen
+	// within 4 km of the player's places and armies - everywhere with a radio mast of his
+	Player *enemyPlayer = enemy();
+	std::vector<ArmyLabel> foeLabels;
+	if (enemyPlayer != nullptr && me != nullptr) {
+		std::vector<GXParkedView> theirs;
+		m_host->conquestParked(enemyPlayer->getPlayerIndex(), theirs);
+		std::vector<std::pair<double, double> > eyes;
+		for (size_t i = 0; i < m_towns.size(); ++i) if (m_towns[i].owner == OWNER_PLAYER) eyes.push_back(std::make_pair(m_towns[i].ax, m_towns[i].ay));
+		for (std::map<long long, Army>::iterator it = armies.begin(); it != armies.end(); ++it) eyes.push_back(std::make_pair(it->second.x, it->second.y));
+		const Bool all = intel();
+		std::map<long long, Army> foes;
+		for (size_t k = 0; k < theirs.size(); ++k) {
+			const GXParkedView &u = theirs[k];
+			if (u.structure || !u.hasGoal) continue;		// (a garrison sits in its town: the town tells of it)
+			Bool seen = all;
+			for (size_t q = 0; q < eyes.size() && !seen; ++q) {
+				const double dx = eyes[q].first - u.ax, dy = eyes[q].second - u.ay;
+				seen = dx * dx + dy * dy < 16000.0 * 16000.0;
+			}
+			if (!seen) continue;
+			Army &a = foes[armyKey(u.ax, u.ay)];
+			a.x += u.ax; a.y += u.ay; ++a.n;
+			++a.going; a.gx = u.gx; a.gy = u.gy;
+		}
+		growPool(m_mapFoes, foes.size(), 14);
+		size_t foeIndex = 0;
+		for (std::map<long long, Army>::iterator it = foes.begin(); it != foes.end(); ++it) {
+			Army &a = it->second;
+			a.x /= a.n; a.y /= a.n;
+			Real x = 0.0f, y = 0.0f, gx = 0.0f, gy = 0.0f;
+			mapToScreen(a.x, a.y, &x, &y);
+			mapToScreen(a.gx, a.gy, &gx, &gy);
+			TheDisplay->drawLine((Int)x, (Int)y, (Int)gx, (Int)gy, 2.0f, withAlpha(0xC0FF4030u, A));
+			const Int r = 7;
+			const UnsignedInt pulse = (now / 4) % 2 == 0 ? 0xFFFFFFFFu : 0xFF000000u;
+			TheDisplay->drawFillRect((Int)x - r - 2, (Int)y - r - 2, 2 * r + 4, 2 * r + 4, withAlpha(pulse, A));
+			TheDisplay->drawFillRect((Int)x - r, (Int)y - r, 2 * r, 2 * r, withAlpha(0xFFE02818u, A));
+			if (foeIndex < m_mapFoes.size()) {
+				UnicodeString n;
+				n.format(L"%d", a.n);
+				m_mapFoes[foeIndex]->setText(n);
+				foeLabels.push_back({ (Int)x + r + 4, (Int)y - 8, foeIndex });
+				++foeIndex;
+			}
+		}
+	}
+
 	// THE TOWNS: a square by their size, their owner's colour (yellow: changing hands), the one under the mouse ringed
 	growPool(m_mapNames, m_towns.size(), 15);
 	growPool(m_mapInfo, m_towns.size(), 12);
@@ -932,6 +1020,25 @@ void GXConquest::drawMap()
 		Int r = 5 + (Int)(sqrtf((Real)t.people) / 14.0f);
 		r = r > 16 ? 16 : r;
 		const UnsignedInt fill = t.holder >= 0 ? 0xFFFFD030u : t.owner == OWNER_PLAYER ? 0xFF4C8CFFu : 0xFFE03C30u;
+		if (t.site != SITE_NONE) {
+			// a site: a diamond in its owner's colour, its kind's mark in it
+			const Int d = 9;
+			if ((Int)i == m_mapHover) TheDisplay->drawFillRect((Int)x - d - 3, (Int)y - d - 3, 2 * d + 6, 2 * d + 6, withAlpha(0x60FFFFFFu, A));
+			// filled row by row (no triangles in the 2D batch): the black outline whole first, the colour over it
+			for (Int k = 0; k <= d + 1; ++k) {
+				TheDisplay->drawFillRect((Int)x - k, (Int)y - d - 1 + k, 2 * k, 1, withAlpha(0xFF000000u, A));
+				TheDisplay->drawFillRect((Int)x - k, (Int)y + d + 1 - k, 2 * k, 1, withAlpha(0xFF000000u, A));
+			}
+			for (Int k = 1; k <= d; ++k) {
+				TheDisplay->drawFillRect((Int)x - k, (Int)y - d + k, 2 * k, 1, withAlpha(fill, A));
+				TheDisplay->drawFillRect((Int)x - k, (Int)y + d - k, 2 * k, 1, withAlpha(fill, A));
+			}
+			static const UnsignedInt kMark[SITE_KINDS] = { 0, 0xFFFFF040u, 0xFFFFFFFFu, 0xFF40FF40u, 0xFFC08040u, 0xFFFF4060u,
+				0xFF60E0FFu, 0xFF202020u };
+			TheDisplay->drawFillRect((Int)x - 3, (Int)y - 3, 6, 6, withAlpha(kMark[t.site], A));
+			if (i < m_mapNames.size()) townLabels.push_back({ (Int)x, (Int)y + d + 3, i });
+			continue;
+		}
 		if ((Int)i == m_mapHover) TheDisplay->drawFillRect((Int)x - r - 5, (Int)y - r - 5, 2 * r + 10, 2 * r + 10, withAlpha(0xFFFFFFFFu, A));
 		TheDisplay->drawFillRect((Int)x - r - 2, (Int)y - r - 2, 2 * r + 4, 2 * r + 4, withAlpha(0xFF000000u, A));
 		TheDisplay->drawFillRect((Int)x - r, (Int)y - r, 2 * r, 2 * r, withAlpha(fill, A));
@@ -979,6 +1086,8 @@ void GXConquest::drawMap()
 	// the texts (after the batch: each its own texture)
 	for (size_t k = 0; k < townLabels.size(); ++k) {
 		const Town &t = m_towns[townLabels[k].i];
+		// a site's name only zoomed in or under the mouse (two dozen more names would bury the towns')
+		if (t.site != SITE_NONE && !(s < 60.0f || (Int)townLabels[k].i == m_mapHover)) continue;
 		DisplayString *name = m_mapNames[townLabels[k].i];
 		name->setText(UnicodeString(t.name.c_str()));
 		const UnsignedInt colour = t.holder >= 0 ? 0xFFFFE060u : t.owner == OWNER_PLAYER ? 0xFFB8D4FFu : 0xFFFFC0B8u;
@@ -986,6 +1095,8 @@ void GXConquest::drawMap()
 		// what is known of it: the enemy seen in it, or what it pays
 		UnicodeString info;
 		if (t.holder >= 0) info.format(L"changing hands: %d s", (Int)((20 * kSecond - (now - t.holdSince)) / kSecond) + 1);
+		else if (t.site != SITE_NONE) info.format(L"%ls  -  %ls%ls", siteName(t.site), t.owner == OWNER_PLAYER ? L"yours" : kArmyName[t.faction],
+			t.owner != OWNER_PLAYER && t.seenUnits >= 0 ? L" (scouted)" : L"");
 		else if (t.owner == OWNER_PLAYER) info.format(L"%d people  +$%d/min", t.people, 50 + t.people / 20);
 		else if (t.seenUnits >= 0) info.format(L"%ls: %d units, %d buildings", kArmyName[t.faction], t.seenUnits, t.seenBuildings);
 		else info.format(L"%d people  %ls  ?", t.people, kArmyName[t.faction]);
@@ -1007,6 +1118,9 @@ void GXConquest::drawMap()
 	}
 	for (size_t k = 0; k < armyLabels.size(); ++k) {
 		m_mapArmies[armyLabels[k].s]->draw(armyLabels[k].x, armyLabels[k].y, withAlpha(0xFFFFFFFFu, A), withAlpha(0xFF000000u, A));
+	}
+	for (size_t k = 0; k < foeLabels.size(); ++k) {
+		m_mapFoes[foeLabels[k].s]->draw(foeLabels[k].x, foeLabels[k].y, withAlpha(0xFFFF8070u, A), withAlpha(0xFF000000u, A));
 	}
 	if (m_mapTitle == nullptr) m_mapTitle = newString(18);
 	if (m_mapHelp == nullptr) m_mapHelp = newString(13);

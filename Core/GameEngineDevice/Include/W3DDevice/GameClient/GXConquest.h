@@ -48,6 +48,7 @@ struct GXParkedView
 	double gx, gy;
 	Bool selected, infantry, structure;
 	Real speed;						///< its top speed, world units a second (0: unknown)
+	Int strength;					///< what it weighs in a reckoned fight: its build cost / 250, 1..6
 };
 
 /** A building of the player's kept alive off the map while the window is away from it (the pocket), as the district
@@ -89,6 +90,12 @@ public:
 	virtual void conquestParkedSelect(Int index, Bool selected) = 0;
 	/// the player's buildings in the pocket (kept alive off the map while the window is away from them)
 	virtual void conquestPocket(Int playerIndex, std::vector<GXPocketView> &out) const = 0;
+	/// THE ENEMY'S COMMANDER and the sites: a unit put on the map off the window (parked: made in the game when the
+	/// window comes to it), with a goal or none; one taken off (fallen in a reckoned fight); the parked of a player
+	/// round a point healed by a fraction of their full health
+	virtual void conquestAddParked(Int playerIndex, const char *tmpl, double ax, double ay, Bool hasGoal, double gx, double gy) = 0;
+	virtual void conquestParkedRemove(Int index) = 0;
+	virtual void conquestHealParked(Int playerIndex, double ax, double ay, Real radius, Real fraction) = 0;
 };
 
 class GXConquest
@@ -99,6 +106,11 @@ public:
 	void regionMapReply(unsigned int rid, const std::string &body);
 	enum { M_PREBAKE = 13, R_PREBAKE = 111 };			// protocol 7: the region's chunks made ahead (prebake.py)
 	void prebakeReply(unsigned int rid, const std::string &body);
+	enum { M_SITES = 14, R_SITES = 112 };				// protocol 9: the region's real infrastructure (sites.py)
+	void sitesReply(unsigned int rid, const std::string &body);
+	/// THE SITES: real places of the region worth fighting for, each with its own effect (sites.py's kind codes)
+	enum { SITE_NONE = 0, SITE_POWER = 1, SITE_AIRPORT = 2, SITE_MILITARY = 3, SITE_INDUSTRY = 4, SITE_HOSPITAL = 5,
+		SITE_TOWER = 6, SITE_STATION = 7, SITE_KINDS = 8 };
 
 	void start(GXConquestHost *host, const GXWorldSettings &settings);
 	void end();
@@ -135,6 +147,8 @@ private:
 		Int seenUnits = -1, seenBuildings = 0;	///< the enemy in it when the window last had it (-1: never seen)
 		std::vector<double> blocks;		///< its roadblocks, absolute x, y pairs (the district map marks them)	///< the enemy left in it, when 3 or fewer (marked)
 		std::vector<ObjectID> militia;	///< the player's militia made for it at a counterattack in the window (alive or not)
+		Int site = 0;									///< SITE_*: a real site of the region (not a town), its effect by its kind
+		UnsignedInt militiaAt = 0;		///< the frame its militia last took up arms (once in 3 min)
 		Int inHouses = 0;							///< of enemyNear: its soldiers holding the town's houses (last check)
 		UnsignedInt surrenderSince = 0;	///< only house garrisons left and the player in town since this frame (0: not so)
 	};
@@ -187,6 +201,28 @@ private:
 	void checkEnd();
 	Int enemyUnitsInGame() const;
 	void testAid();
+	// the sites (asked once the towns are in; again later while the server has none)
+	Bool m_sitesAsked = FALSE, m_sitesHave = FALSE;
+	unsigned int m_sitesRid = 0;
+	UnsignedInt m_sitesAskedAt = 0;
+	UnsignedInt m_siteTick[SITE_KINDS] = {};	///< the frame each kind's effect last came (reinforcements, healing)
+	Int sitesOwned(Int kind, Int owner) const;
+	void siteEffects();
+	static const WideChar *siteName(Int kind);
+	static Int siteIncome(Int kind);
+	Bool intel() const { return sitesOwned(SITE_TOWER, OWNER_PLAYER) > 0; }	///< a mast of the player's: the enemy's every army seen
+	void armMilitia(Town &t, const Coord3D &mid, const Coord3D &from);
+	/// THE ENEMY'S COMMANDER: armies raised from its towns' reserves, sent to relieve a threatened place of its or to take
+	/// one of the player's; they are parked units of the enemy (the window makes them real where it meets them) marching
+	/// across the map, fighting the player's armies they meet there (reckoned) and storming what they come to
+	Real m_reserves = 0.0f;
+	UnsignedInt m_nextCommand = 0, m_lastReserves = 0, m_lastBattleNotice = 0;
+	Int m_armiesSent = 0;
+	void commander();
+	void raiseArmy(Int from, Int to, Int size, Bool relief);
+	void fieldBattles();
+	void enemyArrivals();
+	static Int unitStrength(const char *tmpl);
 
 	// THE DISTRICT MAP (GXConquestMap.cpp): fades in over the game as the camera rises past kMapFadeFrom (or M pins it),
 	// the region's towns, their lands, the armies and the attacks; a click looks there, a right click sends the selection
@@ -229,7 +265,7 @@ private:
 	Real m_landScale = 0.0f;
 	Int m_landCols = 0, m_landRows = 0;
 	size_t m_landTowns = 0;
-	std::vector<DisplayString *> m_mapNames, m_mapInfo, m_mapArmies;
+	std::vector<DisplayString *> m_mapNames, m_mapInfo, m_mapArmies, m_mapFoes;
 	DisplayString *m_mapTitle = nullptr, *m_mapHelp = nullptr, *m_mapAttack = nullptr;
 	UnsignedInt m_lastMarch = 0, m_lastArrivalNotice = 0;
 	// its pictures (REGIONMAP): the region's, asked once the towns are in; protocol 8: a sharper one of the few km round

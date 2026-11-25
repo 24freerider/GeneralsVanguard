@@ -163,11 +163,11 @@ enum
 {
 	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10, M_REGION = 11,
 	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_REGION = 109,
-	R_REGIONMAP = 110, R_PREBAKE = 111, R_ERROR = 199
+	R_REGIONMAP = 110, R_PREBAKE = 111, R_SITES = 112, R_ERROR = 199
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 8;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail (worldserver/server.py)
+const unsigned int kProtocol = 9;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail; 9: SITES (worldserver/server.py)
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 const Int kHorizonStep[3] = { 32, 128, 512 };				// 80 m, 320 m, 1.28 km
@@ -822,6 +822,14 @@ private:
 		if (index >= 0 && index < (Int)m_parkedUnits.size()) m_parkedUnits[(size_t)index].selected = selected;
 	}
 	virtual void conquestPocket(Int playerIndex, std::vector<GXPocketView> &out) const override;
+	virtual void conquestAddParked(Int playerIndex, const char *tmpl, double ax, double ay, Bool hasGoal, double gx, double gy) override;
+	virtual void conquestParkedRemove(Int index) override
+	{
+		if (index < 0 || index >= (Int)m_parkedUnits.size()) return;
+		m_parkedUnits[(size_t)index] = m_parkedUnits.back();
+		m_parkedUnits.pop_back();
+	}
+	virtual void conquestHealParked(Int playerIndex, double ax, double ay, Real radius, Real fraction) override;
 	virtual void conquestLog(const char *text) override { wsLog("%s", text); }
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
@@ -995,7 +1003,8 @@ private:
 		std::string tmpl;
 		Int player;
 		double ax, ay;				///< world units from the grid's origin (not the window's)
-		Real angle, health;
+		Real angle, health;			///< health 0: whole (one put on the map by the conquest, never in the game yet)
+		Real maxHealth = 0.0f;
 		Int veterancy;
 		Bool selected;				///< it was selected: it is again when it comes back (else the player has lost it)
 		Bool vehicle;					///< it was the test vehicle (m_vehicleID follows it)
@@ -1516,6 +1525,9 @@ void GXWorldStream::handle(const Message &m)
 
 	case R_PREBAKE:
 		m_conquest.prebakeReply(m.rid, m.body);
+		break;
+	case R_SITES:
+		m_conquest.sitesReply(m.rid, m.body);
 		break;
 
 	case R_ERROR: {
@@ -3028,6 +3040,7 @@ void GXWorldStream::parkObjects(const std::vector<Object *> &out)
 		u.angle = obj->getOrientation();
 		BodyModuleInterface *body = obj->getBodyModule();
 		u.health = body != nullptr ? body->getHealth() : 0.0f;
+		u.maxHealth = body != nullptr ? body->getMaxHealth() : 0.0f;
 		u.veterancy = obj->getExperienceTracker() != nullptr ? (Int)obj->getExperienceTracker()->getVeterancyLevel() : 0;
 		u.selected = obj->getDrawable() != nullptr && obj->getDrawable()->isSelected();
 		u.vehicle = obj->getID() == m_vehicleID;
@@ -4548,7 +4561,50 @@ void GXWorldStream::conquestParked(Int playerIndex, std::vector<GXParkedView> &o
 		v.infantry = tmpl != nullptr && tmpl->isKindOf(KINDOF_INFANTRY);
 		v.structure = tmpl == nullptr || tmpl->isKindOf(KINDOF_STRUCTURE);
 		v.speed = u.speed;
+		{
+			const Int cost = tmpl != nullptr ? tmpl->friend_getBuildCost() : 0;
+			const Int s = cost / 250;
+			v.strength = s < 1 ? 1 : s > 6 ? 6 : s;
+		}
 		out.push_back(v);
+	}
+}
+
+/** The conquest put a unit on the map off the window (the enemy commander's armies, a site's reinforcements): parked,
+made in the game when the window comes to it. */
+void GXWorldStream::conquestAddParked(Int playerIndex, const char *tmpl, double ax, double ay, Bool hasGoal, double gx, double gy)
+{
+	const ThingTemplate *t = TheThingFactory != nullptr && tmpl != nullptr ? TheThingFactory->findTemplate(AsciiString(tmpl), FALSE) : nullptr;
+	if (t == nullptr) return;
+	ParkedUnit u;
+	u.tmpl = tmpl;
+	u.player = playerIndex;
+	u.ax = ax; u.ay = ay;
+	u.angle = hasGoal ? (Real)atan2(gy - ay, gx - ax) : 0.0f;
+	u.health = 0.0f;			// whole
+	u.maxHealth = 0.0f;
+	u.veterancy = 0;
+	u.selected = FALSE;
+	u.vehicle = FALSE;
+	u.zombie = -1;
+	u.hasGoal = hasGoal;
+	u.gx = gx; u.gy = gy;
+	// its speed from its template's locomotor is not at hand: by its kind (the march's own default then)
+	u.speed = 0.0f;
+	m_parkedUnits.push_back(u);
+}
+
+/** A site's hospital: the parked units of a player round it get back a share of their full health. */
+void GXWorldStream::conquestHealParked(Int playerIndex, double ax, double ay, Real radius, Real fraction)
+{
+	const double r2 = (double)radius * radius;
+	for (size_t i = 0; i < m_parkedUnits.size(); ++i) {
+		ParkedUnit &u = m_parkedUnits[i];
+		if (u.player != playerIndex || u.health <= 0.0f || u.maxHealth <= 0.0f) continue;
+		const double dx = u.ax - ax, dy = u.ay - ay;
+		if (dx * dx + dy * dy > r2) continue;
+		u.health += u.maxHealth * fraction;
+		if (u.health >= u.maxHealth) u.health = 0.0f;		// whole again
 	}
 }
 

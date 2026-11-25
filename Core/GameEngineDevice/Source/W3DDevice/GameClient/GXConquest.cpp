@@ -49,6 +49,7 @@
 
 #include "Common/GameCommon.h"
 #include "Common/GlobalData.h"
+#include "Common/Energy.h"					// a site's power plant: the enemy's grid down
 #include "Common/MessageStream.h"		// the test aid's order (ZHE_CMAP=8)
 #include "Common/Money.h"
 #include "GameClient/Display.h"
@@ -263,6 +264,13 @@ void GXConquest::end()
 	m_landTowns = 0;
 	m_active = m_regionAsked = m_regionHave = m_startPlaced = m_won = m_defeated = m_testDone = FALSE;
 	m_attack = Attack();
+	m_sitesAsked = m_sitesHave = FALSE;
+	m_sitesRid = 0;
+	m_sitesAskedAt = 0;
+	for (Int k = 0; k < SITE_KINDS; ++k) m_siteTick[k] = 0;
+	m_reserves = 0.0f;
+	m_nextCommand = m_lastReserves = m_lastBattleNotice = 0;
+	m_armiesSent = 0;
 	m_income = m_earned = m_taken = m_lost = 0;
 	m_noticeUntil = 0;
 	m_notice.clear();
@@ -315,6 +323,167 @@ void GXConquest::regionReply(unsigned int rid, const std::string &body)
 	UnicodeString text;
 	text.format(L"CONQUEST: %d towns within %d km belong to the enemy - take them!", (Int)m_towns.size() - 1, m_settings.conquestRegionKm);
 	notice(text, 8);
+}
+
+// ------------------------------------------------------------------------------------------------ the sites
+const WideChar *GXConquest::siteName(Int kind)
+{
+	static const WideChar *const kNames[SITE_KINDS] = { L"Town", L"Power plant", L"Airfield", L"Military base", L"Works",
+		L"Hospital", L"Radio mast", L"Station" };
+	return kind >= 0 && kind < SITE_KINDS ? kNames[kind] : L"Site";
+}
+
+/** $ a minute a site of the player's pays (a town pays by its people). */
+Int GXConquest::siteIncome(Int kind)
+{
+	static const Int kIncome[SITE_KINDS] = { 0, 100, 120, 60, 220, 40, 40, 90 };
+	return kind > 0 && kind < SITE_KINDS ? kIncome[kind] : 0;
+}
+
+Int GXConquest::sitesOwned(Int kind, Int owner) const
+{
+	Int n = 0;
+	for (size_t i = 0; i < m_towns.size(); ++i) if (m_towns[i].site == kind && m_towns[i].owner == owner) ++n;
+	return n;
+}
+
+/** R_SITES: <BH> status, n; n * <ddBf> x, y, kind, size (m), then the name. Each becomes a place of the region like a
+town - garrisoned, taken, held - with its own effect (siteEffects). A site in the home town's reach is the player's. */
+void GXConquest::sitesReply(unsigned int rid, const std::string &body)
+{
+	if (!m_active || rid != m_sitesRid || m_sitesHave || !m_regionHave || m_towns.empty()) return;
+	const unsigned char *p = (const unsigned char *)body.data(), *end = p + body.size();
+	auto take = [&](void *dst, size_t n) { if ((size_t)(end - p) < n) { p = end; return false; } memcpy(dst, p, n); p += n; return true; };
+	unsigned char status = 1;
+	unsigned short n = 0;
+	if (!take(&status, 1) || !take(&n, 2)) return;
+	if (status != 0) { log("conquest: the sites are not known yet - asked again later"); return; }
+	m_sitesHave = TRUE;
+	// a town's worth of people per kind: its garrison, its outpost and defences are made by it (makeGarrison)
+	static const Int kPeople[SITE_KINDS] = { 0, 1600, 2600, 3600, 900, 500, 400, 700 };
+	const Town home = m_towns[0];
+	Int added = 0;
+	for (unsigned short i = 0; i < n; ++i) {
+		double x = 0.0, y = 0.0;
+		unsigned char kind = 0;
+		float size = 0.0f;
+		unsigned short len = 0;
+		if (!take(&x, 8) || !take(&y, 8) || !take(&kind, 1) || !take(&size, 4) || !take(&len, 2)) break;
+		if ((size_t)(end - p) < len) break;
+		std::string name((const char *)p, len);
+		p += len;
+		if (kind == 0 || kind >= SITE_KINDS) continue;
+		Town t;
+		t.ax = x; t.ay = y;
+		t.site = kind;
+		t.people = kPeople[kind];
+		t.kind = 2;
+		t.radius = size * 4.0f * 1.2f;		// its grounds (4 units a metre) and a little round them
+		t.radius = t.radius < 450.0f ? 450.0f : t.radius > 1400.0f ? 1400.0f : t.radius;
+		t.blocked = TRUE;									// no roadblocks: a site is held at its gates
+		// the nearest town: its army holds the site, and a nameless site goes by it ("Works by Breznicka")
+		size_t nearest = 0;
+		double best = 1.0e30;
+		for (size_t k = 0; k < m_towns.size(); ++k) {
+			if (m_towns[k].site != SITE_NONE) continue;
+			const double dx = m_towns[k].ax - x, dy = m_towns[k].ay - y;
+			if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; nearest = k; }
+		}
+		t.faction = m_towns[nearest].faction;
+		std::wstring wname = GXWorldUtf8ToWide(name);
+		if (wname == siteName(kind)) {
+			wname += L" by ";
+			wname += m_towns[nearest].name;
+			name += " by " + m_towns[nearest].nameUtf8;
+		} else if (kind == SITE_STATION || kind == SITE_AIRPORT) {
+			// (named after their town: "Breznicka" twice on the map)
+			wname += kind == SITE_STATION ? L" station" : L" airfield";
+			name += kind == SITE_STATION ? " station" : " airfield";
+		}
+		t.name = wname;
+		t.nameUtf8 = name;
+		const double hx = x - home.ax, hy = y - home.ay;
+		const Bool mine = hx * hx + hy * hy < (double)(home.radius * 1.5f) * (home.radius * 1.5f);
+		t.owner = mine ? OWNER_PLAYER : OWNER_ENEMY;
+		t.garrisoned = mine;
+		m_towns.push_back(t);
+		++added;
+		log("conquest: site %s (%ls), radius %.0f, %s", name.c_str(), siteName(kind), t.radius, mine ? "yours" : "the enemy's");
+	}
+	m_landTowns = 0;		// the map's lands are worked out again with the sites
+	if (added > 0) {
+		UnicodeString text;
+		text.format(L"INTELLIGENCE: %d strategic sites in the region - power plants, airfields, works, masts... Take them: each one counts!", added);
+		notice(text, 10);
+	}
+}
+
+/** Once a second: what the player's sites do (and the enemy's, against him). */
+void GXConquest::siteEffects()
+{
+	const UnsignedInt now = TheGameLogic->getFrame();
+	Player *me = player(), *e = enemy();
+	if (me == nullptr || e == nullptr) return;
+	// POWER: holding as many of the region's power plants as the enemy (at least one), the enemy's grid is down - its
+	// powered defences (Patriots, Gattling cannons on its plants) go dark everywhere
+	const Int powerMine = sitesOwned(SITE_POWER, OWNER_PLAYER), powerTheirs = sitesOwned(SITE_POWER, OWNER_ENEMY);
+	if (powerMine > 0 && powerMine >= powerTheirs && e->getEnergy() != nullptr) e->getEnergy()->setPowerSabotagedTillFrame(now + 3 * kSecond);
+	auto army = [&]() { return m_settings.conquestArmy >= 0 && m_settings.conquestArmy <= 2 ? m_settings.conquestArmy : 0; };
+	// a unit for the player at a site: in the window, made there; off it, on the map (parked)
+	auto deliver = [&](const Town &t, const char *tmpl) {
+		Coord3D mid, at;
+		if (m_host->conquestToWindow(t.ax, t.ay, 300.0f, &mid) && m_host->conquestGroundReady(t.ax, t.ay, 300.0f)) {
+			if (findSpot(mid, 40.0f, 300.0f, 10.0f, &at)) spawn(tmpl, me, at, 0.0f);
+		} else {
+			m_host->conquestAddParked(me->getPlayerIndex(), tmpl, t.ax + (double)((Int)rnd(240) - 120), t.ay + (double)((Int)rnd(240) - 120),
+				FALSE, 0.0, 0.0);
+		}
+	};
+	static const char *const kPara[3] = { "AmericaInfantryRanger", "ChinaInfantryTankHunter", "GLAInfantryRebel" };
+	static const char *const kArmour[3] = { "AmericaTankCrusader", "ChinaTankBattleMaster", "GLATankScorpion" };
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		Town &t = m_towns[i];
+		if (t.site == SITE_NONE || t.owner != OWNER_PLAYER) continue;
+		// AIRFIELD: an airlift every 3 minutes - four soldiers landed at it
+		if (t.site == SITE_AIRPORT && now - m_siteTick[SITE_AIRPORT] >= 180 * kSecond) {
+			m_siteTick[SITE_AIRPORT] = now;
+			for (Int k = 0; k < 4; ++k) deliver(t, kPara[army()]);
+			UnicodeString text;
+			text.format(L"AIRLIFT: 4 soldiers landed at %ls.", t.name.c_str());
+			notice(text, 6);
+			log("conquest: airlift at %s", t.nameUtf8.c_str());
+		}
+		// MILITARY BASE: its depots - two tanks every 4 minutes
+		if (t.site == SITE_MILITARY && now - m_siteTick[SITE_MILITARY] >= 240 * kSecond) {
+			m_siteTick[SITE_MILITARY] = now;
+			for (Int k = 0; k < 2; ++k) deliver(t, kArmour[army()]);
+			UnicodeString text;
+			text.format(L"%ls's depots: 2 tanks ready for you.", t.name.c_str());
+			notice(text, 6);
+			log("conquest: tanks from %s", t.nameUtf8.c_str());
+		}
+	}
+	// HOSPITAL: every 5 s the player's units round each of his hospitals get back a twentieth of their health
+	if (now - m_siteTick[SITE_HOSPITAL] >= 5 * kSecond) {
+		m_siteTick[SITE_HOSPITAL] = now;
+		for (size_t i = 0; i < m_towns.size(); ++i) {
+			const Town &t = m_towns[i];
+			if (t.site != SITE_HOSPITAL || t.owner != OWNER_PLAYER) continue;
+			m_host->conquestHealParked(me->getPlayerIndex(), t.ax, t.ay, 12000.0f, 0.05f);
+			Coord3D mid;
+			if (!m_host->conquestToWindow(t.ax, t.ay, -1.0e9f, &mid) || ThePartitionManager == nullptr) continue;
+			ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&mid, 3000.0f, FROM_CENTER_2D, nullptr);
+			MemoryPoolObjectHolder hold(iter);
+			for (Object *o = iter->first(); o != nullptr; o = iter->next()) {
+				if (o->getControllingPlayer() != me || o->isKindOf(KINDOF_STRUCTURE) || o->isEffectivelyDead()) continue;
+				BodyModuleInterface *body = o->getBodyModule();
+				if (body == nullptr || body->getHealth() >= body->getMaxHealth()) continue;
+				Real add = body->getMaxHealth() * 0.05f;
+				if (body->getHealth() + add > body->getMaxHealth()) add = body->getMaxHealth() - body->getHealth();
+				body->internalChangeHealth(add);
+			}
+		}
+	}
 }
 
 /** Free ground for something `half` units across each way: the pathfinder's cells clear (no building, no water,
@@ -614,9 +783,26 @@ void GXConquest::takeTown(Town &t, Int newOwner)
 			Player *me = player();
 			if (me != nullptr) me->addSciencePurchasePoints(points);
 		}
-		if (points > 0) text.format(L"%ls CAPTURED!  +$%d a minute, +%d general's point%ls", t.name.c_str(), 50 + t.people / 20, points, points > 1 ? L"s" : L"");
+		if (t.site != SITE_NONE) {
+			// a site: what it gives (an airfield or a military base a general's point too, the first time)
+			if (!t.rewarded && (t.site == SITE_AIRPORT || t.site == SITE_MILITARY)) {
+				t.rewarded = TRUE;
+				Player *me = player();
+				if (me != nullptr) me->addSciencePurchasePoints(1);
+			}
+			static const WideChar *const kWhat[SITE_KINDS] = { L"",
+				L"the enemy's defences lose their power while you hold as many plants as he does",
+				L"an airlift of soldiers every 3 minutes, a general's point",
+				L"two tanks from its depots every 4 minutes, a general's point",
+				L"its works pay well",
+				L"your units round it heal",
+				L"you see every enemy army on the map",
+				L"your armies march faster on the map" };
+			text.format(L"%ls TAKEN!  +$%d a minute - %ls", t.name.c_str(), siteIncome(t.site), kWhat[t.site]);
+		}
+		else if (points > 0) text.format(L"%ls CAPTURED!  +$%d a minute, +%d general's point%ls", t.name.c_str(), 50 + t.people / 20, points, points > 1 ? L"s" : L"");
 		else text.format(L"%ls CAPTURED!  +$%d a minute", t.name.c_str(), 50 + t.people / 20);
-		notice(text, 8);
+		notice(text, 10);
 	} else {
 		++m_lost;
 		text.format(L"%ls IS LOST to the enemy!", t.name.c_str());
@@ -686,6 +872,17 @@ void GXConquest::checkTowns()
 		t.enemyNear = enemyIn;
 		t.playerNear = playerIn;
 		t.inHouses = inHouses;
+		// the enemy in a town of the player's (in the window): its people take up arms (once in 3 minutes)
+		if (t.owner == OWNER_PLAYER && t.site == SITE_NONE && outside > 0 && now - t.militiaAt > 180 * kSecond) {
+			Coord3D from = mid;
+			if (ThePartitionManager != nullptr) {
+				ObjectIterator *it3 = ThePartitionManager->iterateObjectsInRange(&mid, t.radius, FROM_CENTER_2D, nullptr);
+				MemoryPoolObjectHolder hold3(it3);
+				for (Object *o = it3->first(); o != nullptr; o = it3->next())
+					if (o->getControllingPlayer() == e && !o->isKindOf(KINDOF_STRUCTURE)) { from = *o->getPosition(); break; }
+			}
+			armMilitia(t, mid, from);
+		}
 		// THE HOUSES GIVE UP: none of the enemy left out in the town, only its soldiers in the townsfolk's houses, and the
 		// player in town - after a while (by the difficulty) they surrender: half of them come over to the player (they
 		// hold their house for him now), the rest lay down their arms and go; $50 for each
@@ -777,7 +974,10 @@ void GXConquest::payIncome()
 {
 	const UnsignedInt now = TheGameLogic->getFrame();
 	m_income = 0;
-	for (size_t i = 0; i < m_towns.size(); ++i) if (m_towns[i].owner == OWNER_PLAYER) m_income += 50 + m_towns[i].people / 20;
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		if (m_towns[i].owner != OWNER_PLAYER) continue;
+		m_income += m_towns[i].site != SITE_NONE ? siteIncome(m_towns[i].site) : 50 + m_towns[i].people / 20;
+	}
 	if (now - m_lastIncome < 60 * kSecond) return;
 	m_lastIncome = now;
 	Player *me = player();
@@ -890,31 +1090,10 @@ void GXConquest::launchAttack()
 		e->getDefaultTeam()->setActive();
 		// the town's militia takes up arms, as a reckoned fight counts it (one a 500 people, at most 10): the player's
 		// basic infantry in its middle, short of those of it still alive (made again for a fight, not for every one)
-		Int armed = 0;
-		{
-			const Int want = t.people / 500 < 10 ? t.people / 500 : 10;
-			Int alive = 0;
-			for (size_t i = 0; i < t.militia.size(); ) {
-				Object *m = TheGameLogic->findObjectByID(t.militia[i]);
-				if (m != nullptr && !m->isEffectivelyDead() && m->getControllingPlayer() == player()) { ++alive; ++i; }
-				else t.militia.erase(t.militia.begin() + i);
-			}
-			const Int army = m_settings.conquestArmy >= 0 && m_settings.conquestArmy <= 2 ? m_settings.conquestArmy : 0;
-			const char *kind = army == 1 ? "ChinaInfantryRedguard" : army == 2 ? "GLAInfantryRebel" : "AmericaInfantryRanger";
-			for (Int i = alive; i < want; ++i) {
-				Coord3D p;
-				if (!findSpot(mid, 0.0f, t.radius * 0.4f, 10.0f, &p)) continue;
-				Object *o = spawn(kind, player(), p, atan2f(at.y - p.y, at.x - p.x));
-				if (o == nullptr) continue;
-				t.militia.push_back(o->getID());
-				++armed;
-				if (o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiAttackMoveToPosition(&mid, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
-			}
-		}
-		if (armed > 0) text.format(L"The enemy attacks %ls: %d units! %d of its people take up arms.", t.name.c_str(), made, armed);
-		else text.format(L"The enemy attacks %ls: %d units!", t.name.c_str(), made);
+		armMilitia(t, mid, at);
+		text.format(L"The enemy attacks %ls: %d units!", t.name.c_str(), made);
 		notice(text, 6);
-		log("conquest: %d attackers at %s (in the window), %d militia", made, t.nameUtf8.c_str(), armed);
+		log("conquest: %d attackers at %s (in the window)", made, t.nameUtf8.c_str());
 		return;
 	}
 	// reckoned: the player's units parked round the town, and its militia (one a 500 people, at most 10), against the group
@@ -930,6 +1109,338 @@ void GXConquest::launchAttack()
 	takeTown(t, OWNER_ENEMY);
 	t.garrisoned = FALSE;		// made again (the survivors' worth: a fresh garrison) when the window comes back
 	log("conquest: %s lost (%d against %d, reckoned)", t.nameUtf8.c_str(), defence, m_attack.size);
+}
+
+/** The town's militia takes up arms (an enemy in it, in the window), as a reckoned fight counts it: one a 500 people,
+at most 10, the player's basic infantry in its middle, short of those of it still alive. A site has none (no people). */
+void GXConquest::armMilitia(Town &t, const Coord3D &mid, const Coord3D &from)
+{
+	if (t.site != SITE_NONE || player() == nullptr) return;
+	t.militiaAt = TheGameLogic->getFrame();
+	const Int want = t.people / 500 < 10 ? t.people / 500 : 10;
+	Int alive = 0;
+	for (size_t i = 0; i < t.militia.size(); ) {
+		Object *m = TheGameLogic->findObjectByID(t.militia[i]);
+		if (m != nullptr && !m->isEffectivelyDead() && m->getControllingPlayer() == player()) { ++alive; ++i; }
+		else t.militia.erase(t.militia.begin() + i);
+	}
+	const Int army = m_settings.conquestArmy >= 0 && m_settings.conquestArmy <= 2 ? m_settings.conquestArmy : 0;
+	const char *kind = army == 1 ? "ChinaInfantryRedguard" : army == 2 ? "GLAInfantryRebel" : "AmericaInfantryRanger";
+	Int armed = 0;
+	for (Int i = alive; i < want; ++i) {
+		Coord3D p;
+		if (!findSpot(mid, 0.0f, t.radius * 0.4f, 10.0f, &p)) continue;
+		Object *o = spawn(kind, player(), p, atan2f(from.y - p.y, from.x - p.x));
+		if (o == nullptr) continue;
+		t.militia.push_back(o->getID());
+		++armed;
+		if (o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiAttackMoveToPosition(&mid, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+	}
+	if (armed > 0) {
+		UnicodeString text;
+		text.format(L"%ls: %d of its people take up arms against the enemy!", t.name.c_str(), armed);
+		notice(text, 6);
+		log("conquest: %s - %d militia armed", t.nameUtf8.c_str(), armed);
+	}
+}
+
+// ------------------------------------------------------------------------------------------------ the enemy's commander
+Int GXConquest::unitStrength(const char *tmpl)
+{
+	const ThingTemplate *t = tmpl != nullptr && TheThingFactory != nullptr ? TheThingFactory->findTemplate(AsciiString(tmpl), FALSE) : nullptr;
+	const Int s = t != nullptr ? t->friend_getBuildCost() / 250 : 1;
+	return s < 1 ? 1 : s > 6 ? 6 : s;
+}
+
+/** Once a second: the reserves grow with what the enemy holds; every minute or so it moves - a relief to a place of its
+the player threatens, else an attack on the weakest place of the player's within its reach. */
+void GXConquest::commander()
+{
+	Player *e = enemy(), *me = player();
+	if (e == nullptr || me == nullptr || m_towns.size() < 2) return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	const Real scale = difficultyScale(m_settings.conquestDifficulty);
+	// THE RESERVES: men and machines its towns and sites raise
+	if (m_lastReserves == 0) m_lastReserves = now;
+	if (now - m_lastReserves >= 10 * kSecond) {
+		// (a region of two dozen towns and a dozen sites: ~5 a minute on normal - an army of 5 to 9 every minute or two)
+		static const Real kSiteRaise[SITE_KINDS] = { 0.0f, 0.2f, 0.4f, 0.6f, 0.3f, 0.1f, 0.1f, 0.15f };
+		Real perMin = 0.0f;
+		for (size_t i = 0; i < m_towns.size(); ++i) {
+			const Town &t = m_towns[i];
+			if (t.owner != OWNER_ENEMY) continue;
+			perMin += t.site != SITE_NONE ? kSiteRaise[t.site] : 0.05f + (Real)t.people / 20000.0f;
+		}
+		m_reserves += perMin * scale * (Real)(now - m_lastReserves) / (Real)(60 * kSecond);
+		if (m_reserves > 40.0f) m_reserves = 40.0f;
+		m_lastReserves = now;
+	}
+	if (m_nextCommand == 0) {
+		const Int firstS = m_settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 360 : m_settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 150 : 240;
+		m_nextCommand = m_startFrame + (UnsignedInt)firstS * kSecond;
+		const char *v = getenv("ZHE_CATTACK");		// a test aid: its first move at this second
+		if (v != nullptr && atoi(v) > 0) m_nextCommand = m_startFrame + (UnsignedInt)atoi(v) * kSecond;
+	}
+	if (now < m_nextCommand) return;
+	const Int periodS = m_settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 100 : m_settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 45 : 70;
+	m_nextCommand = now + (UnsignedInt)periodS * kSecond;
+	if (m_reserves < 4.0f) { log("conquest: the enemy's commander waits - reserves %.1f", m_reserves); return; }
+	std::vector<GXParkedView> mine;
+	m_host->conquestParked(me->getPlayerIndex(), mine);
+	auto dist2 = [](double ax, double ay, double bx, double by) { return (ax - bx) * (ax - bx) + (ay - by) * (ay - by); };
+	auto nearestEnemy = [&](size_t to, Int skip) -> Int {
+		Int from = -1;
+		double best = 1.0e30;
+		for (size_t i = 0; i < m_towns.size(); ++i) {
+			if (m_towns[i].owner != OWNER_ENEMY || (Int)i == skip) continue;
+			const double d = dist2(m_towns[i].ax, m_towns[i].ay, m_towns[to].ax, m_towns[to].ay);
+			if (d < best) { best = d; from = (Int)i; }
+		}
+		return from;
+	};
+	// RELIEF: the place of its the player presses hardest (his units in it, or his armies waiting at its edge)
+	Int threatened = -1, threat = 0;
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		const Town &t = m_towns[i];
+		if (t.owner != OWNER_ENEMY) continue;
+		Int n = t.inWindow ? t.playerNear : 0;
+		const double reach = (double)t.radius * 1.8;
+		for (size_t k = 0; k < mine.size(); ++k)
+			if (!mine[k].structure && dist2(mine[k].ax, mine[k].ay, t.ax, t.ay) < reach * reach) n += mine[k].strength;
+		if (n > threat) { threat = n; threatened = (Int)i; }
+	}
+	if (threatened >= 0 && threat >= 4 && rnd(3) != 0) {
+		const Int from = nearestEnemy((size_t)threatened, threatened);
+		if (from >= 0) {
+			Int size = threat / 2 + 3;
+			size = size > 14 ? 14 : size;
+			if (size > (Int)m_reserves) size = (Int)m_reserves;
+			raiseArmy(from, threatened, size, TRUE);
+			return;
+		}
+	}
+	// ATTACK: the player's weakest place (the fewest defenders) nearest the enemy; not the home while he holds others
+	Int target = -1;
+	double bestScore = 1.0e30;
+	Int owned = 0;
+	for (size_t i = 0; i < m_towns.size(); ++i) if (m_towns[i].owner == OWNER_PLAYER) ++owned;
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		const Town &t = m_towns[i];
+		if (t.owner != OWNER_PLAYER || (i == 0 && owned > 1)) continue;
+		const Int from = nearestEnemy(i, -1);
+		if (from < 0) continue;
+		const Int defence = m_host->conquestParkedNear(t.ax, t.ay, t.radius * 1.5f, me->getPlayerIndex(), FALSE) +
+			(t.site == SITE_NONE ? (t.people / 500 < 10 ? t.people / 500 : 10) : 0) + (t.inWindow ? t.playerNear : 0);
+		const double score = (double)defence * 6000.0 + sqrt(dist2(t.ax, t.ay, m_towns[(size_t)from].ax, m_towns[(size_t)from].ay));
+		if (score < bestScore) { bestScore = score; target = (Int)i; }
+	}
+	if (target < 0) return;
+	Int size = (Int)floorf((5.0f + 2.0f * (Real)m_taken) * scale + 0.5f);
+	size = size < 4 ? 4 : size > 30 ? 30 : size;
+	if (size > (Int)m_reserves) size = (Int)m_reserves;
+	raiseArmy(nearestEnemy((size_t)target, -1), target, size, FALSE);
+}
+
+/** An army of `size` raised at the enemy's place `from` and sent to `to`: made there in the game if the window has it
+(and sent by the window: parked at its edge, marched on), else put on the map as parked units marching. */
+void GXConquest::raiseArmy(Int from, Int to, Int size, Bool relief)
+{
+	Player *e = enemy();
+	if (e == nullptr || from < 0 || to < 0 || size <= 0) return;
+	const Town &src = m_towns[(size_t)from], &dst = m_towns[(size_t)to];
+	m_reserves -= (Real)size;
+	if (m_reserves < 0.0f) m_reserves = 0.0f;
+	const Kind *table = src.faction == 1 ? kChinaAttack : src.faction == 2 ? kUSAAttack : kGLAAttack;
+	const Int kinds = src.faction == 1 ? (Int)(sizeof(kChinaAttack) / sizeof(Kind)) :
+		src.faction == 2 ? (Int)(sizeof(kUSAAttack) / sizeof(Kind)) : (Int)(sizeof(kGLAAttack) / sizeof(Kind));
+	Int total = 0;
+	for (Int k = 0; k < kinds; ++k) total += table[k].weight;
+	Coord3D mid;
+	const Bool inWindow = m_host->conquestToWindow(src.ax, src.ay, 300.0f, &mid) && m_host->conquestGroundReady(src.ax, src.ay, src.radius);
+	const Int room = m_settings.conquestEnemyCap - enemyUnitsInGame();
+	Int made = 0;
+	for (Int i = 0; i < size && total > 0; ++i) {
+		Int roll = (Int)rnd((UnsignedInt)total);
+		const Kind *pick = &table[0];
+		for (Int k = 0; k < kinds; ++k) { if (roll < table[k].weight) { pick = &table[k]; break; } roll -= table[k].weight; }
+		const double gx = dst.ax + (double)((Int)rnd(360) - 180), gy = dst.ay + (double)((Int)rnd(360) - 180);
+		if (inWindow && made < room) {
+			Coord3D at;
+			if (!findSpot(mid, src.radius * 0.3f, src.radius * 0.9f, 10.0f, &at)) continue;
+			Object *o = spawn(pick->tmpl, e, at, 0.0f);
+			if (o == nullptr) continue;
+			m_host->conquestSendFar(o, gx, gy);
+		} else {
+			m_host->conquestAddParked(e->getPlayerIndex(), pick->tmpl, src.ax + (double)((Int)rnd(300) - 150),
+				src.ay + (double)((Int)rnd(300) - 150), TRUE, gx, gy);
+		}
+		++made;
+	}
+	e->getDefaultTeam()->setActive();
+	++m_armiesSent;
+	UnicodeString text;
+	if (relief) text.format(L"Enemy reinforcements: %d units march from %ls to relieve %ls.", made, src.name.c_str(), dst.name.c_str());
+	else text.format(L"ENEMY ARMY: %d units march from %ls on %ls!  (M: the map)", made, src.name.c_str(), dst.name.c_str());
+	if (!relief || dst.owner == OWNER_PLAYER) notice(text, 8);
+	log("conquest: the commander sends %d from %s to %s (%s, %s), reserves left %.1f", made, src.nameUtf8.c_str(), dst.nameUtf8.c_str(),
+		relief ? "relief" : "attack", inWindow ? "made in the window" : "on the map", m_reserves);
+}
+
+/** Once a second: the enemy's armies that came to their goal off the window. One at a place of the player's storms
+it, reckoned - its strength against the parked units there, its militia and the pocketed defences: the bigger wins
+(the beaten side is gone, the winner loses half the loser's worth); one at a place of its own stays as its garrison. */
+void GXConquest::enemyArrivals()
+{
+	Player *e = enemy(), *me = player();
+	if (e == nullptr || me == nullptr) return;
+	std::vector<GXParkedView> theirs, mine;
+	m_host->conquestParked(e->getPlayerIndex(), theirs);
+	m_host->conquestParked(me->getPlayerIndex(), mine);
+	std::vector<Int> remove;
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		Town &t = m_towns[i];
+		if (t.inWindow) continue;		// in the window the fight is the game's own
+		const double reach = (double)t.radius * 1.5;
+		std::vector<size_t> came;
+		Int attack = 0;
+		for (size_t k = 0; k < theirs.size(); ++k) {
+			const GXParkedView &u = theirs[k];
+			if (!u.hasGoal || u.structure) continue;
+			const double gx = u.gx - t.ax, gy = u.gy - t.ay, px = u.ax - t.ax, py = u.ay - t.ay;
+			if (gx * gx + gy * gy > (double)t.radius * t.radius || px * px + py * py > reach * reach) continue;
+			came.push_back(k);
+			attack += u.strength;
+		}
+		if (came.empty()) continue;
+		if (t.owner == OWNER_ENEMY) {		// a relief come home: its garrison now
+			for (size_t c = 0; c < came.size(); ++c)
+				m_host->conquestParkedMove(theirs[came[c]].index, theirs[came[c]].ax, theirs[came[c]].ay, FALSE, 0.0, 0.0);
+			log("conquest: %d of the enemy's relief came to %s", (Int)came.size(), t.nameUtf8.c_str());
+			continue;
+		}
+		// the storm: the player's strength there (his parked, the town's militia, his pocketed defences)
+		Int defence = t.site == SITE_NONE ? (t.people / 500 < 10 ? t.people / 500 : 10) : 0;
+		std::vector<size_t> defenders;
+		for (size_t k = 0; k < mine.size(); ++k) {
+			const double px = mine[k].ax - t.ax, py = mine[k].ay - t.ay;
+			if (mine[k].structure || px * px + py * py > reach * reach) continue;
+			defenders.push_back(k);
+			defence += mine[k].strength;
+		}
+		// (parked near counts each of his parked once and a pocketed defence three times: the defenders are in it already)
+		defence += m_host->conquestParkedNear(t.ax, t.ay, t.radius * 1.5f, me->getPlayerIndex(), FALSE) - (Int)defenders.size();
+		UnicodeString text;
+		if (attack > defence) {
+			// taken: the army is its garrison now (its goals off before anything is removed: the indices hold till then);
+			// his units there are lost with it
+			for (size_t c = 0; c < came.size(); ++c)
+				m_host->conquestParkedMove(theirs[came[c]].index, theirs[came[c]].ax, theirs[came[c]].ay, FALSE, 0.0, 0.0);
+			m_host->conquestParkedNear(t.ax, t.ay, t.radius * 1.5f, me->getPlayerIndex(), TRUE);
+			takeTown(t, OWNER_ENEMY);
+			t.garrisoned = TRUE;
+			text.format(L"%ls FELL to an enemy army of %d (your strength there: %d).", t.name.c_str(), (Int)came.size(), defence);
+			log("conquest: %s stormed and taken - attack %d against %d", t.nameUtf8.c_str(), attack, defence);
+		} else {
+			// held: the army is beaten; the defenders lose half its worth
+			for (size_t c = 0; c < came.size(); ++c) remove.push_back(theirs[came[c]].index);
+			Int loss = attack / 2;
+			for (size_t d = 0; d < defenders.size() && loss > 0; ++d) {
+				remove.push_back(mine[defenders[d]].index);
+				loss -= mine[defenders[d]].strength;
+			}
+			text.format(L"%ls HELD against an enemy army of %d!", t.name.c_str(), (Int)came.size());
+			log("conquest: %s held - attack %d against %d", t.nameUtf8.c_str(), attack, defence);
+		}
+		notice(text, 8);
+		// (the lists' indices hold until something is removed: the rest of the towns this second wait for the next)
+		break;
+	}
+	std::sort(remove.begin(), remove.end());
+	remove.erase(std::unique(remove.begin(), remove.end()), remove.end());
+	for (size_t r = remove.size(); r-- > 0; ) m_host->conquestParkedRemove(remove[r]);
+}
+
+/** Every 5 s: the armies that meet off the window fight, reckoned - in each 1.5 km square holding units of both sides,
+each loses about an eighth of the other's strength (an enemy town's own garrison stays out of it: a town is fought for
+in the game, when the camera comes). */
+void GXConquest::fieldBattles()
+{
+	Player *e = enemy(), *me = player();
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (e == nullptr || me == nullptr || (now / kSecond) % 5 != 0) return;
+	std::vector<GXParkedView> theirs, mine;
+	m_host->conquestParked(e->getPlayerIndex(), theirs);
+	m_host->conquestParked(me->getPlayerIndex(), mine);
+	if (theirs.empty() || mine.empty()) return;
+	// the battles: the units of both sides joined where any two of them stand within 1.5 km (marchParked halts them at
+	// that distance: a battle never splits along a grid line)
+	std::vector<size_t> ours, foes;
+	for (size_t k = 0; k < mine.size(); ++k) if (!mine[k].structure) ours.push_back(k);
+	for (size_t k = 0; k < theirs.size(); ++k) {
+		const GXParkedView &u = theirs[k];
+		if (u.structure) continue;
+		Bool garrison = !u.hasGoal;
+		if (garrison) {
+			garrison = FALSE;
+			for (size_t i = 0; i < m_towns.size() && !garrison; ++i) {
+				const Town &t = m_towns[i];
+				const double dx = u.ax - t.ax, dy = u.ay - t.ay;
+				garrison = t.owner == OWNER_ENEMY && dx * dx + dy * dy < (double)(t.radius * 1.2f) * (t.radius * 1.2f);
+			}
+		}
+		if (!garrison) foes.push_back(k);
+	}
+	if (ours.empty() || foes.empty()) return;
+	// union-find over ours (0..) and foes (ours.size()..): an edge for each pair of opposite sides within 1.5 km
+	const size_t na = ours.size(), nb = foes.size();
+	std::vector<size_t> parent(na + nb);
+	for (size_t k = 0; k < parent.size(); ++k) parent[k] = k;
+	auto find = [&](size_t k) { while (parent[k] != k) { parent[k] = parent[parent[k]]; k = parent[k]; } return k; };
+	Bool any = FALSE;
+	for (size_t a = 0; a < na; ++a) {
+		for (size_t b = 0; b < nb; ++b) {
+			const double dx = mine[ours[a]].ax - theirs[foes[b]].ax, dy = mine[ours[a]].ay - theirs[foes[b]].ay;
+			if (dx * dx + dy * dy >= 6000.0 * 6000.0) continue;
+			parent[find(a)] = find(na + b);
+			any = TRUE;
+		}
+	}
+	if (!any) return;
+	std::map<size_t, std::pair<std::vector<size_t>, std::vector<size_t> > > battles;
+	for (size_t a = 0; a < na; ++a) battles[find(a)].first.push_back(ours[a]);
+	for (size_t b = 0; b < nb; ++b) battles[find(na + b)].second.push_back(foes[b]);
+	std::vector<Int> remove;
+	Int lostMine = 0, lostTheirs = 0;
+	double wx = 0.0, wy = 0.0;
+	for (std::map<size_t, std::pair<std::vector<size_t>, std::vector<size_t> > >::iterator it = battles.begin(); it != battles.end(); ++it) {
+		const std::vector<size_t> &a = it->second.first, &b = it->second.second;
+		if (a.empty() || b.empty()) continue;
+		Int sa = 0, sb = 0;
+		for (size_t k = 0; k < a.size(); ++k) sa += mine[a[k]].strength;
+		for (size_t k = 0; k < b.size(); ++k) sb += theirs[b[k]].strength;
+		Int lossA = (sb + 7) / 8, lossB = (sa + 7) / 8;		// strength each side loses this round
+		for (size_t k = 0; k < a.size() && lossA > 0; ++k) { remove.push_back(mine[a[k]].index); lossA -= mine[a[k]].strength; ++lostMine; }
+		for (size_t k = 0; k < b.size() && lossB > 0; ++k) { remove.push_back(theirs[b[k]].index); lossB -= theirs[b[k]].strength; ++lostTheirs; }
+		wx = mine[a[0]].ax; wy = mine[a[0]].ay;
+	}
+	if (remove.empty()) return;
+	std::sort(remove.begin(), remove.end());
+	remove.erase(std::unique(remove.begin(), remove.end()), remove.end());
+	for (size_t r = remove.size(); r-- > 0; ) m_host->conquestParkedRemove(remove[r]);
+	// the nearest place, for the word
+	size_t nearTown = 0;
+	double best = 1.0e30;
+	for (size_t i = 0; i < m_towns.size(); ++i) {
+		const double d = (m_towns[i].ax - wx) * (m_towns[i].ax - wx) + (m_towns[i].ay - wy) * (m_towns[i].ay - wy);
+		if (d < best) { best = d; nearTown = i; }
+	}
+	log("conquest: a field battle near %s - lost %d, the enemy %d", m_towns[nearTown].nameUtf8.c_str(), lostMine, lostTheirs);
+	if (now - m_lastBattleNotice >= 10 * kSecond) {
+		m_lastBattleNotice = now;
+		UnicodeString text;
+		text.format(L"BATTLE near %ls: you lost %d, the enemy %d. (Fly there to fight it yourself!)", m_towns[nearTown].name.c_str(), lostMine, lostTheirs);
+		notice(text, 6);
+	}
 }
 
 void GXConquest::checkEnd()
@@ -1268,13 +1779,29 @@ void GXConquest::update()
 		m_bakeRid = m_host->conquestSend(M_PREBAKE, body);
 		m_bakeAsked = TRUE;
 	}
+	// the sites, once the towns are in (a server of protocol 9); again a minute later while it has none
+	if (m_regionHave && !m_sitesHave && m_host->conquestServerProtocol() >= 9 && (!m_sitesAsked || now - m_sitesAskedAt > 60 * kSecond)) {
+		std::string body;
+		const unsigned short km = (unsigned short)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15);
+		body.append((const char *)&km, 2);
+		m_sitesRid = m_host->conquestSend(M_SITES, body);
+		m_sitesAsked = TRUE;
+		m_sitesAskedAt = now;
+	}
 	if (!m_regionHave || now - m_lastCheck < kSecond) return;
 	m_lastCheck = now;
 	testAid();
 	marchParked();
 	checkTowns();
 	payIncome();
-	attacks();
+	siteEffects();
+	// the enemy: its commander (armies across the map), the old scripted counterattacks only with a server without
+	// the map's march (never now: kept for reference)
+	if (m_settings.conquestCounter && !m_won) {
+		commander();
+		enemyArrivals();
+		fieldBattles();
+	}
 	if (m_startPlaced && now - m_startFrame > 10 * kSecond) checkEnd();
 }
 
@@ -1337,9 +1864,14 @@ void GXConquest::drawHud(Bool debugOverlay)
 		const Int left = (Int)((m_attack.arriveAt - now) / kSecond) + 1;
 		text[2].format(L"ENEMY ATTACK on %ls in %d:%02d  (%d units from %ls)", m_towns[m_attack.target].name.c_str(), left / 60, left % 60,
 			m_attack.size, m_towns[m_attack.from].name.c_str());
-	} else if (m_settings.conquestCounter && !m_won && m_regionHave && now < m_nextAttack) {
-		const Int left = (Int)((m_nextAttack - now) / kSecond);
-		text[2].format(L"Next enemy move in about %d min", left / 60 + 1);
+	} else if (m_settings.conquestCounter && !m_won && m_regionHave && m_nextCommand > now) {
+		// the commander: its next move, and (a radio mast of the player's) what it has in reserve
+		const Int left = (Int)((m_nextCommand - now) / kSecond);
+		const Int sites = sitesOwned(SITE_POWER, OWNER_PLAYER) + sitesOwned(SITE_AIRPORT, OWNER_PLAYER) + sitesOwned(SITE_MILITARY, OWNER_PLAYER) +
+			sitesOwned(SITE_INDUSTRY, OWNER_PLAYER) + sitesOwned(SITE_HOSPITAL, OWNER_PLAYER) + sitesOwned(SITE_TOWER, OWNER_PLAYER) +
+			sitesOwned(SITE_STATION, OWNER_PLAYER);
+		if (intel()) text[2].format(L"Enemy command: next move in %d:%02d, %d in reserve  -  sites yours: %d", left / 60, left % 60, (Int)m_reserves, sites);
+		else text[2].format(L"Enemy command: next move in about %d min  -  sites yours: %d (a radio mast shows more)", left / 60 + 1, sites);
 	}
 	if (now < m_noticeUntil) text[3] = m_notice;
 	if (m_hud.empty()) {
