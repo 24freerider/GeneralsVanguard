@@ -3788,8 +3788,10 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	}
 
 	// Now map the zones in the map back into the collapsed zones.
-	for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
-		for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: column by column (map[i] is a column, contiguous in j): each cell on its
+	// own, so the order changes nothing; row by row it was a cache miss a cell on a big map (1600 x 1600: ~10 ms).
+	for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
+		for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
 			PathfindCell &cell = map[i][j];
 			cell.setZone(collapsedZones[cell.getZone()]);
 		}
@@ -3856,8 +3858,12 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	crusherRelabel.initIdentity(m_maxZone);
 	hierarchicalRelabel.initIdentity(m_maxZone);
 
-	for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
-		for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: column by column (map[i] is contiguous in j; row by row was a cache miss a
+	// cell). The same tables in any order: each merge is a pair of neighbouring cells (the zones were fixed above and are
+	// not changed here), and a merged set always keeps its LOWEST zone (resolveZones), so every class and its label are
+	// the same whatever order the pairs come in.
+	for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
+		for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
 			PathfindCell &r_thisCell = map[i][j];
 
 			if ( (r_thisCell.getConnectLayer() > LAYER_GROUND) &&
@@ -5952,8 +5958,8 @@ void Pathfinder::rebuildAfterWorldShift()
 	auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
 		return std::chrono::duration<double, std::milli>(b - a).count();
 	};
-	for (Int j = m_extent.lo.y; j <= m_extent.hi.y; j++) {
-		for (Int i = m_extent.lo.x; i <= m_extent.hi.x; i++) {
+	for (Int i = m_extent.lo.x; i <= m_extent.hi.x; i++) {		// a column is contiguous: down it
+		for (Int j = m_extent.lo.y; j <= m_extent.hi.y; j++) {
 			m_map[i][j].reset();
 		}
 	}
