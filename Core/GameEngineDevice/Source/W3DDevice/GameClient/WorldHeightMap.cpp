@@ -55,6 +55,11 @@
 
 #include "Common/file.h"
 
+#include <cstdio>		// GeneralsX: the stream's checks (fprintf), named rather than left to the PCH (Linux / macOS)
+#include <cstdlib>		// getenv
+#include <cstring>		// memmove, memcmp
+#include <vector>
+
 
 #define K_OBSOLETE_HEIGHT_MAP_VERSION 8
 

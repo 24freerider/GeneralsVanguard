@@ -58,6 +58,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>		// GeneralsX: fprintf, memcmp (the stream's checks), named rather than left to the PCH
+#include <cstring>
+#include <vector>
 #include "Common/GlobalData.h"
 #include "GameClient/GXNoShroud.h"
 #include "Common/PerfTimer.h"
