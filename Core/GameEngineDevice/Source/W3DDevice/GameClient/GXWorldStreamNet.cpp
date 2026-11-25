@@ -17,7 +17,8 @@
 */
 
 // FILE: GXWorldStreamNet.cpp /////////////////////////////////////////////////////////////////////
-// GeneralsX @feature ZeroHourEarth 13/11/2026 See GXWorldStreamNet.h. No engine headers here.
+// GeneralsX @feature ZeroHourEarth 13/11/2026 See GXWorldStreamNet.h. No engine headers here. Winsock on Windows,
+// BSD sockets on Linux, macOS and iOS (25/11/2026); the UTF-8 conversion is the same on all of them.
 //
 // Two things this file must not include, both because of the target's precompiled header, which is
 // in front of every source whether it wants it or not:
@@ -120,77 +121,149 @@ bool GXWorldSocket::recvAll(void *data, size_t size)
 	return size == 0;
 }
 
-std::wstring GXWorldUtf8ToWide(const std::string &utf8)
-{
-	if (utf8.empty()) {
-		return std::wstring();
-	}
-	const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), (int)utf8.size(), nullptr, 0);
-	std::wstring out((size_t)(n > 0 ? n : 0), L'\0');
-	if (n > 0) {
-		MultiByteToWideChar(CP_UTF8, 0, utf8.data(), (int)utf8.size(), &out[0], n);
-	}
-	return out;
-}
+#else	// Linux, macOS, iOS: BSD sockets (ZeroHourEarth 25/11/2026: was a stub - World Exploration reported "offline")
 
-std::string GXWorldWideToUtf8(const std::wstring &wide)
-{
-	if (wide.empty()) {
-		return std::string();
-	}
-	const int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(), (int)wide.size(), nullptr, 0, nullptr, nullptr);
-	std::string out((size_t)(n > 0 ? n : 0), '\0');
-	if (n > 0) {
-		WideCharToMultiByte(CP_UTF8, 0, wide.data(), (int)wide.size(), &out[0], n, nullptr, nullptr);
-	}
-	return out;
-}
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
-bool GXWorldKeyDown(GXWorldKey key)
+#if defined(MSG_NOSIGNAL)
+static const int kSendFlags = MSG_NOSIGNAL;		// Linux: a closed server is an error, not SIGPIPE
+#else
+static const int kSendFlags = 0;							// Apple: SO_NOSIGPIPE on the socket instead
+#endif
+
+static const size_t kNoSocket = (size_t)-1;
+
+GXWorldSocket::GXWorldSocket() : m_handle(kNoSocket), m_open(false) {}
+
+GXWorldSocket::~GXWorldSocket() { close(); }
+
+bool GXWorldSocket::open(const char *host, int port)
 {
-	// only while the game has the focus: the keys of another window are none of our business
-	HWND fg = GetForegroundWindow();
-	DWORD pid = 0;
-	if (fg == nullptr || (GetWindowThreadProcessId(fg, &pid), pid) != GetCurrentProcessId()) {
+	close();
+	const int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (s < 0) {
 		return false;
 	}
-	int vk = 0;
-	switch (key) {
-	case GXKEY_CTRL: vk = VK_CONTROL; break;
-	case GXKEY_F9: vk = VK_F9; break;
-	case GXKEY_F10: vk = VK_F10; break;
-	case GXKEY_PAGE_UP: vk = VK_PRIOR; break;
-	case GXKEY_PAGE_DOWN: vk = VK_NEXT; break;
-	case GXKEY_UP: vk = VK_UP; break;
-	case GXKEY_DOWN: vk = VK_DOWN; break;
-	case GXKEY_LEFT: vk = VK_LEFT; break;
-	case GXKEY_RIGHT: vk = VK_RIGHT; break;
-	case GXKEY_SHIFT: vk = VK_SHIFT; break;
-	default: return false;
+	sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons((unsigned short)port);
+	if (inet_pton(AF_INET, host, &addr.sin_addr) != 1 || connect(s, (const sockaddr *)&addr, sizeof(addr)) != 0) {
+		::close(s);
+		return false;
 	}
-	return (GetAsyncKeyState(vk) & 0x8000) != 0;
+	int on = 1;
+	setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+#if defined(SO_NOSIGPIPE)
+	setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#endif
+	m_handle = (size_t)s;
+	m_open = true;
+	return true;
 }
 
-#else	// not Windows: the prototype's world server link is not ported yet; the menu reports "offline"
-
-bool GXWorldKeyDown(GXWorldKey) { return false; }
-
-GXWorldSocket::GXWorldSocket() : m_handle(0), m_open(false) {}
-GXWorldSocket::~GXWorldSocket() {}
-bool GXWorldSocket::open(const char *, int) { return false; }
-void GXWorldSocket::close() { m_open = false; }
-bool GXWorldSocket::sendAll(const void *, size_t) { return false; }
-bool GXWorldSocket::recvAll(void *, size_t) { return false; }
-
-std::wstring GXWorldUtf8ToWide(const std::string &utf8) { return std::wstring(utf8.begin(), utf8.end()); }
-std::string GXWorldWideToUtf8(const std::wstring &wide)
+void GXWorldSocket::close()
 {
-	std::string out;
-	for (size_t i = 0; i < wide.size(); ++i) out.push_back(wide[i] < 128 ? (char)wide[i] : '?');
-	return out;
+	if (m_open) {
+		m_open = false;
+		const int s = (int)m_handle;
+		shutdown(s, SHUT_RDWR);	// both directions: a receive blocked in the network thread returns
+		::close(s);
+		m_handle = kNoSocket;
+	}
+}
+
+bool GXWorldSocket::sendAll(const void *data, size_t size)
+{
+	const char *p = (const char *)data;
+	while (size > 0 && m_open) {
+		const ssize_t n = send((int)m_handle, p, size > 0x40000 ? 0x40000 : size, kSendFlags);
+		if (n <= 0) {
+			return false;
+		}
+		p += n;
+		size -= (size_t)n;
+	}
+	return size == 0;
+}
+
+bool GXWorldSocket::recvAll(void *data, size_t size)
+{
+	char *p = (char *)data;
+	while (size > 0 && m_open) {
+		const ssize_t n = recv((int)m_handle, p, size > 0x40000 ? 0x40000 : size, 0);
+		if (n <= 0) {
+			return false;
+		}
+		p += n;
+		size -= (size_t)n;
+	}
+	return size == 0;
 }
 
 #endif
+
+// UTF-8 <-> wide, the same on every system (wchar_t is 16 bits on Windows - UTF-16, surrogate pairs past the BMP -
+// and 32 on the others). A malformed byte becomes U+FFFD.
+std::wstring GXWorldUtf8ToWide(const std::string &utf8)
+{
+	std::wstring out;
+	out.reserve(utf8.size());
+	const unsigned char *s = (const unsigned char *)utf8.data();
+	const size_t n = utf8.size();
+	for (size_t i = 0; i < n;) {
+		unsigned int c = s[i], cp = 0xFFFD;
+		size_t len = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 0;
+		if (len == 0 || i + len > n) { out.push_back((wchar_t)0xFFFD); ++i; continue; }
+		if (len == 1) cp = c;
+		else {
+			cp = c & (0xFF >> (len + 1));
+			bool ok = true;
+			for (size_t k = 1; k < len; ++k) {
+				if ((s[i + k] & 0xC0) != 0x80) { ok = false; break; }
+				cp = (cp << 6) | (s[i + k] & 0x3F);
+			}
+			if (!ok) { out.push_back((wchar_t)0xFFFD); ++i; continue; }
+		}
+		if (sizeof(wchar_t) == 2 && cp > 0xFFFF) {
+			cp -= 0x10000;
+			out.push_back((wchar_t)(0xD800 + (cp >> 10)));
+			out.push_back((wchar_t)(0xDC00 + (cp & 0x3FF)));
+		} else {
+			out.push_back((wchar_t)cp);
+		}
+		i += len;
+	}
+	return out;
+}
+
+std::string GXWorldWideToUtf8(const std::wstring &wide)
+{
+	std::string out;
+	out.reserve(wide.size());
+	for (size_t i = 0; i < wide.size(); ++i) {
+		unsigned int cp = (unsigned int)wide[i];
+		if (sizeof(wchar_t) == 2 && cp >= 0xD800 && cp < 0xDC00 && i + 1 < wide.size()) {
+			const unsigned int lo = (unsigned int)wide[i + 1];
+			if (lo >= 0xDC00 && lo < 0xE000) { cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00); ++i; }
+		}
+		if (cp < 0x80) out.push_back((char)cp);
+		else if (cp < 0x800) { out.push_back((char)(0xC0 | (cp >> 6))); out.push_back((char)(0x80 | (cp & 0x3F))); }
+		else if (cp < 0x10000) {
+			out.push_back((char)(0xE0 | (cp >> 12))); out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+			out.push_back((char)(0x80 | (cp & 0x3F)));
+		} else {
+			out.push_back((char)(0xF0 | (cp >> 18))); out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+			out.push_back((char)(0x80 | ((cp >> 6) & 0x3F))); out.push_back((char)(0x80 | (cp & 0x3F)));
+		}
+	}
+	return out;
+}
 
 bool GXWorldInflate(const unsigned char *packed, size_t packedSize, unsigned char *raw, size_t rawSize)
 {

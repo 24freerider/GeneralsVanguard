@@ -105,6 +105,35 @@
 #include "W3DDevice/GameClient/W3DRoadBuffer.h"
 #include "W3DDevice/GameClient/Module/W3DTreeDraw.h"
 
+#include "Common/GameEngine.h"
+#include "GameClient/KeyDefs.h"
+
+extern Bool gxWorldKeyHeld(Int key);		// GameClient.cpp: from the raw key messages, on every system
+extern void gxWorldKeysReleased();
+
+/** World Exploration's own keys, held now - only while the game has the focus (a key let go in another window never
+sends its key-up here: all are taken as up when the focus goes). */
+bool GXWorldKeyDown(GXWorldKey key)
+{
+	if (TheGameEngine == nullptr || !TheGameEngine->isActive()) {
+		gxWorldKeysReleased();
+		return false;
+	}
+	switch (key) {
+	case GXKEY_CTRL: return gxWorldKeyHeld(KEY_LCTRL) || gxWorldKeyHeld(KEY_RCTRL);
+	case GXKEY_SHIFT: return gxWorldKeyHeld(KEY_LSHIFT) || gxWorldKeyHeld(KEY_RSHIFT);
+	case GXKEY_F9: return gxWorldKeyHeld(KEY_F9);
+	case GXKEY_F10: return gxWorldKeyHeld(KEY_F10);
+	case GXKEY_PAGE_UP: return gxWorldKeyHeld(KEY_PGUP);
+	case GXKEY_PAGE_DOWN: return gxWorldKeyHeld(KEY_PGDN);
+	case GXKEY_UP: return gxWorldKeyHeld(KEY_UP);
+	case GXKEY_DOWN: return gxWorldKeyHeld(KEY_DOWN);
+	case GXKEY_LEFT: return gxWorldKeyHeld(KEY_LEFT);
+	case GXKEY_RIGHT: return gxWorldKeyHeld(KEY_RIGHT);
+	default: return false;
+	}
+}
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -3186,6 +3215,20 @@ void GXWorldStream::driveWithKeys()
 	Bool left = GXWorldKeyDown(GXKEY_LEFT), right = GXWorldKeyDown(GXKEY_RIGHT);
 	// ZHE_TESTARROWS=1: a test aid - Up held from 22 s to 34 s of the game, Left too from 27 s to 29 s (nobody at the keys)
 	static const Bool s_testArrows = getenv("ZHE_TESTARROWS") != nullptr && getenv("ZHE_TESTARROWS")[0] == '1';
+	// ZHE_TESTARROWS=2: the same as raw key messages (Up down at 22 s, up at 34 s): the way a real key takes on every
+	// system - the message stream, GameClient's held keys, GXWorldKeyDown
+	static const Bool s_testKeys = getenv("ZHE_TESTARROWS") != nullptr && getenv("ZHE_TESTARROWS")[0] == '2';
+	if (s_testKeys && TheMessageStream != nullptr && TheGameLogic->getFrame() % LOGICFRAMES_PER_SECOND == 0) {
+		const UnsignedInt s = TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND;
+		if (s == 22 || s == 34) {
+			GameMessage *msg = TheMessageStream->appendMessage(s == 22 ? GameMessage::MSG_RAW_KEY_DOWN : GameMessage::MSG_RAW_KEY_UP);
+			msg->appendIntegerArgument(KEY_UP);
+			msg->appendIntegerArgument(s == 22 ? KEY_STATE_DOWN : KEY_STATE_UP);
+			wsLog("test: the Up key %s (a raw key message), held now: %d", s == 22 ? "down" : "up", GXWorldKeyDown(GXKEY_UP) ? 1 : 0);
+		}
+	}
+	if (s_testKeys && TheGameLogic->getFrame() % (2 * LOGICFRAMES_PER_SECOND) == 0)
+		wsLog("test: Up held %d, focus %d", up ? 1 : 0, TheGameEngine != nullptr && TheGameEngine->isActive() ? 1 : 0);
 	if (s_testArrows) {
 		const UnsignedInt s = TheGameLogic->getFrame() / LOGICFRAMES_PER_SECOND;
 		up = up || (s >= 22 && s < 34);
