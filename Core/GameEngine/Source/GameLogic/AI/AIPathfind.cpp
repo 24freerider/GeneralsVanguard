@@ -3685,6 +3685,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 #endif
 #endif
 
+	const std::chrono::steady_clock::time_point gxT0 = std::chrono::steady_clock::now();
 	m_maxZone = 1;	// we start using zone 0 as a flag.
 	// GeneralsX: 24,000 -> 65,000: the zone field is 16 bits now (AIPathfind.h m_zone, m_maxZone and
 	// every zone table are UnsignedShort), and a 32-start map measured 20,262 zones before any building, so 32 bases would pass
@@ -3762,6 +3763,9 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	}
 
 	Int totalZones = m_maxZone;
+	// ZHE_TRACE: where calculateZones' time goes (a line per call on a big map)
+	static const Bool s_gxZoneTrace = getenv("ZHE_TRACE") != nullptr;
+	const std::chrono::steady_clock::time_point gxT1 = std::chrono::steady_clock::now();
 	// GeneralsX: [GXZONES]: the raw zone count against the labelling cap, each time it sets a new
 	// high for this process (a 32-start map runs close to it; past maxZones zones are merged into the last id).
 	{
@@ -3820,6 +3824,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 	allocateZones();
 
+	const std::chrono::steady_clock::time_point gxT2 = std::chrono::steady_clock::now();
 	for (xBlock=0; xBlock<xCount; xBlock++) {
 		for (yBlock=0; yBlock<yCount; yBlock++) {
 			IRegion2D bounds;
@@ -3839,6 +3844,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 		}
 	}
 
+	const std::chrono::steady_clock::time_point gxT3 = std::chrono::steady_clock::now();
 	// Determine water/ground equivalent zones, and ground/cliff equivalent zones.
 	for (i=0; i<m_zonesAllocated; i++) {
 		m_groundCliffZones[i] = i;
@@ -4001,6 +4007,13 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	flattenZones(m_groundRubbleZones, m_hierarchicalZones, m_maxZone);
 	flattenZones(m_terrainZones, m_hierarchicalZones, m_maxZone);
 	flattenZones(m_crusherZones, m_hierarchicalZones, m_maxZone);
+	if (s_gxZoneTrace && (Int)xCount * yCount > 10000) {
+		auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+			return std::chrono::duration<double, std::milli>(b - a).count();
+		};
+		fprintf(stderr, "[WORLD] zones: first pass %.1f, collapse %.1f, blocks %.1f, merge %.1f ms (%d zones)\n",
+			ms(gxT0, gxT1), ms(gxT1, gxT2), ms(gxT2, gxT3), ms(gxT3, std::chrono::steady_clock::now()), m_maxZone);
+	}
 
 #ifdef DEBUG_QPF
 #if defined(DEBUG_LOGGING)
@@ -6091,22 +6104,58 @@ void Pathfinder::gxClassifyTerrainRegion(const IRegion2D &cells)
 	// each cell by its corners (classifyMapCell: the terrain's cliff flags, its heights and the water lookup, all read
 	// only while the game thread waits here) - split over threads for a big region: the strip a shift of the 4 km window
 	// brings in is a million cells, ~180 ms on one thread
-	auto columns = [&](Int from, Int to) {
-		PathfindCell probe;
-		for (Int i = from; i < to; i++) {
-			for (Int j = y0; j <= y1; j++) {
-				classifyMapCell(i, j, &probe);
-				type[(size_t)(i - x0) * h + (j - y0)] = (UnsignedByte)probe.getType();
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: classifyMapCell's rules with each corner's water lookup done ONCE - a
+	// corner is shared by four cells, and the lookup (the chunk's water areas, then the water's and the ground's heights)
+	// was most of the cost. A corner (a, b) is at (a * S, b * S): classifyMapCell's j * S + S is the same float for these
+	// whole numbers, so every cell comes out as it did: water if any corner is under water, else cliff if the terrain
+	// marks its top-left corner, else clear.
+	const Int cw = w + 1, ch = h + 1;
+	std::vector<UnsignedByte> under((size_t)cw * ch);
+	auto corners = [&](Int from, Int to) {
+		for (Int a = from; a < to; a++) {
+			const Real x = (Real)(x0 + a) * PATHFIND_CELL_SIZE_F;
+			for (Int b = 0; b < ch; b++) {
+				under[(size_t)a * ch + b] = TheTerrainLogic->isUnderwater(x, (Real)(y0 + b) * PATHFIND_CELL_SIZE_F) ? 1 : 0;
 			}
 		}
 	};
-	// on the engine's persistent pool (GXParallel.h: each column writes only its own slots of type[], so the order of the
-	// chunks does not matter); a small region runs on this thread
+	auto columns = [&](Int from, Int to) {
+		for (Int i = from; i < to; i++) {
+			const Int a = i - x0;
+			const UnsignedByte *left = &under[(size_t)a * ch], *right = &under[(size_t)(a + 1) * ch];
+			const Real x = (Real)i * PATHFIND_CELL_SIZE_F;
+			for (Int j = y0; j <= y1; j++) {
+				const Int b = j - y0;
+				UnsignedByte t = (UnsignedByte)PathfindCell::CELL_CLEAR;
+				if (left[b] | left[b + 1] | right[b] | right[b + 1]) t = (UnsignedByte)PathfindCell::CELL_WATER;
+				else if (TheTerrainLogic->isCliffCell(x, (Real)j * PATHFIND_CELL_SIZE_F)) t = (UnsignedByte)PathfindCell::CELL_CLIFF;
+				type[(size_t)a * h + b] = t;
+			}
+		}
+	};
+	// on the engine's persistent pool (GXParallel.h: each column writes only its own slots, so the order of the chunks
+	// does not matter); a small region runs on this thread
 	if ((size_t)w * h < 65536) {
+		corners(0, cw);
 		columns(x0, x1 + 1);
 	} else {
+		auto cornerColumns = [&](int begin, int end) { corners(begin, end); };
+		gxParallelForEach(cw, 16, cornerColumns);
 		auto byColumn = [&](int begin, int end) { columns(x0 + begin, x0 + end); };
 		gxParallelForEach(w, 16, byColumn);
+	}
+	// ZHE_PFCHECK=1 (a test aid): every cell again by classifyMapCell itself, the differences counted
+	static const Bool s_check = getenv("ZHE_PFCHECK") != nullptr && getenv("ZHE_PFCHECK")[0] == '1';
+	if (s_check) {
+		Int diff = 0;
+		PathfindCell probe;
+		for (Int i = x0; i <= x1; i++) {
+			for (Int j = y0; j <= y1; j++) {
+				classifyMapCell(i, j, &probe);
+				if ((UnsignedByte)probe.getType() != type[(size_t)(i - x0) * h + (j - y0)]) ++diff;
+			}
+		}
+		fprintf(stderr, "[WORLD] pathfinder terrain check: %d x %d cells, %d different\n", w, h, diff);
 	}
 	const Int cliff = PathfindCell::CELL_CLIFF, clear = PathfindCell::CELL_CLEAR;
 	for (Int pass = 0; pass < 2; ++pass) {
