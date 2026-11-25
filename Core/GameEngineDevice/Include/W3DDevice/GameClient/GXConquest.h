@@ -119,6 +119,7 @@ private:
 		ObjectID lastFoes[3] = {};			// INVALID_ID (0)
 		Int seenUnits = -1, seenBuildings = 0;	///< the enemy in it when the window last had it (-1: never seen)
 		std::vector<double> blocks;		///< its roadblocks, absolute x, y pairs (the district map marks them)	///< the enemy left in it, when 3 or fewer (marked)
+		std::vector<ObjectID> militia;	///< the player's militia made for it at a counterattack in the window (alive or not)
 	};
 	struct Attack
 	{

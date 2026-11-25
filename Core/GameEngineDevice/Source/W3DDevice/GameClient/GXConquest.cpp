@@ -832,9 +832,33 @@ void GXConquest::launchAttack()
 			if (o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiAttackMoveToPosition(&mid, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
 		}
 		e->getDefaultTeam()->setActive();
-		text.format(L"The enemy attacks %ls: %d units!", t.name.c_str(), made);
+		// the town's militia takes up arms, as a reckoned fight counts it (one a 500 people, at most 10): the player's
+		// basic infantry in its middle, short of those of it still alive (made again for a fight, not for every one)
+		Int armed = 0;
+		{
+			const Int want = t.people / 500 < 10 ? t.people / 500 : 10;
+			Int alive = 0;
+			for (size_t i = 0; i < t.militia.size(); ) {
+				Object *m = TheGameLogic->findObjectByID(t.militia[i]);
+				if (m != nullptr && !m->isEffectivelyDead() && m->getControllingPlayer() == player()) { ++alive; ++i; }
+				else t.militia.erase(t.militia.begin() + i);
+			}
+			const Int army = m_settings.conquestArmy >= 0 && m_settings.conquestArmy <= 2 ? m_settings.conquestArmy : 0;
+			const char *kind = army == 1 ? "ChinaInfantryRedguard" : army == 2 ? "GLAInfantryRebel" : "AmericaInfantryRanger";
+			for (Int i = alive; i < want; ++i) {
+				Coord3D p;
+				if (!findSpot(mid, 0.0f, t.radius * 0.4f, 10.0f, &p)) continue;
+				Object *o = spawn(kind, player(), p, atan2f(at.y - p.y, at.x - p.x));
+				if (o == nullptr) continue;
+				t.militia.push_back(o->getID());
+				++armed;
+				if (o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiAttackMoveToPosition(&mid, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+			}
+		}
+		if (armed > 0) text.format(L"The enemy attacks %ls: %d units! %d of its people take up arms.", t.name.c_str(), made, armed);
+		else text.format(L"The enemy attacks %ls: %d units!", t.name.c_str(), made);
 		notice(text, 6);
-		log("conquest: %d attackers at %s (in the window)", made, t.nameUtf8.c_str());
+		log("conquest: %d attackers at %s (in the window), %d militia", made, t.nameUtf8.c_str(), armed);
 		return;
 	}
 	// reckoned: the player's units parked round the town, and its militia (one a 500 people, at most 10), against the group
