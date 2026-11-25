@@ -1237,7 +1237,9 @@ void GXConquest::commander()
 		if (score < bestScore) { bestScore = score; target = (Int)i; }
 	}
 	if (target < 0) return;
+	// its size by how far the player has come, and more when the reserves pile up (a strong enemy strikes hard)
 	Int size = (Int)floorf((5.0f + 2.0f * (Real)m_taken) * scale + 0.5f);
+	if (m_reserves > 15.0f) size += (Int)((m_reserves - 15.0f) / 2.0f);
 	size = size < 4 ? 4 : size > 30 ? 30 : size;
 	if (size > (Int)m_reserves) size = (Int)m_reserves;
 	raiseArmy(nearestEnemy((size_t)target, -1), target, size, FALSE);
