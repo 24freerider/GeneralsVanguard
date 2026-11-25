@@ -49,6 +49,7 @@
 
 #include "Common/GameCommon.h"
 #include "Common/GlobalData.h"
+#include "Common/MessageStream.h"		// the test aid's order (ZHE_CMAP=8)
 #include "Common/Money.h"
 #include "GameClient/Display.h"
 #include "Common/NameKeyGenerator.h"
@@ -913,7 +914,7 @@ void GXConquest::testAid()
 	// ZHE_CMAP: the district map - 1 pinned (M) from 15 s, 2 the camera raised to half its fade, 6 to the top
 	static const char s_map = getenv("ZHE_CMAP") != nullptr ? getenv("ZHE_CMAP")[0] : '0';
 	if (s_map != '0' && TheTacticalView != nullptr && TheGameLogic->getFrame() - m_startFrame == 15 * kSecond) {
-		if (s_map == '1' || s_map == '4') {
+		if (s_map == '1' || s_map == '4' || s_map == '8') {
 			mapPinRegion();
 		} else if (s_map == '3') {
 			// the player's units sent to the farthest enemy town (as a right click on the map does), the map up to watch
@@ -941,7 +942,31 @@ void GXConquest::testAid()
 		log("conquest: test - the district map (%c)", s_map);
 	}
 	// 4: the map pinned at 15 s, then at 20 s a click on the farthest enemy town (the jump: how long the ground takes)
-	if (s_map == '4' && TheTacticalView != nullptr && TheGameLogic->getFrame() - m_startFrame == 20 * kSecond && m_towns.size() > 1) {
+	// 8: as 4 (the base goes into the pocket), then at 44 s the map pinned, at 46 s a click on the base's house and a
+	// builder ordered from what it picks, as the command bar orders it; the base's units are logged every 10 s
+	if (s_map == '8' && TheTacticalView != nullptr && m_towns.size() > 1) {
+		const UnsignedInt since = TheGameLogic->getFrame() - m_startFrame;
+		if (since == 44 * kSecond) mapPinRegion();
+		if (since == 75 * kSecond) {		// home again: the base back out of the pocket
+			log("conquest: test - a click on home");
+			mapLookAt(m_towns[0].ax, m_towns[0].ay);
+		}
+		if (since == 46 * kSecond) {
+			if (m_mapBaseHits.empty()) log("conquest: test - no base house on the map");
+			else {
+				const Bool picked = mapSelectArmy(m_mapBaseHits[0].x, m_mapBaseHits[0].y - 4);
+				const Int army = m_settings.conquestArmy >= 0 && m_settings.conquestArmy <= 2 ? m_settings.conquestArmy : 0;
+				const ThingTemplate *what = TheThingFactory->findTemplate(AsciiString(kBuilder[army]), FALSE);
+				if (picked && what != nullptr) {
+					GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_QUEUE_UNIT_CREATE);
+					msg->appendIntegerArgument(what->getTemplateID());
+					msg->appendIntegerArgument(0);
+				}
+				log("conquest: test - the base's house clicked (%s), a %s ordered", picked ? "picked" : "missed", kBuilder[army]);
+			}
+		}
+	}
+	if ((s_map == '4' || s_map == '8') && TheTacticalView != nullptr && TheGameLogic->getFrame() - m_startFrame == 20 * kSecond && m_towns.size() > 1) {
 		size_t farthest = 1;
 		double farD = 0.0;
 		for (size_t i = 1; i < m_towns.size(); ++i) {

@@ -50,6 +50,16 @@ struct GXParkedView
 	Real speed;						///< its top speed, world units a second (0: unknown)
 };
 
+/** A building of the player's kept alive off the map while the window is away from it (the pocket), as the district
+map sees it. */
+struct GXPocketView
+{
+	ObjectID id;
+	double ax, ay;					///< its own place, absolute
+	Bool producer;					///< it makes units (a barracks, a factory, an airfield, a command centre)
+	Bool defence;						///< it fights (a base defence)
+};
+
 /** What the conquest needs from the streaming window (GXWorldStream). Positions the server knows are ABSOLUTE
 world units (the session's grid); the game's are the window's, which move with every shift. */
 class GXConquestHost
@@ -77,6 +87,8 @@ public:
 	virtual void conquestSendFar(Object *obj, double gx, double gy) = 0;
 	/// the district map: a parked unit picked (a click on its army) or not
 	virtual void conquestParkedSelect(Int index, Bool selected) = 0;
+	/// the player's buildings in the pocket (kept alive off the map while the window is away from them)
+	virtual void conquestPocket(Int playerIndex, std::vector<GXPocketView> &out) const = 0;
 };
 
 class GXConquest
@@ -94,6 +106,7 @@ public:
 	void regionReply(unsigned int rid, const std::string &body);	///< R_REGION
 	void drawHud(Bool debugOverlay);
 	Bool active() const { return m_active; }
+	void hostNotice(const UnicodeString &text, Int seconds) { notice(text, seconds); }	///< the window's word to the player
 	static Int radarAreas(Real *rects, Color *colors, Int max);	///< W3DRadar's gxRadarStreamAreas: the towns
 
 private:
@@ -195,6 +208,8 @@ private:
 	Bool mapSelectArmy(Int sx, Int sy);
 	struct ArmyHit { Int x, y; long long key; };
 	std::vector<ArmyHit> m_mapArmyHits;		///< the armies' squares as drawn last (screen), by their kilometre square
+	std::vector<ArmyHit> m_mapBaseHits;		///< the pocketed bases' marks as drawn last (screen), by their kilometre square
+	Int m_mapBaseCycle = 0;								///< the next of a base's producing buildings a click picks
 	void mapLookAt(double ax, double ay);
 	void mapOrder(double ax, double ay, Int town);
 	Real m_mapAlpha = 0.0f;

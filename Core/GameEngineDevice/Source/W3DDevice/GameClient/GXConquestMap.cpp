@@ -248,6 +248,35 @@ Bool GXConquest::mapSelectArmy(Int sx, Int sy)
 {
 	Player *me = player();
 	if (me == nullptr || TheInGameUI == nullptr || TheMessageStream == nullptr) return FALSE;
+	// a base away (its house): its producing buildings, one a click in turn - the command bar builds with the one picked
+	for (size_t i = 0; i < m_mapBaseHits.size(); ++i) {
+		const Int dx = m_mapBaseHits[i].x - sx, dy = m_mapBaseHits[i].y - (sy + 4);
+		if (dx * dx + dy * dy > 14 * 14) continue;
+		std::vector<GXPocketView> pocket;
+		m_host->conquestPocket(me->getPlayerIndex(), pocket);
+		std::vector<Object *> producers, others;
+		for (size_t k = 0; k < pocket.size(); ++k) {
+			if (armyKey(pocket[k].ax, pocket[k].ay) != m_mapBaseHits[i].key) continue;
+			Object *o = TheGameLogic->findObjectByID(pocket[k].id);
+			if (o == nullptr || o->getDrawable() == nullptr) continue;
+			(pocket[k].producer ? producers : others).push_back(o);
+		}
+		std::vector<Object *> &list = producers.empty() ? others : producers;
+		if (list.empty()) return FALSE;
+		Object *pick = list[(size_t)(m_mapBaseCycle++ % (Int)list.size())];
+		TheInGameUI->deselectAllDrawables();
+		TheInGameUI->selectDrawable(pick->getDrawable());
+		GameMessage *group = TheMessageStream->appendMessage(GameMessage::MSG_CREATE_SELECTED_GROUP);
+		group->appendBooleanArgument(TRUE);
+		group->appendObjectIDArgument(pick->getID());
+		UnicodeString text;
+		text.format(L"%ls picked (%d of %d at this base) - build in the command bar; what it makes comes out here. Click again: the next.",
+			pick->getTemplate()->getDisplayName().isEmpty() ? L"A building" : pick->getTemplate()->getDisplayName().str(),
+			(Int)((m_mapBaseCycle - 1) % (Int)list.size()) + 1, (Int)list.size());
+		notice(text, 6);
+		log("conquest: map - a base building picked: %s", pick->getTemplate()->getName().str());
+		return TRUE;
+	}
 	const ArmyHit *hit = nullptr;
 	Int best = 13 * 13;		// a little past the square's edge (7 + 2 border)
 	for (size_t i = 0; i < m_mapArmyHits.size(); ++i) {
@@ -908,6 +937,34 @@ void GXConquest::drawMap()
 		TheDisplay->drawFillRect((Int)x - r, (Int)y - r, 2 * r, 2 * r, withAlpha(fill, A));
 		if (i == 0) TheDisplay->drawFillRect((Int)x - 2, (Int)y - 2, 4, 4, withAlpha(0xFFFFFFFFu, A));	// the start
 		if (i < m_mapNames.size()) townLabels.push_back({ (Int)x, (Int)y + r + 3, i });
+	}
+	// THE BASE away (its buildings in the pocket, still working): a little house per kilometre square - a click picks
+	// its producing buildings in turn (their command bar builds; what they make comes out here, on the map)
+	m_mapBaseHits.clear();
+	if (me != nullptr) {
+		std::vector<GXPocketView> pocket;
+		m_host->conquestPocket(me->getPlayerIndex(), pocket);
+		std::map<long long, std::pair<double, double> > bases;
+		std::map<long long, Int> counts;
+		for (size_t k = 0; k < pocket.size(); ++k) {
+			const long long key = armyKey(pocket[k].ax, pocket[k].ay);
+			std::pair<double, double> &b = bases[key];
+			b.first += pocket[k].ax; b.second += pocket[k].ay;
+			++counts[key];
+		}
+		for (std::map<long long, std::pair<double, double> >::iterator it = bases.begin(); it != bases.end(); ++it) {
+			const Int n = counts[it->first];
+			Real x = 0.0f, y = 0.0f;
+			mapToScreen(it->second.first / n, it->second.second / n, &x, &y);
+			y -= 22.0f;		// above the town's square
+			m_mapBaseHits.push_back({ (Int)x, (Int)y, it->first });
+			const UnsignedInt pulse = (now / 3) % 20 < 10 ? 0xFFFFFFFFu : 0xFFB8D8FFu;
+			TheDisplay->drawFillRect((Int)x - 10, (Int)y - 6, 20, 15, withAlpha(0xFF000000u, A));
+			TheDisplay->drawFillRect((Int)x - 8, (Int)y - 4, 16, 11, withAlpha(0xFF3C82FFu, A));
+			TheDisplay->drawLine((Int)x - 11, (Int)y - 5, (Int)x, (Int)y - 14, 3.0f, withAlpha(pulse, A));		// the roof
+			TheDisplay->drawLine((Int)x, (Int)y - 14, (Int)x + 11, (Int)y - 5, 3.0f, withAlpha(pulse, A));
+			TheDisplay->drawFillRect((Int)x - 2, (Int)y + 1, 4, 6, withAlpha(0xFFFFFFFFu, A));						// the door
+		}
 	}
 	// where the camera is going after a click: a pulsing frame until the ground there is in
 	if (m_mapHold) {

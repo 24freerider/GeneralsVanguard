@@ -821,6 +821,7 @@ private:
 	{
 		if (index >= 0 && index < (Int)m_parkedUnits.size()) m_parkedUnits[(size_t)index].selected = selected;
 	}
+	virtual void conquestPocket(Int playerIndex, std::vector<GXPocketView> &out) const override;
 	virtual void conquestLog(const char *text) override { wsLog("%s", text); }
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
@@ -1004,6 +1005,25 @@ private:
 		Real speed;						///< its locomotor's top speed when it was parked, world units a second (0: unknown)
 	};
 	std::vector<ParkedUnit> m_parkedUnits;
+	// THE POCKET (the conquest): the player's buildings the window leaves are not parked (destroyed and made again) but
+	// kept alive far off the map, where nothing on it sees them (the engine's OFF_MAP: nothing on the map targets them,
+	// they target nothing on it) - so their production, upgrades, power, the general's powers' timers and whoever is
+	// inside them go on. A unit they make is put on the district map at its building's real place (parked there, to be
+	// picked and sent); the buildings come back to their places with the window. Pocketed supply centres keep the
+	// parked gatherers near them hauling, reckoned (pocketUpdate).
+	struct PocketEntry { ObjectID id; double ax, ay; Real angle; Int slot; };
+	std::vector<PocketEntry> m_pocket;
+	static constexpr Real kPocketOrigin = -400000.0f;		///< window units: ~100 km past the window, past the far land too
+	static constexpr Real kPocketGuard = -100000.0f;		///< anything further out than this is in the pocket
+	static constexpr Real kPocketStep = 900.0f;				///< between two pocketed buildings (room for a factory's door)
+	UnsignedInt m_pocketMined = 0;										///< the frame the pocket's reckoned hauling was last paid
+	Bool m_pocketToldMining = FALSE;
+	Bool pocketWanted(const Object *obj) const;
+	void pocketObject(Object *obj);
+	void pocketRestore();
+	void pocketUpdate();		///< every few frames: the units the pocket made out onto the map; the reckoned hauling
+	Coord3D pocketSpot(Int slot) const;
+	static Bool inPocket(const Coord3D *p) { return p->x < kPocketGuard || p->y < kPocketGuard; }
 	/// restored units whose goal lies past the window: sent on towards it (to the window's edge) after every shift
 	struct FarGoal { ObjectID obj; double gx, gy; double ix, iy; };	///< (ix, iy): the edge point it was last sent to, absolute
 	std::vector<FarGoal> m_farGoals;
@@ -1116,6 +1136,9 @@ void GXWorldStream::dropChunks()
 	m_requested.clear();
 	m_createQueue.clear();
 	m_parkedUnits.clear();
+	m_pocket.clear();				// (its buildings go with the game)
+	m_pocketMined = 0;
+	m_pocketToldMining = FALSE;
 	m_farGoals.clear();
 }
 
@@ -2953,6 +2976,8 @@ void GXWorldStream::parkUnitsOutside()
 		if (obj->isDestroyed() || obj->isContained() || obj->isEffectivelyDead() || world.find(obj->getID()) != world.end()) continue;
 		if (obj->isKindOf(KINDOF_PROJECTILE) || obj->isKindOf(KINDOF_INERT) || obj->isKindOf(KINDOF_BRIDGE) ||
 				obj->isKindOf(KINDOF_BRIDGE_TOWER)) continue;
+		if (inPocket(obj->getPosition())) continue;		// the pocket's (its buildings; what they make goes out by pocketUpdate)
+		if (pocketWanted(obj)) { pocketObject(obj); continue; }		// a building of the player's: alive, in the pocket
 		out.push_back(obj);
 	}
 	parkObjects(out);
@@ -3042,6 +3067,165 @@ void GXWorldStream::parkObjects(const std::vector<Object *> &out)
 		wsLog("unit parked: %s of player %d at %.0f,%.0f, health %.0f, speed %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay,
 			u.health, u.speed);
 		TheGameLogic->destroyObject(obj);
+	}
+}
+
+// ---- THE POCKET (see PocketEntry) -----------------------------------------------------------------------------------
+Bool GXWorldStream::pocketWanted(const Object *obj) const
+{
+	if (!m_conquest.active() || obj == nullptr || ThePlayerList == nullptr) return FALSE;
+	if (obj->getControllingPlayer() == nullptr || obj->getControllingPlayer() != ThePlayerList->getLocalPlayer()) return FALSE;
+	if (!obj->isKindOf(KINDOF_STRUCTURE)) return FALSE;
+	// a mine or a trap stays a thing of its place (parked, as before)
+	return !obj->isKindOf(KINDOF_MINE) && !obj->isKindOf(KINDOF_BOOBY_TRAP) && !obj->isKindOf(KINDOF_DEMOTRAP);
+}
+
+Coord3D GXWorldStream::pocketSpot(Int slot) const
+{
+	Coord3D p;
+	p.x = kPocketOrigin - (Real)(slot % 16) * kPocketStep;
+	p.y = kPocketOrigin - (Real)(slot / 16) * kPocketStep;
+	p.z = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(0.0f, 0.0f) : 0.0f;		// (off the map: the edge's)
+	return p;
+}
+
+void GXWorldStream::pocketObject(Object *obj)
+{
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	PocketEntry e;
+	e.id = obj->getID();
+	e.ax = (double)m_winCx * chunkUnits + obj->getPosition()->x;
+	e.ay = (double)m_winCy * chunkUnits + obj->getPosition()->y;
+	e.angle = obj->getOrientation();
+	// the first free slot
+	e.slot = 0;
+	for (Bool taken = TRUE; taken; ) {
+		taken = FALSE;
+		for (size_t k = 0; k < m_pocket.size(); ++k) if (m_pocket[k].slot == e.slot) { taken = TRUE; ++e.slot; break; }
+	}
+	if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->removeObjectFromPathfindMap(obj);
+	const Coord3D p = pocketSpot(e.slot);
+	obj->setPosition(&p);		// (OFF_MAP now: Object::setPosition)
+	m_pocket.push_back(e);
+	wsLog("pocket: %s kept off the map (its place %.0f,%.0f, slot %d)", obj->getTemplate()->getName().str(), e.ax, e.ay, e.slot);
+}
+
+void GXWorldStream::pocketRestore()
+{
+	if (m_pocket.empty() || TheGameLogic == nullptr) return;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR, extent = m_window * chunkUnits, inset = 0.5f * chunkUnits;
+	for (size_t k = 0; k < m_pocket.size();) {
+		const PocketEntry &e = m_pocket[k];
+		Object *obj = TheGameLogic->findObjectByID(e.id);
+		if (obj == nullptr || obj->isEffectivelyDead() || obj->isDestroyed()) {
+			wsLog("pocket: a building gone from the pocket (id %u)", (UnsignedInt)e.id);
+			m_pocket[k] = m_pocket.back(); m_pocket.pop_back();
+			continue;
+		}
+		Coord3D pos;
+		pos.x = (Real)(e.ax - (double)m_winCx * chunkUnits);
+		pos.y = (Real)(e.ay - (double)m_winCy * chunkUnits);
+		if (pos.x < inset || pos.y < inset || pos.x > extent - inset || pos.y > extent - inset) { ++k; continue; }
+		pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
+		obj->setOrientation(e.angle);
+		obj->setPosition(&pos);
+		if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->addObjectToPathfindMap(obj);
+		wsLog("pocket: %s back at its place %.0f,%.0f", obj->getTemplate()->getName().str(), e.ax, e.ay);
+		m_pocket[k] = m_pocket.back(); m_pocket.pop_back();
+	}
+}
+
+void GXWorldStream::pocketUpdate()
+{
+	if (m_pocket.empty() || TheGameLogic == nullptr || ThePlayerList == nullptr) return;
+	Player *me = ThePlayerList->getLocalPlayer();
+	if (me == nullptr) return;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR, extent = m_window * chunkUnits;
+	// THE UNITS IT MADE: out of the pocket, to their building's place - parked there (the district map shows them)
+	std::vector<Object *> made;
+	for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
+		if (o->getControllingPlayer() != me || o->isKindOf(KINDOF_STRUCTURE) || o->isKindOf(KINDOF_PROJECTILE) ||
+				o->isContained() || o->isEffectivelyDead() || o->isDestroyed() || !inPocket(o->getPosition())) continue;
+		made.push_back(o);
+	}
+	for (size_t m = 0; m < made.size(); ++m) {
+		Object *o = made[m];
+		// its building: the pocketed one nearest it
+		const PocketEntry *home = nullptr;
+		Real best = 1.0e30f;
+		for (size_t k = 0; k < m_pocket.size(); ++k) {
+			const Coord3D s = pocketSpot(m_pocket[k].slot);
+			const Real dx = s.x - o->getPosition()->x, dy = s.y - o->getPosition()->y;
+			if (dx * dx + dy * dy < best) { best = dx * dx + dy * dy; home = &m_pocket[k]; }
+		}
+		if (home == nullptr) continue;
+		if (o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiIdle(CMD_FROM_AI);
+		// a step out of its door, a little to the side (not all on one spot)
+		const Real ang = (Real)((o->getID() * 2654435761u) % 628u) / 100.0f;
+		Coord3D pos;
+		pos.x = (Real)(home->ax - (double)m_winCx * chunkUnits) + cosf(ang) * 140.0f;
+		pos.y = (Real)(home->ay - (double)m_winCy * chunkUnits) + sinf(ang) * 140.0f;
+		pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
+		o->setPosition(&pos);
+		const Bool outside = pos.x < 0.0f || pos.y < 0.0f || pos.x >= extent || pos.y >= extent;
+		wsLog("pocket: %s made, out at its building's place %.0f,%.0f%s", o->getTemplate()->getName().str(),
+			(double)m_winCx * chunkUnits + pos.x, (double)m_winCy * chunkUnits + pos.y, outside ? " (parked there)" : "");
+		if (outside) {
+			const size_t before = m_parkedUnits.size();
+			std::vector<Object *> one(1, o);
+			parkObjects(one);
+			for (size_t k = before; k < m_parkedUnits.size(); ++k) { m_parkedUnits[k].hasGoal = FALSE; m_parkedUnits[k].selected = FALSE; }
+		}
+		UnicodeString text;
+		text.format(L"%ls ready at your base - pick it on the map (M) and send it.",
+			o->getTemplate()->getDisplayName().isEmpty() ? L"A unit" : o->getTemplate()->getDisplayName().str());
+		m_conquest.hostNotice(text, 5);
+	}
+	// THE HAULING, reckoned: a pocketed supply centre pays for the gatherers parked within 3 km of it, $100 a minute
+	// each (about a supply truck's trips), at most 8 - the supply lines run on while the camera is at the front
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (m_pocketMined == 0) m_pocketMined = now;
+	if (now - m_pocketMined < 60 * (UnsignedInt)LOGICFRAMES_PER_SECOND) return;
+	m_pocketMined = now;
+	Int gatherers = 0;
+	for (size_t k = 0; k < m_pocket.size(); ++k) {
+		Object *c = TheGameLogic->findObjectByID(m_pocket[k].id);
+		if (c == nullptr || !c->isKindOf(KINDOF_FS_SUPPLY_CENTER)) continue;
+		for (size_t i = 0; i < m_parkedUnits.size(); ++i) {
+			const ParkedUnit &u = m_parkedUnits[i];
+			if (u.player != me->getPlayerIndex()) continue;
+			const double dx = u.ax - m_pocket[k].ax, dy = u.ay - m_pocket[k].ay;
+			if (dx * dx + dy * dy > 12000.0 * 12000.0) continue;
+			const ThingTemplate *t = TheThingFactory->findTemplate(AsciiString(u.tmpl.c_str()), FALSE);
+			if (t != nullptr && t->isKindOf(KINDOF_HARVESTER)) ++gatherers;
+		}
+	}
+	gatherers = gatherers > 8 ? 8 : gatherers;
+	if (gatherers > 0 && me->getMoney() != nullptr) {
+		me->getMoney()->deposit((UnsignedInt)(100 * gatherers), FALSE);
+		wsLog("pocket: %d gatherers hauled $%d (reckoned)", gatherers, 100 * gatherers);
+		if (!m_pocketToldMining) {
+			m_pocketToldMining = TRUE;
+			UnicodeString text;
+			text.format(L"Your supply lines run on while you are away: +$%d a minute.", 100 * gatherers);
+			m_conquest.hostNotice(text, 6);
+		}
+	}
+}
+
+void GXWorldStream::conquestPocket(Int playerIndex, std::vector<GXPocketView> &out) const
+{
+	out.clear();
+	for (size_t k = 0; k < m_pocket.size(); ++k) {
+		Object *o = TheGameLogic != nullptr ? TheGameLogic->findObjectByID(m_pocket[k].id) : nullptr;
+		if (o == nullptr || o->getControllingPlayer() == nullptr || o->getControllingPlayer()->getPlayerIndex() != playerIndex) continue;
+		GXPocketView v;
+		v.id = o->getID();
+		v.ax = m_pocket[k].ax; v.ay = m_pocket[k].ay;
+		v.producer = o->isKindOf(KINDOF_FS_BARRACKS) || o->isKindOf(KINDOF_FS_FACTORY) || o->isKindOf(KINDOF_FS_AIRFIELD) ||
+			o->isKindOf(KINDOF_COMMANDCENTER) || o->isKindOf(KINDOF_FS_SUPPLY_CENTER);
+		v.defence = o->isKindOf(KINDOF_FS_BASE_DEFENSE);
+		out.push_back(v);
 	}
 }
 
@@ -4330,6 +4514,20 @@ Int GXWorldStream::conquestParkedNear(double ax, double ay, Real radius, Int pla
 		m_parkedUnits[i] = m_parkedUnits.back();
 		m_parkedUnits.pop_back();
 	}
+	// the pocket's buildings there: a base defence fights as three; the town lost, they are lost with it
+	for (size_t k = 0; k < m_pocket.size();) {
+		const PocketEntry &e = m_pocket[k];
+		Object *o = TheGameLogic != nullptr ? TheGameLogic->findObjectByID(e.id) : nullptr;
+		const double dx = e.ax - ax, dy = e.ay - ay;
+		if (o == nullptr || o->getControllingPlayer() == nullptr || o->getControllingPlayer()->getPlayerIndex() != playerIndex ||
+				dx * dx + dy * dy > r2) { ++k; continue; }
+		if (o->isKindOf(KINDOF_FS_BASE_DEFENSE)) n += 3;
+		if (!remove) { ++k; continue; }
+		wsLog("conquest: pocketed %s lost with its town", o->getTemplate()->getName().str());
+		TheGameLogic->destroyObject(o);
+		m_pocket[k] = m_pocket.back();
+		m_pocket.pop_back();
+	}
 	return n;
 }
 
@@ -5251,7 +5449,16 @@ Int GXWorldStream::radarDots(Coord3D *pos, Bool *always, Int max)
 		always[n] = TRUE;
 		++n;
 	}
+	// the base in the pocket: a dot at its own place (on the radar's edge, the way home)
+	for (size_t k = 0; k < self->m_pocket.size() && n < max; ++k) {
+		pos[n].x = (Real)(self->m_pocket[k].ax - self->m_winCx * chunkUnits);
+		pos[n].y = (Real)(self->m_pocket[k].ay - self->m_winCy * chunkUnits);
+		pos[n].z = 0.0f;
+		always[n] = TRUE;
+		++n;
+	}
 	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr && n < max; obj = obj->getNextObject()) {
+		if (inPocket(obj->getPosition())) continue;
 		if (obj->getControllingPlayer() != local || obj->isEffectivelyDead() || obj->isKindOf(KINDOF_STRUCTURE) ||
 				obj->isKindOf(KINDOF_PROJECTILE) || obj->isKindOf(KINDOF_INERT) || obj->isContained()) continue;
 		if (!obj->isKindOf(KINDOF_INFANTRY) && !obj->isKindOf(KINDOF_VEHICLE) && !obj->isKindOf(KINDOF_AIRCRAFT)) continue;
@@ -5581,12 +5788,13 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
 		AIUpdateInterface *ai = obj->getAIUpdateInterface();
 		if (ai != nullptr && ai->isMoving() && ai->getGoalPosition() != nullptr && !ai->isAttacking() &&
-				m_zByObject.find(obj->getID()) == m_zByObject.end()) {
+				!inPocket(obj->getPosition()) && m_zByObject.find(obj->getID()) == m_zByObject.end()) {
 			goals.push_back(std::make_pair(obj->getID(), *ai->getGoalPosition()));
 		}
 	}
 	for (Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject()) {
 		Coord3D pos = *obj->getPosition();
+		if (inPocket(&pos)) continue;		// the pocket is no place of the world: it stays where it is
 		pos.x -= dx;
 		pos.y -= dy;
 		obj->setPosition(&pos);
@@ -5660,6 +5868,7 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	// the window came back to stand again where they stood
 	parkUnitsOutside();
 	restoreParkedUnits();
+	pocketRestore();
 	// the drawn roads move with the ground now; the strip that came in gets its roads a moment later
 	const double tTerrain = wsNow();
 	if (TheTerrainRenderObject != nullptr) TheTerrainRenderObject->streamTranslateRoads(-dx, -dy);
@@ -5904,6 +6113,17 @@ void GXWorldStream::logicUpdateBody()
 
 	Coord3D focus;
 	Real heading = 0.0f;
+	// the camera sent into the pocket (a hotkey to a building there, a radar event of its): back where it was - the
+	// window must never go there (it would stream the land 100 km off)
+	if (focusPoint(&focus, &heading) && inPocket(&focus) && TheTacticalView != nullptr) {
+		Coord3D back = m_lastFocus;
+		if (!m_haveLastFocus || inPocket(&back)) {
+			back.x = back.y = 0.5f * m_window * m_n * MAP_XY_FACTOR;		// the window's middle
+		}
+		back.z = TheTerrainLogic->getGroundHeight(back.x, back.y);
+		TheTacticalView->lookAt(&back);
+		wsLog("pocket: the camera was sent into the pocket - back in the window");
+	}
 	if (focusPoint(&focus, &heading)) {
 		const Real chunkUnits = m_n * MAP_XY_FACTOR;
 		const Int mid = m_window / 2;
@@ -6016,6 +6236,7 @@ void GXWorldStream::logicUpdateBody()
 			edgePark();						// the conquest's armies at the edge on their way past it
 			parkUnitsOutside();		// a unit that drove off the window's edge by itself
 			restoreParkedUnits();
+			pocketRestore();
 
 			static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
 			// ZHE_PATHTEST=1: can the player's first unit go 250 units each way? (a move order checks exactly this)
@@ -6085,6 +6306,7 @@ void GXWorldStream::logicUpdateBody()
 	m_cost.total += m_cost.create;
 	zombieUpdate();
 	m_conquest.update();
+	if (TheGameLogic->getFrame() % 5 == 0) pocketUpdate();		// what the pocketed buildings made, out onto the map
 	trafficUpdate();
 	trainUpdate();
 	ambienceUpdate();
