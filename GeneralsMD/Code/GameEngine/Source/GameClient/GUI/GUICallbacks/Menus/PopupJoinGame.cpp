@@ -71,6 +71,8 @@
 #include "GameClient/GXChatLine.h"			// GXLobbyLANAPI::OnChat: stamp, room slot, emote name
 #include "GameClient/GXLobbyCommands.h"		// GXLobbyLANAPI::OnChat: role decoration, separator, stamp
 #include "GameClient/LanguageFilter.h"
+#include "GameClient/DesyncReport.h"		// gxHoldLobbyNotice: the desync facts it keeps
+#include "Common/Diagnostic/SimulationId.h"	// SIMID_WARN_*
 
 
 //-----------------------------------------------------------------------------
@@ -479,6 +481,45 @@ static const UnsignedInt GX_CHAT_ROSTER_REFRESH_MS = 4000;
 /** LANAPI with the password prompt wired in. See the note on GXCreateLobbyLANAPI in
 	* GUICallbacks.h for why this is a subclass and not a hook in LANAPI itself. */
 //-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: Lobby notices the digest words (LANAPIhandlers.cpp: PostSimWarningsToChat,
+// PostHostCameraNoticeToChat) held out of the chat, because what they say is not true or not useful yet:
+//   * different game archives / a different system math library matter only if the game desyncs, so the desync
+//     report says them (DesyncReportNoteDifference) instead of every mixed lobby;
+//   * the host's camera range binds players, not observers, and a seat becomes an observer only after the join that
+//     raised the line - the joiner's "apply to everyone" and the host's "their view will match yours" alike - so a
+//     player is told at the match start instead (GXHostCamera::takeHostCameraNotice) and the host is not told at all:
+//     his own camera never moves.
+// OnChat is given only the text, so the text is matched: the English fallbacks, as LAN:CameraMismatch and
+// LAN:CameraMismatchHost are in no string table. scripts/test/lobby-held-notices-test.sh pins these literals to the
+// digested ones, so a reworded notice fails that test rather than quietly reaching the chat again.
+//-------------------------------------------------------------------------------------------------
+static const WideChar GX_NOTICE_ASSET[] = L"Note: not every machine here has the same game archives loaded (mods?). That normally plays fine - if this game desyncs, it is the first thing to check.";
+static const WideChar GX_NOTICE_PLATFORM[] = L"Note: another machine here uses a different system math library. That is expected in a mixed-platform game and has not caused a known desync - worth mentioning only if this game does desync.";
+static const WideChar GX_NOTICE_HOSTCAM_PREFIX[] = L"The host's camera limits apply to everyone in this game: ";
+static const WideChar GX_NOTICE_HOSTCAM_HOST_SUFFIX[] = L" govern this game, so their view will match yours.";
+
+/// TRUE when `message` is one of the notices above: it is logged, its desync fact kept, and it is not drawn.
+static Bool gxHoldLobbyNotice( const UnicodeString &message )
+{
+	UnsignedInt fact = 0;
+	if( message.compare( GX_NOTICE_ASSET ) == 0 )
+		fact = SIMID_WARN_ASSET;
+	else if( message.compare( GX_NOTICE_PLATFORM ) == 0 )
+		fact = SIMID_WARN_PLATFORM;
+	else if( !message.startsWith( GX_NOTICE_HOSTCAM_PREFIX ) && !message.endsWith( GX_NOTICE_HOSTCAM_HOST_SUFFIX ) )
+		return FALSE;
+
+	if( fact != 0 )
+		DesyncReportNoteDifference( fact );
+	AsciiString plain;
+	plain.translate( message );
+	fprintf( stderr, "[GXLOBBYNOTE] held (%s): %s\n", fact != 0 ? "for the desync report" : "players are told at the start",
+		plain.str() );
+	fflush( stderr );
+	return TRUE;
+}
+
 class GXLobbyLANAPI : public LANAPI
 {
 public:
@@ -523,6 +564,25 @@ public:
 			s_createRefused = TRUE;
 			OnGameCreate( RET_BUSY );
 		}
+		// GX_TEST_CHAT_NOTES=1 (test builds only): once, in the game setup, three of this client's own notices
+		// (the digest's INI-parse and no-git warnings, the Host Cheats refusal) so the chat box's tag column and
+		// wrapping can be photographed without a mixed-platform lobby to raise them. Real wordings, so the picture
+		// is of lines a player can meet; none of the held ones (gxHoldLobbyNotice), which would not be drawn.
+		static Bool s_notesPosted = FALSE;
+		if( !s_notesPosted && !m_inLobby && m_currentGame != nullptr && !m_currentGame->isGameInProgress()
+			&& listboxChatWindowLanGame != nullptr && getenv( "GX_TEST_CHAT_NOTES" ) != nullptr )
+		{
+			s_notesPosted = TRUE;
+			OnChat( UnicodeString::TheEmptyString, m_localIP,
+				UnicodeString( L"Warning: the other machine parses INI decimal numbers differently. If the game desyncs, this is the likely cause." ),
+				LANCHAT_SYSTEM );
+			OnChat( UnicodeString::TheEmptyString, m_localIP,
+				UnicodeString( L"Warning: one of these builds has no git information, so its source code could not be compared." ),
+				LANCHAT_SYSTEM );
+			OnChat( UnicodeString::TheEmptyString, m_localIP,
+				UnicodeString( L"Left the game: the host's Host Cheats setting at the start did not match this lobby's." ),
+				LANCHAT_SYSTEM );
+		}
 #endif
 		if( m_inLobby || m_currentGame == nullptr )
 			return;
@@ -549,6 +609,10 @@ public:
 
 	virtual void OnChat( UnicodeString player, UnsignedInt ip, UnicodeString message, ChatType format ) override
 	{
+		// Before the window test: the base drops a line with no window to draw it in, and a held fact must not go with it.
+		if( format == LANCHAT_SYSTEM && ( ip == 0 || ip == m_localIP ) && gxHoldLobbyNotice( message ) )
+			return;
+
 		GameWindow *chatWindow = nullptr;
 		if( m_inLobby )
 			chatWindow = listboxChatWindow;
@@ -595,6 +659,8 @@ public:
 	/// a column, which in a two-column box is the time column; they are moved into the text column.
 	virtual void OnGameCreate( ReturnType ret ) override
 	{
+		if( ret == RET_OK )
+			DesyncReportClearDifferences();	// a new game setup: what an earlier one noticed is not about this one
 		const Bool lobby = m_inLobby;
 		LANAPI::OnGameCreate( ret );
 		if( lobby && listboxChatWindow != nullptr )
@@ -658,6 +724,9 @@ public:
 			LANAPI::OnGameJoin( ret, theGame );
 			return;
 		}
+
+		if( ret == RET_OK )
+			DesyncReportClearDifferences();	// before the deferred notices of this join arrive (flushPendingSimWarnings)
 
 		// RET_GAME_GONE and RET_TIMEOUT are reported verbatim, not flattened into the prompt's refusal line: that would
 		// hide a host that quit or a lost datagram ("check the password" forever). RET_TIMEOUT is where

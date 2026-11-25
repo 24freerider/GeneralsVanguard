@@ -76,5 +76,6 @@ protected:
 
 	Real m_mapMinZ;	///< Minimum terrain z value.
 	Real m_mapMaxZ;	///< Maximum terrain z value.
+	Int m_mapBorderSize;	///< GeneralsX: the map file's border in cells, logic's own copy (getExtentIncludingBorder).
 
 };

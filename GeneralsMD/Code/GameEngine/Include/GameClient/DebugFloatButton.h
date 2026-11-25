@@ -51,3 +51,6 @@ void DebugFloatButtonDestroy( void );
 /// Create that ran too early, and closes out a drag whose mouse-up landed off the widget.
 /// Cheap — two integer compares in the steady state. Call from GameClient::update().
 void DebugFloatButtonUpdate( void );
+
+/// GeneralsX @feature Where the widget is on screen, so HUD panels can keep clear of it. FALSE when it is not shown.
+Bool DebugFloatButtonRect( Int *x, Int *y, Int *width, Int *height );

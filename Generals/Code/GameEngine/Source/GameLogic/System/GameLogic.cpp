@@ -119,6 +119,7 @@
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/GameInfo.h"
+#include "Common/GXHostCheats.h"	// GeneralsX: host cheats (startNewGame)
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
 
@@ -1397,10 +1398,15 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	m_gxAdminSlotMask = ( !loadingSaveGame && TheGameInfo != nullptr ) ? TheGameInfo->getGxAdminMask() : 0;
 	memset( m_gxAdminKeys, 0, sizeof( m_gxAdminKeys ) );
 	memset( m_gxAdminSeq, 0, sizeof( m_gxAdminSeq ) );
-	m_gxAdminSeed = ( m_gxAdminSlotMask != 0 ) ? (UnsignedInt)TheGameInfo->getSeed() : 0;
 	for ( Int i = 0; i < MAX_SLOTS; ++i )
 		if ( ( m_gxAdminSlotMask & ( (UnsignedInt64)1 << i ) ) != 0 )
 			memcpy( m_gxAdminKeys[i], TheGameInfo->getGxAdminKey( i ), 32 );
+	// GeneralsX: HOST CHEATS - the host's slot and the key the start stamped for it join them when the match settings
+	// turned Host Cheats on (Common/GXHostCheats.h). Same rule: a new game's options, never a save load.
+	if ( !loadingSaveGame && TheGameInfo != nullptr )
+		m_gxAdminSlotMask = (UnsignedInt64)gxHostCheatsFold( m_gxAdminSlotMask, m_gxAdminKeys,
+			TheGameInfo->getGxHostCheats() == TRUE, TheGameInfo->getGxHostKey() );
+	m_gxAdminSeed = ( m_gxAdminSlotMask != 0 ) ? (UnsignedInt)TheGameInfo->getSeed() : 0;
 
 	checkForDuplicateColors( TheGameInfo );
 

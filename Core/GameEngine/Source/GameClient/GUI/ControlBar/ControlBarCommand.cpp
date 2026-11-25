@@ -55,6 +55,7 @@
 #include "GameClient/InGameUI.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/HintSpy.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetPushButton.h"
@@ -493,7 +494,7 @@ void ControlBar::populateCommand( Object *obj )
 		// if a rally point is set, show the rally point, if we don't have it set hide any rally
 		// point we might have visible
 		//
-		showRallyPoint( exit->getRallyPoint() );
+		showRallyPoint( gxRallyPointToShow( obj->getID(), exit->getRallyPoint() ) );	// GeneralsX: one sent and not yet run shows at once (HintSpy.h)
 
 	}
 
@@ -1430,6 +1431,18 @@ CommandAvailability ControlBar::getCommandAvailability( const CommandButton *com
 			// sanity
 			DEBUG_ASSERTCRASH( command->getSpecialPowerTemplate() != nullptr,
 												 ("The special power in the command '%s' is null", command->getName().str()) );
+#if RTS_ZEROHOUR
+			// GeneralsX: PRO RULES (Common/GXProRules.h) - a silenced silo has no fire button at all; a Carpet Bomb below rank 3
+			// stays grey. The simulation refuses both whatever the button says (SpecialPowerModule's do-calls).
+			if( command->getSpecialPowerTemplate() != nullptr )
+			{
+				const SpecialPowerType gxPowerType = command->getSpecialPowerTemplate()->getSpecialPowerType();
+				if( gxProRulesSilencesPower( gxPowerType ) )
+					return COMMAND_HIDDEN;
+				if( gxProRulesRefusePower( obj->getControllingPlayer(), gxPowerType ) )
+					return COMMAND_RESTRICTED;
+			}
+#endif
 			// get special power module from the object to execute it
 			SpecialPowerModuleInterface *mod = obj->getSpecialPowerModule( command->getSpecialPowerTemplate() );
 

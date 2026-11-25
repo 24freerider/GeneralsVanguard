@@ -160,6 +160,14 @@ public:
 		((ObjectCreationList*)instance)->addObjectCreationNugget(nugget);
 	}
 
+	// GeneralsX: one shot of its weapon, from the primary object (GXSourceWeapon).
+	virtual Bool gxSourceWeapon( const ThingTemplate *, GXSourceWeapon *out ) const override
+	{
+		out->weapon = m_weapon;
+		out->shots = 1;
+		return m_weapon != nullptr;
+	}
+
 private:
 	const WeaponTemplate* m_weapon;
 };
@@ -177,6 +185,18 @@ public:
 		m_weaponSlot(PRIMARY_WEAPON),
 		m_deliveryDecalRadius(0)
 	{
+	}
+
+	virtual Bool gxUsesSourceWeapon() const override { return TRUE; }	// GeneralsX: the primary object attacks
+
+	// GeneralsX: the carrier's own weapon in that slot (its first weapon set: a Scud Storm has one), NumberOfShots of it.
+	virtual Bool gxSourceWeapon( const ThingTemplate *carrier, GXSourceWeapon *out ) const override
+	{
+		if( carrier == nullptr || carrier->getWeaponTemplateSets().empty() )
+			return FALSE;
+		out->weapon = carrier->getWeaponTemplateSets().front().getNth( m_weaponSlot );
+		out->shots = m_numberOfShots;
+		return out->weapon != nullptr;
 	}
 
 	virtual Object* create( const Object* primaryObj, const Coord3D *primary, const Coord3D* secondary, Real angle, UnsignedInt lifetimeFrames = 0 ) const override
@@ -1659,6 +1679,16 @@ const ObjectCreationList *ObjectCreationListStore::findObjectCreationList(const 
 	{
 		return &(*it).second;
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: see the header.
+AsciiString ObjectCreationListStore::gxNameOf( const ObjectCreationList *ocl ) const
+{
+	for( ObjectCreationListMap::const_iterator it = m_ocls.begin(); it != m_ocls.end(); ++it )
+		if( &it->second == ocl )
+			return TheNameKeyGenerator->keyToName( it->first );
+	return AsciiString::TheEmptyString;
 }
 
 //-------------------------------------------------------------------------------------------------

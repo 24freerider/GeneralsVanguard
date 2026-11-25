@@ -1332,6 +1332,32 @@ GameWindow *CodeGuiCheckboxLike( GameWindow *tmpl, const char *tmplName, const c
 }
 
 //-------------------------------------------------------------------------------------------------
+GameWindow *CodeGuiPanelLike( GameWindow *tmpl, GameWindow *parent, const char *idName,
+															Int x, Int y, Int width, Int height )
+{
+	if( tmpl == nullptr || parent == nullptr )
+		return nullptr;
+	GameWindow *panel = CodeGuiPanel( parent, x, y, width, height, nullptr, idName );
+	codeGuiAdoptLook( panel, tmpl );
+	return panel;
+}
+
+//-------------------------------------------------------------------------------------------------
+GameWindow *CodeGuiCheckboxLikeUnder( GameWindow *tmpl, GameWindow *parent, const char *idName,
+																			Int x, Int y, Int width, Int height, const WideChar *label, const WideChar *tooltip )
+{
+	if( tmpl == nullptr || parent == nullptr )
+		return nullptr;
+	GameWindow *box = CodeGuiCheckbox( parent, x, y, width, height, idName, label );
+	if( box == nullptr )
+		return nullptr;
+	codeGuiAdoptLook( box, tmpl );
+	if( tooltip != nullptr )
+		box->winSetTooltip( UnicodeString( tooltip ) );
+	return box;
+}
+
+//-------------------------------------------------------------------------------------------------
 GameWindow *CodeGuiLabelLike( GameWindow *tmpl, GameWindow *parent, const char *idName,
 															Int x, Int y, Int width, Int height, const WideChar *text )
 {
@@ -1388,6 +1414,28 @@ GameWindow *CodeGuiComboBoxLike( GameWindow *tmpl, GameWindow *parent, const cha
 
 	codeGuiAdoptLook( combo, tmpl );
 	return combo;
+}
+
+//-------------------------------------------------------------------------------------------------
+GameWindow *CodeGuiTextEntryLike( GameWindow *tmpl, const char *tmplName, const char *idName,
+																	Int x, Int y, Int width, Int height, Short maxTextLen, Int pointSize )
+{
+	if( tmpl == nullptr )
+		return nullptr;
+
+	GameWindow *entry = CodeGuiTextEntry( tmpl->winGetParent(), x, y, width, height, idName, maxTextLen, pointSize );
+	if( entry == nullptr )
+		return nullptr;
+
+	codeGuiAdoptLook( entry, tmpl );
+	entry->winSetFont( codeGuiFont( tmpl->winGetParent(), pointSize, FALSE ) );	// tmpl's face is for its own taller row. winSetFont, not
+																								// GadgetTextEntrySetFont: the draw path resets the strings to the window's font
+	TheWindowManager->unlinkChildWindow( entry );
+	TheWindowManager->insertWindowAheadOf( entry, tmpl );
+
+	if( TheTransitionHandler != nullptr && tmplName != nullptr && idName != nullptr )
+		TheTransitionHandler->mirrorWindowTransitions( AsciiString( tmplName ), AsciiString( idName ) );
+	return entry;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1562,6 +1610,12 @@ static void codeGuiRowFitFont( GameWindow *win, Int height )
 }
 
 //-------------------------------------------------------------------------------------------------
+void CodeGuiFitFontToHeight( GameWindow *win, Int height )
+{
+	codeGuiRowFitFont( win, height );
+}
+
+//-------------------------------------------------------------------------------------------------
 /** The width a row should have once its height becomes `newH`.
 	* Most controls keep their width; icons (accept marker, ping panel) keep their aspect, decided by gadget
 	* STYLE since the .wnd parser scales x and y independently. Never widens: rows only get shorter. */
@@ -1723,7 +1777,7 @@ static void codeGuiRowsRestoreZOrder( GameWindow *parent, const char *idFormat, 
 
 //-------------------------------------------------------------------------------------------------
 Int CodeGuiRowsEnsure( GameWindow *parent, const char *idFormat, Int rowCount, CodeGuiRowFit fit,
-											 GameWindow *leadRow, Int leadIndex )
+											 GameWindow *leadRow, Int leadIndex, Int bandExtra )
 {
 	if( TheWindowManager == nullptr || TheNameKeyGenerator == nullptr || idFormat == nullptr )
 		return 0;
@@ -1773,11 +1827,18 @@ Int CodeGuiRowsEnsure( GameWindow *parent, const char *idFormat, Int rowCount, C
 	// A free-fit column is positioned by its caller afterwards (positionStartSpots puts the map start markers on the map's Player_N_Start waypoints), so the authored rects carry no layout this function uses. Gating it on the band arithmetic below meant a modded .wnd whose markers sit on one horizontal line, or with marker 7 above marker 0, or with one marker, got no clones at all. Each missing row is cut from the first authored one, at its rect: the template's geometry keeps it the same size as its neighbours, which is what the anti-overlap pass in positionStartSpotControls measures against. Indices below the first authored row stay absent, as in the band loop below.
 	if( fit == CODEGUI_ROWS_FREE )
 	{
+		// An index missing INSIDE the authored run (a layout that dropped one row of one column) is cloned at its own
+		// place in that run, read from the authored pitch, so a caller that places only the rows past the run (the load
+		// screens' splitter) does not leave it on row 0. Past the run: row 0's rect, as before.
+		Int lastX = 0, lastY = firstY;
+		lastWin->winGetPosition( &lastX, &lastY );
+		const Int runPitch = ( lastIdx > firstIdx ) ? ( lastY - firstY + ( lastIdx - firstIdx ) / 2 ) / ( lastIdx - firstIdx ) : 0;
 		Int created = 0;
 		for( Int i = firstIdx + 1; i < rowCount; ++i )
 		{
+			const Int y = ( i < lastIdx && runPitch > 0 ) ? firstY + ( i - firstIdx ) * runPitch : firstY;
 			if( codeGuiFindRow( parent, idFormat, i ) == nullptr &&
-					codeGuiCloneRow( firstWin, idFormat, firstIdx, i, firstY, firstH ) != nullptr )
+					codeGuiCloneRow( firstWin, idFormat, firstIdx, i, y, firstH ) != nullptr )
 				++created;
 		}
 		return created;
@@ -1811,7 +1872,8 @@ Int CodeGuiRowsEnsure( GameWindow *parent, const char *idFormat, Int rowCount, C
 	// The band is a whole number of row slots, NOT the distance between the first and last authored
 	// rects. Measuring it as rows*pitch is what makes every column on the screen compute the same
 	// band and therefore the same new pitch, whatever height its own control happens to be.
-	const Int bandHeight = authoredRows * pitch;
+	// bandExtra (the score screen's empty chat block) is added to every column alike, so they still agree.
+	const Int bandHeight = authoredRows * pitch + CodeGuiAtLeast( bandExtra, 0 );
 
 	Int newPitch = bandHeight / rowCount;
 	Int newH		 = ( firstH * newPitch ) / pitch;		// scale the control with the row it sits in
@@ -1822,7 +1884,12 @@ Int CodeGuiRowsEnsure( GameWindow *parent, const char *idFormat, Int rowCount, C
 	// assignment: a control the artist drew shorter than its pitch (the 16 px accept marker on a
 	// 24 px pitch) must keep its own proportion rather than be inflated to fill the gap.
 	const Int rowGap = CodeGuiAtLeast( CodeGuiScaleY( 2 ), 1 );
-	if( newH > newPitch - rowGap )
+	if( newPitch >= pitch )
+	{
+		newPitch = pitch;			// a lengthened band that holds every row at its authored size keeps that size
+		newH		 = firstH;
+	}
+	else if( newH > newPitch - rowGap )
 		newH = newPitch - rowGap;
 
 	// Last resort, and it should never fire at a sane slot count: a row too short to draw a glyph in
@@ -2558,38 +2625,92 @@ static Int codeGuiLoadScreenRowBuilder( GameWindow *parent, const char *idFormat
 }
 
 //-------------------------------------------------------------------------------------------------
-/** Step a static text's face down until its text fits `maxWidth` pixels - a header narrowed into half the span would
-	* otherwise run into the one beside it ("Team" under "Progress" read "Tear Progress"). */
+/** The text a control shows: a static text keeps it in its TextData, every other gadget (button, checkbox) in its
+	* instance data. */
 //-------------------------------------------------------------------------------------------------
-static void codeGuiFitTextWidth( GameWindow *win, Int maxWidth )
+static UnicodeString codeGuiShownText( GameWindow *win )
 {
-	if( win == nullptr || TheDisplayStringManager == nullptr || maxWidth <= 0 )
-		return;
+	if( BitIsSet( win->winGetStyle(), GWS_STATIC_TEXT ) )
+		return GadgetStaticTextGetText( win );
+	WinInstanceData *inst = win->winGetInstanceData();
+	return inst != nullptr ? inst->getText() : UnicodeString::TheEmptyString;
+}
+
+//-------------------------------------------------------------------------------------------------
+Int CodeGuiTextWidth( GameWindow *win, const WideChar *text )
+{
+	if( win == nullptr || text == nullptr || TheDisplayStringManager == nullptr )
+		return 0;
 	GameFont *font = win->winGetFont();
-	const UnicodeString text = GadgetStaticTextGetText( win );
-	if( font == nullptr || text.isEmpty() )
-		return;
+	if( font == nullptr )
+		return 0;
 	DisplayString *ds = TheDisplayStringManager->newDisplayString();
 	if( ds == nullptr )
-		return;
+		return 0;
+	ds->setFont( font );
+	ds->setText( UnicodeString( text ) );
+	const Int width = ds->getWidth();
+	TheDisplayStringManager->freeDisplayString( ds );
+	return width;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Step a control's face down until its text fits `maxWidth` pixels on one line - a header narrowed into half the span
+	* would otherwise run into the one beside it ("Team" under "Progress" read "Tear Progress"), and a nine-tab row at 800x600
+	* clipped "Spawned" to "$pawned". `fromPointSize` > 0 starts the walk there instead of at the face the control wears now,
+	* so a label whose text changes can grow back once a shorter text fits. */
+//-------------------------------------------------------------------------------------------------
+Bool CodeGuiFitTextWidth( GameWindow *win, Int maxWidth, Int fromPointSize )
+{
+	if( win == nullptr || TheDisplayStringManager == nullptr || TheWindowManager == nullptr || maxWidth <= 0 )
+		return FALSE;
+	GameFont *font = win->winGetFont();
+	const UnicodeString text = codeGuiShownText( win );
+	if( font == nullptr )
+		return FALSE;
+	if( text.isEmpty() )
+		return TRUE;
+	DisplayString *ds = TheDisplayStringManager->newDisplayString();
+	if( ds == nullptr )
+		return FALSE;
 	ds->setText( text );
 
 	const AsciiString name = font->nameString;
 	const Bool bold = font->bold;
-	for( Int size = font->pointSize; size >= CODEGUI_ROW_MIN_POINT_SIZE; --size )
+	const Int from = ( fromPointSize > 0 ) ? fromPointSize : font->pointSize;
+	Bool fitted = FALSE;
+	GameFont *smallest = nullptr;		// the last face tried: worn when nothing fits (the walk used to leave the
+																	// starting face on, so a heading that fit nothing kept the widest one)
+	for( Int size = from; size >= CODEGUI_ROW_MIN_POINT_SIZE; --size )
 	{
 		GameFont *cand = ( size == font->pointSize ) ? font : TheWindowManager->winFindFont( name, size, bold );
 		if( cand == nullptr )
 			continue;
+		smallest = cand;
 		ds->setFont( cand );
 		if( ds->getWidth() <= maxWidth )
 		{
 			if( cand != font )
 				win->winSetFont( cand );
+			smallest = nullptr;
+			fitted = TRUE;
 			break;
 		}
 	}
+	if( smallest != nullptr && smallest != font )
+		win->winSetFont( smallest );
 	TheDisplayStringManager->freeDisplayString( ds );
+	return fitted;
+}
+
+/// Place `win` at SCREEN (sx, sy): winSetPosition takes parent-relative coordinates, and the load screens' columns do not
+/// all share one parent (MapTransferScreen.wnd puts each column under its own frame).
+static void codeGuiPlaceOnScreen( GameWindow *win, Int sx, Int sy )
+{
+	Int px = 0, py = 0;
+	if( win->winGetParent() != nullptr )
+		win->winGetParent()->winGetScreenPosition( &px, &py );
+	win->winSetPosition( sx - px, sy - py );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2597,7 +2718,7 @@ static void codeGuiFitTextWidth( GameWindow *win, Int maxWidth )
 	* LoadScreenSplitRows in LoadScreen.h). Up to the authored row count it touches nothing - the rows are EA's. Past it
 	* the columns become two side-by-side groups over the same horizontal span, each with its own copy of the header row,
 	* row i in group i / R at row i % R, R = half the filled rows rounded up. The groups share the authored band: at the
-	* authored pitch while R fits it, compressed (and the face stepped down) past that, so every row stays in the frame. */
+	* band's whole height: spaced out (at most half again, same face) while R is short of it, compressed (face stepped down) past it. */
 //-------------------------------------------------------------------------------------------------
 static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const *idFormats, Int columnCount,
 																					const char * const *titleNames, Int titleCount, Int usedRows )
@@ -2606,12 +2727,13 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 		return;
 
 	// The authored rows of the first column: consecutive rows that step DOWN. Rows created placedByCaller sit on row 0's
-	// rect, so the run stops at the first of them.
+	// rect (its parent, its rectangle), so the run stops at the first of them. Screen y, like everything below: a layout
+	// with a frame per ROW would give every row the same local y and end the run at row 1.
 	GameWindow *first = codeGuiFindRow( parent, idFormats[ 0 ], 0 );
 	if( first == nullptr )
 		return;
 	Int authored = 1, prevY = 0, y0 = 0, lastY = 0, tmp = 0;
-	first->winGetPosition( &tmp, &y0 );
+	first->winGetScreenPosition( &tmp, &y0 );
 	prevY = y0;
 	lastY = y0;
 	for( Int i = 1; ; ++i )
@@ -2620,7 +2742,7 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 		if( win == nullptr )
 			break;
 		Int wy;
-		win->winGetPosition( &tmp, &wy );
+		win->winGetScreenPosition( &tmp, &wy );
 		if( wy <= prevY )
 			break;
 		prevY = wy;
@@ -2632,11 +2754,19 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 
 	const Int pitch		 = ( lastY - y0 + ( authored - 1 ) / 2 ) / ( authored - 1 );
 	const Int perGroup = ( usedRows + 1 ) / 2;
-	const Int newPitch = ( perGroup <= authored ) ? pitch : ( authored * pitch ) / perGroup;
+	// Both groups fill the authored band:
+	// the rows share the band's height whatever the count, instead of keeping the authored pitch while R <= 8 and leaving
+	// the bottom of both groups empty (12 players: 6 rows of 8 rows' height). A short group spreads at most half again
+	// and keeps its face; a long one compresses as before.
+	Int newPitch = ( authored * pitch ) / perGroup;
+	if( newPitch > pitch + pitch / 2 )
+		newPitch = pitch + pitch / 2;
 	if( pitch <= 0 || newPitch <= 0 )
 		return;
 
-	// The horizontal span every column and header shares.
+	// The horizontal span every column and header shares. SCREEN coordinates throughout: MultiplayerLoadScreen.wnd keeps
+	// every column under one parent, MapTransferScreen.wnd under a frame per column, and a parent-relative x from one frame
+	// means nothing in another.
 	Int left = 0x7fffffff, right = 0;
 	for( Int c = 0; c < columnCount; ++c )
 	{
@@ -2644,7 +2774,7 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 		if( win == nullptr )
 			continue;
 		Int x, y, w, h;
-		win->winGetPosition( &x, &y );
+		win->winGetScreenPosition( &x, &y );
 		win->winGetSize( &w, &h );
 		if( x < left )
 			left = x;
@@ -2664,12 +2794,17 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 		if( win0 == nullptr )
 			continue;
 		Int x0, cy0, w0, h0;
-		win0->winGetPosition( &x0, &cy0 );
+		win0->winGetScreenPosition( &x0, &cy0 );
 		win0->winGetSize( &w0, &h0 );
 		const Int nx = left + ( ( x0 - left ) * groupW ) / span;
 		const Int nw = CodeGuiAtLeast( ( w0 * groupW ) / span, 8 );
 		const Int nh = CodeGuiAtLeast( ( h0 * newPitch ) / pitch, 6 );
+		const Int textRoom = nw - 11;		// under the width W3DStaticText wraps at (size.x - 10; a line that reaches it wraps)
 
+		// Taller rows keep their face (growing it per cell gave four sizes in one row at 12 players). Every cell
+		// still has to fit its narrowed width - a long army name wrapped and was clipped otherwise -
+		// so each cell is fitted, then the whole column takes the smallest face any cell needed: one size per column.
+		GameFont *columnFont = nullptr;
 		for( Int i = 0; i < usedRows; ++i )
 		{
 			GameWindow *win = codeGuiFindRow( parent, idFormats[ c ], i );
@@ -2677,10 +2812,24 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 				continue;
 			const Int g = i / perGroup;
 			const Int r = i % perGroup;
-			win->winSetPosition( nx + g * groupDx, cy0 + r * newPitch );
+			codeGuiPlaceOnScreen( win, nx + g * groupDx, cy0 + r * newPitch );
 			win->winSetSize( nw, nh );
 			if( BitIsSet( win->winGetStyle(), GWS_STATIC_TEXT ) )
+			{
 				codeGuiRowFitFont( win, nh );
+				// A cell that fits at no size has no say in the column's face (one eleven-W name would
+				// have put every name at the floor); it takes the column's face below and overruns alone, as before.
+				const Bool fitted = CodeGuiFitTextWidth( win, textRoom );
+				GameFont *font = win->winGetFont();
+				if( fitted && font != nullptr && ( columnFont == nullptr || font->pointSize < columnFont->pointSize ) )
+					columnFont = font;
+			}
+		}
+		for( Int i = 0; columnFont != nullptr && i < usedRows; ++i )
+		{
+			GameWindow *win = codeGuiFindRow( parent, idFormats[ c ], i );
+			if( win != nullptr && BitIsSet( win->winGetStyle(), GWS_STATIC_TEXT ) && win->winGetFont() != columnFont )
+				win->winSetFont( columnFont );
 		}
 	}
 
@@ -2693,24 +2842,27 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 			(Int)TheNameKeyGenerator->nameToKey( titleNames[ t ] ) );
 		if( title == nullptr )
 			continue;
-		Int x, y, w, h;
-		title->winGetPosition( &x, &y );
+		Int x, y, w, h, localX, localY;
+		title->winGetScreenPosition( &x, &y );
+		title->winGetPosition( &localX, &localY );
 		title->winGetSize( &w, &h );
 		const Int nx = left + ( ( x - left ) * groupW ) / span;
 		const Int nw = CodeGuiAtLeast( ( w * groupW ) / span, 8 );
-		title->winSetPosition( nx, y );
+		codeGuiPlaceOnScreen( title, nx, y );
 		title->winSetSize( nw, h );
-		const Int textRoom = nw - CodeGuiAtLeast( CodeGuiScaleX( 4 ), 2 );
-		codeGuiFitTextWidth( title, textRoom );
+		// The same room the body cells get: W3DStaticText wraps a line that reaches size.x - 10, and the header fitted to
+		// 4 px less than its width wrapped "Team" into "Tean" at 800x600 while the cells under it stayed whole.
+		const Int textRoom = nw - 11;
+		CodeGuiFitTextWidth( title, textRoom );
 
 		// codeGuiCloneRow names the copy "<title>GX1"; tmplIndex == index skips the transition mirror, which would look
 		// for a "<title>GX" group entry nobody wrote.
 		AsciiString cloneFormat( titleNames[ t ] );
 		cloneFormat.concat( "GX%d" );
-		GameWindow *copy = codeGuiCloneRow( title, cloneFormat.str(), 1, 1, y, h );
+		GameWindow *copy = codeGuiCloneRow( title, cloneFormat.str(), 1, 1, localY, h );
 		if( copy == nullptr )
 			continue;
-		copy->winSetPosition( nx + groupDx, y );
+		codeGuiPlaceOnScreen( copy, nx + groupDx, y );
 		copy->winSetSize( nw, h );
 		if( BitIsSet( title->winGetStyle(), GWS_STATIC_TEXT ) )
 		{

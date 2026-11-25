@@ -62,5 +62,6 @@ protected:
 	virtual void xferImplementation( void *data, Int dataSize ) override;		///< the xfer implementation
 
 	FILE * m_fileFP;																					///< pointer to file
+	Int m_unicodeUnitSize;																		///< bytes per unicode character in the open file: 2, or 4 in an older non-Windows GeneralsX save
 
 };

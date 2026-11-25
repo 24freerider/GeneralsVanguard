@@ -154,6 +154,25 @@ public:
 
 		return m_map->getDataPtr()[x + y*m_map->getXExtent()];
 	}
+#if RTS_ZEROHOUR
+	static UnsignedByte getClipHeight(WorldHeightMap *map, Int x, Int y)	///< the member above, on a map handed in (sampleHeight)
+	{
+		Int xextent = map->getXExtent() - 1;
+		Int yextent = map->getYExtent() - 1;
+
+		if (x < 0)
+			x = 0;
+		else if (x > xextent)
+			x = xextent;
+
+		if (y < 0)
+			y = 0;
+		else if (y > yextent)
+			y = yextent;
+
+		return map->getDataPtr()[x + y*map->getXExtent()];
+	}
+#endif
 
 	/// Update the macro texture (pass 3).
 	void setTextureLOD(Int lod);	///<change the maximum mip-level sent to the hardware.
@@ -216,6 +235,15 @@ public:
 	Real getMaxCellHeight(Real x, Real y) const;	///< returns maximum height of the 4 cell corners.
 	WorldHeightMap *getMap() {return m_map;}	///< returns object holding the heightmap samples - need this for fast access.
 	Bool isClearLineOfSight(const Coord3D& pos, const Coord3D& posOther) const;
+#if RTS_ZEROHOUR
+	// GeneralsX @performance perf32 sprint-3 09/11/2026 The same three queries with every map they read handed in: the members above
+	// pass their own, the simulation (W3DTerrainLogic) passes the logic height map and its own maximum height. The draw rewrites
+	// m_map (a device reset frees and re-sets it, the first draw's automatic terrain LOD builds the other render object and swaps
+	// TheTerrainRenderObject) and m_maxHeight, so a tick running beside it must not read this object at all.
+	static Real sampleHeight(WorldHeightMap *logicHeightMap, WorldHeightMap *clipMap, Real x, Real y, Coord3D* normal);
+	static Bool sampleCliffCell(WorldHeightMap *logicHeightMap, Real x, Real y);
+	static Bool sampleClearLineOfSight(WorldHeightMap *logicHeightMap, WorldHeightMap *clipMap, Real maxHeight, const Coord3D& pos, const Coord3D& posOther);
+#endif
 
 	Bool getShowImpassableAreas() {return m_showImpassableAreas;}
 	void setShowImpassableAreas(Bool show) {m_showImpassableAreas = show;}

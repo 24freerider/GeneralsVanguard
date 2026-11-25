@@ -188,3 +188,11 @@ protected:
 
 // EXTERNAL ///////////////////////////////////////////////////////////////////////////////////////
 extern SpecialPowerStore *TheSpecialPowerStore;
+
+// GeneralsX: PRO RULES (Common/GXProRules.h) - the special powers the match's rules refuse, from logic state only (the match's
+// mask and the owner's rank), the same on every peer and in a replay. Every route to firing - the button, a hotkey, a map
+// script, a computer player - ends in a SpecialPowerModule or OCLSpecialPower do-call, and each asks gxProRulesRefusePower first;
+// canUseSpecialPower asks too, so a skirmish script's "special power is ready" stays false and the AI never scores a target.
+class Player;
+Bool gxProRulesSilencesPower( SpecialPowerType type );	///< the nuke silo's missile under SILENT_NUKE_SILO: no button, countdown or doors
+Bool gxProRulesRefusePower( const Player *player, SpecialPowerType type );	///< that, or a Carpet Bomb below rank 3 under CARPET_BOMB_RANK_3

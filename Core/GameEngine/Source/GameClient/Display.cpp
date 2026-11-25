@@ -50,6 +50,9 @@ Display *TheDisplay = nullptr;
 Display::Display()
 {
 	m_renderPhase = FALSE;
+	m_drawSuspended = FALSE;
+	m_readoutFps = -1;
+	m_readoutFpsMs = 0;
 	m_viewList = nullptr;
 	m_width = 0;
 	m_height = 0;
@@ -403,6 +406,25 @@ class GXEngineAccumulator : public GameEngine
 public:
 	static Real GameEngine::* member() { return &GXEngineAccumulator::m_logicTimeAccumulator; }
 };
+
+Int Display::getDrawnFps()
+{
+	const Real drawnShare = (TheFramePacer != nullptr) ? 1.0f - TheFramePacer->getCatchUpPassFraction() : 1.0f;
+	return (Int)(getAverageFPS() * drawnShare + 0.5f);
+}
+
+void Display::noteReadoutFps( Int fps )
+{
+	m_readoutFps = fps;
+	m_readoutFpsMs = timeGetTime();
+}
+
+Int Display::getBoardFps()
+{
+	if (m_drawSuspended)
+		return 0;
+	return (m_readoutFps >= 0 && timeGetTime() - m_readoutFpsMs < 2000u) ? m_readoutFps : getDrawnFps();
+}
 
 void Display::noteLogicTick( UnsignedInt frame )
 {

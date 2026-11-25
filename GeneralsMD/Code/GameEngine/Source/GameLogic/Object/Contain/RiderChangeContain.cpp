@@ -29,6 +29,7 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules (the demo bike)
 
 #define DEFINE_LOCOMOTORSET_NAMES //Gain access to TheLocomotorSetNames[]
 
@@ -174,7 +175,10 @@ Bool RiderChangeContain::isValidContainerFor(const Object* rider, Bool checkCapa
 			if( thing && thing->isEquivalentTo( rider->getTemplate() ) )
 			{
 				//We found a valid rider, so return success.
-				return TRUE;
+				// GeneralsX: PRO RULES - unless the rules refuse this one the saddle (the demo bike). The bike's own first rider is
+				// created before m_payloadCreated is set, so the Demolition General's bike keeps its Terrorist (Reforged's 2.8.0 fix).
+				return !( m_payloadCreated && TheGameLogic != nullptr
+					&& GXProRules::bansRider( TheGameLogic->getGxProRules(), thing->getName().str() ) );
 			}
 		}
 	}

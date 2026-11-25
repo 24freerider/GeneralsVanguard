@@ -558,6 +558,20 @@ AsciiString HotKeyManager::getCommandButtonHotKey( const AsciiString& commandBut
 	// uses Z. Only when the label gives no letter; a player's override (even a cleared key) returned above wins.
 	// The launcher shows Z as Sell's default only beside a binary containing GX_DEFAULT_KEYS_MARKER.
 	static const char *GX_DEFAULT_KEYS_MARKER = "GXDefaultKey Command_Sell=z";
+	// GeneralsX: The Missile Defender's laser lock defaults to R ("nobody use L like original game").
+	// Unlike Sell it HAS a label letter (&Laser Missile Attack), so this replaces it. Measured on the release data (generals.csf,
+	// CommandButton.ini, CommandSet.ini): the button sits in AmericaInfantryMissileDefenderCommandSet and its AirF_ and SupW_ twins,
+	// slot 1, beside A/G/S only; no shortcut bar and no CommandMap entry uses a bare R. A player's own binding already returned above.
+	static const char *GX_LASER_KEY_MARKER = "GXDefaultKey Command_AmericaMissileDefenderLaserGuidedMissiles=r";
+	if( strcmp( commandButtonName.str(), "Command_AmericaMissileDefenderLaserGuidedMissiles" ) == 0 )
+	{
+		if( s_trace )
+		{
+			fprintf( stderr, "[GXKEYS] button '%s' - %s\n", commandButtonName.str(), GX_LASER_KEY_MARKER );
+			fflush( stderr );
+		}
+		key = "r";
+	}
 	if( key.isEmpty() && strcmp( commandButtonName.str(), "Command_Sell" ) == 0 )
 	{
 		if( s_trace )

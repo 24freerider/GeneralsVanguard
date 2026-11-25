@@ -94,8 +94,9 @@
 #include "GameClient/Shell.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/GadgetStaticText.h"
-#include "GameClient/GadgetTextEntry.h"
+#include "GameClient/GXProRulesPanel.h"	// GeneralsX: the Pro Rules line
 #include "GameClient/GadgetPushButton.h"
+#include "GameClient/GadgetListBox.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/VideoPlayer.h"
@@ -108,7 +109,6 @@
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ChallengeGenerals.h"
-#include "GameClient/GXLobbyCommands.h"		// GXChatBoxUseTimeColumn: the chat box's gray time column
 
 
 //-----------------------------------------------------------------------------
@@ -117,9 +117,6 @@
 static NameKeyType parentID = NAMEKEY_INVALID;
 static NameKeyType buttonOkID = NAMEKEY_INVALID;
 ///static NameKeyType buttonRehostID = NAMEKEY_INVALID;
-static NameKeyType textEntryChatID = NAMEKEY_INVALID;
-static NameKeyType buttonEmoteID = NAMEKEY_INVALID;
-static NameKeyType chatBoxBorderID = NAMEKEY_INVALID;
 static NameKeyType buttonContinueID = NAMEKEY_INVALID;
 static NameKeyType buttonBuddiesID = NAMEKEY_INVALID;
 static NameKeyType buttonSaveReplayID = NAMEKEY_INVALID;
@@ -129,9 +126,6 @@ static GameWindow *parent = nullptr;
 static GameWindow *buttonOk = nullptr;
 //static GameWindow *buttonRehost = nullptr;
 static GameWindow *buttonContinue = nullptr;
-static GameWindow *textEntryChat = nullptr;
-static GameWindow *buttonEmote = nullptr;
-static GameWindow *chatBoxBorder = nullptr;
 static GameWindow *buttonBuddies = nullptr;
 static GameWindow *staticTextGameSaved = nullptr;
 static GameWindow *backdrop = nullptr;
@@ -143,32 +137,11 @@ static GameWindow *gadgetParent = nullptr;
 static Bool overidePlayerDisplayName = FALSE;
 
 //External declarations
+// GeneralsX @feature The end screen has no chat in any game type ("REMOVE THE CHAT BOX AND THE CHAT INPUT IN END
+// SCREEN"). Its gadgets stay in WindowZH.big (no data rollout) and are hidden in ScoreScreenInit. This pointer stays null,
+// so a chat line arriving on the score screen goes nowhere (LANAPI::OnChat returns without a window).
 NameKeyType listboxChatWindowScoreScreenID = NAMEKEY_INVALID;
 GameWindow *listboxChatWindowScoreScreen = nullptr;
-
-// GeneralsX @feature The score screen's chat runs the lobby screens' two passes. /help and /clear work here;
-// every other command, /me and the room settings included, is refused rather than sent, and "//x" says "/x".
-static void scoreChatNotice( const UnicodeString &line, Color color )
-{
-	if (listboxChatWindowScoreScreen != nullptr)
-		GXChatBoxAdd(listboxChatWindowScoreScreen, UnicodeString(L"[S]"), line, GXChatNoticeColor(color));
-}
-
-static void scoreChatSend( UnicodeString txtInput )
-{
-	if (txtInput.isEmpty() || TheLAN == nullptr)
-		return;
-	AsciiString ascii;
-	ascii.translate(txtInput);
-	Bool escaped = FALSE;
-	if (GXLobbyChatCommand(ascii, GX_LOBBY_SCREEN_SCORE, listboxChatWindowScoreScreen, scoreChatNotice))
-		return;
-	if (GXLobbyGuardUnknownCommand(ascii, GX_LOBBY_SCREEN_SCORE, scoreChatNotice, escaped))
-		return;
-	if (escaped)
-		txtInput = UnicodeString(txtInput.str() + 1);
-	TheLAN->RequestPlayerChat(txtInput);
-}
 
 NameKeyType listboxAcademyWindowScoreScreenID = NAMEKEY_INVALID;
 GameWindow *listboxAcademyWindowScoreScreen = nullptr;
@@ -303,6 +276,144 @@ static AsciiString s_scoreScreenMusic;
 // entries if a process ever plays thousands of matches.
 static AudioEventInfo *s_scoreScreenMusicInfo = nullptr;	///< taken in ScoreScreenInit, not yet played
 
+// GeneralsX: The pixels a big match's rows may take below EA's 8-row band, so 33 rows keep a readable face
+// instead of being squeezed into the band drawn for 8. Below the band is the chat block, hidden on every end screen
+// Replays and LAN matches leave it empty, down to the chat entry's bottom edge. A skirmish keeps the
+// academy box there (populatePlayerInfo shows it for the local player's row and initSkirmish never hides it); it can
+// only move down into the hidden chat entry's strip. Internet games (academy) and the campaign (the save notice) keep
+// the band: 0. Called before the init paths, so it decides as they will.
+static Int scoreScreenRowsRoom( GameWindow *parentWin, Int rowsListed )
+{
+	// EA's band: the player column as the .wnd authors it, before CodeGuiRowsEnsure adds any row.
+	GameWindow *first = nullptr;
+	GameWindow *last = nullptr;
+	Int authored = 0;
+	for( ; authored < MAX_SLOTS; ++authored )
+	{
+		AsciiString name;
+		name.format( "ScoreScreen.wnd:StaticTextPlayer%d", authored );
+		GameWindow *win = TheWindowManager->winGetWindowFromId( parentWin, TheNameKeyGenerator->nameToKey( name ) );
+		if( win == nullptr )
+			break;
+		if( first == nullptr )
+			first = win;
+		last = win;
+	}
+	if( first == nullptr || authored < 2 || rowsListed <= authored )
+		return 0;
+
+	const Bool replay = TheGameLogic->isInReplayGame();
+	if( !replay && !TheGameLogic->isInLanGame() && !TheGameLogic->isInSkirmishGame() )
+		return 0;
+
+	Int x, bandTop, lastTop, w, lastH;
+	first->winGetScreenPosition( &x, &bandTop );
+	last->winGetScreenPosition( &x, &lastTop );
+	last->winGetSize( &w, &lastH );
+	const Int bandBottom = lastTop + lastH;
+
+	// The rows past the band at the authored pitch, and the bottom of the chat block (the chat entry's bottom edge).
+	const Int need = ( ( bandBottom - bandTop ) * ( rowsListed - authored ) ) / authored;
+	GameWindow *chat = TheWindowManager->winGetWindowFromId( parentWin, listboxChatWindowScoreScreenID );
+	GameWindow *entry = TheWindowManager->winGetWindowFromId( parentWin,
+		TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:TextEntryChat" ) );
+	GameWindow *floorWin = ( entry != nullptr ) ? entry : chat;
+	if( floorWin == nullptr )
+		return 0;
+	Int fy, fh;
+	floorWin->winGetScreenPosition( &x, &fy );
+	floorWin->winGetSize( &w, &fh );
+	const Int blockBottom = fy + fh;
+
+	if( !replay && TheGameLogic->isInSkirmishGame() )
+	{
+		// The academy advice list has no scroll bar, so it keeps its height (a shorter list cuts a long tip off): the
+		// list and its title move down into the chat entry's strip below it, which a skirmish never shows.
+		GameWindow *list = TheWindowManager->winGetWindowFromId( parentWin, listboxAcademyWindowScoreScreenID );
+		GameWindow *title = TheWindowManager->winGetWindowFromId( parentWin, staticTextAcademyTitleID );
+		if( list == nullptr )
+			return 0;
+		Int lx, ly, lw, lh;
+		list->winGetScreenPosition( &lx, &ly );
+		list->winGetSize( &lw, &lh );
+		const Int spare = blockBottom - ( ly + lh );
+		const Int give = ( need < spare ) ? need : spare;
+		if( give <= 0 )
+			return 0;
+		list->winGetPosition( &lx, &ly );
+		list->winSetPosition( lx, ly + give );
+		if( title != nullptr )
+		{
+			Int tx, ty;
+			title->winGetPosition( &tx, &ty );
+			title->winSetPosition( tx, ty + give );
+		}
+		return give;
+	}
+
+	return ( blockBottom > bandBottom ) ? blockBottom - bandBottom : 0;
+}
+
+// GeneralsX: PRO RULES (Common/GXProRules.h) - the rules a match was played under, on the screen its result is read from:
+// "Pro Rules: 5 of 13 on." centred in the widest free stretch of the button row (between SAVE REPLAY and EXIT in a LAN,
+// online or skirmish game). The campaign's "game saved" text carries it, hidden in every other game type, so it keeps the
+// screen's retail look - and so a campaign or challenge end screen is never touched (its save notice is that text; rules are
+// multiplayer and skirmish only). The logic still holds the match's mask here (clearGameData comes after ScoreScreenInit).
+// Display only; nothing when the rules are off.
+static void scoreScreenProRulesLine( void )
+{
+	const UnsignedInt mask = TheGameLogic->getGxProRules();
+	const Bool multiplayer = TheGameLogic->isInReplayGame() ? TheRecorder->isMultiplayer()
+		: ( TheGameLogic->isInLanGame() || TheGameLogic->isInInternetGame() || TheGameLogic->isInSkirmishGame() );
+	if( staticTextGameSaved == nullptr || mask == 0 || !multiplayer )
+		return;
+	GameWindow *backdropWin = TheWindowManager->winGetWindowFromId( parent, backdropID );
+	GameWindow *row[] = { TheWindowManager->winGetWindowFromId( parent, buttonSaveReplayID ), buttonBuddies, buttonContinue, buttonOk };
+	if( backdropWin == nullptr || buttonOk == nullptr )
+		return;
+	Int x, y, w, h;
+	backdropWin->winGetScreenPosition( &x, &y );
+	backdropWin->winGetSize( &w, &h );
+	Int left[ ARRAY_SIZE( row ) ], right[ ARRAY_SIZE( row ) ], n = 0;	// the visible buttons' spans, in x order
+	for( GameWindow *b : row )
+	{
+		if( b == nullptr || b->winIsHidden() )
+			continue;
+		Int bx, by, bw, bh;
+		b->winGetScreenPosition( &bx, &by );
+		b->winGetSize( &bw, &bh );
+		Int i = n++;
+		for( ; i > 0 && left[ i - 1 ] > bx; --i )
+		{
+			left[ i ] = left[ i - 1 ];
+			right[ i ] = right[ i - 1 ];
+		}
+		left[ i ] = bx;
+		right[ i ] = bx + bw;
+	}
+	Int edge = x, bestLeft = x, bestRight = x;	// each stretch runs from the last button's right edge to the next one's left
+	for( Int i = 0; i <= n; ++i )
+	{
+		const Int stop = ( i < n ) ? left[ i ] : x + w;
+		if( stop - edge > bestRight - bestLeft )
+		{
+			bestLeft = edge;
+			bestRight = stop;
+		}
+		if( i < n && right[ i ] > edge )
+			edge = right[ i ];
+	}
+	Int ox = 0, oy = 0;
+	if( GameWindow *owner = staticTextGameSaved->winGetParent() )
+		owner->winGetScreenPosition( &ox, &oy );
+	buttonOk->winGetScreenPosition( &x, &y );
+	buttonOk->winGetSize( &w, &h );
+	staticTextGameSaved->winSetPosition( bestLeft - ox, y - oy );
+	staticTextGameSaved->winSetSize( bestRight - bestLeft, h );
+	GadgetStaticTextSetText( staticTextGameSaved, GXProRulesPanel::summary( mask ) );
+	staticTextGameSaved->winHide( FALSE );
+}
+
 /** Initialize the ScoreScreen */
 //-------------------------------------------------------------------------------------------------
 void ScoreScreenInit( WindowLayout *layout, void *userData )
@@ -346,13 +457,10 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	//Store the keys so we have them later
 	parentID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ParentScoreScreen" );
 	buttonOkID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ButtonOk" );
-	textEntryChatID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:TextEntryChat" );
-	buttonEmoteID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ButtonEmote" );
 	listboxChatWindowScoreScreenID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ListboxChatWindowScoreScreen" );
 	listboxAcademyWindowScoreScreenID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ListboxWarschoolAdvice" );
 	staticTextAcademyTitleID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:StaticTextWarSchool" );
 //	buttonRehostID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ButtonRehost" );
-	chatBoxBorderID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ChatBoxBorder" );
 	buttonBuddiesID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ButtonBuddy" );
 	buttonContinueID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ButtonContinue" );
 	buttonSaveReplayID = TheNameKeyGenerator->nameToKey( "ScoreScreen.wnd:ButtonSaveReplay" );
@@ -387,27 +495,37 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 			if( ThePlayerList != nullptr && ThePlayerList->getPlayerFromSlotIndex( i ) != nullptr )
 				++rowsListed;
 		}
+		// Past 8 rows the band also takes the room below it (scoreScreenRowsRoom), the same pixels for every column.
+		// Its own tag: score-probe.sh ends the engine at the first "[GXSCORE]" line, which must stay the music's.
+		const Int bandExtra = scoreScreenRowsRoom( parent, rowsListed );
+		fprintf( stderr, "[GXSCOREROWS] rows=%d band_extra=%d display=%dx%d\n", rowsListed, bandExtra,
+			TheDisplay != nullptr ? TheDisplay->getWidth() : 0, TheDisplay != nullptr ? TheDisplay->getHeight() : 0 );
 		// Every index up to MAX_SLOTS still gets a window: the transitions mirrored onto cloned rows stay
 		// registered for the whole process, and starting one on a missing window dereferences null. The
 		// rows past the listed ones are parked on row 0's rect and hidden by hideWindows before the
 		// transitions start.
 		for( const char *const *fmt = scoreRowColumns; *fmt != nullptr; ++fmt )
 		{
-			CodeGuiRowsEnsure( parent, *fmt, rowsListed, CODEGUI_ROWS_BAND );
+			CodeGuiRowsEnsure( parent, *fmt, rowsListed, CODEGUI_ROWS_BAND, nullptr, 0, bandExtra );
 			CodeGuiRowsEnsure( parent, *fmt, MAX_SLOTS, CODEGUI_ROWS_FREE );
 		}
 	}
 
 	buttonOk = TheWindowManager->winGetWindowFromId( parent, buttonOkID );
-	textEntryChat = TheWindowManager->winGetWindowFromId( parent, textEntryChatID );
-	buttonEmote = TheWindowManager->winGetWindowFromId( parent,buttonEmoteID  );
-	listboxChatWindowScoreScreen = TheWindowManager->winGetWindowFromId( parent, listboxChatWindowScoreScreenID );
-	GXChatBoxUseTimeColumn( listboxChatWindowScoreScreen );	// GeneralsX @feature the gray time column, before the first row
+	// GeneralsX @feature No chat on any end screen: its four gadgets are hidden here, before every init path,
+	// and none of them is kept, so no init path shows one again or gives the entry the keyboard.
+	static const char *const chatGadgets[] = { "ScoreScreen.wnd:ListboxChatWindowScoreScreen", "ScoreScreen.wnd:TextEntryChat",
+		"ScoreScreen.wnd:ButtonEmote", "ScoreScreen.wnd:ChatBoxBorder" };
+	for( const char *chatName : chatGadgets )
+	{
+		GameWindow *gadget = TheWindowManager->winGetWindowFromId( parent, TheNameKeyGenerator->nameToKey( chatName ) );
+		if( gadget != nullptr )
+			gadget->winHide( TRUE );
+	}
 	listboxAcademyWindowScoreScreen = TheWindowManager->winGetWindowFromId( parent, listboxAcademyWindowScoreScreenID );
 	staticTextAcademyTitle = TheWindowManager->winGetWindowFromId( parent, staticTextAcademyTitleID );
 
 //	buttonRehost = TheWindowManager->winGetWindowFromId( parent, buttonRehostID );
-	chatBoxBorder = TheWindowManager->winGetWindowFromId( parent, chatBoxBorderID );
 	buttonContinue = TheWindowManager->winGetWindowFromId( parent, buttonContinueID );
 	buttonBuddies = TheWindowManager->winGetWindowFromId( parent, buttonBuddiesID );
 	staticTextGameSaved= TheWindowManager->winGetWindowFromId( parent, TheNameKeyGenerator->nameToKey("ScoreScreen.wnd:StaticTextGameSaveComplete") );
@@ -418,7 +536,8 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 	gadgetParent = TheWindowManager->winGetWindowFromId( parent, TheNameKeyGenerator->nameToKey("ScoreScreen.wnd:GadgetParent") );
 	// get the replay filename for later (not full path)
 	LastReplayFileName = TheRecorder->getLastReplayFileName().str();
-	staticTextGameSaved->winHide(TRUE);
+	if (staticTextGameSaved)	// GeneralsX: a layout without it would crash here, before every init path's own null check
+		staticTextGameSaved->winHide(TRUE);
 	overidePlayerDisplayName = FALSE;
 	WindowLayout *replayLayout = TheShell->getPopupReplayLayout();
 	if (replayLayout != nullptr) {
@@ -473,6 +592,8 @@ void ScoreScreenInit( WindowLayout *layout, void *userData )
 			buttonSaveReplay->winHide(TRUE);
 		}
 	}
+
+	scoreScreenProRulesLine();	// GeneralsX: PRO RULES, once the init path above has picked the row's buttons
 
 	// challenge maps have no replay (design and technical issues)
 	Bool isChallengeCampaign = TheCampaignManager->getCurrentCampaign() ? TheCampaignManager->getCurrentCampaign()->isChallengeCampaign() : FALSE;
@@ -636,8 +757,6 @@ static Bool showReplayButtonContinue()
 WindowMsgHandledType ScoreScreenSystem( GameWindow *window, UnsignedInt msg,
 																				  WindowMsgData mData1, WindowMsgData mData2 )
 {
-	UnicodeString txtInput;
-
 	switch( msg )
 	{
 		// --------------------------------------------------------------------------------------------
@@ -716,18 +835,6 @@ WindowMsgHandledType ScoreScreenSystem( GameWindow *window, UnsignedInt msg,
 				saveReplayLayout->bringForward();
 			}
 
-			else if ( controlID == buttonEmoteID )
-			{
-				// read the user's input
-				txtInput.set(GadgetTextEntryGetText( textEntryChat ));
-				// Clear the text entry line
-				GadgetTextEntrySetText(textEntryChat, UnicodeString::TheEmptyString);
-				// Clean up the text (remove leading/trailing chars, etc)
-				txtInput.trim();
-				// Echo the user's input to the chat window
-				scoreChatSend(txtInput);
-				//add the gamespy chat request here
-			}
 			for(Int i = 0; i < MAX_SLOTS; ++i)
 			{
 				AsciiString name;
@@ -763,31 +870,6 @@ WindowMsgHandledType ScoreScreenSystem( GameWindow *window, UnsignedInt msg,
 
 			break;
 		}
-
-		case GEM_EDIT_DONE:
-		{
-			GameWindow *control = (GameWindow *)mData1;
-			Int controlID = control->winGetWindowId();
-
-			// Take the user's input and echo it into the chat window as well as
-			// send it to the other clients on the lan
-			if ( controlID == textEntryChatID )
-			{
-
-				// read the user's input
-				txtInput.set(GadgetTextEntryGetText( textEntryChat ));
-				// Clear the text entry line
-				GadgetTextEntrySetText(textEntryChat, UnicodeString::TheEmptyString);
-				// Clean up the text (remove leading/trailing chars, etc)
-				txtInput.trim();
-				// Echo the user's input to the chat window
-				scoreChatSend(txtInput);
-				//add the gamespy chat request here
-
-			}
-
-			break;
-		}
 	}
 	return MSG_HANDLED;
 }
@@ -803,18 +885,10 @@ void initSkirmish()
 {
 	screenType = SCORESCREEN_SKIRMISH;
 	grabMultiPlayerInfo();
-	if (textEntryChat)
-		textEntryChat->winHide(TRUE);
-	if (buttonEmote)
-		buttonEmote->winHide(TRUE);
-	if (chatBoxBorder)
-		chatBoxBorder->winHide(TRUE);
 	if (buttonBuddies)
 		buttonBuddies->winHide(TRUE);
 	if (buttonContinue)
 		buttonContinue->winHide(TRUE);
-	if (listboxChatWindowScoreScreen)
-		listboxChatWindowScoreScreen->winHide(TRUE);
 	if(staticTextGameSaved)
 		staticTextGameSaved->winHide(TRUE);
 //	if (buttonRehost)
@@ -1006,18 +1080,10 @@ void finishSinglePlayerInit()
 					buttonOk->winHide(TRUE);
 				if (buttonContinue)
 					buttonContinue->winHide(TRUE);
-				if (textEntryChat)
-					textEntryChat->winHide(TRUE);
-				if (buttonEmote)
-					buttonEmote->winHide(TRUE);
-				if (listboxChatWindowScoreScreen)
-					listboxChatWindowScoreScreen->winHide(TRUE);
 				if( listboxAcademyWindowScoreScreen )
 					listboxAcademyWindowScoreScreen->winHide( TRUE );
 				if( staticTextAcademyTitle )
 					staticTextAcademyTitle->winHide( TRUE );
-				if (chatBoxBorder)
-					chatBoxBorder->winHide(TRUE);
 				if (buttonBuddies)
 					buttonBuddies->winHide(TRUE);
 				if (campaign->getFinalVictoryMovie().isNotEmpty())
@@ -1090,20 +1156,12 @@ void finishSinglePlayerInit()
 		buttonOk->winHide(FALSE);
 	if (buttonContinue)
 		buttonContinue->winHide(FALSE);
-	if (textEntryChat)
-		textEntryChat->winHide(TRUE);
-	if (buttonEmote)
-		buttonEmote->winHide(TRUE);
 
-	if (listboxChatWindowScoreScreen)
-		listboxChatWindowScoreScreen->winHide(TRUE);
 	if( listboxAcademyWindowScoreScreen )
 		listboxAcademyWindowScoreScreen->winHide( TRUE );
 	if( staticTextAcademyTitle )
 		staticTextAcademyTitle->winHide( TRUE );
 
-	if (chatBoxBorder)
-		chatBoxBorder->winHide(TRUE);
 	if (buttonBuddies)
 		buttonBuddies->winHide(TRUE);
 //	if (buttonRehost)
@@ -1123,18 +1181,10 @@ void initReplaySinglePlayer()
 	grabSinglePlayerInfo();
 	if(staticTextGameSaved)
 		staticTextGameSaved->winHide(TRUE);
-	if (textEntryChat)
-		textEntryChat->winHide(TRUE);
-	if (buttonEmote)
-		buttonEmote->winHide(TRUE);
-	if (chatBoxBorder)
-		chatBoxBorder->winHide(TRUE);
 	if (buttonContinue)
 		buttonContinue->winHide(!showReplayButtonContinue());
 	if (buttonBuddies)
 		buttonBuddies->winHide(TRUE);
-	if (listboxChatWindowScoreScreen)
-		listboxChatWindowScoreScreen->winHide(TRUE);
 	if( listboxAcademyWindowScoreScreen )
 		listboxAcademyWindowScoreScreen->winHide( TRUE );
 	if( staticTextAcademyTitle )
@@ -1146,65 +1196,21 @@ void initReplaySinglePlayer()
 
 /** Special Init path for making this a Multiplayer Score Screen(LAN) */
 //-------------------------------------------------------------------------------------------------
-/** TRUE if the match had a human in a slot other than ours (a player or an observer), i.e. someone to chat with. */
-static Bool scoreScreenHasOtherHuman()
-{
-	if( TheGameInfo == nullptr )
-		return FALSE;
-	const Int local = TheGameInfo->getLocalSlotNum();
-	for( Int i = 0; i < MAX_SLOTS; ++i )
-	{
-		const GameSlot *slot = TheGameInfo->getConstSlot( i );
-		if( i != local && slot != nullptr && slot->isHuman() )
-			return TRUE;
-	}
-	return FALSE;
-}
-
-/** With nobody else in the match, the chat block has no one to talk to: hide it, as the skirmish screen does. */
-static void scoreScreenHideChatIfAlone()
-{
-	if( scoreScreenHasOtherHuman() )
-		return;
-	if( textEntryChat )
-		textEntryChat->winHide( TRUE );
-	if( buttonEmote )
-		buttonEmote->winHide( TRUE );
-	if( listboxChatWindowScoreScreen )
-		listboxChatWindowScoreScreen->winHide( TRUE );
-	if( chatBoxBorder )
-		chatBoxBorder->winHide( TRUE );
-	// The init paths focus the entry; a hidden one must not keep taking keys.
-	if( textEntryChat && TheWindowManager->winGetFocus() == textEntryChat )
-		TheWindowManager->winSetFocus( nullptr );
-}
-
 void initLANMultiPlayer()
 {
 	screenType = SCORESCREEN_LAN;
 	grabMultiPlayerInfo();
-	GadgetTextEntrySetText(textEntryChat, UnicodeString::TheEmptyString);
-	TheWindowManager->winSetFocus( textEntryChat );
 	if(staticTextGameSaved)
 		staticTextGameSaved->winHide(TRUE);
-	if (textEntryChat)
-		textEntryChat->winHide(FALSE);
-	if (buttonEmote)
-		buttonEmote->winHide(FALSE);
 	if (buttonContinue)
 		buttonContinue->winHide(TRUE);
-	if (listboxChatWindowScoreScreen)
-		listboxChatWindowScoreScreen->winHide(FALSE);
 	//No academy in LAN
 	if( listboxAcademyWindowScoreScreen )
 		listboxAcademyWindowScoreScreen->winHide( TRUE );
 	if( staticTextAcademyTitle )
 		staticTextAcademyTitle->winHide( TRUE );
-	if (chatBoxBorder)
-		chatBoxBorder->winHide(FALSE);
 	if (buttonBuddies)
 		buttonBuddies->winHide(TRUE);
-	scoreScreenHideChatIfAlone();
 }
 
 /** Special Init path for making this a Multiplayer Score Screen(Internet) */
@@ -1213,18 +1219,10 @@ void initInternetMultiPlayer()
 {
 	screenType = SCORESCREEN_INTERNET;
 	grabMultiPlayerInfo();
-	GadgetTextEntrySetText(textEntryChat, UnicodeString::TheEmptyString);
-	TheWindowManager->winSetFocus( textEntryChat );
 	if(staticTextGameSaved)
 		staticTextGameSaved->winHide(TRUE);
 	if (buttonContinue)
 		buttonContinue->winHide(TRUE);
-	if (textEntryChat)
-		textEntryChat->winHide(TRUE);
-	if (buttonEmote)
-		buttonEmote->winHide(TRUE);
-	if (listboxChatWindowScoreScreen)
-		listboxChatWindowScoreScreen->winHide(FALSE);
 
 	//Provide academy advice in internet games.
 	if( listboxAcademyWindowScoreScreen )
@@ -1232,14 +1230,10 @@ void initInternetMultiPlayer()
 	if( staticTextAcademyTitle )
 		staticTextAcademyTitle->winHide( FALSE );
 
-	if (chatBoxBorder)
-		chatBoxBorder->winHide(FALSE);
-
 	if(TheGameSpyInfo && TheGameSpyInfo->getLocalProfileID() ==0)
 		buttonBuddies->winHide(TRUE);
 	else
 		buttonBuddies->winHide(FALSE);
-	scoreScreenHideChatIfAlone();
 
 	if (!TheGameSpyBuddyMessageQueue)
 		return;
@@ -1259,18 +1253,10 @@ void initReplayMultiPlayer()
 	grabMultiPlayerInfo();
 	if(staticTextGameSaved)
 		staticTextGameSaved->winHide(TRUE);
-	if (textEntryChat)
-		textEntryChat->winHide(TRUE);
-	if (buttonEmote)
-		buttonEmote->winHide(TRUE);
-	if (listboxChatWindowScoreScreen)
-		listboxChatWindowScoreScreen->winHide(TRUE);
 	if( listboxAcademyWindowScoreScreen )
 		listboxAcademyWindowScoreScreen->winHide( TRUE );
 	if( staticTextAcademyTitle )
 		staticTextAcademyTitle->winHide( TRUE );
-	if (chatBoxBorder)
-		chatBoxBorder->winHide(TRUE);
 	if (buttonContinue)
 		buttonContinue->winHide(!showReplayButtonContinue());
 	if (buttonBuddies)

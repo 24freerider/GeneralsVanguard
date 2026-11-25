@@ -94,6 +94,8 @@
 #include "GameLogic/CaveSystem.h"
 #include "GameLogic/CrateSystem.h"
 #include "GameLogic/FPUControl.h"
+#include "Common/GXCheatPalette.h"	// GeneralsX: the Spawned list ledger, reset per match
+#include "GameLogic/GXCheatPower.h"		// GeneralsX: the Powers tab's off-map markers
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
@@ -121,6 +123,8 @@
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/GameInfo.h"
+#include "Common/GXHostCheats.h"	// GeneralsX: host cheats (startNewGame)
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules (startNewGame)
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
@@ -337,6 +341,7 @@ GameLogic::GameLogic()
 	m_startNewGame = FALSE;
 	m_gameMode = GAME_NONE;
 	m_rankLevelLimit = 1000;
+	m_gxProRules = 0;
 	m_pauseFrame = 0;
 	m_gamePaused = FALSE;
 	m_pauseSound = FALSE;
@@ -489,6 +494,8 @@ void GameLogic::init()
 void GameLogic::reset()
 {
 	gxCheatResetRevealState();	// GeneralsX: a load restores it from its save block, or finds it cleared
+	gxCheatLedger().reset();	// GeneralsX: the Debug menu's Spawned list is per match and not saved
+	gxPowerMarkersReset();		// GeneralsX: the Powers tab's off-map markers (display only) go with the match
 
 	m_thingTemplateBuildableOverrides.clear();
 	m_controlBarOverrides.clear();
@@ -1704,6 +1711,31 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
     }
   }
 
+	// GeneralsX: PRO RULES. Same rule as the superweapon restriction above: the lobby's "PR=" on a NEW game - parsed identically
+	// by every peer and by a replay (whose header carries it) - and the save's own copy on a load (GameLogic::xfer).
+	if ( !loadingSaveGame )
+		m_gxProRules = TheGameInfo ? TheGameInfo->getGxProRules() : 0;
+#if defined(GX_TEST_INSTRUMENTS)
+	// GX_TEST_PRO_RULES_FORCE=<hex|0>: a TEST INSTRUMENT - this peer plays under another mask than the match's, what a peer that
+	// missed the start stamp would do. The red arm of the CRC fold above: such a peer must desync.
+	if ( !loadingSaveGame )
+		if ( const char *force = getenv( "GX_TEST_PRO_RULES_FORCE" ) )
+		{
+			UnsignedInt forced = 0;
+			if ( strcmp( force, "0" ) == 0 || GXProRules::parse( force, (Int)strlen( force ), &forced ) )
+			{
+				fprintf( stderr, "[GXPRORULES] TEST: this peer forced from %X to %X\n", m_gxProRules, forced );
+				m_gxProRules = forced;
+			}
+		}
+#endif
+	if ( m_gxProRules != 0 || !loadingSaveGame )
+	{
+		fprintf( stderr, "[GXPRORULES] match plays under mask=%X (%d of %d rules)%s\n", m_gxProRules,
+			GXProRules::countOn( m_gxProRules ), (Int)GXProRules::COUNT, loadingSaveGame ? " (save)" : "" );
+		fflush( stderr );
+	}
+
 	// GeneralsX: The lobby-agreed stress battlefield. Same rule as the
 	// superweapon restriction above: taken from the game's options on a NEW game - the host's "ST="
 	// field, parsed identically by every peer and by a replay - and never on a save load.
@@ -1725,10 +1757,21 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	m_gxAdminSlotMask = ( !loadingSaveGame && TheGameInfo != nullptr ) ? TheGameInfo->getGxAdminMask() : 0;
 	memset( m_gxAdminKeys, 0, sizeof( m_gxAdminKeys ) );
 	memset( m_gxAdminSeq, 0, sizeof( m_gxAdminSeq ) );
-	m_gxAdminSeed = ( m_gxAdminSlotMask != 0 ) ? (UnsignedInt)TheGameInfo->getSeed() : 0;
 	for ( Int i = 0; i < MAX_SLOTS; ++i )
 		if ( ( m_gxAdminSlotMask & ( (UnsignedInt64)1 << i ) ) != 0 )
 			memcpy( m_gxAdminKeys[i], TheGameInfo->getGxAdminKey( i ), 32 );
+	// GeneralsX: HOST CHEATS - the host's slot and the key the start stamped for it join them when the match settings
+	// turned Host Cheats on (Common/GXHostCheats.h). Same rule: a new game's options, never a save load.
+	if ( !loadingSaveGame && TheGameInfo != nullptr )
+		m_gxAdminSlotMask = (UnsignedInt64)gxHostCheatsFold( m_gxAdminSlotMask, m_gxAdminKeys,
+			TheGameInfo->getGxHostCheats() == TRUE, TheGameInfo->getGxHostKey() );
+	if ( !loadingSaveGame && TheGameInfo != nullptr && TheGameInfo->getGxHostCheats() )
+	{
+		fprintf( stderr, "[GXHOSTCHEAT] match starts with host cheats ON: %s\n", gxHostKeyIsSet( TheGameInfo->getGxHostKey() )
+			? "the host's slot 0 signs its cheat orders with the key the start stamped" : "NO host key was stamped - nobody can sign as the host" );
+		fflush( stderr );
+	}
+	m_gxAdminSeed = ( m_gxAdminSlotMask != 0 ) ? (UnsignedInt)TheGameInfo->getSeed() : 0;
 	if ( m_gxAdminSlotMask != 0 )
 	{
 		fprintf( stderr, "[GXADMIN] match admin slots 0x%llX\n", (unsigned long long)m_gxAdminSlotMask );
@@ -4702,6 +4745,48 @@ void GameLogic::update()
 			fflush(stderr);
 		}
 
+		// GeneralsX: PRO RULES census, with the activity trace (reads only): what each playing side has standing of what the
+		// rules ban - Particle Cannons, SCUD Storms, Auroras, nuke silos (allowed: upgrades only) and the banned upgrades done -
+		// so an AI-vs-AI arm proves the computer obeys (all on) and that the comparator sees them (all off).
+		if (s_actPeriod > 0 && (m_frame % (UnsignedInt)s_actPeriod) == 0 && ThePlayerList != nullptr)
+		{
+			static const char *const kSuffix[4] = { "ParticleCannonUplink", "ScudStorm", "JetAurora", "NuclearMissileLauncher" };
+			static const char *const kUpgrade[4] = { "Upgrade_ChinaTacticalNukeMig", "Demo_Upgrade_SuicideBomb",
+				"Upgrade_ChinaNeutronShells", "AirF_Upgrade_StealthComanche" };
+			Int census[MAX_PLAYER_COUNT][4];
+			memset(census, 0, sizeof(census));
+			for (Object *o = m_objList; o; o = o->getNextObject())
+			{
+				Player *owner = o->getControllingPlayer();
+				const Int idx = owner ? (Int)owner->getPlayerIndex() : -1;
+				if (idx < 0 || idx >= MAX_PLAYER_COUNT || o->isEffectivelyDead())
+					continue;
+				for (Int k = 0; k < 4; ++k)
+					if (GXProRules::endsWithNoCase(o->getTemplate()->getName().str(), kSuffix[k]))
+						++census[idx][k];
+			}
+			fprintf(stderr, "[GXPRORULES] census f=%u mask=%X", (unsigned)m_frame, m_gxProRules);
+			const Int numPlayers = ThePlayerList->getPlayerCount();
+			for (Int i = 0; i < numPlayers && i < MAX_PLAYER_COUNT; ++i)
+			{
+				Player *pl = ThePlayerList->getNthPlayer(i);
+				if (pl == nullptr || !pl->isPlayableSide())
+					continue;
+				Int upgrades = 0;
+				for (Int k = 0; k < 4; ++k)
+				{
+					const UpgradeTemplate *u = TheUpgradeCenter ? TheUpgradeCenter->findUpgrade(kUpgrade[k]) : nullptr;
+					if (u != nullptr && pl->hasUpgradeComplete(u))
+						upgrades |= 1 << k;
+				}
+				fprintf(stderr, " p%d=%s:pc%d/scud%d/aurora%d/silo%d/upg%X", i,
+					pl->getPlayerTemplate() ? pl->getPlayerTemplate()->getName().str() : "-",
+					census[i][0], census[i][1], census[i][2], census[i][3], upgrades);
+			}
+			fprintf(stderr, "\n");
+			fflush(stderr);
+		}
+
 		gxVictoryProbe(m_frame);
 	}
 
@@ -4750,6 +4835,8 @@ void GameLogic::update()
 	// GeneralsX: IN-MATCH VOTE KICK: the countdown and the electorate (a player who left or was defeated
 	// this frame), after this frame's orders - on every peer and in a replay alike. One compare while no vote runs.
 	gxVoteKickUpdate();
+	// GeneralsX: the Powers tab's off-map markers follow their missiles (display only; nothing here is read by the logic).
+	gxPowerMarkersUpdate();
 #if defined(GX_TEST_INSTRUMENTS)
 	gxTestEnterQueueFrame();	// GeneralsX: WAYPOINT ENTER @frame actions (GX_TEST_ENTERQ_SIM), after this frame's orders
 #endif
@@ -5627,6 +5714,10 @@ UnsignedInt GameLogic::getCRC( Int mode, AsciiString deepCRCFileName )
 	if (xferCRC->getXferMode() == XFER_CRC)
 	{
 		xferCRC->xferUnsignedInt( &seed );
+		// GeneralsX: PRO RULES - a match under rules hashes them, so a peer on another mask desyncs at the first check
+		// instead of quietly playing other rules. No rules adds nothing: the CRC is byte for byte what it was.
+		if ( m_gxProRules != 0 )
+			xferCRC->xferUnsignedInt( &m_gxProRules );
 	}
 	marker = "MARKER:ThePartitionManager";
 	xferCRC->xferAsciiString(&marker);
@@ -6433,6 +6524,7 @@ void GameLogic::prepareLogicForObjectLoad()
 	* 9: Added m_rankPointsToAddAtGameStart, or else on a load game, your RestartGame button will forget your exp
   * 10: xfer m_superweaponRestriction
   * 11: TheSuperHackers @fix Save objects in reverse order so they load in correct order
+  * 12: GeneralsX: m_gxProRules (Pro Rules), never in a retail-compatible save
 	*/
 // ------------------------------------------------------------------------------------------------
 void GameLogic::xfer( Xfer *xfer )
@@ -6442,9 +6534,14 @@ void GameLogic::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	const XferVersion currentVersion = 10;
 #else
-	const XferVersion currentVersion = 11;
+	const XferVersion currentVersion = 12;	// GeneralsX: 12 adds m_gxProRules (Pro Rules) at the end
 #endif
 	XferVersion version = currentVersion;
+#if !RETAIL_COMPATIBLE_XFER_SAVE
+	// GeneralsX: PRO RULES - a match without them saves as version 11, byte for byte what it was (pro-rules r1).
+	if ( xfer->getXferMode() == XFER_SAVE && m_gxProRules == 0 )
+		version = 11;
+#endif
 	xfer->xferVersion( &version, currentVersion );
 
 	// logic frame number
@@ -6792,6 +6889,12 @@ void GameLogic::xfer( Xfer *xfer )
   {
     m_superweaponRestriction = 0;
   }
+
+	// GeneralsX: PRO RULES - the match's rules. A save from before them (or a retail-compatible one) loads with none.
+	if ( version >= 12 )
+		xfer->xferUnsignedInt( &m_gxProRules );
+	else if ( xfer->getXferMode() == XFER_LOAD )
+		m_gxProRules = 0;
 }
 
 // ------------------------------------------------------------------------------------------------

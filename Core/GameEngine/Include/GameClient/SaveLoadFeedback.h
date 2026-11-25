@@ -45,6 +45,16 @@ Bool reportPreventedLoadCrash( const AsciiString &filename );
 // GXCrashLog_Write, set by the ZH main loop once CrashLogs/ exists. A pointer, not a call: this file is
 // also compiled into Generals, whose main has no GXCrashLog. Null = no crash log is written.
 extern bool (*TheGXCrashLogWriter)( const char *reason, void *const *frames, int n );
+// GXCrashLog_SetContext / GXCrashLog_SetFrame, set beside it (GeneralsX: wh1ter0se f419): the match and the
+// computer every later crash log names (GXReplayDiag.cpp gxCrashContextPoll). Null = no context is kept.
+extern void (*TheGXCrashLogContext)( const char *lines );
+extern void (*TheGXCrashLogFrame)( unsigned frame, unsigned hz );
+// Refresh that context outside a client frame. Set by ZH's GXReplayDiag.cpp; null in Generals.
+//   POLL  rebuild only if the match, map, seats or display changed (LoadScreen::update: no client frame runs while a map loads)
+//   LOAD  rebuild now; the match being loaded is at logic frame 0 (the LoadScreen constructor)
+//   NOW   rebuild now, the frame kept (an Options save, the device registered, the device created)
+enum { GX_CRASH_REFRESH_POLL = 0, GX_CRASH_REFRESH_LOAD = 1, GX_CRASH_REFRESH_NOW = 2 };
+extern void (*TheGXCrashContextRefresh)( int how );
 
 // TRUE when the current match is LAN or online, whose saves gateSaveLoad refuses. The player has
 // then been told why and the caller must not save.

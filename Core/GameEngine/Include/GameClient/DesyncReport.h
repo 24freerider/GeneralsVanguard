@@ -232,3 +232,9 @@ class GameWindow;
 /// The desync window: MessageBox.wnd with the report laid out as a table (DesyncReport.cpp), and the
 /// same report on stderr as [DESYNC] lines. Returns the box, as MessageBoxOk does.
 GameWindow *DesyncReportShow( const std::map<Int, UnsignedInt> &playerCRCs, Int noticedFrame, Int divergedFrame );
+
+/// What the lobby learned about this game's machines that matters only once it desyncs: the SimID tier2 flags
+/// SIMID_WARN_ASSET and SIMID_WARN_PLATFORM (Common/Diagnostic/SimulationId.h). The lobby holds those notes back from
+/// chat (PopupJoinGame.cpp, GXLobbyLANAPI::OnChat) and the report says them. Cleared on entering a game setup.
+void DesyncReportNoteDifference( UnsignedInt simWarnFlag );
+void DesyncReportClearDifferences( void );

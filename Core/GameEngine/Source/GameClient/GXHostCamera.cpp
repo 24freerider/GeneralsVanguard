@@ -75,6 +75,9 @@ namespace
 	Bool s_announcedExempt      = FALSE;
 	Bool s_exemptReannounced    = FALSE;
 
+	// takeHostCameraNotice's one-shot. Reset with the match.
+	Bool s_noticeTaken          = FALSE;
+
 	//-----------------------------------------------------------------------------------------------
 	/** GX_HOSTCAM=0 disables the override. Static latch + one announcing line, the same idiom as the
 	  * other 40-odd GX_* gates in this tree (see the GX_TRACE_LO/HI block in GameLogic::getCRC).
@@ -143,6 +146,7 @@ namespace
 			s_announceMade        = FALSE;
 			s_announcedExempt     = FALSE;
 			s_exemptReannounced   = FALSE;
+			s_noticeTaken         = FALSE;
 			s_wasInMatch = FALSE;
 			return;
 		}
@@ -320,7 +324,7 @@ Limits effectiveLimits( void )
 	{
 		effective = s_active;
 	}
-	// An OBSERVER keeps his own local limits (Debug range, up to the whole map / down to
+	// A SPECTATOR (an observer seat, or a defeated player) keeps his own local limits (Debug range, up to the whole map / down to
 	// 5) and the host's pair does not bind him. The clamp below and the host pair exist so no PLAYER sees more map
 	// than the others; an observer already sees all of it, so "zoom past 1000 does not work while observing"
 	// was a rule with nothing to protect. Both branches are skipped by the same predicate isOverrideInForce()
@@ -357,6 +361,30 @@ Limits effectiveLimits( void )
 	}
 
 	return effective;
+}
+
+//---------------------------------------------------------------------------------------------------
+Bool takeHostCameraNotice( Limits *out )
+{
+	if( s_noticeTaken || !isOverrideInForce() )	// isOverrideInForce runs updateMatchState
+		return FALSE;
+	s_noticeTaken = TRUE;
+	Limits local;
+	if( !getLocalLimits( &local ) )
+		return FALSE;
+	// Under a whole unit apart, the lobby notice's rule (GXHOSTCAM_NOTICE_EPSILON, LANAPI.h): nothing he can see changes.
+	// Compared as Reals - a map.ini may set the local pair far past Int - and only the validated host pair is printed.
+	Real dMin = local.minHeight - s_active.minHeight;
+	Real dMax = local.maxHeight - s_active.maxHeight;
+	if( dMin < 0.0f )
+		dMin = -dMin;
+	if( dMax < 0.0f )
+		dMax = -dMax;
+	if( dMin < 1.0f && dMax < 1.0f )
+		return FALSE;
+	if( out != NULL )
+		*out = s_active;
+	return TRUE;
 }
 
 //---------------------------------------------------------------------------------------------------
@@ -403,7 +431,7 @@ Bool isLocalPlayerObserving( void )
 	if( ThePlayerList == NULL )
 		return FALSE;
 	const Player *p = ThePlayerList->getLocalPlayer();
-	return ( p != NULL ) && p->isPlayerObserver();
+	return ( p != NULL ) && !p->isPlayerActive();	// an observer seat, or a defeated player now spectating
 }
 
 Bool isSoloNetworkMatch( void )

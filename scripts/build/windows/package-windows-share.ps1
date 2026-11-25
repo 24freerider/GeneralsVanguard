@@ -448,15 +448,15 @@ if ($LASTEXITCODE -ne 0) { throw "the Windows payload carries a library with no 
 # sitting next to the script that copies it.
 
 @"
-GeneralsX
-=========
+Generals Vanguard
+=================
 
-This folder is the GeneralsX payload. You do not normally unzip it by hand:
-GeneralsX-Setup.exe downloads and unpacks it for you, and the launcher it installs
+This folder is the Generals Vanguard payload. You do not normally unzip it by hand:
+GeneralsVanguard-Setup.exe downloads and unpacks it for you, and the launcher it installs
 keeps it up to date from then on.
 
 If you are here because you unzipped it anyway, run GeneralsX.cmd - but only after
-GeneralsX-Setup.exe has run once, because that is what works out where your game is.
+GeneralsVanguard-Setup.exe has run once, because that is what works out where your game is.
 
 You need Command & Conquer: Generals Zero Hour already installed - Steam, Origin/EA or disc all
 work. Setup finds it on its own and asks only if it cannot.
@@ -464,7 +464,7 @@ work. Setup finds it on its own and asks only if it cannot.
 Your existing game is NOT modified. Nothing is written into your Steam folder, so Generals Online
 keeps working exactly as it did.
 
-The GeneralsXPatch folder in here is the TheSuperHackers Community Patch, and GeneralsX loads it
+The GeneralsXPatch folder in here is the TheSuperHackers Community Patch, and Generals Vanguard loads it
 from where it sits - your own game files are left alone. Everyone in a match has to be running the
 same data or the game refuses the join, which is why it ships with the engine rather than being
 something you install. Delete that folder and you will not be able to play with anybody.
@@ -809,5 +809,5 @@ Write-Host ""
 Write-Host ("      scripts/tooling/publish-bootstrap.sh --artifacts {0} \" -f $artifactList)
 Write-Host "          --relay HOST:PORT:REGION --bucket BUCKET --dry-run"
 Write-Host ""
-Write-Host "  People get GeneralsX-Setup.exe, not this. They need their own Zero Hour. No EA data"
+Write-Host "  People get GeneralsVanguard-Setup.exe, not this. They need their own Zero Hour. No EA data"
 Write-Host "  is in it."

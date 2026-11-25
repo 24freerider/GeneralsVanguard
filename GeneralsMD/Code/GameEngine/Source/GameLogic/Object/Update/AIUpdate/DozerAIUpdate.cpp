@@ -61,6 +61,7 @@ class DozerPrimaryStateMachine;
 class DozerActionStateMachine;
 
 static const Real MIN_ACTION_TOLERANCE = 70.0f;
+static const Real ACTION_POS_SLOP = 15.0f;	///< GeneralsX: was a local SLOP in DozerActionMoveToActionPosState::update; isUnusableDockPoint uses it too
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -337,14 +338,18 @@ StateReturnType DozerActionMoveToActionPosState::update()
 	// if distance between us and our goal position is close enough
 	const Coord3D *goalPos = getMachine()->getGoalPosition();
 	Real distSqr = ThePartitionManager->getDistanceSquared( dozer, goalPos, FROM_BOUNDINGSPHERE_2D );
-	const Real SLOP = 15.0f;
-	Real allowableDistanceSqr = sqr(max( MIN_ACTION_TOLERANCE, dozer->getGeometryInfo().getBoundingSphereRadius() + SLOP ));
+	Real allowableDistanceSqr = sqr(max( MIN_ACTION_TOLERANCE, dozer->getGeometryInfo().getBoundingSphereRadius() + ACTION_POS_SLOP ));
 
 
 	if( distSqr <= allowableDistanceSqr )
 	{
 		if( m_task == DOZER_TASK_BUILD )
 		{
+#if !RETAIL_COMPATIBLE_CRC
+			// GeneralsX: reaching the dock point is the progress the re-pick cap counts against
+			if( ai && ai->getDozerAIInterface() )
+				ai->getDozerAIInterface()->onBuildMoveArrived();
+#endif
 
 			//
 			// the object is now no longer awaiting construction, it is being constructed ... note
@@ -366,7 +371,24 @@ StateReturnType DozerActionMoveToActionPosState::update()
 	// Failure transition is back to DOZER_ACTION_PICK_ACTION_POS, so
 	// it is ok to fail. jba.
 	if( ai && ai->isIdle() )
+	{
+#if !RETAIL_COMPATIBLE_CRC
+		// GeneralsX: The move ended short of the dock point: the path search stopped at the
+		// closest point it could reach. PICK_ACTION_POS sends us back to the same stored point, which for an unreachable
+		// point loops for ever (upstream TheSuperHackers #2157); the builder re-picks or gives up instead, see
+		// DozerBuildStallTracker. A first short arrival changes nothing. Not while the builder is disabled (EMP, subdued,
+		// held in a container...): it cannot move at all, so every move ends at once wherever it stands - that is not an
+		// unreachable point, and retail's retry is right until it can move again (G6: a disabled AI GLA Worker handed a
+		// Stinger Site re-picked every 4 frames and gave the site up).
+		if( m_task == DOZER_TASK_BUILD && !dozer->isDisabled() )
+		{
+			DozerAIInterface *dozerAI = ai->getDozerAIInterface();
+			if( dozerAI && dozerAI->onBuildMoveEndedShort() )
+				getMachine()->setGoalObject( nullptr );	// the task was given up (and the dozer machine reset)
+		}
+#endif
 		return STATE_FAILURE;
+	}
 
 	return STATE_CONTINUE;
 
@@ -2028,7 +2050,10 @@ void DozerAIUpdate::newTask( DozerTask task, Object *target )
 		// multiple dozers/workers to double up on construction efforts
 		//
 		if( task == DOZER_TASK_BUILD )
+		{
 			target->setBuilder( me );
+			m_buildStall.reset();	// GeneralsX: a new BUILD order starts the stall count again
+		}
 
 		m_dockPoint[ task ][ DOZER_DOCK_POINT_START ].valid			= TRUE;
 		m_dockPoint[ task ][ DOZER_DOCK_POINT_START ].location	= position;
@@ -2051,6 +2076,151 @@ void DozerAIUpdate::newTask( DozerTask task, Object *target )
 	// reset the dozer behavior so that it can re-evaluate which task to continue working on
 	m_dozerMachine->resetToDefaultState();
 
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: see DozerBuildStallTracker (DozerAIUpdate.h, upstream TheSuperHackers #2157).
+// The endless loop's signature is a move that ends where the previous one ended: the builder asks again for a path to
+// the same point from the same place. Any other short arrival is a first one and keeps retail behaviour.
+//-------------------------------------------------------------------------------------------------
+DozerBuildStallTracker::Verdict DozerBuildStallTracker::onShortArrival( const Coord3D &here, UnsignedInt frame )
+{
+	if( !m_shortValid || fabs( here.x - m_shortAt.x ) > PATHFIND_CELL_SIZE_F || fabs( here.y - m_shortAt.y ) > PATHFIND_CELL_SIZE_F )
+	{
+		m_shortAt = here;
+		m_shortValid = TRUE;
+		return RETRY;
+	}
+	m_shortValid = FALSE;	// answered: the next re-pick needs two more short arrivals at one place
+	if( m_repicks == 0 )
+		m_firstRepickFrame = frame;
+	else if( m_repicks >= DOZER_MAX_BUILD_REPICKS
+		&& frame - m_firstRepickFrame >= (UnsignedInt)DOZER_BUILD_GIVE_UP_SECONDS * (UnsignedInt)LOGICFRAMES_PER_SECOND )
+		return GIVE_UP;
+	++m_repicks;
+	return REPICK;
+}
+
+void DozerBuildStallTracker::xfer( Xfer *xfer )
+{
+	xfer->xferCoord3D( &m_shortAt );
+	xfer->xferBool( &m_shortValid );
+	xfer->xferInt( &m_repicks );
+	xfer->xferUnsignedInt( &m_firstRepickFrame );
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: Can this builder never arrive at 'pos'? True when no pathfind cell it could stand on -
+// CLEAR and not PINCHED - lies within its arrival tolerance of the point (DozerActionMoveToActionPosState: the centre within
+// max(MIN_ACTION_TOLERANCE, sphere radius + ACTION_POS_SLOP) + bounding CIRCLE radius of it - FROM_BOUNDINGSPHERE_2D
+// subtracts the circle radius). Every structure gets a one-cell pinched halo
+// (Pathfinder::classifyObjectFootprint) and the path search never ends on a pinched cell, so an ordinary dock point beside a
+// building is reached from the next cell out, well inside the tolerance. In the narrow gap between two packed buildings every
+// cell is halo: the path ends at the nearest standable cell, outside the tolerance, and
+// retail sends the builder back to the same point for ever. A move that ends short of a point WITH standable cells around it
+// (allied units reserving them, a script-slept builder whose moves are refused) is finite and stays retail,
+// and those two are also excluded outright, for a corridor of pinched cells a small builder CAN walk into.
+// Reads only the cell grid (type, pinch, goal reservations) and the builder's own mood, never the pathfinder's per-search
+// state.
+//-------------------------------------------------------------------------------------------------
+/*static*/ Bool DozerAIUpdate::isUnusableDockPoint( Object *me, const Coord3D &pos )
+{
+	AIUpdateInterface *ai = me->getAIUpdateInterface();
+	if( ai == nullptr )
+		return FALSE;
+	// A computer player's builder in the Sleep mood ignores every command (AIUpdateInterface::isAllowedToRespondToAiCommands),
+	// so each move ends at once where it stands.
+	const UnsignedInt mood = ai->getMoodMatrixValue();
+	if( ( mood & MM_Controller_AI ) && ( mood & MM_Mood_Sleep ) )
+		return FALSE;
+	const PathfindLayerEnum layer = TheTerrainLogic->getLayerForDestination( &pos );	// the point's own layer, as a move to it uses
+	// Another unit's pathfind goal on or beside the point (a footprint is at most 2 cells out, Pathfinder::getRadiusAndCenter):
+	// the move was sent elsewhere by adjustDestination, not refused by the path search.
+	const Int cx = REAL_TO_INT_FLOOR( pos.x / PATHFIND_CELL_SIZE_F );
+	const Int cy = REAL_TO_INT_FLOOR( pos.y / PATHFIND_CELL_SIZE_F );
+	for( Int j = cy - 2; j <= cy + 2; ++j )
+	{
+		for( Int i = cx - 2; i <= cx + 2; ++i )
+		{
+			PathfindCell *cell = TheAI->pathfinder()->getCell( layer, i, j );
+			if( cell != nullptr && cell->getGoalUnit() != INVALID_ID && cell->getGoalUnit() != me->getID() )
+				return FALSE;
+		}
+	}
+	const Real reach = max( MIN_ACTION_TOLERANCE, me->getGeometryInfo().getBoundingSphereRadius() + ACTION_POS_SLOP )
+		+ me->getGeometryInfo().getBoundingCircleRadius();	// centre-to-point distance that counts as arrived
+	const Int x0 = REAL_TO_INT_FLOOR( ( pos.x - reach ) / PATHFIND_CELL_SIZE_F );
+	const Int x1 = REAL_TO_INT_FLOOR( ( pos.x + reach ) / PATHFIND_CELL_SIZE_F );
+	const Int y0 = REAL_TO_INT_FLOOR( ( pos.y - reach ) / PATHFIND_CELL_SIZE_F );
+	const Int y1 = REAL_TO_INT_FLOOR( ( pos.y + reach ) / PATHFIND_CELL_SIZE_F );
+	for( Int j = y0; j <= y1; ++j )
+	{
+		for( Int i = x0; i <= x1; ++i )
+		{
+			const Real dx = ( i + 0.5f ) * PATHFIND_CELL_SIZE_F - pos.x;
+			const Real dy = ( j + 0.5f ) * PATHFIND_CELL_SIZE_F - pos.y;
+			if( dx * dx + dy * dy > reach * reach )
+				continue;
+			PathfindCell *cell = TheAI->pathfinder()->getCell( layer, i, j );
+			if( cell != nullptr && cell->getType() == PathfindCell::CELL_CLEAR && !cell->getPinched() )
+				return FALSE;	// somewhere to stand within reach
+		}
+	}
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: A BUILD move ended short of its dock point (see DozerBuildStallTracker). On a
+// re-pick, choose the dock points again exactly as newTask does, but from where the dozer stands now - which is what
+// a player's resume order does, and what got wh1ter0se's stuck Airfields going. On give-up, cancel the task the way any
+// other abandoned order is cancelled: the dozer goes idle and the scaffold stays for a later resume order (the skirmish
+// AI re-orders its builder by itself). Returns TRUE when the task was given up.
+// Note a re-pick draws one GameLogicRandom value (findPositionAround's random start angle), as newTask's pick does, so a
+// game changes from the first re-pick on - and only from there.
+//-------------------------------------------------------------------------------------------------
+Bool DozerAIUpdate::onBuildMoveEndedShort()
+{
+	Object *me = getObject();
+	const Coord3D *dock = getDockPoint( DOZER_TASK_BUILD, DOZER_DOCK_POINT_START );
+	if( dock == nullptr || !isUnusableDockPoint( me, *dock ) )
+		return FALSE;	// short of a point it can stand on: not the endless loop, retail retries
+	const DozerBuildStallTracker::Verdict verdict = m_buildStall.onShortArrival( *me->getPosition(), TheGameLogic->getFrame() );
+	if( verdict == DozerBuildStallTracker::RETRY )
+		return FALSE;
+
+	Object *target = TheGameLogic->findObjectByID( m_task[ DOZER_TASK_BUILD ].m_targetObjectID );
+	if( target == nullptr || target->isKindOf( KINDOF_BRIDGE ) )
+		return FALSE;	// update() drops a BUILD task whose target is gone; a bridge is never a BUILD target
+
+	if( verdict == DozerBuildStallTracker::GIVE_UP )
+	{
+		fprintf( stderr, "[GXDZFIX] giveup f=%u dozer=%u target=%u repicks=%d at=%.1f,%.1f\n", TheGameLogic->getFrame(),
+			(unsigned)me->getID(), (unsigned)target->getID(), m_buildStall.m_repicks, me->getPosition()->x, me->getPosition()->y );
+		cancelTask( DOZER_TASK_BUILD );
+		return TRUE;
+	}
+
+	Coord3D position;
+	const Bool found = findGoodBuildOrRepairPosition( me, target, position );
+	fprintf( stderr, "[GXDZFIX] repick f=%u dozer=%u target=%u n=%d found=%d old=%.1f,%.1f new=%.1f,%.1f at=%.1f,%.1f\n",
+		TheGameLogic->getFrame(), (unsigned)me->getID(), (unsigned)target->getID(), m_buildStall.m_repicks, found ? 1 : 0,
+		m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_START ].location.x, m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_START ].location.y,
+		position.x, position.y, me->getPosition()->x, me->getPosition()->y );
+	if( !found )
+		return FALSE;	// no reachable point from here: keep the old one; this still counts toward giving up
+
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_START ].valid			= TRUE;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_START ].location	= position;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_ACTION ].valid		= TRUE;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_ACTION ].location = position;
+	Coord3D offset;
+	offset.set(position.x-target->getPosition()->x, position.y-target->getPosition()->y, 0);
+	offset.normalize();
+	offset.scale(5*PATHFIND_CELL_SIZE_F);
+	position.add(offset); // move away from the dock point at the end of build.
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_END ].valid				= TRUE;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_END ].location		= position;
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2569,6 +2739,7 @@ void DozerAIUpdate::crc( Xfer *xfer )
 	* Version Info:
 	* 1: Initial version
 	* 2: TheSuperHackers @tweak Stubbjax 17/11/2025 Save the dozer's previous task
+	* 3: GeneralsX: Save the BUILD stall tracker (DozerBuildStallTracker); an older save loads it reset
 	*/
 // ------------------------------------------------------------------------------------------------
 void DozerAIUpdate::xfer( Xfer *xfer )
@@ -2577,7 +2748,7 @@ void DozerAIUpdate::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -2618,6 +2789,9 @@ void DozerAIUpdate::xfer( Xfer *xfer )
 		}
 	}
 	xfer->xferUser(&m_buildSubTask, sizeof(m_buildSubTask));
+
+	if (version >= 3)
+		m_buildStall.xfer(xfer);
 
 }
 

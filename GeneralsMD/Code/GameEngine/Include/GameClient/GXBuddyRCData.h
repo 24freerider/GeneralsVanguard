@@ -29,6 +29,10 @@
 
 enum { GX_RC_PROFILE_SENTINEL = -2 };
 
+/// The highest peer a BY_SLOT payload can name: room slots are address octets, then 64 remote peers (WOLLobbyMenu.cpp GX_PEER_KEYS,
+/// which asserts it).
+enum { GX_RC_PEER_MAX = 255 + 64, GX_RC_HANDLE_MAX = 16 };
+
 class GXRCMenuData : public GameSpyRCMenuData
 {
 public:
@@ -36,7 +40,8 @@ public:
 
 	Kind m_gxKind;
 	char m_gxId[GX_PLAYER_ID_LEN + 1];	///< BY_ID: the durable id, copied - store pointers die on mutation
-	Int  m_gxSlot;						///< BY_SLOT: the room slot the click landed on
+	char m_gxHandle[GX_RC_HANDLE_MAX];	///< BY_SLOT: the account the peer was when the menu opened (GXRelayPeerHandle), "" for a slot
+	Int  m_gxSlot;						///< BY_SLOT: the peer the click landed on - a room slot or a remote peer; 0 = nobody to act on
 
 	GXRCMenuData()
 	{
@@ -44,6 +49,7 @@ public:
 		m_itemType = ITEM_NONE;
 		m_gxKind = BY_ID;
 		m_gxId[0] = '\0';
+		m_gxHandle[0] = '\0';
 		m_gxSlot = 0;
 	}
 };

@@ -73,6 +73,13 @@ namespace
 	const char GX_TAG_PRES[]  = "GXPRES";
 	const char GX_TAG_PLST[]  = "GXPLST";
 	const char GX_RELAY_PRES_WORD[] = "pres1";
+	// GeneralsX @feature Messages to a person in another room - see sendSocial and relay.js SOC_TAG.
+	const char GX_TAG_SOC[]   = "GXSOC";
+	const char GX_TAG_SOK[]   = "GXSOK";
+	const char GX_TAG_SOD[]   = "GXSOD";
+	const char GX_TAG_SOA[]   = "GXSOA";
+	const char GX_RELAY_SOC_WORD[] = "soc1";
+	const UnsignedInt GX_SOC_RETRY_MS = 1000;
 	// The goodbye. See sendLeave() and relay.js BYE_TAG.
 	const char GX_TAG_BYE[]   = "GXBYE";
 	const char GX_TAG_CHT[]   = "GXCHT";
@@ -183,6 +190,9 @@ GXLobbyPresence::GXLobbyPresence()
 	clearRelaySeats34();
 	clearRelayHw();
 	clearRelayPres1();
+	clearRelaySoc1();
+	m_socReq = (timeGetTime() ^ (UnsignedInt)time(NULL)) * 2654435761u;
+	clearSocial();
 	m_presWanted = FALSE;
 	m_nextPresMs = 0;
 	m_presCount = 0;
@@ -269,6 +279,7 @@ Bool GXLobbyPresence::acquireRelayAddr( void )
 	clearRelaySeats34();	// a relay endpoint that may have changed has said nothing yet (relaySaidSeats34)
 	clearRelayHw();
 	clearRelayPres1();
+	clearRelaySoc1();
 	return TRUE;
 }
 
@@ -292,6 +303,7 @@ void GXLobbyPresence::openSocket( void )
 	clearRelaySeats34();
 	clearRelayHw();
 	clearRelayPres1();
+	clearRelaySoc1();
 	if (m_relayAddr == 0 || m_relayAddr == INADDR_NONE)
 	{
 		giveUp(timeGetTime());
@@ -355,6 +367,7 @@ void GXLobbyPresence::closeSocket( void )
 	// ...and the hardware words and what this socket sent: the next membership is asked again.
 	clearRelayHw();
 	clearRelayPres1();
+	clearRelaySoc1();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -494,6 +507,7 @@ void GXLobbyPresence::setIdentity( const char *assertion )
 	{
 		gxSecureClear(m_relayAuth);
 		m_authFenced = TRUE;		// see clearIdentity
+		clearSocial();
 	}
 	if (m_state == STATE_ADMITTED)
 		sendIdentity();
@@ -518,6 +532,7 @@ void GXLobbyPresence::clearIdentity( void )
 		m_authFenced = TRUE;
 	}
 	m_identity.clear();
+	clearSocial();
 	if (m_state == STATE_ADMITTED)
 		sendIdentity();
 }
@@ -638,6 +653,7 @@ void GXLobbyPresence::clearSlotSpace( void )
 	m_chatTail    = 0;
 	m_peerHead    = 0;
 	m_peerTail    = 0;
+	m_socCount    = 0;		// not slot-addressed, but unacknowledged: the relay sends it again (sendSocial)
 }
 
 // THE ONE WAY INTO STATE_GAVE_UP (header table, rows "-> GAVE_UP"). It ENDS the membership as suspend() does:
@@ -904,6 +920,11 @@ const char *GXLobbyPresence::getPresenceNick( Int i ) const
 	return (i >= 0 && i < m_presCount) ? m_pres[i].nick : "";
 }
 
+const char *GXLobbyPresence::getPresenceHandle( Int i ) const
+{
+	return (i >= 0 && i < m_presCount) ? m_pres[i].handle : "";
+}
+
 void GXLobbyPresence::clearPresence( void )
 {
 	if (m_presCount != 0 || m_presAtMs != 0)
@@ -923,9 +944,16 @@ void GXLobbyPresence::sendPresence( UnsignedInt now )
 {
 	if (m_sock == NULL || m_myAddress == 0 || m_room.isEmpty())
 		return;
-	char line[96];
-	const Int len = snprintf(line, sizeof(line), "%s %s %u %d", GX_TAG_PRES, m_room.str(),
-		(unsigned)GXInputIdleSeconds(now), m_presWanted ? 1 : 0);
+	char line[128];
+	// 1 = send the list; to a soc1 relay also 2 = this client knows the messages, and 4 = the player can read one now: the lobby
+	// screen is the one that takes them (takeSocial), so anywhere else the relay holds them and tells a sender so.
+	const Bool soc = relaySaidSoc1();
+	const Int bits = (m_presWanted ? 1 : 0) | (soc ? 2 : 0) | (soc && m_presWanted ? 4 : 0);
+	// The last two are said for one account, so a report on its way when this socket changes accounts is not the other one's.
+	char as[17];
+	m_identity.accountTag(as);
+	const Int len = snprintf(line, sizeof(line), soc ? "%s %s %u %d %s" : "%s %s %u %d", GX_TAG_PRES, m_room.str(),
+		(unsigned)GXInputIdleSeconds(now), bits, as[0] != '\0' ? as : "-");
 	if (len <= 0 || len >= (Int)sizeof(line))
 		return;
 	m_sock->Write((const unsigned char *)line, len, m_relayAddr, m_relayPort);
@@ -971,21 +999,22 @@ void GXLobbyPresence::parsePresencePage( char *body, UnsignedInt now )
 	{
 		if (m_presBuildCount >= GX_PRES_MAX)
 			break;
-		// Exactly five fields; the empty ones (role, plat, slot) are legal, so split by hand rather than with strtok.
-		char *f[5];
+		// Five fields, or six with the handle (asked for with bit 2, sendPresence); the empty ones (role, plat, slot, handle)
+		// are legal, so split by hand rather than with strtok.
+		char *f[6];
 		Int nf = 0;
 		f[nf++] = e;
-		for (char *c = e; *c != '\0' && nf <= 5; ++c)
+		for (char *c = e; *c != '\0' && nf <= 6; ++c)
 		{
 			if (*c == '|')
 			{
 				*c = '\0';
-				if (nf < 5)
+				if (nf < 6)
 					f[nf] = c + 1;
 				++nf;
 			}
 		}
-		if (nf != 5 || strlen(f[0]) != 1 || strlen(f[1]) > 1 || strlen(f[2]) >= GX_LOBBY_OS_MAX)
+		if ((nf != 5 && nf != 6) || strlen(f[0]) != 1 || strlen(f[1]) > 1 || strlen(f[2]) >= GX_LOBBY_OS_MAX)
 			continue;
 		UnsignedInt slot = 0;
 		if (f[3][0] != '\0' && (!gxPresDigits(f[3], 3, &slot) || slot > 255u))
@@ -1002,6 +1031,9 @@ void GXLobbyPresence::parsePresencePage( char *body, UnsignedInt now )
 		out.page = (Int)page;
 		strncpy(out.nick, f[4], GX_LOBBY_NICK_MAX - 1);
 		out.nick[GX_LOBBY_NICK_MAX - 1] = '\0';
+		out.handle[0] = '\0';
+		if (nf == 6 && isSocialHandle(f[5]))
+			strcpy(out.handle, f[5]);
 	}
 
 	if (m_presBuildGot != (1u << m_presBuildPages) - 1u)
@@ -1020,6 +1052,225 @@ void GXLobbyPresence::parsePresencePage( char *body, UnsignedInt now )
 	m_presBuildGot   = 0;
 	m_presBuildPages = 0;
 	// m_presBuildSeq is kept: it is what tells a late page of this answer from the next one.
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature Messages to a person in another room. See sendSocial in the header and relay.js SOC_TAG.
+//-------------------------------------------------------------------------------------------------
+namespace
+{
+	Bool gxSocTokenOk( const char *s, size_t len )
+	{
+		if (s == NULL || strlen(s) != len)
+			return FALSE;
+		for (; *s != '\0'; ++s)
+		{
+			if (!((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '_' || *s == '-'))
+				return FALSE;
+		}
+		return TRUE;
+	}
+}
+
+Bool GXLobbyPresence::isSocialHandle( const char *s )
+{
+	return gxSocTokenOk(s, GX_SOC_HANDLE_MAX - 1);
+}
+
+void GXLobbyPresence::clearSocial( void )
+{
+	m_socCount       = 0;
+	m_socResultCount = 0;
+	m_socTakenNext   = 0;
+	memset(m_socOut,   0, sizeof(m_socOut));
+	memset(m_socTaken, 0, sizeof(m_socTaken));
+}
+
+Bool GXLobbyPresence::sendSocial( const char *handle, const char *body )
+{
+	if (m_state != STATE_ADMITTED || m_sock == NULL || !relaySaidSoc1() || m_identity.isEmpty()
+		|| !isSocialHandle(handle) || body == NULL)
+		return FALSE;
+
+	SocialOut *out = NULL;
+	for (Int i = 0; i < GX_SOC_OUT && out == NULL; ++i)
+	{
+		if (m_socOut[i].req == 0)
+			out = &m_socOut[i];
+	}
+	if (out == NULL)
+		return FALSE;
+
+	// Control bytes stripped as sendPeerLine strips them; the relay refuses a line that still has one.
+	Int n = 0;
+	for (const char *p = body; *p != '\0' && n < GX_LOBBY_PEER_TEXT_MAX - 1; ++p)
+	{
+		const unsigned char ch = (unsigned char)*p;
+		if (ch >= 0x20 && ch != 0x7f)
+			out->text[n++] = (char)ch;
+	}
+	out->text[n] = '\0';
+	if (n == 0)
+		return FALSE;
+
+	if (++m_socReq == 0)
+		m_socReq = 1;
+	out->req    = m_socReq;
+	out->tries  = 0;
+	out->nextMs = timeGetTime();		// the next update sends it
+	strcpy(out->handle, handle);
+	return TRUE;
+}
+
+void GXLobbyPresence::pumpSocial( UnsignedInt now )
+{
+	for (Int i = 0; i < GX_SOC_OUT; ++i)
+	{
+		SocialOut &out = m_socOut[i];
+		if (out.req == 0 || !gxDue(now, out.nextMs))
+			continue;
+		if (out.tries >= GX_SOC_TRIES)
+		{
+			finishSocial(out, "lost");
+			continue;
+		}
+		char from[17];
+		m_identity.accountTag(from);
+		char line[sizeof(GX_TAG_SOC) + 32 + 12 + sizeof(from) + GX_SOC_HANDLE_MAX + GX_LOBBY_PEER_TEXT_MAX + 8];
+		const Int len = snprintf(line, sizeof(line), "%s %s %u %s %s %s", GX_TAG_SOC, m_room.str(),
+			(unsigned)out.req, from, out.handle, out.text);
+		if (len > 0 && len < (Int)sizeof(line))
+			m_sock->Write((const unsigned char *)line, len, m_relayAddr, m_relayPort);
+		++out.tries;
+		out.nextMs = now + GX_SOC_RETRY_MS;
+	}
+}
+
+void GXLobbyPresence::finishSocial( SocialOut &out, const char *code )
+{
+	if (m_socResultCount == GX_SOC_OUT)
+	{
+		memmove(&m_socResult[0], &m_socResult[1], sizeof(SocialResult) * (GX_SOC_OUT - 1));
+		--m_socResultCount;
+	}
+	SocialResult &r = m_socResult[m_socResultCount++];
+	strcpy(r.handle, out.handle);
+	strcpy(r.text, out.text);
+	strncpy(r.code, code, sizeof(r.code) - 1);
+	r.code[sizeof(r.code) - 1] = '\0';
+	out.req = 0;
+}
+
+// "<req> <code>"
+void GXLobbyPresence::parseSocialAnswer( char *body )
+{
+	char *save = NULL;
+	const char *reqT = strtok_r(body, " ", &save);
+	const char *code = strtok_r(NULL, " ", &save);
+	UnsignedInt req = 0;
+	if (reqT == NULL || code == NULL || strlen(code) >= GX_SOC_CODE_MAX || !gxPresDigits(reqT, 10, &req) || req == 0)
+		return;
+	for (Int i = 0; i < GX_SOC_OUT; ++i)
+	{
+		if (m_socOut[i].req == req)
+		{
+			finishSocial(m_socOut[i], code);
+			return;
+		}
+	}
+}
+
+void GXLobbyPresence::ackSocial( const char *id )
+{
+	if (m_sock == NULL || m_room.isEmpty())
+		return;
+	char line[64];
+	const Int len = snprintf(line, sizeof(line), "%s %s %s", GX_TAG_SOA, m_room.str(), id);
+	if (len > 0 && len < (Int)sizeof(line))
+		m_sock->Write((const unsigned char *)line, len, m_relayAddr, m_relayPort);
+}
+
+// "<id> <to> <handle> <nick> <text>". A full inbox drops it: it is not acknowledged, so it comes again. So is one tagged for
+// another account than the one signed in here now - it was on its way when the account changed, and it is not ours to read.
+void GXLobbyPresence::parseSocial( char *body )
+{
+	char *p[4];
+	char *c = body;
+	for (Int i = 0; i < 4; ++i)
+	{
+		p[i] = c;
+		c = strchr(c, ' ');
+		if (c == NULL)
+			return;
+		*c++ = '\0';
+	}
+	char mine[17];
+	m_identity.accountTag(mine);
+	const Bool named = strcmp(p[3], "-") != 0;
+	if (mine[0] == '\0' || strcmp(p[1], mine) != 0 || !gxSocTokenOk(p[0], GX_SOC_ID_MAX - 1) || !isSocialHandle(p[2])
+		|| (named && !gxPresNickOk(p[3])))
+		return;
+	for (Int i = 0; i < GX_SOC_TAKEN; ++i)
+	{
+		if (strcmp(m_socTaken[i], p[0]) == 0)
+		{
+			ackSocial(p[0]);		// the acknowledgement was lost, not the message
+			return;
+		}
+	}
+	for (Int i = 0; i < m_socCount; ++i)
+	{
+		if (strcmp(m_soc[i].id, p[0]) == 0)
+			return;
+	}
+	if (m_socCount == GX_SOC_QUEUE)
+		return;
+	SocialIn &in = m_soc[m_socCount];
+	Int n = 0;
+	for (; *c != '\0' && n < GX_LOBBY_PEER_TEXT_MAX - 1; ++c)
+	{
+		const unsigned char ch = (unsigned char)*c;
+		if (ch >= 0x20 && ch != 0x7f)
+			in.text[n++] = (char)ch;
+	}
+	in.text[n] = '\0';
+	if (n == 0)
+		return;
+	strcpy(in.id, p[0]);
+	strcpy(in.handle, p[2]);
+	in.nick[0] = '\0';
+	if (named)
+		strcpy(in.nick, p[3]);		// gxPresNickOk: 1-20 characters
+	++m_socCount;
+}
+
+Bool GXLobbyPresence::takeSocial( char *outHandle, char *outNick, char *outText )
+{
+	if (m_socCount == 0 || m_state != STATE_ADMITTED)
+		return FALSE;
+	const SocialIn in = m_soc[0];
+	memmove(&m_soc[0], &m_soc[1], sizeof(SocialIn) * (m_socCount - 1));
+	--m_socCount;
+	strcpy(m_socTaken[m_socTakenNext], in.id);
+	m_socTakenNext = (m_socTakenNext + 1) % GX_SOC_TAKEN;
+	ackSocial(in.id);
+	strcpy(outHandle, in.handle);
+	strcpy(outNick, in.nick);
+	strcpy(outText, in.text);
+	return TRUE;
+}
+
+Bool GXLobbyPresence::takeSocialResult( char *outHandle, char *outText, char *outCode )
+{
+	if (m_socResultCount == 0)
+		return FALSE;
+	const SocialResult r = m_socResult[0];
+	memmove(&m_socResult[0], &m_socResult[1], sizeof(SocialResult) * (m_socResultCount - 1));
+	--m_socResultCount;
+	strcpy(outHandle, r.handle);
+	strcpy(outText, r.text);
+	strcpy(outCode, r.code);
+	return TRUE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1155,6 +1406,14 @@ Bool GXLobbyPresence::handleDatagram( const char *buf, Int len, UnsignedInt from
 		m_relayPres1 = gxRelayFlagsHave(sp, GX_RELAY_PRES_WORD) ? TRUE : FALSE;	// see relaySaidPres1
 		m_relayPres1Addr = fromAddr;
 		m_relayPres1Port = fromPort;
+		{
+			const Bool had = relaySaidSoc1();
+			m_relaySoc1 = gxRelayFlagsHave(sp, GX_RELAY_SOC_WORD) ? TRUE : FALSE;	// see relaySaidSoc1
+			m_relaySoc1Addr = fromAddr;
+			m_relaySoc1Port = fromPort;
+			if (!had && relaySaidSoc1())
+				m_nextPresMs = timeGetTime();	// report it now: what is held for us waits for it
+		}
 		return TRUE;
 	}
 
@@ -1259,6 +1518,22 @@ Bool GXLobbyPresence::handleDatagram( const char *buf, Int len, UnsignedInt from
 		if (m_state != STATE_ADMITTED || m_room.isEmpty() || strcmp(sp, m_room.str()) != 0)
 			return TRUE;			// rule S: ADMITTED only, and only for the shard we are in - its slots are this room's
 		parsePresencePage(rest, timeGetTime());
+		return TRUE;
+	}
+
+	// "GXSOD <room> <id> <handle> <nick> <text>" and "GXSOK <room> <req> <code>" - see sendSocial
+	if (strcmp(tag, GX_TAG_SOD) == 0 || strcmp(tag, GX_TAG_SOK) == 0)
+	{
+		char *rest = strchr(sp, ' ');
+		if (rest == NULL)
+			return TRUE;
+		*rest++ = '\0';
+		if (m_state != STATE_ADMITTED || m_room.isEmpty() || strcmp(sp, m_room.str()) != 0)
+			return TRUE;			// rule S: ADMITTED only, like everything else this socket reads
+		if (strcmp(tag, GX_TAG_SOD) == 0)
+			parseSocial(rest);
+		else
+			parseSocialAnswer(rest);
 		return TRUE;
 	}
 
@@ -1473,6 +1748,7 @@ void GXLobbyPresence::update( void )
 				sendPresence(now);
 				m_nextPresMs = now + GX_ROSTER_MS;
 			}
+			pumpSocial(now);
 			return;
 	}
 }

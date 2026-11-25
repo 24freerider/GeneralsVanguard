@@ -41,6 +41,18 @@ class ObjectCreationList;
 class ObjectCreationListStore;
 class INI;
 class Object;
+class ThingTemplate;
+class WeaponTemplate;
+
+/// GeneralsX: a weapon an OCL fires FROM its primary object - the Attack nugget (the carrier's own weapon: a Scud
+/// Storm's missiles), FireWeapon (a named weapon: the silo's nuclear missile). The Debug menu's Powers tab fires it from
+/// off the map when the player has no such building (GameLogic/GXCheatPower.h).
+struct GXSourceWeapon
+{
+	const WeaponTemplate *weapon;
+	Int shots;
+	GXSourceWeapon() : weapon( nullptr ), shots( 0 ) {}
+};
 
 //-------------------------------------------------------------------------------------------------
 /**
@@ -94,6 +106,14 @@ public:
 		object, or using the existing one.
 	*/
 	virtual Object* create( const Object* primaryObj, const Coord3D *primary, const Coord3D *secondary, Bool createOwner, UnsignedInt lifetimeFrames = 0 ) const;
+
+	/// GeneralsX: Does this nugget fire the PRIMARY OBJECT's own weapon (the Attack nugget: a Scud Storm launching its
+	/// missiles)? Only the real carrier can do that; the Debug menu's Powers tab asks (GameLogic/GXCheatPower.h).
+	virtual Bool gxUsesSourceWeapon() const { return FALSE; }
+
+	/// GeneralsX: The weapon this nugget fires from the primary object, carrier being the primary's template (the
+	/// Attack nugget reads its weapon slot there). FALSE when it fires none.
+	virtual Bool gxSourceWeapon( const ThingTemplate *carrier, GXSourceWeapon *out ) const { return FALSE; }
 };
 EMPTY_DTOR(ObjectCreationNugget)
 
@@ -161,6 +181,24 @@ public:
 		return nullptr;
 	}
 
+	/// GeneralsX: The first weapon a nugget fires from the primary object (ObjectCreationNugget::gxSourceWeapon).
+	Bool gxSourceWeapon( const ThingTemplate *carrier, GXSourceWeapon *out ) const
+	{
+		for( ObjectCreationNuggetVector::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it )
+			if( (*it)->gxSourceWeapon( carrier, out ) )
+				return TRUE;
+		return FALSE;
+	}
+
+	/// GeneralsX: Does any nugget fire the primary object's own weapon (ObjectCreationNugget::gxUsesSourceWeapon)?
+	Bool gxUsesSourceWeapon() const
+	{
+		for( ObjectCreationNuggetVector::const_iterator it = m_nuggets.begin(); it != m_nuggets.end(); ++it )
+			if( (*it)->gxUsesSourceWeapon() )
+				return TRUE;
+		return FALSE;
+	}
+
 protected:
 
 private:
@@ -199,6 +237,9 @@ public:
 		return nullptr if no such ObjectCreationList exists.
 	*/
 	const ObjectCreationList *findObjectCreationList(const char* name) const;
+
+	/// GeneralsX: the name an OCL is defined under, or "" (the Powers tab's [GXPOWER] log says which level fired).
+	AsciiString gxNameOf( const ObjectCreationList *ocl ) const;
 
 	static void parseObjectCreationListDefinition(INI* ini);
 

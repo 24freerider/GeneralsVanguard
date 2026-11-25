@@ -40,13 +40,26 @@
 #include "GameClient/MapUtil.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
+#include "GameClient/TerrainVisual.h"
+
+// GeneralsX: The simulation's height and line-of-sight queries below sample the LOGIC height map (TheTerrainVisual's, written at
+// client init, map load and shutdown) through BaseHeightMapRenderObjClass's static samplers - the members' arithmetic with the maps
+// handed in - instead of going through TheTerrainRenderObject. What the render object answered depended on render state: the
+// automatic terrain LOD makes the flat render object TheTerrainRenderObject on some machines, later map loads go into the other
+// object, so its off-map clip and its maximum height (line of sight's early exit) could be the previous map's - two healthy peers of
+// one match could disagree (found by perf32 sprint-3, which made this change for the simulation thread).
+static WorldHeightMap *simHeightMap()
+{
+	return TheTerrainVisual ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+}
 
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 W3DTerrainLogic::W3DTerrainLogic():
 m_mapMinZ(0),
-m_mapMaxZ(1)
+m_mapMaxZ(1),
+m_mapBorderSize(0)
 {
 	m_mapData = nullptr;
 }
@@ -72,6 +85,7 @@ void W3DTerrainLogic::init()
 	m_mapDY = 0;
 	m_mapMinZ = 0;
 	m_mapMaxZ = 1;
+	m_mapBorderSize = 0;
 
 }
 
@@ -85,6 +99,7 @@ void W3DTerrainLogic::reset()
 	m_mapDY = 0;
 	m_mapMinZ = 0;
 	m_mapMaxZ = 1;
+	m_mapBorderSize = 0;
 	WorldHeightMap::freeListOfMapObjects();
 }
 
@@ -140,6 +155,7 @@ Bool W3DTerrainLogic::loadMap( AsciiString filename , Bool query )
 		// Get the whole map, because we don't know which boundary is active yet
 		m_mapDX=terrainHeightMap->getXExtent();
 		m_mapDY=terrainHeightMap->getYExtent();
+		m_mapBorderSize=terrainHeightMap->getBorderSizeInline();
 
 		// now, get all the boundaries, and set the current active boundary to boundary 0.
 		m_boundaries = terrainHeightMap->getAllBoundaries();
@@ -241,7 +257,10 @@ void W3DTerrainLogic::getExtentIncludingBorder( Region3D *extent ) const
 	extent->lo.x = 0.0f;
 	extent->lo.y = 0.0f;
 
-	Real border = TheTerrainRenderObject->getMap()->getBorderSizeInline() * MAP_XY_FACTOR;
+	// GeneralsX: logic's own copy of the border, read from the same map file the render object's map is: the value is
+	// the same, but the simulation no longer reads TheTerrainRenderObject here. Its map is the client's to release or
+	// swap, and a tick that ran while it was null crashed (Reforged 9899e910, Olcay Seygan; their report 4139).
+	Real border = m_mapBorderSize * MAP_XY_FACTOR;
 	extent->lo.x -= border;
 	extent->lo.y -= border;
 	extent->hi.x = (m_mapDX * MAP_XY_FACTOR)-border;
@@ -251,14 +270,15 @@ void W3DTerrainLogic::getExtentIncludingBorder( Region3D *extent ) const
 //-------------------------------------------------------------------------------------------------
 Bool W3DTerrainLogic::isClearLineOfSight(const Coord3D& pos, const Coord3D& posOther) const
 {
-	if (TheTerrainRenderObject)
-	{
-		return TheTerrainRenderObject->isClearLineOfSight(pos, posOther);
-	}
-	else
-	{
+	// GeneralsX: was TheTerrainRenderObject->isClearLineOfSight (false with no render object or no map). Any maximum at or above
+	// the highest sample gives the same answer - the early exit only stops a rising ray that can no longer be blocked - so the bound
+	// is the sampled map's own ceiling (its largest representable sample at its height scale), never a count over other dimensions
+	// (m_mapMaxZ comes from a size-only parse, which a legacy v1 height map halves).
+	WorldHeightMap *map = simHeightMap();
+	if (map == nullptr)
 		return false;
-	}
+	const Real ceiling = (Real)WorldHeightMap::getMaxHeightValue() * map->getHeightScale();
+	return BaseHeightMapRenderObjClass::sampleClearLineOfSight(map, map, ceiling, pos, posOther);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -270,9 +290,12 @@ Real W3DTerrainLogic::getGroundHeight( Real x, Real y, Coord3D* normal ) const
 #ifdef USE_THE_TERRAIN_OBJECT
 	// TheSuperHackers @logic-client-separation helmutbuhler 11/04/2025
 	// W3DTerrainLogic shouldn't depend on TheTerrainRenderObject!
-	if (TheTerrainRenderObject)
+	// GeneralsX: it no longer does: the logic height map, sampled as getHeightMapHeight did (simHeightMap above).
+	// TheTerrainVisual exists exactly when TheTerrainRenderObject does (W3DTerrainVisual::init makes it).
+	if (TheTerrainVisual)
 	{
-		return TheTerrainRenderObject->getHeightMapHeight(x,y,normal);
+		WorldHeightMap *map = simHeightMap();
+		return BaseHeightMapRenderObjClass::sampleHeight(map, map, x, y, normal);
 	}
 	else
 	{
@@ -295,7 +318,7 @@ Real W3DTerrainLogic::getLayerHeight( Real x, Real y, PathfindLayerEnum layer, C
 {
 #ifdef USE_THE_TERRAIN_OBJECT
 
-	if (!TheTerrainRenderObject)
+	if (!TheTerrainVisual)	// GeneralsX: the logic height map, as getGroundHeight
 	{
 		if (normal)
 		{
@@ -307,7 +330,8 @@ Real W3DTerrainLogic::getLayerHeight( Real x, Real y, PathfindLayerEnum layer, C
 		return 0;
 	}
 
-	Real height = TheTerrainRenderObject->getHeightMapHeight(x,y,normal);
+	WorldHeightMap *map = simHeightMap();
+	Real height = BaseHeightMapRenderObjClass::sampleHeight(map, map, x, y, normal);
 
 	if (layer != LAYER_GROUND)
 	{

@@ -372,8 +372,20 @@ enum
 	GX_RC_ACT_ADD    = 0,	///< stranger: offer our card ("fq"); pending row: accept ("fa")
 	GX_RC_ACT_DELETE = 1,	///< pending row: decline in silence; friend: /remove by resolved id
 	GX_RC_ACT_IGNORE = 2,	///< /ignore or /unignore P<slot> through the social-command seam
+	GX_RC_ACT_WHISPER = 3,	///< fill the lobby's chat box with /msg <name> and give it the keyboard
+	GX_RC_ACT_INVITE = 4,	///< invite them to our game, creating it first when we are in none
+	GX_RC_ACT_ACCEPT = 5,	///< the request menu's Accept: their request, and nothing else
+	GX_RC_ACT_DECLINE = 6,	///< the request menu's Decline, likewise
 };
-extern Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot );
+/// Invite a friend by id, from the friends list: only while we are in a game whose room they can be asked into.
+extern Bool GXRelayCanInviteFriend( const char *id );
+extern Bool GXRelayInviteFriend( const char *id );
+/// A notice in the chat of a game's setup room; FALSE when no such room is on screen. Defined in LanGameOptionsMenu.cpp.
+extern Bool GXLanGameNotice( const UnicodeString &line, Color color );
+extern Bool GXLanGameHasChat( void );
+extern Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot, const char *handle );
+/// The account handle behind a peer, "" for a room slot: kept in the menu's payload and compared when it acts.
+extern const char *GXRelayPeerHandle( Int peer );
 
 /// The overlay's pending-request rows: slots whose occupant sent "fq", with the latched nick.
 extern Int  GXRelayPendingRequestCount( void );

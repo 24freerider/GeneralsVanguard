@@ -2929,6 +2929,7 @@ GameWindow *GameWindowManager::gogoGadgetTextEntry( GameWindow *parent,
 
 	// copy over data control
 	memcpy( data, entryData, sizeof(EntryData) );
+	data->placeholder = nullptr;	// GeneralsX: no caller zeroes its stack copy
 
 	// allocate new text display string
 	data->text = TheDisplayStringManager->newDisplayString();

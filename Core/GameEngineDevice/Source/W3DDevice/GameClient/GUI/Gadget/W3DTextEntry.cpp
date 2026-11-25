@@ -133,6 +133,22 @@ static void drawTextEntryText( GameWindow *window, WinInstanceData *instData,
 	// get the size of our text, and construct text
 	Int textWidth = text->getWidth();
 
+	// GeneralsX: The example text of an empty field. The caret still draws below, at the start of
+	// the box, so a field with focus looks ready to type into exactly as one with no example does.
+	if( e->placeholder != nullptr && e->text->getTextLength() == 0 && e->constructText->getTextLength() == 0 )
+	{
+		window->winGetScreenPosition( &origin.x, &origin.y );
+		window->winGetSize( &size.x, &size.y );
+		clipRegion.lo.x = origin.x;
+		clipRegion.hi.x = origin.x + size.x;
+		clipRegion.lo.y = origin.y;
+		clipRegion.hi.y = origin.y + size.y;
+		e->placeholder->setClipRegion( &clipRegion );
+		if( e->placeholder->getFont() != window->winGetFont() )
+			e->placeholder->setFont( window->winGetFont() );
+		e->placeholder->draw( x + ( e->drawTextFromStart ? 5 : 2 ), y, TheWindowManager->winMakeColor( 160, 160, 160, 255 ), textDropColor );
+	}
+
 	if (!e->drawTextFromStart)
 	{
 		// clip the text to the edit window size

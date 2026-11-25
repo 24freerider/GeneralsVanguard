@@ -52,6 +52,8 @@
 #include "GameClient/Water.h"
 #include "GameLogic/TerrainLogic.h"
 #include "Common/FramePacer.h"
+#include "Common/GameState.h"
+#include "GameClient/MapUtil.h"
 #include "Common/GlobalData.h"
 #include "Common/UnicodeString.h"
 #include "Common/file.h"
@@ -1071,6 +1073,15 @@ void WaterTracksRenderSystem::loadTracks()
 		return;
 
 	AsciiString fileName=TheTerrainLogic->getSourceFilename();
+	// TheSuperHackers @bugfix bobtista 11/10/2026 A save game embeds only the .map file, so load the .wak file of the original map.
+	if (TheGameState->isInSaveDirectory(fileName))
+	{
+		fileName = TheGameState->getPristineMapName();
+		// GeneralsX: the saved name can be only partly lowercased (portableMapPathToRealMapPath), so resolve it
+		// to the real on-disk path the way TerrainLogic::loadMap does, or a case-sensitive volume misses the .wak.
+		if (TheMapCache != nullptr)
+			fileName = TheMapCache->getPathOnDisk(fileName);
+	}
 	FileSystem::removeExtension(fileName);
 	fileName.concat(".wak");
 

@@ -449,6 +449,24 @@ void AIPlayer::onStructureProduced( Object *factory, Object *bldg )
 						}
 					}
 				}
+			} else if (bldg->isKindOf(KINDOF_COMMANDCENTER)) {
+				// GeneralsX: the entry still names the destroyed Command Center,
+				// because the pass that relinks it to its GLA rebuild hole never ran before the hole finished (base building switched off
+				// by a script). The hole still exists during this callback; it is the one reconstructing this CC, and its spawner is the
+				// destroyed CC. (Not through getProducerID: the hole's worker sets itself as producer while it builds,.) Link the
+				// entry to the rebuilt CC, or processBaseBuilding finds no hole later and builds a second Command Center beside this one.
+				// The scan runs only for a completed CC no entry claimed, so rarely.
+				for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
+					if (!obj->isKindOf(KINDOF_REBUILD_HOLE)) continue;
+					RebuildHoleBehaviorInterface *rhbi = RebuildHoleBehavior::getRebuildHoleBehaviorInterfaceFromObject( obj );
+					if (rhbi && rhbi->getReconstructedBuildingID() == bldg->getID()) {
+						if (rhbi->getSpawnerID() == info->getObjectID()) {
+							info->setObjectID(bldg->getID());
+							return;
+						}
+						break;	// this CC's hole spawned from another entry's building
+					}
+				}
 			}
 		}
 	}
@@ -1181,6 +1199,9 @@ void AIPlayer::processBaseBuilding()
 					info->setObjectTimestamp(0); // ready to build.
 				}
 			}
+			// GeneralsX: PRO RULES (Common/GXProRules.h) - an entry the match's rules refuse is skipped, not retried every pass.
+			if (m_player->gxProRulesRefusesBuild(bldgPlan))
+				continue;
 			// check if this building has any "rebuilds" left
 			if (info->isBuildable())
 			{

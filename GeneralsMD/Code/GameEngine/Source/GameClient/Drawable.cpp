@@ -756,6 +756,8 @@ Drawable::~Drawable()
 	// remove any entries that might be present from the ray effect system
 	TheGameClient->removeFromRayEffects( this );
 
+	missileVisualDrawableDestroyed( this, m_missileVisual );	// GeneralsX: a SCUD Storm warhead dies with its drawable
+
 	// reset object to nullptr so we never mistaken grab "dead" objects
 	m_object = nullptr;
 
@@ -4630,8 +4632,11 @@ void Drawable::drawConstructPercent( const IRegion2D *healthBarRegion )
 	// this data is in an attached object
 	Object *obj = getObject();
 
+	// GeneralsX: and no caption without a progress value. Every real build starts at 0 (DozerAIUpdate, WorkerAIUpdate);
+	// BuildAssistant::buildObjectNow (the stress spawn, a script) leaves UNDER_CONSTRUCTION set with the percent still at
+	// CONSTRUCTION_COMPLETE, which drew "Building: -1%" over every such structure. Client-only: logic keeps both values.
 	if( obj == nullptr || !obj->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) ||
-			obj->getStatusBits().test( OBJECT_STATUS_SOLD ) )
+			obj->getStatusBits().test( OBJECT_STATUS_SOLD ) || obj->getConstructionPercent() < 0.0f )
 	{
 		// no object, or we are now complete get rid of the string if we have one
 		if( m_constructDisplayString )

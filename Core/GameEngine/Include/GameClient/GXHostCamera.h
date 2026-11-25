@@ -119,13 +119,18 @@ namespace GXHostCamera
 	  * skirmish, in a replay, and before TheGameLogic exists. */
 	Bool isInMultiplayerMatch( void );
 
-	/** TRUE when the local player is an OBSERVER seat: ThePlayerList->getLocalPlayer()->isPlayerObserver(),
-	  * fixed when the match is set up. Deliberately NOT !isPlayerActive(): that also turns TRUE when a player
-	  * is defeated mid-match, which would change the limits under a view that cached them at match start
-	  * (W3DView::setCameraHeightAboveGroundLimitsToDefault) and leave the value and the clamp disagreeing.
-	  * FALSE before the player list exists. An observer sees the whole map already, so the fairness clamp has
-	  * nothing to protect and does not apply to him. */
+	/** TRUE when the local player is spectating: an OBSERVER seat, or a player defeated mid-match
+	  * (!ThePlayerList->getLocalPlayer()->isPlayerActive(), the engine's own "observing" test). FALSE before the
+	  * player list exists. A spectator sees the whole map already, so the fairness clamp has nothing to protect and
+	  * does not apply to him. A defeat changes the answer mid-match, so the view that cached the limits takes them
+	  * again when debugRangeAllowed() no longer matches the answer its cache was built under (W3DView::update). */
 	Bool isLocalPlayerObserving( void );
+
+	/** For the tactical view, once the seat is final (logic frame > 0 of a multiplayer match): TRUE once per match, for
+	  * a player the host's pair binds and whose own pair it changes by a whole unit or more (the lobby notice's rule), with
+	  * the host's pair in *out. A spectator is never told: the pair is not his. Replaces the lobby's line, which came
+	  * before the seat was known. */
+	Bool takeHostCameraNotice( Limits *out );
 
 	/** TRUE in a multiplayer match with no second human in it: the local player is the one human, by
 	  * GameLogic::gxCheatsAllowed (observers count as humans; the engine's own ReplayObserver does not), the same

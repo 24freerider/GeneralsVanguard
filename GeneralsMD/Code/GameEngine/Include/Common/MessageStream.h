@@ -628,7 +628,7 @@ public:
 		// (Int targetPlayerIndex, Int templateID, Location groupCentre, [Int count], [Int veterancyLevel])
 		// count and veterancyLevel are optional; a three-argument message spawns one LEVEL_REGULAR unit.
 		// count clamps to 1..GX_CHEAT_MAX_SPAWN_COUNT, veterancyLevel to LEVEL_FIRST..LEVEL_LAST; groupCentre is the centre.
-		// Owner is the target, or Neutral when it is defeated or observing (GameLogic::gxSpawnGoesNeutral).
+		// Owner is the target, or Neutral when it is defeated (GameLogic::gxSpawnGoesNeutral); an observer target is refused.
 		MSG_GX_CHEAT_SPAWN_UNIT,										///< see the argument contract above
 
 		// (Int targetPlayerIndex, Int templateID, Int count)
@@ -636,6 +636,11 @@ public:
 		// count <= 0 means all matches, else the first count in Player::iterateObjects order.
 		// Removal is destroyObject, not Object::kill: no death FX, wreckage, death OCL or unit-lost EVA.
 		MSG_GX_CHEAT_DELETE_OBJECTS,								///< see the argument contract above
+
+		// GeneralsX: DEBUG POWERS PALETTE - (Int asPlayer, Int specialPowerID, Location target). Fire a general's power or
+		// superweapon at target as asPlayer (0 = Neutral), the way its own module would, with no cooldown, science or
+		// building (GameLogic/GXCheatPower.h). Same gate as every cheat above. Zero Hour only, pinned below.
+		MSG_GX_CHEAT_FIRE_POWER = 1957,
 
 		// GeneralsX: WAYPOINT ENTER - (ObjectID container). Waypoint mode (Alt by default) + a
 		// click on a container the selection can board. Each selected unit that can board it appends it to its OWN
@@ -747,6 +752,7 @@ static_assert(GameMessage::MSG_GX_CHEAT_KILL_PLAYER   == 1953, "GX cheat wire va
 static_assert(GameMessage::MSG_GX_CHEAT_KILL_OBJECTS  == 1954, "GX cheat wire value moved");
 static_assert(GameMessage::MSG_GX_CHEAT_SPAWN_UNIT    == 1955, "GX cheat wire value moved");
 static_assert(GameMessage::MSG_GX_CHEAT_DELETE_OBJECTS== 1956, "GX cheat wire value moved");
+static_assert(GameMessage::MSG_GX_CHEAT_FIRE_POWER    == 1957, "GX cheat wire value moved");
 static_assert(GameMessage::MSG_GX_QUEUE_ENTER         == 1960, "GX queue-enter wire value moved");
 static_assert(GameMessage::MSG_GX_VOTEKICK_START      == 1961, "GX vote-kick wire value moved");
 static_assert(GameMessage::MSG_GX_VOTEKICK_CAST       == 1962, "GX vote-kick wire value moved");

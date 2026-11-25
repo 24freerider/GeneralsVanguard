@@ -51,6 +51,7 @@
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameClient/GXAdminKey.h"	// GeneralsX: the match signing key, promoted at a real start
+#include "Common/GXHostCheats.h"	// GeneralsX: host cheats - the host signs with its own key
 #include "GameNetwork/networkutil.h"
 
 LANAPI *TheLAN = nullptr;
@@ -131,6 +132,9 @@ UnicodeString LANAPIInterface::getErrorStringFromReturnType( ReturnType ret )
 			// handleJoinDeny; this string says the thing the player can act on.
 			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:ErrorDebugPeer",
 				L"This game only admits peers running the same kind of build. One of you is on a debug, profiled or sanitizer build and the other is not - they do not simulate identically, so the match would drift apart.");
+		// GeneralsX: The host took us out of a seat moments ago and says so (LobbyKickHolds), rather than a timeout.
+		case RET_KICKED:
+			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:ErrorKicked", L"The host removed you from this game.");
 		default:
 			return TheGameText->fetch("LAN:ErrorUnknown");
 	}
@@ -274,6 +278,46 @@ void LANAPI::OnGameStart()
 	// answer asked now and tied by a nonce. An unbacked or unconfirmable stamp is refused (fails closed), as is a
 	// named admin the host left out. Nothing stamped and no answer: the match starts. A start stamped unconfirmed
 	// (the host relay query failed) carries no admin and no keys, so there is nothing to confirm and it is accepted.
+	// GeneralsX: HOST CHEATS - a start that turns them on when this lobby never showed it is refused: nobody plays a
+	// host-cheats match they did not see in the lobby (LANAPI.h GXHostCheatWire).
+	if (m_currentGame && !m_currentGame->amIHost() && m_gxStartHostCheatsUnshown)
+	{
+		m_gxStartHostCheatsUnshown = FALSE;
+		fprintf(stderr, "[GXHOSTCHEAT] refused to start: the host started with host cheats ON, which this lobby never showed with that key, or OFF while it shows them ON\n");
+		fflush(stderr);
+		OnPlayerLeave(m_name);
+		removeGame(m_currentGame);
+		delete m_currentGame;
+		m_currentGame = nullptr;
+		m_inLobby = TRUE;
+		OnChat(UnicodeString::TheEmptyString, 0,
+			UnicodeString(L"Left the game: the host's Host Cheats setting at the start did not match this lobby's."), LANCHAT_SYSTEM);
+		gxLobbyLog(this, UnicodeString(L"refused to start - Host Cheats were not shown in the lobby"));
+		return;
+	}
+
+	// GeneralsX: (desync-commander-1123 H2) A start for a setup this lobby copy does not hold
+	// (handleGameStart): this peer missed the host's last change. Starting would split the match at the first CRC check
+	// for everyone, so it does not start: it tells the room why, then leaves, like the host-cheats refusal above.
+	if (m_currentGame && !m_currentGame->amIHost() && m_gxStartSetupStale)
+	{
+		m_gxStartSetupStale = FALSE;
+		fprintf(stderr, "[LAN] refused to start: this lobby's copy of the game settings is not the one the host started\n");
+		fflush(stderr);
+		UnicodeString why;
+		why.format(L"%ls had old lobby settings and could not start - rejoin.", m_name.str());
+		RequestChat(why, LANCHAT_SYSTEM);
+		OnPlayerLeave(m_name);
+		removeGame(m_currentGame);
+		delete m_currentGame;
+		m_currentGame = nullptr;
+		m_inLobby = TRUE;
+		OnChat(UnicodeString::TheEmptyString, 0,
+			UnicodeString(L"Left the game: your copy of the game settings was out of date when the host started. Rejoin to play."), LANCHAT_SYSTEM);
+		gxLobbyLog(this, UnicodeString(L"refused to start - stale lobby settings"));
+		return;
+	}
+
 	if (m_currentGame && !m_currentGame->amIHost() && m_gxStartAdminUnconfirmed)
 	{
 		fprintf(stderr, "[GXADMIN] start: admin mask 0x%llX unconfirmed by the host - the match runs with no admin\n",
@@ -324,10 +368,16 @@ void LANAPI::OnGameStart()
 	{
 		LANPreferences pref;
 		AsciiString option;
-		option.format("%d", m_currentGame->getLANSlot( m_currentGame->getLocalSlotNum() )->getPlayerTemplate());
-		pref["PlayerTemplate"] = option;
-		option.format("%d", m_currentGame->getLANSlot( m_currentGame->getLocalSlotNum() )->getColor());
-		pref["Color"] = option;
+		// GeneralsX: An observer seat - an admin's overflow seat, which the host chose - keeps the faction and colour
+		// the player had saved: an observer has none to save, and reads back as Random (jfs).
+		const LANGameSlot *mine = m_currentGame->getLANSlot( m_currentGame->getLocalSlotNum() );
+		if (!mine->isObserver())
+		{
+			option.format("%d", mine->getPlayerTemplate());
+			pref["PlayerTemplate"] = option;
+			option.format("%d", mine->getColor());
+			pref["Color"] = option;
+		}
 		if (m_currentGame->amIHost())
     {
     	pref["Map"] = AsciiStringToQuotedPrintable(m_currentGame->getMap());
@@ -508,10 +558,14 @@ void LANAPI::OnGameStart()
 		{
 			const Int local = m_currentGame->getLocalSlotNum();
 			const Bool mine = local >= 0 && (m_currentGame->getGxAdminMask() & (gxSlotBit(local))) != 0;
-			gxAdminKeyBeginMatch(mine ? m_currentGame->getGxAdminKey(local) : NULL, (unsigned int)m_currentGame->getSeed());
-			if (mine)
+			// GeneralsX: HOST CHEATS - or the HOST, signing with the key it stamped for itself (Common/GXHostCheats.h).
+			const Bool hostSigns = !mine && local == GX_HOST_CHEAT_SLOT && m_currentGame->getGxHostCheats()
+				&& gxHostKeyIsSet(m_currentGame->getGxHostKey());
+			gxAdminKeyBeginMatch(mine ? m_currentGame->getGxAdminKey(local) : hostSigns ? m_currentGame->getGxHostKey() : NULL,
+				(unsigned int)m_currentGame->getSeed());
+			if (mine || hostSigns)
 			{
-				fprintf(stderr, "[GXADMIN] start: this peer is an admin of the match (slot %d)%s\n", (int)local,
+				fprintf(stderr, "[GXADMIN] start: this peer is %s of the match (slot %d)%s\n", mine ? "an admin" : "the host-cheats host", (int)local,
 					gxAdminKeyState().matchOk ? "" : " - but the stamped key is neither its fresh key nor its last match key "
 					"under a new seed, so it cannot sign");
 				fflush(stderr);
@@ -661,6 +715,14 @@ void LANAPI::OnGameOptions( UnsignedInt playerIP, Int playerSlot, AsciiString op
 					// general's sub-faction while it is on gets Random instead - the retail rule from the
 					// GameSpy staging room (WOLGameSetupMenu.cpp), which the LAN/relay path never had.
 					Bool coerced = false;
+					// GeneralsX: An admin overflow seat observes: it sits past the open slots, and as a player it
+					// would put the lobby over the map's capacity. Every accept sends the joiner's preferred faction, so this
+					// is the ordinary case, not an attack: coerced like the rule below, so the joiner gets the slot list back.
+					if (m_hostSeatObserverOnly[playerSlot] && val != PLAYERTEMPLATE_OBSERVER)
+					{
+						val = PLAYERTEMPLATE_OBSERVER;
+						coerced = true;
+					}
 					if (m_currentGame->oldFactionsOnly() && val >= 0 && val < ThePlayerTemplateStore->getPlayerTemplateCount())
 					{
 						const PlayerTemplate *fac = ThePlayerTemplateStore->getNthPlayerTemplate(val);
@@ -1216,10 +1278,15 @@ void LANAPI::OnPlayerLeave( UnicodeString player )
 		{
 			LANPreferences pref;
 			AsciiString option;
-			option.format("%d", m_currentGame->getLANSlot( m_currentGame->getLocalSlotNum() )->getPlayerTemplate());
-			pref["PlayerTemplate"] = option;
-			option.format("%d", m_currentGame->getLANSlot( m_currentGame->getLocalSlotNum() )->getColor());
-			pref["Color"] = option;
+			// GeneralsX: as at the start: an observer seat keeps the saved faction and colour (jfs).
+			const LANGameSlot *mine = m_currentGame->getLANSlot( m_currentGame->getLocalSlotNum() );
+			if (!mine->isObserver())
+			{
+				option.format("%d", mine->getPlayerTemplate());
+				pref["PlayerTemplate"] = option;
+				option.format("%d", mine->getColor());
+				pref["Color"] = option;
+			}
 			if (m_currentGame->amIHost())
 				pref["Map"] = AsciiStringToQuotedPrintable(m_currentGame->getMap());
 			pref.write();

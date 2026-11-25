@@ -1363,6 +1363,8 @@ Int APIENTRY WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance,
 		// GeneralsX: The save gate writes a crash log for a load it stopped
 		// because it would have crashed (SaveLoadFeedback.cpp); Core code reaches the writer through this.
 		TheGXCrashLogWriter = GXCrashLog_Write;
+		TheGXCrashLogContext = GXCrashLog_SetContext;	// GeneralsX: and where/on what it stopped
+		TheGXCrashLogFrame = GXCrashLog_SetFrame;
 
 		// GeneralsX: On an X3D CPU, prefer the CCD with the big L3 (GXCpuSets.h). Here: after
 		// the stderr mirror, so its [GXCPU] line lands in generals-stderr.log, and before the engine or DXVK start threads.

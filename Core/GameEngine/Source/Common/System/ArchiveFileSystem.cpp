@@ -303,6 +303,12 @@ UnsignedInt ArchiveFileSystem::computeMountedArchiveFingerprint() const
 	return hash;
 }
 
+void ArchiveFileSystem::forEachMountedArchive(void (*fn)(const char *name, void *ctx), void *ctx) const
+{
+	for (ArchiveFileMap::const_iterator it = m_archiveFileMap.begin(); it != m_archiveFileMap.end(); ++it)
+		fn(it->first.str() ? it->first.str() : "", ctx);
+}
+
 Bool ArchiveFileSystem::doesFileExist(const Char *filename, FileInstance instance) const
 {
 	ArchivedDirectoryInfoResult result = const_cast<ArchiveFileSystem*>(this)->getArchivedDirectoryInfo(filename);

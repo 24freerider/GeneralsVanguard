@@ -28,6 +28,7 @@
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -66,6 +67,18 @@ enum { OPACITY_MIN = 25, OPACITY_MAX = 100, OPACITY_DEFAULT = 50, OPACITY_STEP =
 inline int clampOpacity( int v ) { return v < OPACITY_MIN ? OPACITY_MIN : (v > OPACITY_MAX ? OPACITY_MAX : v); }
 inline int stepOpacity( int cur, int dir ) { return clampOpacity( cur + (dir < 0 ? -OPACITY_STEP : OPACITY_STEP) ); }
 
+/// The spectator minimap's size (SpectatorMinimapSize=0/1/2). LARGE is the size it had before the choice existed, about
+/// 40% of the screen's height; MEDIUM, the default, is about the retail radar's share of it.
+enum MinimapSize { MINIMAP_SMALL, MINIMAP_MEDIUM, MINIMAP_LARGE, MINIMAP_SIZE_COUNT };
+inline int clampMinimapSize( int v ) { return v < MINIMAP_SMALL ? MINIMAP_SMALL : (v > MINIMAP_LARGE ? MINIMAP_LARGE : v); }
+/// The box the map is fitted into (fitMinimap), its plate's padding included, in 1080p pixels.
+inline void minimapBox( int size, int &w, int &h )
+{
+	static const int kW[MINIMAP_SIZE_COUNT] = { 280, 380, 560 }, kH[MINIMAP_SIZE_COUNT] = { 210, 290, 430 };
+	w = kW[clampMinimapSize( size )];
+	h = kH[clampMinimapSize( size )];
+}
+
 struct Settings
 {
 	bool generalsx;					///< SpectatorUI=generalsx; anything else, or absent, is legacy. The ONE switch: it
@@ -75,7 +88,9 @@ struct Settings
 	bool hideDead;					///< hide Dead and Left players from the bar and the board
 	bool playerStrip;				///< PlayerShowStrip: while playing, the economy line on the command bar
 	bool playerTabBoard;		///< PlayerShowTabBoard: while playing, Tab holds the player board (0 = Tab stays Diplomacy)
-	Settings() : generalsx( false ), opacity( OPACITY_DEFAULT ), hideDead( false ), playerStrip( true ), playerTabBoard( true )
+	int minimapSize;				///< SpectatorMinimapSize: MinimapSize
+	Settings() : generalsx( false ), opacity( OPACITY_DEFAULT ), hideDead( false ), playerStrip( true ), playerTabBoard( true ),
+		minimapSize( MINIMAP_MEDIUM )
 	{
 		for (int i = 0; i < SHOW_COUNT; ++i)
 			show[i] = showDefault( i );
@@ -121,8 +136,11 @@ inline int parseIntOr( const std::string &v, int fallback )
 {
 	const char *p = v.c_str();
 	char *end = nullptr;
-	const long n = std::strtol( p, &end, 10 );
-	return end != p ? (int)n : fallback;
+	const long long n = std::strtoll( p, &end, 10 );
+	if (end == p)
+		return fallback;
+	// Saturated, not wrapped: a value past int's range keeps its sign and size (4294967296 read as 0 on a 64-bit long).
+	return n > INT_MAX ? INT_MAX : (n < INT_MIN ? INT_MIN : (int)n);
 }
 
 inline Settings parseSettings( const std::string &iniText )
@@ -147,6 +165,8 @@ inline Settings parseSettings( const std::string &iniText )
 				s.playerStrip = parseIntOr( value, s.playerStrip ? 1 : 0 ) != 0;
 			else if (equalsNoCase( key, "PlayerShowTabBoard" ))
 				s.playerTabBoard = parseIntOr( value, s.playerTabBoard ? 1 : 0 ) != 0;
+			else if (equalsNoCase( key, "SpectatorMinimapSize" ))
+				s.minimapSize = clampMinimapSize( parseIntOr( value, s.minimapSize ) );
 			else
 				for (int i = 0; i < SHOW_COUNT; ++i)
 					if (equalsNoCase( key, showKey( i ) ))
@@ -198,7 +218,8 @@ inline std::string writeSettings( const std::string &iniText, const Settings &s 
 		out = mergeSetting( out, showKey( i ), s.show[i] ? "1" : "0" );
 	out = mergeSetting( out, "SpectatorHideDead", s.hideDead ? "1" : "0" );
 	out = mergeSetting( out, "PlayerShowStrip", s.playerStrip ? "1" : "0" );
-	return mergeSetting( out, "PlayerShowTabBoard", s.playerTabBoard ? "1" : "0" );
+	out = mergeSetting( out, "PlayerShowTabBoard", s.playerTabBoard ? "1" : "0" );
+	return mergeSetting( out, "SpectatorMinimapSize", std::to_string( clampMinimapSize( s.minimapSize ) ) );
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -302,7 +323,7 @@ struct SettingsFile
 
 enum Preset { PRESET_FULL, PRESET_CASTER, PRESET_MINIMAL };
 
-/// Presets change only what shows; opacity and hide-dead are the spectator's own and stay.
+/// Presets change only what shows; opacity, hide-dead and the minimap's size are the spectator's own and stay.
 inline void applyPreset( Settings &s, Preset p )
 {
 	for (int i = 0; i < SHOW_COUNT; ++i)
@@ -385,6 +406,25 @@ inline Status decideStatus( bool hasNetwork, bool connected, bool human, bool ac
 	if (hasNetwork && human && !connected)
 		return STATUS_LEFT;
 	return active ? STATUS_ALIVE : STATUS_DEAD;
+}
+
+/// What a row shows after this frame's decision, given what it showed before and how long ago (frames; < 0 = unknown). A word
+/// sticks once it is not Alive - a status never flips back - with one promotion: a Dead row whose peer is seen gone within
+/// kQuitGraceFrames of its death reads Left. A player who quits through the menu destroys his things a frame or more before
+/// his leave is seen (the self-destruct is a game message, the leave a network one), so without the promotion every quitter
+/// read Dead for the rest of the match (run r1-obs-1080, 24/11/2026: p2 exit at 1800, DEAD 00:30 at 2400). wh1ter0se:
+/// Left when he left. A player eliminated in battle who stays to watch and leaves later keeps Dead and his defeat time
+/// his leave comes minutes after his death, a quitter's within a second or two.
+/// Trade-off: the window is a heuristic in frames at the 60 Hz tick (5 s); a 30 Hz build halves it to 10 s, still far from the
+/// minutes that separate the two cases. The clean split would be the network naming the slot's leave as executed.
+constexpr int kQuitGraceFrames = 300;
+inline Status latchStatus( Status before, Status now, int framesSinceBefore )
+{
+	if (before == STATUS_ALIVE)
+		return now;
+	if (before == STATUS_DEAD && now == STATUS_LEFT && framesSinceBefore >= 0 && framesSinceBefore <= kQuitGraceFrames)
+		return STATUS_LEFT;
+	return before;
 }
 
 inline bool rowVisible( bool hiddenBySpectator, Status st, bool hideDead )
@@ -793,10 +833,11 @@ inline int pingShown( int pingMs, bool isRouterRow, bool localIsRouter, int loca
 }
 
 /// Board colour class of a figure: 0 = no figure (the neutral colour), 1 = good, 2 = warning, 3 = bad.
-/// Ping: < 100 ms good, < 200 warning, else bad. FPS: >= 50 good,
-/// >= 30 warning, else bad.
-inline int pingClass( int ms ) { return ms < 0 ? 0 : ms < 100 ? 1 : ms < 200 ? 2 : 3; }
-inline int fpsClass( int fps ) { return fps < 0 ? 0 : fps >= 50 ? 1 : fps >= 30 ? 2 : 3; }
+/// wh1ter0se's rule, the same bands the admin panel's Games list paints (tools/admin/panel/lib/perf.js
+/// gxPerfTone): ping under 100 ms good, up to 150 warning, past 150 bad; fps above 54 good, 25 and up warning, below 25 bad.
+/// Judged on the whole number the cell prints, so a figure never wears another figure's colour.
+inline int pingClass( int ms ) { return ms < 0 ? 0 : ms < 100 ? 1 : ms <= 150 ? 2 : 3; }
+inline int fpsClass( int fps ) { return fps < 0 ? 0 : fps > 54 ? 1 : fps >= 25 ? 2 : 3; }
 
 /// The FPS cell, or -1 for "--": your own render rate, and anyone else's average whenever this machine has it -
 /// NetworkInterface::getSlotAverageFPS answers -1 for a figure it does not hold (today every peer but the router's own;
@@ -806,6 +847,16 @@ inline int fpsShown( bool ownRow, int ownFps, int slotFps )
 	if (ownRow)
 		return ownFps >= 0 ? ownFps : -1;
 	return slotFps >= 0 ? slotFps : -1;
+}
+
+/// The FPS cell reads "N+" when its figure may have been cut short on the way here, never a plain N that reads as exact.
+/// Another player's figure is the true one up to the latency report's range, 65534 (NetLatencyReportCommandMsg::
+/// setAverageFps; it was 100 and 254 until 24/11/2026, and every peer past 100 fps read "100+"). Your own row is your
+/// own measurement and has no cap.
+enum { FPS_REPORT_CAP = 65534 };
+inline bool fpsAtCap( bool ownRow, int fps )
+{
+	return !ownRow && fps >= FPS_REPORT_CAP;
 }
 
 /// What a mouse message is to the board gate: a button press, a press's drag or release (or click), a wheel turn, a move.
@@ -985,7 +1036,7 @@ inline Rect nameTipBand( const Rect &bar, int tipTextH, int screenW, float scale
 inline Rect displayPanelHome( int screenW, int rowCount, float scale )
 {
 	const int w = hudS( 640.0f, scale );
-	const int h = hudS( 360.0f, scale ) + ((rowCount + 1) / 2) * hudS( 22.0f, scale );
+	const int h = hudS( 416.0f, scale ) + ((rowCount + 1) / 2) * hudS( 22.0f, scale );		// 56 of it: the superweapon timers row
 	return Rect{ screenW - w - hudS( 100.0f, scale ), hudS( 160.0f, scale ), w, h };
 }
 

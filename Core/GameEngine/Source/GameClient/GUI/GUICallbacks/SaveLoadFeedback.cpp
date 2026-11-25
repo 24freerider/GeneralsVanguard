@@ -42,6 +42,9 @@
 #include <vector>
 
 bool (*TheGXCrashLogWriter)( const char *reason, void *const *frames, int n ) = nullptr;
+void (*TheGXCrashLogContext)( const char *lines ) = nullptr;
+void (*TheGXCrashLogFrame)( unsigned frame, unsigned hz ) = nullptr;
+void (*TheGXCrashContextRefresh)( int how ) = nullptr;
 
 static UnicodeString getUnicodeSavePath( const AsciiString &filename )
 {
@@ -77,15 +80,10 @@ static AsciiString thisBuildIdentity()
 			(unsigned)( ( sim.engineID * 0x9E3779B1u ^ sim.sourceID ) * 0x9E3779B1u ^ sim.dataID ) );
 		id.concat( format );
 	}
-	// A save's text is WideChar in its native size (XferSave::xferUnicodeString): 2 bytes on Windows, 4
-	// everywhere else, so one commit writes two save formats. The 2-byte one says so, and a save carried
-	// between Windows and the other platforms is "another build".
-	if( sizeof( WideChar ) != 4 )
-	{
-		char abi[8];
-		snprintf( abi, sizeof( abi ), "/w%d", (int)sizeof( WideChar ) );
-		id.concat( abi );
-	}
+	// A save's text is 2-byte UTF-16 on every platform since TheSuperHackers #3720 (XferSave::xferUnicodeString), so
+	// one commit writes one format everywhere. "/w2" says so: Windows builds always wrote it, and XferLoad::open reads a
+	// trailer WITHOUT it as an older macOS/Linux/iPad save, whose text is 4-byte wchar_t.
+	id.concat( "/w2" );
 	return id;
 }
 

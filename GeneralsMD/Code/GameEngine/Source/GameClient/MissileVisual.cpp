@@ -49,6 +49,7 @@
 #include "GameLogic/Weapon.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/FireWeaponWhenDeadBehavior.h"
 #include "GameLogic/Module/HeightDieUpdate.h"
 #include "GameLogic/Module/MissileAIUpdate.h"
 #include "GameLogic/Module/NeutronMissileSlowDeathUpdate.h"
@@ -552,6 +553,7 @@ void missileVisualTestFire()
 {
 	static Int s_on = -1;
 	static Int s_buildOnly = 0;	// GX_TEST_FIRESW=2: finish the sites and say when a source is ready, fire nothing (a human presses the key)
+	static Int s_look = 0;		// GX_TEST_FIRESW=3: as 1, and this client's camera looks at each target as it fires (look captures)
 	if( s_on < 0 )
 	{
 		const char *env = getenv( "GX_TEST_FIRESW" );
@@ -565,11 +567,12 @@ void missileVisualTestFire()
 		}
 		env = nullptr;
 #endif
-		s_on = (env != nullptr && (env[0] == '1' || env[0] == '2')) ? 1 : 0;
+		s_on = (env != nullptr && (env[0] == '1' || env[0] == '2' || env[0] == '3')) ? 1 : 0;
 		s_buildOnly = (env != nullptr && env[0] == '2') ? 1 : 0;
+		s_look = (env != nullptr && env[0] == '3') ? 1 : 0;
 		if( s_on )
 		{
-			fprintf( stderr, "[GXMVIS] test fire ON%s: the local player fires its ready nuke/SCUD at the nearest enemy command center\n", s_buildOnly ? " (GX_TEST_FIRESW=2: builds the sites, logs 'test ready', never fires)" : "" );
+			fprintf( stderr, "[GXMVIS] test fire ON%s: the local player fires its ready nuke/SCUD at the nearest enemy command center\n", s_buildOnly ? " (GX_TEST_FIRESW=2: builds the sites, logs 'test ready', never fires)" : (s_look ? " (GX_TEST_FIRESW=3: the camera looks at each target)" : "") );
 			fflush( stderr );
 		}
 	}
@@ -618,6 +621,14 @@ void missileVisualTestFire()
 	}
 	if( !s_on )
 		return;
+	// The cost check of a look capture: the particle count, every 10 logic frames from the first shot on.
+	static UnsignedInt s_countedAt = 0;
+	if( !s_fired.empty() && TheParticleSystemManager != nullptr && now % 10 == 0 && now != s_countedAt )
+	{
+		s_countedAt = now;
+		fprintf( stderr, "[GXMVIS] f=%u particles=%u\n", (unsigned)now, (unsigned)TheParticleSystemManager->getParticleCount() );
+		fflush( stderr );
+	}
 	const Player *me = ThePlayerList->getLocalPlayer();
 	// Finish our own stuck buildings first, through the real construction path. The lobby stress option places them
 	// with BuildAssistant::buildObjectNow, which leaves OBJECT_STATUS_UNDER_CONSTRUCTION set forever, so a superweapon
@@ -644,14 +655,16 @@ void missileVisualTestFire()
 			msg->appendObjectIDArgument( site->getID() );
 			s_site = site->getID();
 			s_sentAt = now;
-			fprintf( stderr, "[GXMVIS] f=%u test build: '%s' id=%u resumes '%s' id=%u\n", (unsigned)now, dozer->getTemplate()->getName().str(),
-				(unsigned)dozer->getID(), site->getTemplate()->getName().str(), (unsigned)site->getID() );
+			fprintf( stderr, "[GXMVIS] f=%u test build: '%s' id=%u resumes '%s' id=%u at %.0f%%\n", (unsigned)now, dozer->getTemplate()->getName().str(),
+				(unsigned)dozer->getID(), site->getTemplate()->getName().str(), (unsigned)site->getID(), site->getConstructionPercent() );
 			fflush( stderr );
 		}
 	}
 	for( Object *src = TheGameLogic->getFirstObject(); src != nullptr; src = src->getNextObject() )
 	{
-		if( src->getControllingPlayer() != me || src->isEffectivelyDead() )
+		// Never a site still under construction or disabled: its power can count down unbuilt (a stress-placed site's did), and
+		// an order it cannot carry out would mark it fired for good.
+		if( src->getControllingPlayer() != me || src->isEffectivelyDead() || src->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) || src->isDisabled() )
 			continue;
 		const SpecialPowerType types[4] = { SPECIAL_NEUTRON_MISSILE, NUKE_SPECIAL_NEUTRON_MISSILE, SUPW_SPECIAL_NEUTRON_MISSILE, SPECIAL_SCUD_STORM };
 		for( Int k = 0; k < 4; ++k )
@@ -693,6 +706,8 @@ void missileVisualTestFire()
 			msg->appendIntegerArgument( NEED_TARGET_POS );
 			msg->appendObjectIDArgument( src->getID() );
 			s_fired.push_back( src->getID() );
+			if( s_look && TheTacticalView != nullptr )
+				TheTacticalView->lookAt( best->getPosition() );	// this client's camera only
 			fprintf( stderr, "[GXMVIS] f=%u test fire %s from '%s' id=%u at '%s' (%.0f,%.0f,%.0f) range=%.0f\n", (unsigned)now,
 				types[k] == SPECIAL_SCUD_STORM ? "scud" : "nuke", src->getTemplate()->getName().str(), (unsigned)src->getID(),
 				best->getTemplate()->getName().str(), best->getPosition()->x, best->getPosition()->y, best->getPosition()->z, sqrtf( bestD ) );
@@ -710,6 +725,24 @@ void missileVisualTestFire()
 // existing NukeShockwave particle template (EXCloud01 dust) is used as is, re-shaped per instance to a hollow ring.
 namespace
 {
+	/// How strong a shockwave looks. The nuke's is what wh1ter0se approved; a SCUD Storm warhead's is clearly less.
+	struct ShockLook
+	{
+		int systems;					///< dust systems emitting along the front (at most MV_SHOCK_SYSTEMS)
+		float burst;					///< each one's share of NukeShockwave's BurstCount (250 a particle update)
+		float lifeMin, lifeMax;		///< dust particle lifetime, particle updates
+		float sizeMin, sizeMax;		///< dust particle start size
+		float overFrames;			///< logic frames the front keeps expanding past its last radius, fading out
+		float overSpeed;			///< ... at this many units per logic frame
+		float opacity;				///< the front decal's opacity until it fades
+	};
+	const ShockLook MV_LOOK_NUKE = { 3, 0.10f, 22.0f, 32.0f, 6.0f, 14.0f, 45.0f, 3.0f, 1.0f };
+	// A fifth of the nuke's dust per update, smaller, shorter-lived; a fainter front that fades within a quarter second of
+	// the damage edge (peak ~245 for the shipped 200, the nuke's is ~345), and no whoosh.
+	const ShockLook MV_LOOK_SCUD = { 1, 0.06f, 14.0f, 20.0f, 4.0f, 9.0f, 0.25f * (float)LOGICFRAMES_PER_SECOND,
+		180.0f / (float)LOGICFRAMES_PER_SECOND, 0.55f };
+	const float MV_SCUD_SHOCK_FRAMES = 0.3f * (float)LOGICFRAMES_PER_SECOND;	// a SCUD's front reaches its damage radius this long after it lands
+
 	struct Shock
 	{
 		Coord3D pos;
@@ -720,14 +753,15 @@ namespace
 		Bool stopped;	///< the emission has been stopped (the dust is fading out)
 		AudioHandle whoosh;	///< test trace only: is the blast sound playing?
 		Shadow *decal;		///< the front: an alpha ground decal (DM_Ring) re-sized every rendered frame (a particle only moves per particle update)
-		DrawableID drawable;	///< the nuke's drawable: the ring is shown while it is (its shroud flag, with the classic grace)
+		DrawableID drawable;	///< the nuke's drawable: the ring is shown while it is (its shroud flag, with the classic grace). SCUD: none
+		const ShockLook *look;
+		Bool pending;		///< SCUD: noted inside the logic update, its dust is made by the next missileVisualShockTick
+		Int viewer;			///< SCUD: the player whose view last saw the blast's cell clear, and when (scudShockHidden)
+		UnsignedInt seen;
 	};
 	std::vector<Shock> s_shocks;
 	const float MV_SHOCK_START_RADIUS = 20.0f;
-	const int MV_SHOCK_RINGS = 0;		// the front is a ground decal now (below); the particle systems are only the dust kicked up behind it
 	const int MV_SHOCK_SYSTEMS = 3;
-	const float MV_SHOCK_OVERSHOOT_FRAMES = 45.0f;	// it keeps expanding past the last blast radius for this long, fading out
-	const float MV_SHOCK_OVERSHOOT_SPEED = 3.0f;	// units per logic frame
 	const UnsignedInt MV_SHOCK_LINGER = 3000;	// frames the visibility check goes on after the emission stops: longer than the dust lives (600 frames)
 	const UnsignedInt MV_SHOCK_TAIL = 8;	// frames the dust keeps coming after the damage blast
 }
@@ -740,7 +774,42 @@ static float shockRadius( const Shock &s, float t )
 		if( t <= s.t[i] )
 			return s.r[i-1] + (s.r[i] - s.r[i-1]) * (t - s.t[i-1]) / (s.t[i] - s.t[i-1]);
 	// Past the last blast the front keeps going (visual only) at the pace it had, and the caller fades it out.
-	return s.r[s.n - 1] + ( t - s.t[s.n - 1] ) * MV_SHOCK_OVERSHOOT_SPEED;
+	return s.r[s.n - 1] + ( t - s.t[s.n - 1] ) * s.look->overSpeed;
+}
+
+/// The dust kicked up behind the front: s.look's systems of the existing NukeShockwave template (EXCloud01 dust),
+/// re-shaped per instance to a hollow ring whose radius the tick follows. From s.start; the front decal is made on the first tick.
+static void shockEmit( Shock &s, const ParticleSystemTemplate *tmpl )
+{
+	s.stopped = FALSE;
+	s.end = s.start + (UnsignedInt)( s.t[s.n - 1] + s.look->overFrames ) + MV_SHOCK_TAIL;
+	for( int i = 0; i < MV_SHOCK_SYSTEMS; ++i )
+	{
+		s.ids[i] = INVALID_PARTICLE_SYSTEM_ID;
+		ParticleSystem *ps = i < s.look->systems ? TheParticleSystemManager->createParticleSystem( tmpl, FALSE ) : nullptr;
+		if( ps == nullptr )
+			continue;
+		ps->setSaveable( FALSE );	// not part of a save: the ring is a visual of the moment and its radius is driven from here
+		Coord3D at = s.pos;
+		at.z += 2.0f;	// ground-hugging
+		ps->setPosition( &at );
+		ps->m_isEmissionVolumeHollow = TRUE;
+		ps->m_emissionVolume.cylinder.radius = MV_SHOCK_START_RADIUS;
+		ps->m_emissionVolume.cylinder.length = 3.0f;
+		ps->m_lifetime.setRange( s.look->lifeMin, s.look->lifeMax );
+		ps->m_startSize.setRange( s.look->sizeMin, s.look->sizeMax );
+		ps->m_sizeRate.setRange( 0.3f, 0.8f );
+		ps->m_colorKey[0].color.red = 0.85f;	// light dust, not the template's dark grey smoke
+		ps->m_colorKey[0].color.green = 0.75f;
+		ps->m_colorKey[0].color.blue = 0.6f;
+		ps->m_colorKey[1].color.red = 0.7f;
+		ps->m_colorKey[1].color.green = 0.6f;
+		ps->m_colorKey[1].color.blue = 0.45f;
+		ps->setBurstCountMultiplier( s.look->burst );
+		ps->setSystemLifetime( (UnsignedInt)( s.t[s.n - 1] + s.look->overFrames + MV_SHOCK_TAIL ) );
+		s.ids[i] = ps->getSystemID();
+	}
+	s.decal = nullptr;
 }
 
 static void shockStart( Object *obj, Drawable *draw )
@@ -781,70 +850,15 @@ static void shockStart( Object *obj, Drawable *draw )
 	}
 	if( s.n < 2 )
 		return;
-	s.stopped = FALSE;
+	s.look = &MV_LOOK_NUKE;
+	s.pending = FALSE;
 	s.drawable = draw->getID();
 	s.start = TheGameLogic->getFrame();
-	s.end = s.start + (UnsignedInt)( s.t[s.n - 1] + MV_SHOCK_OVERSHOOT_FRAMES ) + MV_SHOCK_TAIL;
 	s.pos = *obj->getPosition();
 	s.pos.z = TheTerrainLogic->getGroundHeight( s.pos.x, s.pos.y );
-	// The front is a ground decal (shockDecalUpdate, re-sized every rendered frame); the particle systems here
+	// The front is a ground decal (shockDecalUpdate, re-sized every rendered frame); the particle systems
 	// are the short-lived dust emitted at the front that hangs behind it.
-	const ParticleSystemTemplate *ringTmpl = TheParticleSystemManager->findTemplate( AsciiString( "ArtilleryBarrageShockwave" ) );
-	for( int i = 0; i < MV_SHOCK_SYSTEMS; ++i )
-	{
-		s.ids[i] = INVALID_PARTICLE_SYSTEM_ID;
-		const Bool ring = i < MV_SHOCK_RINGS;
-		if( ring && ringTmpl == nullptr )
-			continue;
-		ParticleSystem *ps = TheParticleSystemManager->createParticleSystem( ring ? ringTmpl : tmpl, FALSE );
-		if( ps == nullptr )
-			continue;
-		ps->setSaveable( FALSE );	// not part of a save: the ring is a visual of the moment and its radius is driven from here
-		Coord3D at = s.pos;
-		at.z += 2.0f;	// ground-hugging
-		ps->setPosition( &at );
-		if( ring )
-		{
-			ps->m_particleAlignment = ParticleSystem::PARTICLE_ALIGNMENT_XYPLANAR;	// flat on the ground
-			ps->m_emissionVolumeType = ParticleSystem::POINT;
-			ps->m_isEmissionVolumeHollow = FALSE;
-			ps->m_emissionVelocity.outward.speed.setRange( 0.0f, 0.0f );
-			ps->m_lifetime.setRange( 8.0f, 8.0f );	// each ring particle keeps the size of the moment it was emitted: a fading wake of rings behind the front
-			ps->m_sizeRate.setRange( 0.0f, 0.0f );
-			ps->m_startSizeRate.setRange( 0.0f, 0.0f );
-			ps->m_sizeRateDamping.setRange( 1.0f, 1.0f );
-			ps->m_startSize.setRange( 2.0f * MV_SHOCK_START_RADIUS, 2.0f * MV_SHOCK_START_RADIUS );
-			static const float ringRGB[3][3] = { { 1.0f, 1.0f, 0.9f }, { 0.85f, 0.65f, 0.35f }, { 0.55f, 0.4f, 0.25f } };	// front: hot white; then orange; then dim
-			ps->m_colorKey[0].color.red = ringRGB[i][0];
-			ps->m_colorKey[0].color.green = ringRGB[i][1];
-			ps->m_colorKey[0].color.blue = ringRGB[i][2];
-			ps->m_colorKey[0].frame = 0;
-			ps->m_colorKey[1].color.red = 0.0f;
-			ps->m_colorKey[1].color.green = 0.0f;
-			ps->m_colorKey[1].color.blue = 0.0f;
-			ps->m_colorKey[1].frame = 8;
-			ps->setBurstCountMultiplier( i == 0 ? 4.0f : ( i == 1 ? 3.0f : 2.0f ) );	// additive: several ring particles per update add up to a bright, thick front
-		}
-		else
-		{
-			ps->m_isEmissionVolumeHollow = TRUE;
-			ps->m_emissionVolume.cylinder.radius = MV_SHOCK_START_RADIUS;
-			ps->m_emissionVolume.cylinder.length = 3.0f;
-			ps->m_lifetime.setRange( 22.0f, 32.0f );
-			ps->m_startSize.setRange( 6.0f, 14.0f );
-			ps->m_sizeRate.setRange( 0.3f, 0.8f );
-			ps->m_colorKey[0].color.red = 0.85f;	// light dust, not the template's dark grey smoke
-			ps->m_colorKey[0].color.green = 0.75f;
-			ps->m_colorKey[0].color.blue = 0.6f;
-			ps->m_colorKey[1].color.red = 0.7f;
-			ps->m_colorKey[1].color.green = 0.6f;
-			ps->m_colorKey[1].color.blue = 0.45f;
-			ps->setBurstCountMultiplier( 0.10f );
-		}
-		ps->setSystemLifetime( (UnsignedInt)( s.t[s.n - 1] + MV_SHOCK_OVERSHOOT_FRAMES + MV_SHOCK_TAIL ) );
-		s.ids[i] = ps->getSystemID();
-	}
-	s.decal = nullptr;
+	shockEmit( s, tmpl );
 	s.whoosh = AHSV_Error;
 	// (the decal front is made on the first tick, shockDecalUpdate)
 	// A shipped sound (SoundEffects.ini: the nuke cinematic's whoosh), positional at the blast; the ring's own visibility gate
@@ -865,6 +879,84 @@ static void shockStart( Object *obj, Drawable *draw )
 			s.pos.x, s.pos.y, s.pos.z, s.n, s.r[s.n - 1], s.t[s.n - 1] );
 		fflush( stderr );
 	}
+}
+
+/// A SCUD Storm warhead's drawable is destroyed with its object, in the logic frame it detonates (DestroyDie, no slow death):
+/// the client never draws it dead, so its shockwave is noted here and made by the next missileVisualShockTick, outside the
+/// logic update, on the nuke's path. The nine of a storm launch 100-1000 ms apart (ScudStormWeapon DelayBetweenShots) at nine
+/// scatter points and land about as far apart: each keeps its own ring - a ripple of blasts, not one big one - and a ring lives ~0.6 s, so a storm has
+/// one or two up at a time (six if every gap were the 100 ms minimum).
+void missileVisualDrawableDestroyed( Drawable *draw, const MissileVisual *mv )
+{
+	// A drawable destroyed outside a logic update is a game being torn down or loaded, not a detonation.
+	if( mv == nullptr || mv->kind != MV_KIND_SCUD || mv->shocked || TheGameLogic == nullptr || !TheGameLogic->isInGameLogicUpdate()
+		|| TheGlobalData == nullptr || !TheGlobalData->m_useFX || TheTerrainLogic == nullptr )
+		return;
+	const Object *obj = draw->getObject();
+	if( obj == nullptr || !obj->isEffectivelyDead() )
+		return;
+	// Sized to the warhead: the widest radius its death weapons damage (ScudStormDamageWeapon[Upgraded]: 50 full, 200 secondary).
+	// Trade-off: the max over every FireWeaponWhenDeadBehavior, active or not; the shipped pair have the same radii.
+	const WeaponBonus none;
+	Real radius = 0.0f;
+	const ModuleInfo &mi = obj->getTemplate()->getBehaviorModuleInfo();
+	for( Int i = 0; i < mi.getCount(); ++i )
+	{
+		if( mi.getNthName( i ).compareNoCase( "FireWeaponWhenDeadBehavior" ) != 0 )
+			continue;
+		const WeaponTemplate *w = static_cast<const FireWeaponWhenDeadBehaviorModuleData *>( mi.getNthData( i ) )->m_deathWeapon;
+		if( w != nullptr )
+			radius = std::max( radius, std::max( w->getPrimaryDamageRadius( none ), w->getSecondaryDamageRadius( none ) ) );
+	}
+	Shock s;
+	s.pos = *obj->getPosition();
+	const Real ground = TheTerrainLogic->getGroundHeight( s.pos.x, s.pos.y );
+	// The nuke's rule at the start: not when the viewer could not see the missile (its shroud flag, with the classic grace).
+	const Bool obscured = gxShroudDrawn() && draw->getFullyObscuredByShroud();
+	// Killed high up, its blast does not reach the ground: no ground ring.
+	const Bool ring = radius > MV_SHOCK_START_RADIUS && s.pos.z - ground <= radius;
+	if( missileVisualTraceOn() )
+	{
+		fprintf( stderr, "[GXMVIS] f=%u id=%u scud detonated at (%.0f,%.0f,%.0f) radius=%.0f: %s\n", (unsigned)TheGameLogic->getFrame(),
+			(unsigned)draw->getID(), s.pos.x, s.pos.y, s.pos.z, radius, obscured ? "obscured, no shockwave" : (ring ? "shockwave noted" : "no ground ring"));
+		fflush( stderr );
+	}
+	if( obscured || !ring )
+		return;
+	s.pos.z = ground;
+	s.n = 2;
+	s.t[0] = 0.0f;
+	s.r[0] = MV_SHOCK_START_RADIUS;
+	s.t[1] = MV_SCUD_SHOCK_FRAMES;
+	s.r[1] = radius;
+	s.look = &MV_LOOK_SCUD;
+	s.pending = TRUE;
+	s.drawable = INVALID_DRAWABLE_ID;
+	s.viewer = rts::getObservedOrLocalPlayer()->getPlayerIndex();
+	s.seen = TheGameLogic->getFrame();
+	s.start = s.end = 0;
+	s.stopped = FALSE;
+	for( int i = 0; i < MV_SHOCK_SYSTEMS; ++i )
+		s.ids[i] = INVALID_PARTICLE_SYSTEM_ID;
+	s.whoosh = AHSV_Error;
+	s.decal = nullptr;
+	s_shocks.push_back( s );
+}
+
+/// A SCUD's shockwave has no drawable left to take visibility from: it is shown while the viewer sees its cell clear, with
+/// the classic grace (GameClient::update keeps showing a drawable for 2 s after its cell fogs; a SCUD's whole shockwave is
+/// shorter) - so the blast killing the unit that saw it does not cut it off, and switching to a player who cannot see the
+/// cell does. A read-only cell query.
+static Bool scudShockHidden( Shock &s, UnsignedInt now )
+{
+	const Int viewer = rts::getObservedOrLocalPlayer()->getPlayerIndex();
+	if( ThePartitionManager->getShroudStatusForPlayer( viewer, &s.pos ) == CELLSHROUD_CLEAR )
+	{
+		s.viewer = viewer;
+		s.seen = now;
+		return FALSE;
+	}
+	return viewer != s.viewer || now >= s.seen + 2 * LOGICFRAMES_PER_SECOND;
 }
 
 // The texture is the shipped DM_Ring (white, the ring is its alpha): the particle texture EXShockWav.tga is in no shipped archive, so a
@@ -932,9 +1024,39 @@ void missileVisualShockTick()
 		// Recheck the fog every frame: losing sight of the place, or switching to a player who cannot see
 		// it, removes the ring at once - unattached particle systems are not shroud-checked by the particle code. The check
 		// goes on while the dust fades out after the last blast (MV_SHOCK_LINGER), until the particles are gone.
-		Drawable *nuke = TheGameClient->findDrawableByID( s.drawable );
-		// The nuke's drawable gone (its slow death is over): so is the ring, with nothing left to check its visibility by.
-		const Bool hidden = nuke == nullptr || (gxShroudDrawn() && nuke->getFullyObscuredByShroud());
+		Bool hidden;
+		if( s.look == &MV_LOOK_NUKE )
+		{
+			Drawable *nuke = TheGameClient->findDrawableByID( s.drawable );
+			// The nuke's drawable gone (its slow death is over): so is the ring, with nothing left to check its visibility by.
+			hidden = nuke == nullptr || (gxShroudDrawn() && nuke->getFullyObscuredByShroud());
+		}
+		else
+			hidden = gxShroudDrawn() && scudShockHidden( s, now );
+		if( s.pending )
+		{
+			// A SCUD noted in the logic update this client update follows: its ring starts now, as the nuke's does.
+			s.pending = FALSE;
+			s.start = now;
+			const ParticleSystemTemplate *tmpl = TheParticleSystemManager->findTemplate( AsciiString( "NukeShockwave" ) );
+			if( !hidden && tmpl != nullptr )
+			{
+				shockEmit( s, tmpl );
+				if( missileVisualTraceOn() )
+				{
+					fprintf( stderr, "[GXMVIS] f=%u scud shockwave start at (%.0f,%.0f,%.0f) to r=%.0f at +%.0f frames\n", (unsigned)now,
+						s.pos.x, s.pos.y, s.pos.z, s.r[1], s.t[1] );
+					fflush( stderr );
+				}
+			}
+			else
+			{
+				s.end = now;	// nothing made: forgotten below
+				if( missileVisualTraceOn() )
+					fprintf( stderr, "[GXMVIS] f=%u scud shockwave at (%.0f,%.0f) not made: %s\n", (unsigned)now, s.pos.x, s.pos.y,
+						hidden ? "hidden" : "no NukeShockwave template" );
+			}
+		}
 		const Bool ending = now >= s.end;
 		if( missileVisualTraceOn() && TheAudio != nullptr && s.whoosh >= AHSV_FirstHandle && now == s.start + 3 )
 			fprintf( stderr, "[GXMVSHOCK] f=%u whoosh handle=%u playing=%d\n", (unsigned)now, (unsigned)s.whoosh, (int)TheAudio->isCurrentlyPlaying( s.whoosh ) );
@@ -964,8 +1086,6 @@ void missileVisualShockTick()
 				if( !s.stopped )
 					ps->destroy();	// no more dust; what is in the air fades out
 			}
-			else if( k < MV_SHOCK_RINGS )
-				ps->m_startSize.setRange( 2.0f * r * ( k == 0 ? 1.0f : ( k == 1 ? 1.1f : 1.2f ) ), 2.0f * r * ( k == 0 ? 1.0f : ( k == 1 ? 1.1f : 1.2f ) ) );	// the ring particle IS the wave front
 			else
 				ps->setEmissionVolumeCylinderRadius( r );
 		}
@@ -982,7 +1102,7 @@ void missileVisualShockTick()
 			if( tf < 0.0f )
 				tf = 0.0f;
 			const float tLast = s.t[s.n - 1];
-			const float op = tf <= tLast ? 1.0f : 1.0f - ( tf - tLast ) / MV_SHOCK_OVERSHOOT_FRAMES;
+			const float op = s.look->opacity * ( tf <= tLast ? 1.0f : 1.0f - ( tf - tLast ) / s.look->overFrames );
 			if( hidden || ending )
 				shockDecalRelease( s );
 			else

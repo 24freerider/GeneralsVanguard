@@ -32,6 +32,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/BuildAssistant.h"
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules (placement, caps)
 #include "Common/GlobalData.h"
 #include "Common/Player.h"
 #include "Common/ThingTemplate.h"
@@ -141,6 +142,7 @@ void BuildAssistant::init()
 //-------------------------------------------------------------------------------------------------
 void BuildAssistant::reset()
 {
+
 
 	// clear all our data from the sell list
 	ObjectSellInfo *sellInfo;
@@ -340,6 +342,11 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 	// Need to validate that we can make this in case someone fakes their CommandSet
 	// A nullptr constructor Object means a script built building so let it slide.
 	if( (constructorObject != nullptr) && !isPossibleToMakeUnit(constructorObject, what) )
+		return nullptr;
+
+	// GeneralsX: PRO RULES - and a builder-less build (a computer player's map-authored "initially built" base) is held to the
+	// rules' bans too; a builder's order already was, through isPossibleToMakeUnit -> canBuild (pro-rules plan r1 #4).
+	if( constructorObject == nullptr && owningPlayer->gxProRulesRefusesBuild( what ) )
 		return nullptr;
 
 	// clear out any objects from the building area that are "auto-clearable" when building
@@ -1071,9 +1078,122 @@ LegalBuildCode BuildAssistant::isLocationLegalToBuild( const Coord3D *worldPos,
 
 	}
 
+	// GeneralsX: PRO RULES - last, because the computer player tries many spots and only the ones every other check passed
+	// should pay for a range query. Simulation state only (positions, owners, relationships - no shroud, no local player), so
+	// the same answer on every peer; DozerAIUpdate::construct and WorkerAIUpdate::construct re-ask this in logic for every
+	// order a human gives, and a GLA hole's own rebuild (isRebuild) is exempt by design.
+	const Player *gxOwner = builderObject ? builderObject->getControllingPlayer() : player;
+	if( gxOwner != nullptr && TheGameLogic != nullptr && TheGameLogic->getGxProRules() != 0 )
+	{
+		const LegalBuildCode gxCode = gxProRulesPlacement( worldPos, build, gxOwner );
+		if( gxCode != LBC_OK )
+			return gxCode;
+	}
+
 	// we passed all the checks
 	return LBC_OK;
 
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX: PRO RULES (Common/GXProRules.h) placement, Reforged's rules 9 and 16 (5fe3e798, BuildAssistant.cpp), each a switch
+	* of its own. NO_BUILD_NEAR_ENEMY: no structure's footprint within ENEMY_CLEARANCE of an enemy building. TWO_DEFENCES_PER_DERRICK:
+	* a Patriot, Gattling Cannon or Stinger Site may not join an oil-derrick group that already has DEFENCES_PER_DERRICK of the
+	* owner's own (an ally's do not count). The group is walked derrick by derrick, so a chain of any length is one group (
+	* pro-rules plan r1 #11); the count itself is GXProRules::countDerrickGroupDefenses, unit-tested. */
+//-------------------------------------------------------------------------------------------------
+LegalBuildCode BuildAssistant::gxProRulesPlacement( const Coord3D *worldPos, const ThingTemplate *build, const Player *owner ) const
+{
+	const UnsignedInt mask = TheGameLogic->getGxProRules();
+	if( ( mask & GXProRules::NO_BUILD_NEAR_ENEMY ) != 0 && build->isKindOf( KINDOF_STRUCTURE ) )
+	{
+		PartitionFilterAcceptByKindOf structures( MAKE_KINDOF_MASK( KINDOF_STRUCTURE ), KINDOFMASK_NONE );
+		PartitionFilter *filters[] = { &structures, nullptr };
+		const Real range = build->getTemplateGeometryInfo().getBoundingCircleRadius() + (Real)GXProRules::ENEMY_CLEARANCE;
+		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( worldPos, range, FROM_BOUNDINGSPHERE_2D, filters );
+		MemoryPoolObjectHolder hold( iter );
+		for( Object *them = iter->first(); them; them = iter->next() )
+		{
+			// the relationship asked here, not through PartitionFilterPlayerAffiliation, which lets a player's own objects through
+			// whatever it is asked (Reforged's note: every base would refuse itself)
+			if( !them->isEffectivelyDead() && owner->getRelationship( them->getTeam() ) == ENEMIES )
+				return LBC_TOO_CLOSE_TO_ENEMY;
+		}
+		// ...and every structure the partition's cells do not hold yet - a foundation or a Sneak Attack tunnel put down earlier in
+		// this same frame. The dirty list is the partition's own, in simulation order; the test is the range query's.
+		for( PartitionData *pd = ThePartitionManager->gxFirstDirty(); pd != nullptr; pd = pd->gxNextDirty() )
+		{
+			const Object *them = pd->getObject();
+			if( them == nullptr || !them->isKindOf( KINDOF_STRUCTURE ) || them->isEffectivelyDead()
+					|| owner->getRelationship( them->getTeam() ) != ENEMIES )
+				continue;
+			const Real dx = them->getPosition()->x - worldPos->x, dy = them->getPosition()->y - worldPos->y;
+			const Real reach = range + them->getGeometryInfo().getBoundingCircleRadius();
+			if( dx * dx + dy * dy <= reach * reach )
+				return LBC_TOO_CLOSE_TO_ENEMY;
+		}
+	}
+
+	if( ( mask & GXProRules::TWO_DEFENCES_PER_DERRICK ) != 0 && GXProRules::isDerrickDefense( build->getName().str() ) )
+	{
+		PartitionFilterAcceptByKindOf structures( MAKE_KINDOF_MASK( KINDOF_STRUCTURE ), KINDOFMASK_NONE );
+		PartitionFilter *filters[] = { &structures, nullptr };
+		// one unit wider than the rule: the partition's range test is strict (<) and the rule's is not (<=); the unit-tested count
+		// below decides exactly (derricks exactly 300 apart)
+		const Real radius = (Real)GXProRules::DERRICK_GROUP_RADIUS + 1.0f;
+		ObjectID derrickIds[ GXProRules::MAX_DERRICKS ];
+		float derricks[ GXProRules::MAX_DERRICKS * 2 ];
+		Int derrickCount = 0;
+
+		// The derricks: every one reachable from the spot in steps of the radius. Map objects, so the partition has them all.
+		Coord3D at = *worldPos;
+		for( Int next = -1; next < derrickCount; ++next )
+		{
+			if( next >= 0 )
+			{
+				at.x = derricks[ 2 * next ];
+				at.y = derricks[ 2 * next + 1 ];
+			}
+			ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( &at, radius, FROM_CENTER_2D, filters );
+			MemoryPoolObjectHolder hold( iter );
+			for( Object *them = iter->first(); them; them = iter->next() )
+			{
+				if( them->isEffectivelyDead() || !GXProRules::isOilDerrick( them->getTemplate()->getName().str() ) )
+					continue;
+				Bool known = FALSE;
+				for( Int i = 0; i < derrickCount && !known; ++i )
+					known = ( derrickIds[ i ] == them->getID() );
+				if( !known && derrickCount < GXProRules::MAX_DERRICKS )
+				{
+					derrickIds[ derrickCount ] = them->getID();
+					derricks[ 2 * derrickCount ] = them->getPosition()->x;
+					derricks[ 2 * derrickCount + 1 ] = them->getPosition()->y;
+					++derrickCount;
+				}
+			}
+		}
+		if( derrickCount == 0 )
+			return LBC_OK;
+
+		// The owner's own towers, from its object list rather than the partition: a scaffold ordered earlier in this same frame
+		// is already the owner's but not yet in the partition's cells (pro-rules). Order-independent count.
+		struct Towers { std::vector<float> xy; };
+		Towers towers;
+		owner->iterateObjects( []( Object *obj, void *userData )
+			{
+				if( obj->isEffectivelyDead() || !GXProRules::isDerrickDefense( obj->getTemplate()->getName().str() ) )
+					return;
+				std::vector<float> &xy = static_cast<Towers *>( userData )->xy;
+				xy.push_back( obj->getPosition()->x );
+				xy.push_back( obj->getPosition()->y );
+			}, &towers );
+		const Int standing = GXProRules::countDerrickGroupDefenses( worldPos->x, worldPos->y, derricks, derrickCount,
+			towers.xy.empty() ? nullptr : &towers.xy[ 0 ], (Int)( towers.xy.size() / 2 ) );
+		if( standing >= GXProRules::DEFENCES_PER_DERRICK )
+			return LBC_TOO_MANY_DERRICK_DEFENSES;
+	}
+
+	return LBC_OK;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1319,6 +1439,10 @@ CanMakeType BuildAssistant::canMakeUnit( Object *builder, const ThingTemplate *w
 		return CANMAKE_FACTORY_IS_DISABLED;
 
 	ProductionUpdateInterface* pu = builder->getProductionUpdateInterface();
+
+	// GeneralsX: PRO RULES - before the special-power construction shortcut below, which skips canBuildMoreOfType.
+	if( builder->getControllingPlayer() != nullptr && builder->getControllingPlayer()->gxProRulesRefusesBuild( whatToBuild ) )
+		return CANMAKE_MAXED_OUT_FOR_PLAYER;
 
 	//If our builder is actually constructing an object via a special power, then allow it if the templates match.
 	//It's possible they won't match because a GLA command center could be in "place sneak attack" mode, and queue
@@ -1621,4 +1745,3 @@ void BuildAssistant::sellObject( Object *obj )
 	}
 
 }
-

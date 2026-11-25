@@ -716,6 +716,8 @@ int main(int argc, char* argv[])
 		// The save gate writes a crash log for a load it stopped
 		// because it would have crashed (SaveLoadFeedback.cpp); Core code reaches the writer through this.
 		TheGXCrashLogWriter = GXCrashLog_Write;
+		TheGXCrashLogContext = GXCrashLog_SetContext;	// GeneralsX: and where/on what it stopped
+		TheGXCrashLogFrame = GXCrashLog_SetFrame;
 
 		// Skip SDL3 window bootstrap for CLI/headless replay execution.
 		const bool isHeadlessMode = (TheGlobalData != nullptr && TheGlobalData->m_headless);

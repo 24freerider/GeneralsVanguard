@@ -209,6 +209,7 @@ public:
 	FontCharsClass *	Peek_Font()						{ return Font; }
 	void	Set_Font( FontCharsClass *font );
 
+	void	Set_Italic( bool italic )							{ Italic = italic; }	///< GeneralsX: synthetic slant of every glyph
 	void	Set_Location( const Vector2 & loc );
 	void	Set_Base_Location( const Vector2 & loc );
 	bool	Set_Wrapping_Width (float width)					{ if(WrapWidth == width)
@@ -257,6 +258,9 @@ public:
 	int	Get_Texture_Size_Hint() const				{ return TextureSizeHint; }
 
 	void	Set_Mono_Spaced( bool onoff )						{ MonoSpaced = onoff; }
+
+	// GeneralsX: Italic is a slant of each glyph quad, the same on every platform's font path.
+	bool					Italic = false;
 
 private:
 

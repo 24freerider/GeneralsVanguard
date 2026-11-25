@@ -148,7 +148,8 @@ static void gxOpenRCMenu( const char *layoutName, Int gxKind, const char *id, In
 // The latched nick behind each pending-request row, keyed by SLOT; written at render, read by the
 // right-click so the payload snapshot is the exact name the human saw - the P<n> spelling in the
 // row is presentation, never identity.
-static AsciiString s_gxPendingNick[9];
+static AsciiString s_gxPendingNick[GX_RC_PEER_MAX + 1];
+static AsciiString s_gxPendingHandle[GX_RC_PEER_MAX + 1];		///< who the row was drawn for, when it is a remote peer
 void showNotificationBox( AsciiString nick, UnicodeString message);
 void deleteNotificationBox();
 static Bool lastNotificationWasStatus = FALSE;
@@ -278,7 +279,7 @@ WindowMsgHandledType BuddyControlSystem( GameWindow *window, UnsignedInt msg,
 					{
 						const Int idx = static_cast<Int>(reinterpret_cast<intptr_t>(
 							GadgetListBoxGetItemData(control, rc->pos, 0)));
-						if (idx == 0 || idx < -8 || idx > GX_BUDDY_ROWS)
+						if (idx == 0 || idx < -GX_RC_PEER_MAX || idx > GX_BUDDY_ROWS)
 							break;
 						GadgetListBoxSetSelected(control, rc->pos);
 						if (idx < 0)
@@ -294,8 +295,11 @@ WindowMsgHandledType BuddyControlSystem( GameWindow *window, UnsignedInt msg,
 							{
 								GXRCMenuData *pd = (GXRCMenuData *)rcMenu->winGetUserData();
 								if (pd != nullptr && pd->m_id == (GPProfile)GX_RC_PROFILE_SENTINEL
-										&& slot >= 1 && slot <= 8)
+										&& slot >= 1 && slot <= GX_RC_PEER_MAX)
+								{
 									pd->m_nick = s_gxPendingNick[slot];
+									strlcpy(pd->m_gxHandle, s_gxPendingHandle[slot].str(), sizeof(pd->m_gxHandle));
+								}
 							}
 							break;
 						}
@@ -579,8 +583,9 @@ void updateBuddyInfo()
 					AsciiString fpnick;
 					if (!GXRelayPendingRequestAt(p, &fslot, &fpnick))
 						continue;
-					fingerprint.concat('#');
-					fingerprint.concat((char)('0' + fslot));
+					AsciiString fkey;
+					fkey.format("#%d %s ", fslot, GXRelayPeerHandle(fslot));
+					fingerprint.concat(fkey);
 					fingerprint.concat(fpnick);
 					fingerprint.concat('\n');
 				}
@@ -624,7 +629,8 @@ void updateBuddyInfo()
 
 		const Int n = GXPlayerIdentity::getFriendCount();
 		Int shown = 0;
-		for (Int i = 0; i < n && shown < GX_BUDDY_ROWS; ++i)
+		const Int friendRows = GX_BUDDY_ROWS - min(GXRelayPendingRequestCount(), GX_BUDDY_ROWS / 2);		// a request always has a row to answer it on
+		for (Int i = 0; i < n && shown < friendRows; ++i)
 		{
 			const char *id = GXPlayerIdentity::getFriendId(i);
 			const char *nick = GXPlayerIdentity::getFriendNick(i);
@@ -684,9 +690,10 @@ void updateBuddyInfo()
 		{
 			Int slot = 0;
 			AsciiString pnick;
-			if (!GXRelayPendingRequestAt(p, &slot, &pnick) || slot < 1 || slot > 8)
+			if (!GXRelayPendingRequestAt(p, &slot, &pnick) || slot < 1 || slot > GX_RC_PEER_MAX)
 				continue;
 			s_gxPendingNick[slot] = pnick;
+			s_gxPendingHandle[slot] = GXRelayPeerHandle(slot);
 
 			UnicodeString name;
 			if (!pnick.isEmpty())
@@ -1557,6 +1564,7 @@ static NameKeyType buttonDeleteID = NAMEKEY_INVALID;
 static NameKeyType buttonPlayID = NAMEKEY_INVALID;
 static NameKeyType buttonIgnoreID = NAMEKEY_INVALID;
 static NameKeyType buttonStatsID = NAMEKEY_INVALID;
+static NameKeyType buttonInviteID = NAMEKEY_INVALID;	///< made at runtime: retail's menus have no such button
 // Window Pointers ------------------------------------------------------------------------
 //static GameWindow *rCparent = nullptr;
 
@@ -1577,6 +1585,83 @@ void WOLBuddyOverlayRCMenuInit( WindowLayout *layout, void *userData )
 	buttonIgnoreID =  TheNameKeyGenerator->nameToKey( controlName );
 	controlName.format("%s:ButtonStats",layout->getFilename().str()+6);
 	buttonStatsID =  TheNameKeyGenerator->nameToKey( controlName );
+	buttonInviteID = TheNameKeyGenerator->nameToKey( "GXRCMenu:ButtonInvite" );
+}
+
+// GeneralsX @feature One more button for a retail right-click menu, cut from one it has: the same art, colours, font and size, so a
+// menu with four entries looks like the three EA drew. Nothing in a .wnd or a .big changes.
+static GameWindow *gxCloneRCButton( GameWindow *menu, GameWindow *from, NameKeyType id, const UnicodeString &text )
+{
+	if (menu == nullptr || from == nullptr)
+		return nullptr;
+	Int x, y, w, h;
+	from->winGetPosition(&x, &y);
+	from->winGetSize(&w, &h);
+	WinInstanceData inst;
+	inst.init();
+	BitSet(inst.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK);
+	GameWindow *b = TheWindowManager->gogoGadgetPushButton(menu, WIN_STATUS_ENABLED | WIN_STATUS_IMAGE, x, y, w, h,
+		&inst, from->winGetFont(), FALSE);
+	if (b == nullptr)
+		return nullptr;
+	b->winSetWindowId((Int)id);
+	b->winSetOwner(from->winGetOwner());
+	WinInstanceData *to = b->winGetInstanceData();
+	const WinInstanceData *src = from->winGetInstanceData();
+	for (Int i = 0; i < MAX_DRAW_DATA; ++i)
+	{
+		to->m_enabledDrawData[i]  = src->m_enabledDrawData[i];
+		to->m_disabledDrawData[i] = src->m_disabledDrawData[i];
+		to->m_hiliteDrawData[i]   = src->m_hiliteDrawData[i];
+	}
+	to->m_enabledText  = src->m_enabledText;
+	to->m_disabledText = src->m_disabledText;
+	to->m_hiliteText   = src->m_hiliteText;
+	to->m_imageOffset  = src->m_imageOffset;
+	GadgetButtonSetText(b, text);
+	return b;
+}
+
+// GeneralsX @feature The menu's visible buttons from the top in one order, with the gaps of the hidden ones closed and the frame cut or
+// grown to fit. The pitch and the margin are the layout's own, read off its first two buttons.
+static void gxStackRCButtons( GameWindow *menu )
+{
+	const NameKeyType order[] = { buttonAddID, buttonStatsID, buttonInviteID, buttonPlayID, buttonDeleteID, buttonIgnoreID };
+	enum { GX_RC_BUTTONS = sizeof(order) / sizeof(order[0]) };
+	GameWindow *win[GX_RC_BUTTONS];
+	Int n = 0;
+	Int pad = -1, second = -1, h = 0, x = 0;
+	for (GameWindow *c = menu->winGetChild(); c != nullptr; c = c->winGetNext())
+	{
+		Int cx, cy, cw, ch;
+		c->winGetPosition(&cx, &cy);
+		c->winGetSize(&cw, &ch);
+		if (pad < 0 || cy < pad)
+		{
+			second = pad;
+			pad = cy;
+			x = cx;
+			h = ch;
+		}
+		else if (cy > pad && (second < 0 || cy < second))
+			second = cy;
+	}
+	if (pad < 0)
+		return;
+	const Int pitch = (second > pad) ? second - pad : h + h / 5;
+	for (Int i = 0; i < GX_RC_BUTTONS; ++i)
+	{
+		GameWindow *b = TheWindowManager->winGetWindowFromId(menu, order[i]);
+		if (b != nullptr && !BitIsSet(b->winGetStatus(), WIN_STATUS_HIDDEN))
+			win[n++] = b;
+	}
+	if (n == 0)
+		return;
+	for (Int i = 0; i < n; ++i)
+		win[i]->winSetPosition(x, pad + i * pitch);
+	Int mw, mh;
+	menu->winGetSize(&mw, &mh);
+	menu->winSetSize(mw, pad + (n - 1) * pitch + h + pad);
 }
 static void closeRightClickMenu(GameWindow *win)
 {
@@ -1646,16 +1731,6 @@ static void gxOpenRCMenu( const char *layoutName, Int gxKind, const char *id, In
 	rcMenu->winBringToTop();
 	rcMenu->winHide(FALSE);
 
-	ICoord2D rcSize, rcPos;
-	rcMenu->winGetSize(&rcSize.x, &rcSize.y);
-	rcPos.x = mouseX;
-	rcPos.y = mouseY;
-	if(mouseX + rcSize.x > TheDisplay->getWidth())
-		rcPos.x = TheDisplay->getWidth() - rcSize.x;
-	if(mouseY + rcSize.y > TheDisplay->getHeight())
-		rcPos.y = TheDisplay->getHeight() - rcSize.y;
-	rcMenu->winSetPosition(rcPos.x, rcPos.y);
-
 	// runInit refreshed the file-static button ids for THIS layout.
 	GameWindow *hideMe = TheWindowManager->winGetWindowFromId(rcMenu, buttonStatsID);
 	if (hideMe)
@@ -1666,14 +1741,58 @@ static void gxOpenRCMenu( const char *layoutName, Int gxKind, const char *id, In
 		// the one thing a player can do to themselves here is sign out - so it keeps EA's button,
 		// art, size and position, and only its words change. Relabelling is a runtime text set:
 		// no layout is edited, so there is no data rollout and dataID does not move.
+		// GeneralsX @feature ...AND ON SOMEBODY ELSE'S LOBBY ROW, where it is Whisper: the command goes into the lobby's own
+		// chat box. In the friends list there is already a box to write in.
 		if (gxKind == GXRCMenuData::SELF)
 			GadgetButtonSetText(hideMe, TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXSignOut", L"Sign Out"));
+		else if (gxKind == GXRCMenuData::BY_SLOT && GXRelayLobbyIsActive())
+			GadgetButtonSetText(hideMe, TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXWhisper", L"Whisper"));
 		else
 			hideMe->winHide(TRUE);
 	}
 	hideMe = TheWindowManager->winGetWindowFromId(rcMenu, buttonPlayID);
 	if (hideMe)
 		hideMe->winHide(TRUE);
+
+	// GeneralsX @feature The words say what the button does to whom: retail's "Add" and "Delete" sat under a heading this menu does not
+	// have, and its request menu wrote ACCEPT over Reject.
+	const Bool friendMenu = strcmp(layoutName, "Menus/RCBuddiesMenu.wnd") == 0;
+	GameWindow *label = TheWindowManager->winGetWindowFromId(rcMenu, buttonAddID);
+	if (label != nullptr && strcmp(layoutName, "Menus/RCNonBuddiesMenu.wnd") == 0)
+		GadgetButtonSetText(label, TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXAddFriend", L"Add Friend"));
+	const Bool requestMenu = strcmp(layoutName, "Menus/RCBuddyRequestMenu.wnd") == 0;
+	if (label != nullptr && requestMenu)
+		GadgetButtonSetText(label, TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXAcceptFriend", L"Accept"));
+	label = TheWindowManager->winGetWindowFromId(rcMenu, buttonDeleteID);
+	if (label != nullptr && friendMenu)
+		GadgetButtonSetText(label, TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXRemoveFriend", L"Remove"));
+	else if (label != nullptr && requestMenu)
+		GadgetButtonSetText(label, TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXDeclineFriend", L"Decline"));
+
+	// Invite, for friends: from a lobby row it creates the game first; from the friends list only while in one.
+	if (friendMenu && ((gxKind == GXRCMenuData::BY_SLOT && slot > 0 && GXRelayLobbyIsActive())
+			|| (gxKind == GXRCMenuData::BY_ID && GXRelayCanInviteFriend(id))))
+		gxCloneRCButton(rcMenu, TheWindowManager->winGetWindowFromId(rcMenu, buttonIgnoreID), buttonInviteID,
+			TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXInvite", L"Invite"));
+
+	// Nobody to act on (WOLLobbyMenu's right-click handler says why): the menu opens, greyed.
+	if (gxKind == GXRCMenuData::BY_SLOT && slot <= 0)
+	{
+		for (GameWindow *c = rcMenu->winGetChild(); c != nullptr; c = c->winGetNext())
+			c->winEnable(FALSE);
+	}
+
+	gxStackRCButtons(rcMenu);
+	ICoord2D rcSize, rcPos;
+	rcMenu->winGetSize(&rcSize.x, &rcSize.y);
+	rcPos.x = mouseX;
+	rcPos.y = mouseY;
+	if(mouseX + rcSize.x > TheDisplay->getWidth())
+		rcPos.x = TheDisplay->getWidth() - rcSize.x;
+	if(mouseY + rcSize.y > TheDisplay->getHeight())
+		rcPos.y = TheDisplay->getHeight() - rcSize.y;
+	rcMenu->winSetPosition(rcPos.x, rcPos.y);
+
 
 	// The label helper: same control lookup as setUnignoreText. The caller answers the "is this
 	// one ignored" question from whichever store owns the row - the id store for BY_ID rows, the
@@ -1693,8 +1812,10 @@ static void gxOpenRCMenu( const char *layoutName, Int gxKind, const char *id, In
 	if (id != NULL)
 		strlcpy(rcData->m_gxId, id, sizeof(rcData->m_gxId));
 	rcData->m_gxSlot = slot;
+	if (gxKind == GXRCMenuData::BY_SLOT)
+		strlcpy(rcData->m_gxHandle, GXRelayPeerHandle(slot), sizeof(rcData->m_gxHandle));
 	rcData->m_nick.translate(nickWide);
-	rcData->m_itemType = itemType;
+	rcData->m_itemType = requestMenu ? ITEM_REQUEST : itemType;
 	rcMenu->winSetUserData((void *)rcData);
 	TheWindowManager->winSetLoneWindow(rcMenu);
 }
@@ -1798,7 +1919,9 @@ WindowMsgHandledType WOLBuddyOverlayRCMenuSystem( GameWindow *window, UnsignedIn
 
 		case GWM_DESTROY:
 			{
-				rcMenu = nullptr;
+				// Destruction is deferred: by now the pointer can be the menu that replaced this one.
+				if (rcMenu == window)
+					rcMenu = nullptr;
 				break;
 			}
 
@@ -1841,6 +1964,8 @@ WindowMsgHandledType WOLBuddyOverlayRCMenuSystem( GameWindow *window, UnsignedIn
 								? "/unignore %s" : "/ignore %s", gx->m_gxId);
 						else if (controlID == buttonAddID)
 							line.format("/add %s %s", gx->m_gxId, gx->m_nick.str());
+						else if (controlID == buttonInviteID)
+							acted = GXRelayInviteFriend(gx->m_gxId);
 					}
 					else if (gx->m_gxKind == GXRCMenuData::SELF)
 					{
@@ -1865,8 +1990,14 @@ WindowMsgHandledType WOLBuddyOverlayRCMenuSystem( GameWindow *window, UnsignedIn
 							act = GX_RC_ACT_DELETE;
 						else if (controlID == buttonIgnoreID)
 							act = GX_RC_ACT_IGNORE;
+						else if (controlID == buttonStatsID)
+							act = GX_RC_ACT_WHISPER;
+						else if (controlID == buttonInviteID)
+							act = GX_RC_ACT_INVITE;
+						if (gx->m_itemType == ITEM_REQUEST)
+							act = (act == GX_RC_ACT_ADD) ? GX_RC_ACT_ACCEPT : (act == GX_RC_ACT_DELETE) ? GX_RC_ACT_DECLINE : act;
 						if (act >= 0)
-							acted = GXRelayCardAction(act, gx->m_gxSlot, gx->m_nick);
+							acted = GXRelayCardAction(act, gx->m_gxSlot, gx->m_nick, gx->m_gxHandle);
 					}
 					delete gx;
 

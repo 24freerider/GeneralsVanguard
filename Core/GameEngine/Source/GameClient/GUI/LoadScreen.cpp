@@ -68,8 +68,13 @@
 #include "Common/PlayerTemplate.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/Display.h"
+#include "GameClient/DisplayString.h"
+#include "GameClient/DisplayStringManager.h"	// GeneralsX: the transfer screen measures its widest status before the split
 #include "GameClient/GadgetProgressBar.h"
 #include "GameClient/GadgetStaticText.h"
+#if RTS_ZEROHOUR
+#include "GameClient/GXProRulesPanel.h"	// GeneralsX: Pro Rules line
+#endif
 #include "GameClient/GameClient.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/GameText.h"
@@ -189,6 +194,11 @@ void LoadScreenSplitRows( GameWindow *parent, const char * const *idFormats, Int
 
 LoadScreen::LoadScreen()
 {
+	// GeneralsX: A crash while the map loads names that match and map: GameLogic::startNewGame
+	// builds the load screen after the mode, the map and TheGameInfo are set and before TerrainLogic::loadMap, and no client frame
+	// runs during the load to notice.
+	if( TheGXCrashContextRefresh != nullptr )
+		TheGXCrashContextRefresh( GX_CRASH_REFRESH_LOAD );
 	m_loadScreen = nullptr;
 	m_gxWarmWaited = FALSE;
 	m_gxWarmText = nullptr;
@@ -202,6 +212,11 @@ LoadScreen::~LoadScreen()
 
 void LoadScreen::update( Int percent )
 {
+	// GeneralsX: A single-player load screen is built before TheGameInfo is set and then reused
+	// (GameLogic::startNewGame): every subclass's progress update comes through here, so the seats reach the crash log once they
+	// exist. Rebuilds only on a change.
+	if( TheGXCrashContextRefresh != nullptr )
+		TheGXCrashContextRefresh( GX_CRASH_REFRESH_POLL );
 	TheGameEngine->serviceWindowsOS();
 	if (TheGameEngine->getQuitting() || (TheGameLogic && TheGameLogic->isQuitToDesktopRequested()))
 		return;	//don't bother with any of this if the player is exiting game.
@@ -280,6 +295,63 @@ static GameWindow *gxWarmTextTopLeft( GameWindow *screen )
 		text->winSetEnabledTextColors(GameMakeColor(255, 255, 255, 255), GameMakeColor(0, 0, 0, 255));
 	return text;
 }
+
+#if RTS_ZEROHOUR
+// GeneralsX: PRO RULES - one line saying which rules this match is played under, so every player sees them once more before the
+// first frame (GameClient/GXProRulesPanel.h). Centred in the band under the screen's main panel (the parent of its player rows),
+// which is empty on both multiplayer load screens; in the readout's face, as large as that band allows. Not in the top-left
+// corner: there it met the general's name at 1080p and the shader warm-up line with a large readout (Mini frame, UI r1).
+// Nothing when the rules are off. Display only.
+static void gxProRulesLoadLine( GameWindow *screen, const GameInfo *game, const char *wndName )
+{
+	if( screen == nullptr || game == nullptr || game->getGxProRules() == 0 || TheWindowManager == nullptr || TheFontLibrary == nullptr
+			|| ( TheGlobalData != nullptr && TheGlobalData->m_headless ) )
+		return;
+	Int screenW = 0, screenH = 0;
+	screen->winGetSize( &screenW, &screenH );
+	Int bandTop = screenH - screenH / 16;
+	AsciiString rowName;
+	rowName.format( "%s:ProgressLoad0", wndName );
+	GameWindow *panel = TheWindowManager->winGetWindowFromId( screen, TheNameKeyGenerator->nameToKey( rowName ) );
+	while( panel != nullptr && panel->winGetParent() != nullptr && panel->winGetParent() != screen )
+		panel = panel->winGetParent();	// up to the main panel (GameSpy nests the rows one window deeper: UI r2)
+	if( panel != nullptr && panel != screen )
+	{
+		Int px = 0, py = 0, pw = 0, ph = 0;
+		panel->winGetScreenPosition( &px, &py );
+		panel->winGetSize( &pw, &ph );
+		if( py + ph < screenH )
+			bandTop = py + ph;
+	}
+	const Int band = screenH - bandTop;
+	Int pointSize = ( TheGlobalData != nullptr && TheGlobalData->m_renderFpsFontSize > 0 ) ? TheGlobalData->m_renderFpsFontSize : 8;
+	pointSize = pointSize < 6 ? 6 : ( pointSize > 24 ? 24 : pointSize );
+	GameFont *font = nullptr;
+	for( ; pointSize >= 6; --pointSize )
+	{
+		font = TheFontLibrary->getFont( "Tahoma",
+			TheGlobalLanguageData != nullptr ? TheGlobalLanguageData->adjustFontSize( pointSize ) : pointSize, TRUE );
+		if( font != nullptr && font->height * 5 / 4 <= band )
+			break;
+	}
+	if( font == nullptr || font->height * 5 / 4 > band )
+		return;
+	const Int h = font->height * 5 / 4;
+	WinInstanceData instData;
+	TextData textData;
+	instData.init();
+	memset( &textData, 0, sizeof( textData ) );
+	instData.m_style = GWS_STATIC_TEXT;
+	textData.centered = TRUE;
+	textData.centeredVertically = TRUE;
+	GameWindow *line = TheWindowManager->gogoGadgetStaticText( screen, WIN_STATUS_ENABLED, 0, bandTop + ( band - h ) / 2, screenW, h,
+		&instData, &textData, font, FALSE );
+	if( line == nullptr )
+		return;
+	line->winSetEnabledTextColors( GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
+	GadgetStaticTextSetText( line, GXProRulesPanel::summary( game->getGxProRules() ) );
+}
+#endif
 
 // The warm-up line with its progress: the share of the pipelines pending at the hold's start that are compiled now.
 static void gxWarmProgress( GameWindow *text, UnsignedInt pendingAtEntry, UnsignedInt pending )
@@ -1565,6 +1637,9 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 	AsciiString features = pt->getGeneralFeatures();
 	GadgetStaticTextSetText( m_featuresLocalGeneral, TheGameText->fetch( features.isEmpty() ? "GUI:PlayerObserver" : pt->getGeneralFeatures() ) );
 	m_gxWarmText = gxWarmTextTopLeft( m_loadScreen );	// GeneralsX A2
+#if RTS_ZEROHOUR
+	gxProRulesLoadLine( m_loadScreen, game, "MultiplayerLoadScreen.wnd" );	// GeneralsX: PRO RULES
+#endif
 	m_nameLocalGeneral = TheWindowManager->winGetWindowFromId( m_loadScreen,TheNameKeyGenerator->nameToKey( "MultiplayerLoadScreen.wnd:LocalGeneralName"));
 	GadgetStaticTextSetText( m_nameLocalGeneral, localName );
 #endif
@@ -1925,6 +2000,9 @@ GameSlot *lSlot = game->getSlot(game->getLocalSlotNum());
 	AsciiString features = pt->getGeneralFeatures();
 	GadgetStaticTextSetText( m_featuresLocalGeneral, TheGameText->fetch( features.isEmpty() ? "GUI:PlayerObserver" : pt->getGeneralFeatures() ) );
 	m_gxWarmText = gxWarmTextTopLeft( m_loadScreen );	// GeneralsX A2
+#if RTS_ZEROHOUR
+	gxProRulesLoadLine( m_loadScreen, game, "GameSpyLoadScreen.wnd" );	// GeneralsX: PRO RULES
+#endif
 	m_nameLocalGeneral = TheWindowManager->winGetWindowFromId( m_loadScreen,TheNameKeyGenerator->nameToKey( "GameSpyLoadScreen.wnd:LocalGeneralName"));
 	GadgetStaticTextSetText( m_nameLocalGeneral, localName );
 #endif
@@ -2298,17 +2376,22 @@ void MapTransferLoadScreen::init( GameInfo *game )
 		s_ungated ? "NOT gated (GX_XFER_UNGATED)" : "gated", m_prevLoadScreenRender ? 1 : 0);
 
 	// GeneralsX: MapTransferScreen.wnd authors its per-row controls 0..7
-	// and MAX_SLOTS is 12, so a 9th-12th human transferring a map had NO control to be drawn on and
+	// and MAX_SLOTS is larger, so a 9th human transferring a map had NO control to be drawn on and
 	// was simply invisible on this screen - no name, no bar, no percentage - while the transfer
 	// itself worked. The sibling load screens both build their missing rows already:
 	// MultiplayerLoadScreen::init and GameSpyLoadScreen::init directly above call this same helper.
 	// This one never did.
 	//
+	// TRUE = created, not fitted, as MultiplayerLoadScreen::init does: fitted, every slot was squeezed into the authored
+	// band whatever the player count, and two players got rows a few pixels tall with a face to match (wh1ter0se's
+	// 2560x1440 picture, 24/11). LoadScreenSplitRows below places the FILLED rows once their count is known: up to the
+	// authored eight the rows are EA's, untouched; past that, two groups side by side.
+	//
 	// LoadScreenEnsureRows is a null check when no builder is registered, so the Generals twin -
 	// which has no CodeGui and registers nothing - behaves exactly as it does today.
-	LoadScreenEnsureRows( m_loadScreen, "MapTransferScreen.wnd:ProgressLoad%d",       MAX_SLOTS );
-	LoadScreenEnsureRows( m_loadScreen, "MapTransferScreen.wnd:StaticTextPlayer%d",   MAX_SLOTS );
-	LoadScreenEnsureRows( m_loadScreen, "MapTransferScreen.wnd:StaticTextProgress%d", MAX_SLOTS );
+	LoadScreenEnsureRows( m_loadScreen, "MapTransferScreen.wnd:ProgressLoad%d",       MAX_SLOTS, TRUE );
+	LoadScreenEnsureRows( m_loadScreen, "MapTransferScreen.wnd:StaticTextPlayer%d",   MAX_SLOTS, TRUE );
+	LoadScreenEnsureRows( m_loadScreen, "MapTransferScreen.wnd:StaticTextProgress%d", MAX_SLOTS, TRUE );
 
 	DEBUG_ASSERTCRASH(TheNetwork, ("Where the Heck is the Network?!!!!"));
 	DEBUG_LOG(("NumPlayers %d", TheNetwork->getNumPlayers()));
@@ -2376,6 +2459,60 @@ void MapTransferLoadScreen::init( GameInfo *game )
 		if (m_progressBars[i]) m_progressBars[i]->winHide(TRUE);
 		if (m_playerNames[i])  m_playerNames[i]->winHide(TRUE);
 		if (m_progressText[i]) m_progressText[i]->winHide(TRUE);
+	}
+
+	// GeneralsX: Place the filled rows by their COUNT, as the in-game loading screen does: two humans keep the authored
+	// rows and face, a full house splits into two groups inside the authored band. See LoadScreenSplitRows.
+	{
+		static const char * const xferColumns[] =
+		{
+			"MapTransferScreen.wnd:StaticTextPlayer%d",
+			"MapTransferScreen.wnd:ProgressLoad%d",
+			"MapTransferScreen.wnd:StaticTextProgress%d",
+		};
+		static const char * const xferTitles[] =
+		{
+			"MapTransferScreen.wnd:StaticTextPlayerTitle",
+			"MapTransferScreen.wnd:StaticTextProgressTitle",
+			"MapTransferScreen.wnd:StaticTextProgressTextTitle",
+		};
+		// The splitter fits a column's face to the text it holds, and the status column holds nothing yet: seed every filled
+		// row with the WIDEST status it will show (the keys doFileTransfer passes to processProgress, EA's spelling included -
+		// a key that is not in the string table fetches "MISSING: ..." and that would win), measured in
+		// the cell's own face, so the face is chosen for that text; then blank them again (fitted empty,
+		// a narrowed status cell clipped the text that arrived later).
+		static const char * const xferStates[] = { "MapTransfer:Preparing", "MapTransfer:Sending", "MapTransfer:Recieving", "MapTransfer:Done" };
+		UnicodeString widest;
+		Int widestPx = -1;
+		DisplayString *measure = ( netSlot > 0 && m_progressText[0] != nullptr && TheDisplayStringManager != nullptr )
+			? TheDisplayStringManager->newDisplayString() : nullptr;
+		if (measure != nullptr && m_progressText[0]->winGetFont() != nullptr)
+			measure->setFont( m_progressText[0]->winGetFont() );
+		for (size_t k = 0; k < sizeof( xferStates ) / sizeof( xferStates[ 0 ] ); ++k)
+		{
+			const UnicodeString state = TheGameText->fetch( xferStates[ k ] );
+			Int px = state.getLength();
+			if (measure != nullptr)
+			{
+				measure->setText( state );
+				px = measure->getWidth();
+			}
+			if (px > widestPx)
+			{
+				widestPx = px;
+				widest = state;
+			}
+		}
+		if (measure != nullptr)
+			TheDisplayStringManager->freeDisplayString( measure );
+		for (i = 0; i < netSlot; ++i)
+			if (m_progressText[i])
+				GadgetStaticTextSetText( m_progressText[i], widest );
+		LoadScreenSplitRows( m_loadScreen, xferColumns, (Int)( sizeof( xferColumns ) / sizeof( xferColumns[ 0 ] ) ),
+												 xferTitles, (Int)( sizeof( xferTitles ) / sizeof( xferTitles[ 0 ] ) ), netSlot );
+		for (i = 0; i < netSlot; ++i)
+			if (m_progressText[i])
+				GadgetStaticTextSetText( m_progressText[i], UnicodeString::TheEmptyString );
 	}
 }
 

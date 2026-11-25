@@ -41,6 +41,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/HintSpy.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetStaticText.h"
@@ -102,7 +103,7 @@ void ControlBar::populateUnderConstruction( Object *objectUnderConstruction )
 	// and show the rally point, if it should have one,
 	ExitInterface *exit = objectUnderConstruction->getObjectExitInterface();
 	if( exit )
-		showRallyPoint( exit->getRallyPoint() );
+		showRallyPoint( gxRallyPointToShow( objectUnderConstruction->getID(), exit->getRallyPoint() ) );	// GeneralsX: one sent and not yet run shows at once (HintSpy.h)
 
 
 }

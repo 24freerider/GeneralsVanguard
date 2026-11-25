@@ -78,19 +78,23 @@ inline unsigned int gxChatWebToneForRoleCode( const char *code )
 // ------------------------------------------------------------------------------------------------
 // GeneralsX @feature 3. THE TIME STAMP
 //
-// Local wall-clock time in front of every said line, in the reader's own clock format: "21:16 " for a
-// 24-hour locale, "9:16PM " for a 12-hour one. No seconds, no space before AM/PM, no leading zero on a
-// 12-hour hour: the stamp costs width on every row of a pane that word-wraps, so it stays short.
+// Local wall-clock time in front of every said line, in the reader's own clock format: "21:16:05 " for a
+// 24-hour locale, "9:16:05PM " for a 12-hour one. With seconds;
+// no space before AM/PM, no leading zero on a 12-hour hour: the stamp
+// has its own column in the chat boxes (GXChatBoxUseTimeColumn), but still costs width on every row.
 
 enum { GX_CHAT_CLOCK_MAX = 16 };
 
-/// Write the stamp, trailing space included, into `out`. Out-of-range input reads as 00.
-inline void gxChatClockText( int hour, int minute, bool twelveHour, char out[GX_CHAT_CLOCK_MAX] )
+/// Write the stamp, trailing space included, into `out`. Out-of-range input reads as 00; a second of 60
+/// (a leap second, which localtime can hand back) is printed as it is.
+inline void gxChatClockText( int hour, int minute, int second, bool twelveHour, char out[GX_CHAT_CLOCK_MAX] )
 {
 	if( hour < 0 || hour > 23 )
 		hour = 0;
 	if( minute < 0 || minute > 59 )
 		minute = 0;
+	if( second < 0 || second > 60 )
+		second = 0;
 
 	int n = 0;
 	if( twelveHour )
@@ -108,6 +112,9 @@ inline void gxChatClockText( int hour, int minute, bool twelveHour, char out[GX_
 	out[n++] = ':';
 	out[n++] = (char)( '0' + minute / 10 );
 	out[n++] = (char)( '0' + minute % 10 );
+	out[n++] = ':';
+	out[n++] = (char)( '0' + second / 10 );
+	out[n++] = (char)( '0' + second % 10 );
 	if( twelveHour )
 	{
 		out[n++] = ( hour < 12 ) ? 'A' : 'P';

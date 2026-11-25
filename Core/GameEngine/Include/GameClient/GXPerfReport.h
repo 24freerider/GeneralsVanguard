@@ -431,4 +431,9 @@ void gxPerfOpenSocket( void );
 /// opened once by gxPerfOpenSocket() and outlives every match in the process. Safe to call always.
 void gxPerfShutdown( void );
 
+/// The transport of a relay match this peer is in, or NULL (not a LAN/relay match, no room, no address). GeneralsX
+/// GeneralsX: exposed for the out-of-sync report (DesyncReport.cpp): no room = no report.
+class Transport;
+Transport *gxRelayMatchTransport( void );
+
 #endif // __GXPERFREPORT_H_

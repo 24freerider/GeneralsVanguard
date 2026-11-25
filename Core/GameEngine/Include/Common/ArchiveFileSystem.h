@@ -165,6 +165,11 @@ public:
 	/// Tier2 warn-only signal for the SimID join check. No file I/O.
 	UnsignedInt computeMountedArchiveFingerprint() const;
 
+	// GeneralsX: (desync-autosend-part2)
+	/// `fn` once per mounted archive with its map key (the path it was mounted under), in map order. The out-of-sync
+	/// report keeps only each file's leaf (DesyncReport.cpp, GXDesyncFile.h). No file I/O.
+	void forEachMountedArchive(void (*fn)(const char *name, void *ctx), void *ctx) const;
+
 	ArchivedDirectoryInfo* friend_getArchivedDirectoryInfo(const Char* directory);
 
 protected:

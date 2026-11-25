@@ -122,12 +122,11 @@ protected:
 	Int m_textureWidth;														///< width for all radar textures
 	Int m_textureHeight;													///< height for all radar textures
 
-	//
-	// We want to keep a flag that tells us when to reconstruct the view box.
-	// We want to avoid making the view box every frame because the 4 points
-	// visible on the edge of the screen will "jitter" unevenly as we translate
-	// real world coordinates to integer radar positions.
-	//
+	// GeneralsX: The view box is kept as the 4 screen corners' world (x,y) on the ground plane under the camera pivot,
+	// rebuilt whenever the view changes (notifyViewChanged), and drawn straight to pixels. Retail kept it as offsets in whole
+	// radar cells, re-anchored on the screen's top-left corner every draw at the map's AVERAGE height: on a big map a cell is
+	// a large part of the view, and a view over ground higher or lower than that average was drawn too far or too near.
 	Bool m_reconstructViewBox;										///< true when we need to reconstruct the box
-	ICoord2D m_viewBox[ 4 ];											///< radar cell points for the 4 corners of view box
+	Bool m_viewBoxValid;												///< FALSE when a corner's ray never meets the plane: nothing drawn
+	Coord2D m_viewBox[ 4 ];												///< world (x,y) of the 4 view corners: upper left, upper right, lower right, lower left
 };

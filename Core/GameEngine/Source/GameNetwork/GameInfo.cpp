@@ -39,6 +39,8 @@
 #include "Common/Xfer.h"
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/GameInfo.h"
+#include "Common/GXHostCheats.h"	// GeneralsX: host cheats (HX=)
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules (PR=)
 #include "Common/PlayerCapacity.h"
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
@@ -51,6 +53,7 @@
 #include "Common/GXAdminOrder.h"	// the AD= keys' base64url spelling
 #include "Common/OptionPreferences.h"
 #include "GameNetwork/GXAiColours.h"
+#include "GameNetwork/GXStartSetup.h"
 
 
 
@@ -352,6 +355,9 @@ void GameInfo::reset()
   m_startingCash = TheGlobalData->m_defaultStartingCash;
 	gxStressClear( &m_gxStress );
 	clearGxAdmin();
+	m_gxHostCheats = FALSE;
+	setGxHostKey( nullptr );
+	m_gxProRules = 0;
 	m_legacyObserverLayout = FALSE;
 	m_gxAiColours = GXAiColours::MODE_ALL;
 
@@ -1281,6 +1287,36 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 		optionsString.concat(adField);
 	}
 
+	// GeneralsX: HOST CHEATS (Common/GXHostCheats.h). "HX=<the host's key>" whenever the host turned it on - ANNOUNCED,
+	// so every joiner's lobby and the game list say so before anybody joins or accepts, and every joiner holds the very
+	// key a start may stamp (a start with another key is refused: LANAPI::OnGameStart); the replay header carries it so a
+	// replay verifies the host's orders. An ordinary lobby's string is byte-for-byte what it was, and a build without
+	// the field refuses the whole string and never lists the lobby. 47 bytes, in LANAPI.h's announce budget.
+	if (game.getGxHostCheats() && gxHostKeyIsSet(game.getGxHostKey()))
+	{
+		char b64[44];
+		gxAdminKeyToB64(game.getGxHostKey(), b64);
+		AsciiString hxField;
+		hxField.format("HX=%s;", b64);
+		optionsString.concat(hxField);
+	}
+
+	// GeneralsX: PRO RULES (Common/GXProRules.h). "PR=<hex>" whenever the host switched any rule on - ANNOUNCED, so every joiner's
+	// lobby shows which rules are on before anybody accepts, and the replay header carries it. An ordinary lobby's string is
+	// byte-for-byte what it was, and a build without the field refuses the whole string and never lists the lobby. Zero Hour only:
+	// the rules name Zero Hour's generals. 12 bytes at most, in LANAPI.h's announce budget.
+#if !RTS_GENERALS
+	{
+		char prValue[GXProRules::WIRE_MAX];
+		if (GXProRules::format(game.getGxProRules(), prValue, sizeof(prValue)) > 0)
+		{
+			AsciiString prField;
+			prField.format("PR=%s;", prValue);
+			optionsString.concat(prField);
+		}
+	}
+#endif
+
 	// GeneralsX: M1 step 2b: the host's map.ini/solo.ini hash, written ONLY when the map has
 	// one - a stock-map lobby's string is byte-for-byte what it was. A build without the field refuses the whole string
 	// on the unknown key, so it never sees such a lobby and cannot join it and run other rules.
@@ -1377,6 +1413,75 @@ static AsciiString buildGameInfoAsciiString(const GameInfo& game, const AsciiStr
 	optionsString.concat(';');
 
 	return optionsString;
+}
+
+// GeneralsX: (desync-commander-1123) See GXStartSetup.h for what is in and what is left out.
+void gxStartSetupFromGame( const GameInfo &game, GXStartSetup &out )
+{
+	static_assert(MAX_SLOTS <= GX_START_SETUP_SEATS, "GXStartSetup holds fewer seats than a lobby has");
+	memset(&out, 0, sizeof(out));
+	// The PORTABLE map path, as the options string sends it (a user map's real path names each machine's own folder). Review
+	// a peer that resolved the advertised map to a same-bytes copy under ANOTHER name still differs - water and
+	// other name-keyed lookups - so it is refused at the start rather than allowed to desync (r1 had taken the path out).
+	const AsciiString portableMap = (TheGameState != nullptr) ? TheGameState->realMapPathToPortableMapPath(game.getMap()) : game.getMap();
+	strlcpy(out.map, portableMap.str(), sizeof(out.map));
+	out.mapCrc = game.getMapCRC();
+	out.mapSize = game.getMapSize();
+	out.mapContents = (unsigned)game.getMapContentsMask();
+	out.mapDataHash = game.getMapDataHash();
+	out.seed = (unsigned)game.getSeed();
+	out.crcInterval = (unsigned)game.getCRCInterval();
+	out.superweapons = game.getSuperweaponRestriction();
+	out.cash = game.getStartingCash().countMoney();
+	out.oldFactionsOnly = game.oldFactionsOnly() ? 1u : 0u;
+	if (gxStressIsOn(game.getGxStress()))
+	{
+		char stressValue[GX_STRESS_WIRE_MAX];
+		const Int n = gxStressFormat(game.getGxStress(), stressValue, sizeof(stressValue));
+		unsigned h = 2166136261u;
+		for (Int i = 0; i < n; ++i)
+		{
+			h ^= (unsigned char)stressValue[i];
+			h *= 16777619u;
+		}
+		out.stress = h;
+	}
+	out.hostCheats = game.getGxHostCheats() ? 1u : 0u;
+	out.proRules = game.getGxProRules();	// GeneralsX: (lobby-start-0981f) see GXStartSetup.h
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		const GameSlot *slot = game.getConstSlot(i);
+		// An open seat and a closed one are the same empty seat to the simulation, and the countdown closes open seats
+		// (a zero-second countdown starts before that change is published): both hash as zero, fields and all.
+		if (slot == nullptr || slot->getState() == SLOT_OPEN || slot->getState() == SLOT_CLOSED)
+			continue;
+		out.seats[i].state = (int)slot->getState();
+		out.seats[i].color = slot->getColor();
+		out.seats[i].playerTemplate = slot->getPlayerTemplate();
+		out.seats[i].startPos = slot->getStartPos();
+		out.seats[i].team = slot->getTeamNumber();
+	}
+}
+
+UnsignedInt gxStartSetupHashOf( const GameInfo &game )
+{
+	GXStartSetup setup;
+	gxStartSetupFromGame(game, setup);
+	return gxStartSetupHash(setup);
+}
+
+UnsignedInt gxStartRosterHashOf( const GameInfo &game )
+{
+	unsigned h = gxStartSetupHashOf(game);
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		const GameSlot *slot = game.getConstSlot(i);
+		if (slot == nullptr || !slot->isHuman())
+			continue;
+		h = gxStartSetupMix(h, (unsigned)i);
+		h = gxStartSetupMix(h, (unsigned)slot->getIP());
+	}
+	return h;
 }
 
 AsciiString GameInfoToAsciiString( const GameInfo *game, Int maxLength, Bool forReplayFile )
@@ -1519,6 +1624,11 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 	Int aiColours = GXAiColours::MODE_ALL;	// absent AC means every seat its own colour, likewise
 	gxStressClear(&stress);
 	RelayMaskType adminMask = 0;	// absent AD means no admin - cleared, never kept from a previous parse
+	Bool hostCheats = FALSE;	// absent HX means no host cheats, likewise
+	UnsignedInt proRules = 0;	// absent PR means no Pro Rules, likewise
+	Bool sawProRules = FALSE; (void)sawProRules;	// GeneralsX: read only by the PR= arm (not in the base game), whose MSVC build rejects an unread local (C4189); same line, so __LINE__ below keeps its value
+	unsigned char hostKey[32];
+	memset(hostKey, 0, sizeof(hostKey));
 	unsigned char adminKeys[MAX_SLOTS][32];
 	memset(adminKeys, 0, sizeof(adminKeys));
   Bool oldFactionsOnly = FALSE;
@@ -1768,6 +1878,32 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 				break;
 			}
 		}
+		// GeneralsX: HOST CHEATS. Strict for the reason ST= is: once, and exactly one canonical non-zero base64url
+		// key, or the whole string is refused.
+		else if (key.compare("HX") == 0)
+		{
+			if (hostCheats || !gxAdminKeyFromB64(val.str(), val.getLength(), hostKey) || !gxHostKeyIsSet(hostKey))
+			{
+				optionsOk = false;
+				DEBUG_LOG(("ParseAsciiStringToGameInfo - bad host cheats field '%s', quitting", val.str()));
+				break;
+			}
+			hostCheats = TRUE;
+		}
+#if !RTS_GENERALS
+		// GeneralsX: PRO RULES. Strict for the reason ST= is: once, and exactly the one spelling GXProRules::format writes, with no
+		// rule this build does not know - or the whole string is refused, so two builds never play under different rules.
+		else if (key.compare("PR") == 0)
+		{
+			if (sawProRules || !GXProRules::parse(val.str(), val.getLength(), &proRules))
+			{
+				optionsOk = false;
+				DEBUG_LOG(("ParseAsciiStringToGameInfo - bad Pro Rules field '%s', quitting", val.str()));
+				break;
+			}
+			sawProRules = TRUE;
+		}
+#endif
 		else if (key.getLength() == 1 && *key.str() == slotListID)
 		{
 			sawSlotlist = true;
@@ -2234,6 +2370,9 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 		game->setLobbyName(lobbyName);
 		game->setGxStress(stress);
 		game->setGxAiColours(aiColours);
+		game->setGxHostCheats(hostCheats);
+		game->setGxHostKey(hostCheats ? hostKey : nullptr);
+		game->setGxProRules(proRules);
 		game->clearGxAdmin();
 		game->setGxAdminMask(adminMask);
 		for (Int i = 0; i < MAX_SLOTS; ++i)
@@ -2274,10 +2413,20 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 	// as ZH's does.
 	// GeneralsX: Version 6 adds the AI colour mode at the end of this function: Player does not save
 	// its colour, a load takes it from these slots again, and a Restart has to know the mode the game started in.
+	// GeneralsX: Version 7 adds the lobby's Pro Rules at the end, so a saved skirmish's Restart keeps the rules it was set up with.
+	// Zero Hour only: Generals has no Pro Rules, and its saves stay version 6.
+#if RTS_GENERALS
 	const XferVersion currentVersion = 6;
+#else
+	const XferVersion currentVersion = 7;
+#endif
 	const XferVersion observersShareSince = 5;
 	const XferVersion aiColoursSince = 6;
+	const XferVersion proRulesSince = 7;
 	XferVersion version = currentVersion;
+	// GeneralsX: PRO RULES - a skirmish without them saves as version 6, byte for byte what it was (pro-rules r1).
+	if (xfer->getXferMode() == XFER_SAVE && m_gxProRules == 0 && version > aiColoursSince)
+		version = aiColoursSince;
 	xfer->xferVersion( &version, currentVersion );
 	if (xfer->getXferMode() == XFER_LOAD)
 		setLegacyObserverLayout(version < observersShareSince);
@@ -2418,6 +2567,11 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 		xfer->xferInt(&m_gxAiColours);
 	else if (xfer->getXferMode() == XFER_LOAD)
 		m_gxAiColours = GXAiColours::MODE_ALL;
+
+	if (version >= proRulesSince)
+		xfer->xferUnsignedInt(&m_gxProRules);
+	else if (xfer->getXferMode() == XFER_LOAD)
+		m_gxProRules = 0;
 }
 
 // ------------------------------------------------------------------------------------------------

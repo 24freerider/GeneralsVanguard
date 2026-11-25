@@ -162,6 +162,8 @@ public:
 	virtual void internalTaskComplete( DozerTask task ) override;					///< set a dozer task as successfully completed
 	virtual void internalCancelTask( DozerTask task ) override;						///< cancel this task from the dozer
 	virtual void internalTaskCompleteOrCancelled( DozerTask task ) override;	///< this is called when tasks are cancelled or completed
+	virtual Bool onBuildMoveEndedShort() override;	///< see DozerAIInterface (GeneralsX:)
+	virtual void onBuildMoveArrived() override { m_buildStall.reset(); }
 
 	/** return a dock point for the action and task (if valid) ... note it can return nullptr
 	if no point has been set for the combination of task and point */
@@ -240,6 +242,7 @@ protected:
 	} m_dockPoint[ DOZER_NUM_TASKS ][ DOZER_NUM_DOCK_POINTS ];
 
 	DozerBuildSubTask m_buildSubTask;		///< for building and actually docking for the build
+	DozerBuildStallTracker m_buildStall;	///< GeneralsX: short arrivals of the BUILD move
 
 // Supply Truck data
 	Int m_numberBoxes;

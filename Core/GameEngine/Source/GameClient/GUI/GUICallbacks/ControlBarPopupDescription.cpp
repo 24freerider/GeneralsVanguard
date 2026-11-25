@@ -67,6 +67,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules (the banned-upgrade card)
 
 #include "Common/GlobalData.h"
 #include "Common/BuildAssistant.h"
@@ -395,6 +396,16 @@ void ControlBar::populateBuildTooltipLayout( const CommandButton *commandButton,
 							descrip.concat( L"\n\n" );
 							descrip.concat( TheGameText->fetch( "TOOLTIP:TooltipCannotPurchaseBecauseQueueFull" ) );
 						}
+#if RTS_ZEROHOUR
+						// GeneralsX: PRO RULES - canAffordUpgrade refuses a banned upgrade too, and the card read that as money: Neutron Shells
+						// sat grey saying "Not enough money" with ten thousand in the bank (Reforged's fix, ControlBarPopupDescription.cpp:974).
+						else if( TheGameLogic != nullptr
+								&& GXProRules::bansUpgrade( TheGameLogic->getGxProRules(), upgradeTemplate->getUpgradeName().str() ) )
+						{
+							descrip.concat( L"\n\n" );
+							descrip.concat( TheGameText->FETCH_OR_SUBSTITUTE( "TOOLTIP:GXProRulesBannedUpgrade", L"Banned under Pro Rules." ) );
+						}
+#endif
 						else if( !TheUpgradeCenter->canAffordUpgrade( ThePlayerList->getLocalPlayer(), upgradeTemplate, FALSE ) )
 						{
 							descrip.concat( L"\n\n" );

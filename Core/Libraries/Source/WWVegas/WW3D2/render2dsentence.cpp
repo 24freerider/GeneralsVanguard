@@ -578,7 +578,17 @@ Render2DSentenceClass::Draw_Sentence (uint32 color)
 			screen_rect.Right += offset*3;
 #endif
 			offset++;
-			curr_renderer->Add_Quad (screen_rect, uv_rect, color);
+			if (Italic) {
+				// The baseline stays where it was; the tops lean right. 0.2 is the slant fonts draw as oblique.
+				const float lean = screen_rect.Height () * 0.2f;
+				curr_renderer->Add_Quad (Vector2 (screen_rect.Left + lean, screen_rect.Top),
+																 Vector2 (screen_rect.Left, screen_rect.Bottom),
+																 Vector2 (screen_rect.Right + lean, screen_rect.Top),
+																 Vector2 (screen_rect.Right, screen_rect.Bottom),
+																 uv_rect, color);
+			} else {
+				curr_renderer->Add_Quad (screen_rect, uv_rect, color);
+			}
 
 			//
 			//	Add this rectangle to the total draw extents

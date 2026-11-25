@@ -36,6 +36,8 @@
 #include "Common/SpecialPower.h"
 #include "GameLogic/Object.h"
 #include "Common/BitFlagsIO.h"
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules
+#include "GameLogic/GameLogic.h"	// GeneralsX: Pro Rules
 
 
 // GLOBAL /////////////////////////////////////////////////////////////////////////////////////////
@@ -339,6 +341,11 @@ Bool SpecialPowerStore::canUseSpecialPower( Object *obj, const SpecialPowerTempl
 	// they cannot have all of them.
 	//
 
+	// GeneralsX: PRO RULES - refused here too, so a skirmish script's "special power is ready" stays false (the computer player
+	// would otherwise score the whole map for a target on every frame a silenced silo is charged).
+	if( gxProRulesRefusePower( obj->getControllingPlayer(), specialPowerTemplate->getSpecialPowerType() ) )
+		return FALSE;
+
 	// check for required science
 	ScienceType requiredScience = specialPowerTemplate->getRequiredScience();
 	if( requiredScience != SCIENCE_INVALID )
@@ -388,4 +395,23 @@ void SpecialPowerStore::reset()
 	for( size_t i = 0; i < m_specialPowerTemplates.size(); ++i )
 		if( m_specialPowerTemplates[ i ]->getID() > m_nextSpecialPowerID )
 			m_nextSpecialPowerID = m_specialPowerTemplates[ i ]->getID();
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: PRO RULES (Common/GXProRules.h). Reforged's rules 2 and 15 (ProRulesBanSpecialPower, 5fe3e798), each a switch of its own.
+//-------------------------------------------------------------------------------------------------
+Bool gxProRulesSilencesPower( SpecialPowerType type )
+{
+	return TheGameLogic != nullptr && TheGameLogic->isGxProRule( GXProRules::SILENT_NUKE_SILO )
+		&& ( type == SPECIAL_NEUTRON_MISSILE || type == NUKE_SPECIAL_NEUTRON_MISSILE || type == SUPW_SPECIAL_NEUTRON_MISSILE );
+}
+
+Bool gxProRulesRefusePower( const Player *player, SpecialPowerType type )
+{
+	if( gxProRulesSilencesPower( type ) )
+		return TRUE;
+	return player != nullptr && TheGameLogic != nullptr && TheGameLogic->isGxProRule( GXProRules::CARPET_BOMB_RANK_3 )
+		&& ( type == SPECIAL_CARPET_BOMB || type == SPECIAL_CHINA_CARPET_BOMB || type == EARLY_SPECIAL_CHINA_CARPET_BOMB
+			|| type == AIRF_SPECIAL_CARPET_BOMB )
+		&& player->getRankLevel() < GXProRules::CARPET_BOMB_MIN_RANK;
 }

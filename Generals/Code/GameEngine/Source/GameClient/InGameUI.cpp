@@ -63,6 +63,7 @@
 #include "GameClient/GameWindowID.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/HintSpy.h"
 #include "GameClient/VideoPlayer.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/GadgetStaticText.h"
@@ -1870,7 +1871,6 @@ void InGameUI::handleBuildPlacements()
 					if( m_placeIcon[ i ] == nullptr )
 					{
 						UnsignedInt drawableStatus = DRAWABLE_STATUS_NO_STATE_PARTICLES;
-						drawableStatus |= TheGlobalData->m_objectPlacementShadows ? DRAWABLE_STATUS_SHADOWS : 0;
 						m_placeIcon[ i ] = TheThingFactory->newDrawable( m_pendingPlaceType, drawableStatus );
 					}
 
@@ -2266,6 +2266,7 @@ void InGameUI::reset()
 	}
 	m_isQuitMenuVisible = FALSE;
 	m_inputEnabled = true;
+	gxPendingRallyReset();	// GeneralsX: a rally point sent in the match that is ending is not this one's (HintSpy.h)
 	// reset the command bar
 	// GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
 	TheControlBar->reset();
@@ -2605,7 +2606,14 @@ void InGameUI::createMoveHint( const GameMessage *msg )
 //-------------------------------------------------------------------------------------------------
 void InGameUI::createAttackHint( const GameMessage *msg )
 {
-
+	// GeneralsX: the target flashes on the click, as a building being garrisoned does, instead of showing nothing until
+	// logic runs the order a run-ahead later (Reforged 44d69189, Olcay Seygan). A force attack on the ground names no object.
+	if( msg->getArgumentCount() < 1 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_OBJECTID )
+		return;
+	const Object *target = TheGameLogic->findObjectByID( msg->getArgument( 0 )->objectID );
+	Drawable *draw = target != nullptr ? target->getDrawable() : nullptr;
+	if( draw != nullptr )
+		draw->flashAsSelected();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2613,7 +2621,7 @@ void InGameUI::createAttackHint( const GameMessage *msg )
 //-------------------------------------------------------------------------------------------------
 void InGameUI::createForceAttackHint( const GameMessage *msg )
 {
-
+	createAttackHint( msg );	// GeneralsX: a unit or building aimed at flashes, as with an attack
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3441,7 +3449,6 @@ void InGameUI::placeBuildAvailable( const ThingTemplate *build, Drawable *buildD
 			{
 				// create a drawable of what we are building to be "attached" at the cursor
 				UnsignedInt drawableStatus = DRAWABLE_STATUS_NO_STATE_PARTICLES;
-				drawableStatus |= TheGlobalData->m_objectPlacementShadows ? DRAWABLE_STATUS_SHADOWS : 0;
 				draw = TheThingFactory->newDrawable( build, drawableStatus );
 			}
 			if (sourceObject)

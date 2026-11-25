@@ -131,6 +131,7 @@ public:
 	virtual void setReadyFrame( UnsignedInt frame ) override;
 	UnsignedInt getReadyFrame() { return m_availableOnFrame; }// USED BY PLAYER TO KEEP RECHARGE TIMERS IN SYNC
 	virtual void pauseCountdown( Bool pause ) override;
+	Bool gxIsPaused() const { return m_pausedCount > 0; }	///< GeneralsX: the Debug menu's Powers tab will not fire a paused module
 
 	//
 	// the following methods should be *EXTENDED* for any special power module implementations

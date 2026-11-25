@@ -229,7 +229,7 @@ public:
 	/// accepted from that slot - which it then records. Simulation state only. Defined in GameLogicDispatch.cpp.
 	Bool gxAdminOrderAccepted( const GameMessage *msg, const Player *sender );
 	/// GeneralsX: Does a MSG_GX_CHEAT_SPAWN_UNIT at `target` make NEUTRAL units ("civilians":
-	/// nobody commands them, their vehicles come unmanned)? Yes when it is defeated or observing; the
+	/// nobody commands them, their vehicles come unmanned)? Yes when it is DEFEATED (an observer target is refused); the
 	/// orderer's state has no say. Simulation state only. Defined in GameLogicDispatch.cpp.
 	static Bool gxSpawnGoesNeutral( const Player *target );
 
@@ -305,6 +305,11 @@ public:
 
   UnsignedShort getSuperweaponRestriction() const; ///< Get any optional limits on superweapons
   void setSuperweaponRestriction();
+
+	/// GeneralsX: PRO RULES (Common/GXProRules.h): the rules this match plays under, copied from the lobby's "PR=" on a new game and
+	/// saved with it. The only copy the simulation reads.
+	UnsignedInt getGxProRules() const { return m_gxProRules; }
+	Bool isGxProRule( UnsignedInt bit ) const { return ( m_gxProRules & bit ) != 0; }
 
 #ifdef DUMP_PERF_STATS
 	void getAIMetricsStatistics( UnsignedInt *numAI, UnsignedInt *numMoving, UnsignedInt *numAttacking, UnsignedInt *numWaitingForPath, UnsignedInt *overallFailedPathfinds );
@@ -391,6 +396,7 @@ private:
 	bool onGxCheatKillObjects(GameMessage *msg);
 	bool onGxCheatSpawnUnit(GameMessage *msg);
 	bool onGxCheatDeleteObjects(GameMessage *msg);
+	bool onGxCheatFirePower(GameMessage *msg);	///< GeneralsX: the Debug menu's Powers tab (ZH only)
 
 	bool onEnter(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onGxQueueEnter(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);	///< GeneralsX: WAYPOINT ENTER
@@ -523,6 +529,7 @@ private:
 	GameMode m_gameMode;
 	Int m_rankLevelLimit;
   UnsignedShort m_superweaponRestriction;
+	UnsignedInt m_gxProRules;	///< GeneralsX: GXProRules bits; 0 = off
 
 	// GeneralsX: The lobby-agreed stress battlefield (GameLogic/GXStress.h).
 	// Copied from TheGameInfo by startNewGame on a NEW game only and applied from update(). Not saved:

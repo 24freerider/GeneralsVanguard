@@ -1094,10 +1094,10 @@ libsrt1.5-gnutls 1.5.3-1build2
   Source  : srt 1.5.3-1build2 (Ubuntu source package)
   Files   : libsrt-gnutls.so.1.5, libsrt-gnutls.so.1.5.3
   Text    : [L112]
-libssh-gcrypt-4 0.10.6-2ubuntu0.5
+libssh-gcrypt-4 0.10.6-2ubuntu0.6
   Licences named in its copyright file: BSD-2-clause, BSD-3-clause, LGPL-2.1, LGPL-2.1+~OpenSSL, public-domain
   Project : https://www.libssh.org/
-  Source  : libssh 0.10.6-2ubuntu0.5 (Ubuntu source package)
+  Source  : libssh 0.10.6-2ubuntu0.6 (Ubuntu source package)
   Files   : libssh-gcrypt.so.4, libssh-gcrypt.so.4.9.6
   Text    : [L113]
 libssl3t64 3.0.13-0ubuntu3.16

@@ -124,6 +124,29 @@ public:
 	/// that constant lives in a digested file, and the relay is the authority for both.
 	static const char *clearSentinel( void ) { return "-"; }
 
+	/// The held account's check word on a social line (relay.js gxSocTag): two FNV-1a words over the account digits, as sixteen hex
+	/// digits; "" when nobody is signed in. It tells two accounts' lines apart on one socket and proves nothing.
+	void accountTag( char out[17] ) const
+	{
+		out[0] = '\0';
+		const char *sub = subOf(m_text);
+		if (sub == NULL)
+			return;
+		unsigned int h = 0x811c9dc5u, g = 0x9dc5811cu;
+		for (; *sub != '\0' && *sub != '~'; ++sub)
+		{
+			h = (h ^ (unsigned char)*sub) * 0x01000193u;
+			g = (g ^ (unsigned char)*sub) * 0x01000193u;
+			g ^= g >> 15;
+		}
+		for (int i = 7; i >= 0; --i, h >>= 4, g >>= 4)
+		{
+			out[i]     = "0123456789abcdef"[h & 15u];
+			out[8 + i] = "0123456789abcdef"[g & 15u];
+		}
+		out[16] = '\0';
+	}
+
 	/// The text after the first '~', or NULL.
 	static const char *subOf( const char *assertion )
 	{

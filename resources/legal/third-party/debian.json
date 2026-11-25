@@ -1321,9 +1321,9 @@
   ],
   "homepage": "https://www.libssh.org/",
   "source": "libssh",
-  "source_version": "0.10.6-2ubuntu0.5",
+  "source_version": "0.10.6-2ubuntu0.6",
   "text": "1b33ec0b1d0d",
-  "version": "0.10.6-2ubuntu0.5"
+  "version": "0.10.6-2ubuntu0.6"
  },
  "libssl3t64": {
   "files": [

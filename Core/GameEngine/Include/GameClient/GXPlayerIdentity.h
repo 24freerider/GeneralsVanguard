@@ -71,9 +71,19 @@ public:
 	// reason: std::map nodes are erased by those calls. Copy before mutating; the /friend remove
 	// path already documents having been bitten by that.
 	static const char *getFriendNickById(const char *id);
-	static Bool        addFriend(const char *id, const char *nick);	///< FALSE if id is malformed
+	/// `handle` is kept with it in the same save when it is one (noteFriendHandle). FALSE if id is malformed, or the save failed.
+	static Bool        addFriend(const char *id, const char *nick, const char *handle = NULL);
 	static Bool        removeFriend(const char *id);
 	static Bool        noteFriendNick(const char *id, const char *nick);	///< refresh a known friend's name
+
+	// GeneralsX @feature The presence handle (GXLobbyPresence::getPresenceHandle) of the account a friend's id came from, kept
+	// beside the friend. An id is only ever learned by swapping cards; the handle is how the same account is known again
+	// the next day, in another room or in a match, without swapping them twice. "" when there is none, and a relay that
+	// changed its key simply matches nobody - the friend is then known by name only, as before. Kept while the id is a friend
+	// OR ignored: an ignored person is ignored under their handle too, and stays so when the friend is removed.
+	// Pointers as getFriendNickById.
+	static const char *getHandleOfId(const char *id);
+	static const char *getIdOfHandle(const char *handle);
 
 	// --- ignore ---
 	// A durable ignore needs a real id: `/ignore` on a slot whose id is known (friend card exchange) lands here and lasts.

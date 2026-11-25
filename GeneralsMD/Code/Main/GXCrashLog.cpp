@@ -23,6 +23,7 @@
 
 #include "GXCrashLog.h"
 
+#include <atomic>
 #include <string.h>
 #include <time.h>
 
@@ -39,13 +40,26 @@ static const char kSep = '\\';
 #include <stdint.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/loader.h>
+#else
+#include <link.h>
+#endif
 static const char kSep = '/';
 static int s_pipe[2] = { -1, -1 };  // backtrace_symbols_fd -> scrub -> file
 #endif
 
 static char s_dir[1024];    // "<userdata>CrashLogs/"
-static char s_head[512];    // "build: ...\nimage: ...\n", fixed at install
+static char s_head[512];    // "build: ...\nimage: ...\ndebugid: ...\n", fixed at install
 static bool s_installed = false;
+
+// The context block (GXCrashLog_SetContext): two copies, s_ctxCur the whole one. Trade-off: a second SetContext while a handler
+// on another thread is still copying the first could hand it a torn block; the engine sets it at match changes, seconds apart.
+static char s_ctx[2][4096];
+static size_t s_ctxLen[2] = { 0, 0 };
+static std::atomic<int> s_ctxCur(-1);
+static std::atomic<int> s_ctxReaders[2];	// handlers writing each copy out: SetContext never refills one in use
+static std::atomic<unsigned> s_frame(0), s_hz(0);
 
 // ---------------------------------------------------------------------------
 // Scrub. The one privacy property of the file: no directory ever reaches it.
@@ -94,11 +108,133 @@ static void putNum(Buf &b, unsigned long long v, unsigned base, int width)
 	while (i > 0) { char c = t[--i]; if (b.n < sizeof(b.b)) b.b[b.n++] = c; }
 }
 
+static void putHexUpper(Buf &b, unsigned long long v, int width)
+{
+	char t[16];
+	int i = 0;
+	do { t[i++] = "0123456789ABCDEF"[v % 16]; v /= 16; } while (v != 0 && i < 16);
+	while (i < width && i < 16) t[i++] = '0';
+	while (i > 0) { char c = t[--i]; if (b.n < sizeof(b.b)) b.b[b.n++] = c; }
+}
+
 static const char *baseName(const char *p)
 {
 	const char *r = p;
 	for (; p != nullptr && *p != '\0'; ++p) if (*p == '/' || *p == '\\') r = p + 1;
 	return r;
+}
+
+// ---------------------------------------------------------------------------
+// The main image's own id, "debugid: <image> <id>": what the publish step keys the binary's function table by
+// (scripts/tooling/crash-symbols.py reads the same id from the file), so the panel names this exact binary's frames.
+// Windows: the CodeView RSDS record (GUID as Breakpad prints it, then the age); Apple: LC_UUID; Linux: the GNU build-id.
+// ---------------------------------------------------------------------------
+
+#ifdef _WIN32
+static void putDebugId(Buf &h)
+{
+	HMODULE m = GetModuleHandleA(nullptr);
+	char name[MAX_PATH];
+	const DWORD len = GetModuleFileNameA(m, name, MAX_PATH);
+	if (m == nullptr || len == 0 || len >= MAX_PATH) return;
+	name[len] = '\0';
+	const BYTE *base = (const BYTE *)m;
+	const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)base;
+	if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+	const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+	if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+	const IMAGE_DATA_DIRECTORY &dd = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+	const IMAGE_DEBUG_DIRECTORY *dbg = (const IMAGE_DEBUG_DIRECTORY *)(base + dd.VirtualAddress);
+	for (DWORD i = 0; dd.VirtualAddress != 0 && i < dd.Size / sizeof(*dbg); ++i) {
+		if (dbg[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW || dbg[i].AddressOfRawData == 0 || dbg[i].SizeOfData < 24) continue;
+		const BYTE *cv = base + dbg[i].AddressOfRawData;
+		if (memcmp(cv, "RSDS", 4) != 0) continue;
+		uint32_t d1, age;
+		uint16_t d2, d3;
+		memcpy(&d1, cv + 4, 4); memcpy(&d2, cv + 8, 2); memcpy(&d3, cv + 10, 2); memcpy(&age, cv + 20, 4);
+		put(h, "debugid: ");
+		put(h, baseName(name));
+		put(h, " ");
+		putHexUpper(h, d1, 8); putHexUpper(h, d2, 4); putHexUpper(h, d3, 4);
+		for (int k = 0; k < 8; ++k) putHexUpper(h, cv[12 + k], 2);
+		putHexUpper(h, age, 1);
+		put(h, "\n");
+		return;
+	}
+}
+#elif defined(__APPLE__)
+static void putDebugId(Buf &h, const Dl_info &info)
+{
+	const mach_header_64 *mh = (const mach_header_64 *)info.dli_fbase;
+	if (mh == nullptr || mh->magic != MH_MAGIC_64) return;
+	const load_command *lc = (const load_command *)(mh + 1);
+	for (uint32_t i = 0; i < mh->ncmds; ++i, lc = (const load_command *)((const char *)lc + lc->cmdsize)) {
+		if (lc->cmd != LC_UUID) continue;
+		const uuid_command *u = (const uuid_command *)lc;
+		put(h, "debugid: ");
+		put(h, baseName(info.dli_fname));
+		put(h, " ");
+		for (int k = 0; k < 16; ++k) putHexUpper(h, u->uuid[k], 2);
+		put(h, "\n");
+		return;
+	}
+}
+#else
+struct IdFind { uintptr_t addr; Buf *h; const char *image; };
+static int findBuildId(struct dl_phdr_info *pi, size_t, void *p)
+{
+	IdFind *f = (IdFind *)p;
+	bool mine = false;
+	for (int i = 0; i < pi->dlpi_phnum; ++i) {
+		const ElfW(Phdr) &ph = pi->dlpi_phdr[i];
+		if (ph.p_type == PT_LOAD && f->addr >= pi->dlpi_addr + ph.p_vaddr && f->addr < pi->dlpi_addr + ph.p_vaddr + ph.p_memsz) mine = true;
+	}
+	if (!mine) return 0;
+	for (int i = 0; i < pi->dlpi_phnum; ++i) {
+		const ElfW(Phdr) &ph = pi->dlpi_phdr[i];
+		if (ph.p_type != PT_NOTE) continue;
+		const unsigned char *n = (const unsigned char *)(pi->dlpi_addr + ph.p_vaddr), *end = n + ph.p_memsz;
+		while (n + 12 <= end) {
+			uint32_t namesz, descsz, type;
+			memcpy(&namesz, n, 4); memcpy(&descsz, n + 4, 4); memcpy(&type, n + 8, 4);
+			const unsigned char *name = n + 12, *desc = name + ((namesz + 3) & ~3u);
+			if (desc + descsz > end) break;
+			if (type == NT_GNU_BUILD_ID && namesz == 4 && memcmp(name, "GNU", 4) == 0) {
+				put(*f->h, "debugid: ");
+				put(*f->h, f->image);
+				put(*f->h, " ");
+				for (uint32_t k = 0; k < descsz; ++k) putNum(*f->h, desc[k], 16, 2);
+				put(*f->h, "\n");
+				return 1;
+			}
+			n = desc + ((descsz + 3) & ~3u);
+		}
+	}
+	return 1;
+}
+static void putDebugId(Buf &h, const Dl_info &info)
+{
+	IdFind f = { (uintptr_t)&GXCrashLog_Install, &h, baseName(info.dli_fname) };
+	dl_iterate_phdr(findBuildId, &f);
+}
+#endif
+
+void GXCrashLog_SetContext(const char *lines)
+{
+	const int next = s_ctxCur.load() == 0 ? 1 : 0;
+	if (s_ctxReaders[next].load() > 0) return;	// a crash is being written from that copy: keep the current one
+	size_t n = lines != nullptr ? strlen(lines) : 0;
+	if (n > sizeof(s_ctx[0])) n = sizeof(s_ctx[0]);
+	while (n > 0 && lines[n - 1] != '\n') --n;	// whole lines only: one cut by the buffer is dropped
+	if (n > 0) memcpy(s_ctx[next], lines, n);
+	s_ctxLen[next] = n;
+	s_ctxCur.store(next);
+}
+
+void GXCrashLog_SetFrame(unsigned frame, unsigned hz)
+{
+	s_frame.store(frame);
+	s_hz.store(hz);
 }
 
 // ---------------------------------------------------------------------------
@@ -134,7 +270,9 @@ bool GXCrashLog_Install(const char *dir, const char *build)
 	put(h, "build: ");
 	put(h, build);
 	put(h, "\n");
-#ifndef _WIN32
+#ifdef _WIN32
+	putDebugId(h);
+#else
 	// Where the executable was loaded, so an address in the backtrace can be symbolised without
 	// the OS's own report. Basename only, like everything else in the file.
 	Dl_info info;
@@ -144,6 +282,7 @@ bool GXCrashLog_Install(const char *dir, const char *build)
 		put(h, " base 0x");
 		putNum(h, (unsigned long long)(uintptr_t)info.dli_fbase, 16, 1);
 		put(h, "\n");
+		putDebugId(h, info);
 	}
 #endif
 	const size_t hn = h.n < sizeof(s_head) - 1 ? h.n : sizeof(s_head) - 1;
@@ -191,7 +330,32 @@ bool GXCrashLog_Write(const char *reason, void *const *frames, int n)
 	put(h, reason);
 	put(h, "\ntime: ");
 	putNum(h, now, 10, 1);
-	put(h, "\nbacktrace:\n");
+	put(h, "\n");
+	// Then the context block as the engine last set it, and the frame (GXCrashLog_SetContext / _SetFrame), then the stack.
+	// Count this handler on the current copy, then check it is still current: with one writer (the main thread), a copy counted
+	// while current is never refilled until every handler on it is done - two crashing threads each count their own. Three tries;
+	// past them the log goes without context rather than with a torn one.
+	struct Reader { int c = -1; ~Reader() { if (c >= 0) s_ctxReaders[c].fetch_sub(1); } } reader;	// every return below
+	int c = -1;
+	for (int k = 0; k < 3 && c < 0; ++k) {
+		const int cur = s_ctxCur.load();
+		if (cur < 0) break;
+		s_ctxReaders[cur].fetch_add(1);
+		if (s_ctxCur.load() == cur) { c = cur; reader.c = cur; }
+		else s_ctxReaders[cur].fetch_sub(1);
+	}
+	const char *ctx = c >= 0 ? s_ctx[c] : "";
+	const size_t ctxLen = c >= 0 ? s_ctxLen[c] : 0;
+	Buf t = {};
+	const unsigned frame = s_frame.load(), hz = s_hz.load();
+	if (hz != 0) {
+		put(t, "frame: ");
+		putNum(t, frame, 10, 1);
+		put(t, " hz ");
+		putNum(t, hz, 10, 1);
+		put(t, "\n");
+	}
+	put(t, "backtrace:\n");
 
 #ifdef _WIN32
 	HANDLE f = INVALID_HANDLE_VALUE;
@@ -203,6 +367,8 @@ bool GXCrashLog_Write(const char *reason, void *const *frames, int n)
 	if (f == INVALID_HANDLE_VALUE) return false;
 	DWORD w = 0;
 	WriteFile(f, h.b, (DWORD)h.n, &w, nullptr);
+	if (ctxLen > 0) WriteFile(f, ctx, (DWORD)ctxLen, &w, nullptr);
+	WriteFile(f, t.b, (DWORD)t.n, &w, nullptr);
 	for (int i = 0; i < n; ++i) {
 		// module basename + offset: what a PDB symbolises, and no path.
 		Buf l = {};
@@ -234,6 +400,8 @@ bool GXCrashLog_Write(const char *reason, void *const *frames, int n)
 	}
 	if (fd < 0) return false;
 	(void)!write(fd, h.b, h.n);
+	if (ctxLen > 0) (void)!write(fd, ctx, ctxLen);
+	(void)!write(fd, t.b, t.n);
 	for (int i = 0; i < n; ++i) {
 		// One frame at a time, so one read always holds the whole line and a path is never split
 		// across two scrub calls. Trade-off: a single symbol line over 4 KiB would be split and its

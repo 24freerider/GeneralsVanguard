@@ -76,6 +76,20 @@ Bool  s_newIdHeld = FALSE;	// holdNewIdentity(); deliberately NOT cleared by res
 typedef std::map<AsciiString, AsciiString> IdMap;
 IdMap s_friends;	// id -> last known nickname ("" if never seen)
 IdMap s_ignored;	// id -> "1"
+IdMap s_friendHandles;	// id -> the presence handle of the account that gave us this id, while it is a friend or ignored
+
+/// A presence handle as the relay sends it (relay.js SOC_HANDLE_RE): twelve characters of base64url.
+Bool isHandle(const char *s)
+{
+	if (s == NULL || strlen(s) != 12)
+		return FALSE;
+	for (; *s != '\0'; ++s)
+	{
+		if (!((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '_' || *s == '-'))
+			return FALSE;
+	}
+	return TRUE;
+}
 
 AsciiString identityFilePath()
 {
@@ -399,6 +413,11 @@ StoreRead loadStore(int *errOut)
 			if (GXPlayerIdentity::isValidPlayerId(key + 7))
 				s_ignored[AsciiString(key + 7)] = AsciiString("1");
 		}
+		else if (strncmp(key, "handle.", 7) == 0)
+		{
+			if (GXPlayerIdentity::isValidPlayerId(key + 7) && isHandle(val))
+				s_friendHandles[AsciiString(key + 7)] = AsciiString(val);
+		}
 		// Anything else is from a newer build. Ignored rather than refused, so an older client does
 		// not destroy a newer one's data on the next save... which it does anyway, because the save
 		// below rewrites the whole file. Noted as a real limitation: this store is not
@@ -424,6 +443,7 @@ Bool readStore()
 	s_playerId[0] = '\0';
 	s_friends.clear();
 	s_ignored.clear();
+	s_friendHandles.clear();
 	fprintf(stderr, "[GXID] %s exists but could not be read (%s, errno %d). It is left exactly as it is: no player "
 		"identity this session and friends are off. A new id is not made, because saving it would replace "
 		"the player's own.\n", identityFilePath().str(), strerror(err), err);
@@ -534,7 +554,7 @@ const char *GXPlayerIdentity::getFriendNickById(const char *id)
 	return (it != s_friends.end()) ? it->second.str() : "";
 }
 
-Bool GXPlayerIdentity::addFriend(const char *id, const char *nick)
+Bool GXPlayerIdentity::addFriend(const char *id, const char *nick, const char *handle)
 {
 	ensureLoaded();
 	// Validated because this is reached from the network: a card arrives over the relay carrying an
@@ -546,6 +566,19 @@ Bool GXPlayerIdentity::addFriend(const char *id, const char *nick)
 	if (strcmp(id, s_playerId) == 0)
 		return FALSE;
 	s_friends[AsciiString(id)] = AsciiString(nick != NULL ? nick : "");
+	if (isHandle(handle))
+	{
+		// One account is one id: a handle that named another entry names this one now. Copied first - it may point into the map.
+		const AsciiString h(handle);
+		for (IdMap::iterator it = s_friendHandles.begin(); it != s_friendHandles.end(); )
+		{
+			if (it->second.compare(h) == 0)
+				s_friendHandles.erase(it++);
+			else
+				++it;
+		}
+		s_friendHandles[AsciiString(id)] = h;
+	}
 	return save();
 }
 
@@ -554,8 +587,11 @@ Bool GXPlayerIdentity::removeFriend(const char *id)
 	ensureLoaded();
 	if (!isValidPlayerId(id))
 		return FALSE;
-	if (s_friends.erase(AsciiString(id)) == 0)
+	const AsciiString key(id);		// the caller's pointer may be into the node erased below
+	if (s_friends.erase(key) == 0)
 		return FALSE;
+	if (s_ignored.find(key) == s_ignored.end())
+		s_friendHandles.erase(key);
 	return save();
 }
 
@@ -571,6 +607,28 @@ Bool GXPlayerIdentity::noteFriendNick(const char *id, const char *nick)
 		return TRUE;	// unchanged - do not rewrite the file on every roster tick
 	it->second = AsciiString(nick);
 	return save();
+}
+
+const char *GXPlayerIdentity::getHandleOfId(const char *id)
+{
+	ensureLoaded();
+	if (!isValidPlayerId(id))
+		return "";
+	IdMap::const_iterator it = s_friendHandles.find(AsciiString(id));
+	return (it != s_friendHandles.end()) ? it->second.str() : "";
+}
+
+const char *GXPlayerIdentity::getIdOfHandle(const char *handle)
+{
+	ensureLoaded();
+	if (!isHandle(handle))
+		return "";
+	for (IdMap::const_iterator it = s_friendHandles.begin(); it != s_friendHandles.end(); ++it)
+	{
+		if (it->second.compare(handle) == 0)
+			return it->first.str();
+	}
+	return "";
 }
 
 Int GXPlayerIdentity::getIgnoreCount()
@@ -613,8 +671,11 @@ Bool GXPlayerIdentity::removeIgnore(const char *id)
 	ensureLoaded();
 	if (!isValidPlayerId(id))
 		return FALSE;
-	if (s_ignored.erase(AsciiString(id)) == 0)
+	const AsciiString key(id);		// as removeFriend
+	if (s_ignored.erase(key) == 0)
 		return FALSE;
+	if (s_friends.find(key) == s_friends.end())
+		s_friendHandles.erase(key);
 	return save();
 }
 
@@ -647,6 +708,11 @@ Bool GXPlayerIdentity::save()
 		fprintf(fp, "friend.%s=%s\n", it->first.str(), it->second.str());
 	for (IdMap::const_iterator it = s_ignored.begin(); it != s_ignored.end(); ++it)
 		fprintf(fp, "ignore.%s=1\n", it->first.str());
+	for (IdMap::const_iterator it = s_friendHandles.begin(); it != s_friendHandles.end(); ++it)
+	{
+		if (s_friends.find(it->first) != s_friends.end() || s_ignored.find(it->first) != s_ignored.end())
+			fprintf(fp, "handle.%s=%s\n", it->first.str(), it->second.str());
+	}
 
 	return gxCommitAndReplace(fp, tmp.str(), path.str()) ? TRUE : FALSE;
 }
@@ -663,6 +729,7 @@ void GXPlayerIdentity::reset()
 	s_playerId[0] = '\0';
 	s_friends.clear();
 	s_ignored.clear();
+	s_friendHandles.clear();
 	s_verifiedLoaded = FALSE;
 	s_verified = FALSE;
 	s_signedOut = FALSE;

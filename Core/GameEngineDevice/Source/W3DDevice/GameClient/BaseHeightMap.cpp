@@ -924,8 +924,20 @@ bool BaseHeightMapRenderObjClass::Cast_Ray(RayCollisionTestClass & raytest)
 /** return the height and normal of the triangle plane containing given location within heightmap. */
 //=============================================================================
 // GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
+#if RTS_ZEROHOUR
+// GeneralsX @performance perf32 sprint-3 09/11/2026 The body is sampleHeight's, unchanged; this member hands it the maps it always
+// read. The simulation calls sampleHeight itself with the logic height map (W3DTerrainLogic), never through this object.
 Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* normal) const
 {
+	return sampleHeight(TheTerrainVisual?TheTerrainVisual->getLogicHeightMap():m_map, m_map, x, y, normal);
+}
+
+Real BaseHeightMapRenderObjClass::sampleHeight(WorldHeightMap *logicHeightMap, WorldHeightMap *clipMap, Real x, Real y, Coord3D* normal)
+#else
+Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* normal) const
+#endif
+{
+#if !RTS_ZEROHOUR
 
   // SORRY, KIDS
   // Had to make this function logic safe, so,
@@ -938,6 +950,8 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
 
   // by doing it this way the compiler won't call getLogicHeightMap twice...
   WorldHeightMap *logicHeightMap = TheTerrainVisual?TheTerrainVisual->getLogicHeightMap():m_map;
+#endif
+#line 941	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 
   if ( !logicHeightMap )
   {
@@ -990,7 +1004,13 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
 			normal->y = 0.0f;
 			normal->z = 1.0f;
 		}
+#if RTS_ZEROHOUR
+		return getClipHeight(clipMap, ix, iy) * heightScale;
+#else
+#line 993	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 		return getClipHeight(ix, iy) * heightScale;
+#endif
+#line 994	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 	}
 
 	const UnsignedByte* data = logicHeightMap->getDataPtr();
@@ -1078,15 +1098,39 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
 
 //=============================================================================
 // GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
+#if RTS_ZEROHOUR
+// GeneralsX @performance perf32 sprint-3 09/11/2026 The body is sampleClearLineOfSight's, unchanged but for the maps and the
+// maximum height it reads, which this member hands in as it always read them. The simulation passes the logic height map and
+// TerrainLogic's own maximum (W3DTerrainLogic): the result is the same for any maximum at or above the highest sample, because the
+// early exit it guards only stops a walk that can no longer fail (heights only ever go down after the load).
 Bool BaseHeightMapRenderObjClass::isClearLineOfSight(const Coord3D& pos, const Coord3D& posOther) const
 {
 	if (m_map == nullptr)
 		return false;	// doh. should not happen.
 
+	return sampleClearLineOfSight(TheTerrainVisual?TheTerrainVisual->getLogicHeightMap():m_map, m_map, getMaxHeight(), pos, posOther);
+}
+
+Bool BaseHeightMapRenderObjClass::sampleClearLineOfSight(WorldHeightMap *logicHeightMap, WorldHeightMap *clipMap, Real maxHeight,
+	const Coord3D& pos, const Coord3D& posOther)
+#else
+Bool BaseHeightMapRenderObjClass::isClearLineOfSight(const Coord3D& pos, const Coord3D& posOther) const
+#endif
+{
+#if !RTS_ZEROHOUR
+	if (m_map == nullptr)
+		return false;	// doh. should not happen.
+
   WorldHeightMap *logicHeightMap = TheTerrainVisual?TheTerrainVisual->getLogicHeightMap():m_map;
+#endif
+#line 1087	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 
 #define DO_BRESENHAM
 #ifdef DO_BRESENHAM
+#if RTS_ZEROHOUR
+	(void)clipMap;	// the walk stops at the map's edge: only the sampled path below clips
+#endif
+#line 1090	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 
 	/*
 		this is WAY faster, though not quite as accurate... however, the inaccuracy
@@ -1191,7 +1235,13 @@ Bool BaseHeightMapRenderObjClass::isClearLineOfSight(const Coord3D& pos, const C
 
 		// we're above the max height of the terrain and still looking up, so we're done.
 		// (don't bother for reverse test, since that doesn't generally happen)
+#if RTS_ZEROHOUR
+		if (z >= maxHeight && zinc > 0.0f)
+#else
+#line 1194	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 		if (z >= getMaxHeight() && zinc > 0.0f)
+#endif
+#line 1195	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 		{
 			break;
 		}
@@ -1241,7 +1291,13 @@ Bool BaseHeightMapRenderObjClass::isClearLineOfSight(const Coord3D& pos, const C
 	Real fzinc = fdz * fnsInv;
 	while (numSteps--)
 	{
+#if RTS_ZEROHOUR
+		Real terrainHeight = sampleHeight( logicHeightMap, clipMap, fx, fy, nullptr );
+#else
+#line 1244	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 		Real terrainHeight = getHeightMapHeight( fx, fy, nullptr );
+#endif
+#line 1245	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 
 		// if terrainHeight > fz, we can't see, so punt.
 		// add a little fudge to account for slop.
@@ -1253,7 +1309,13 @@ Bool BaseHeightMapRenderObjClass::isClearLineOfSight(const Coord3D& pos, const C
 
 		// we're above the max height of the terrain and still looking up, so we're done.
 		// (don't bother for reverse test, since that doesn't generally happen)
+#if RTS_ZEROHOUR
+		if (fz >= maxHeight && fzinc > 0.0f)
+#else
+#line 1256	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 		if (fz >= getMaxHeight() && fzinc > 0.0f)
+#endif
+#line 1257	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 		{
 			return true;
 		}
@@ -1336,7 +1398,18 @@ Bool BaseHeightMapRenderObjClass::isCliffCell(Real x, Real y)
 		return false;
 	}
 
+#if RTS_ZEROHOUR
+	// GeneralsX @performance perf32 sprint-3 09/11/2026 The rest is sampleCliffCell's, unchanged (W3DTerrainLogic calls it directly).
+	return sampleCliffCell(TheTerrainVisual?TheTerrainVisual->getLogicHeightMap():m_map, x, y);
+}
+
+Bool BaseHeightMapRenderObjClass::sampleCliffCell(WorldHeightMap *logicHeightMap, Real x, Real y)
+{
+#else
+#line 1339	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
   WorldHeightMap *logicHeightMap = TheTerrainVisual?TheTerrainVisual->getLogicHeightMap():m_map;
+#endif
+#line 1340	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 
 	Int iX = x/MAP_XY_FACTOR;
 	Int iY = y/MAP_XY_FACTOR;

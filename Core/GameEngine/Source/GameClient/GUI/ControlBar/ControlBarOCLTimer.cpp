@@ -37,6 +37,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameText.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/HintSpy.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetStaticText.h"
@@ -118,7 +119,7 @@ void ControlBar::populateOCLTimer( Object *creatorObject )
 			// if a rally point is set, show the rally point, if we don't have it set hide any rally
 			// point we might have visible
 			//
-			showRallyPoint( exit->getRallyPoint() );
+			showRallyPoint( gxRallyPointToShow( creatorObject->getID(), exit->getRallyPoint() ) );	// GeneralsX: one sent and not yet run shows at once (HintSpy.h)
 
 		}
 	}

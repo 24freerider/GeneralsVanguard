@@ -82,6 +82,7 @@ public:
 	virtual void setWordWrap( Int wordWrap ) override;						///< set the word wrap width
 	virtual void setWordWrapCentered( Bool isCentered ) override; ///< If this is set to true, the text on a new line is centered
 	virtual void setFont( GameFont *font ) override;							///< set a font for display
+	virtual void setItalic( Bool italic ) override;
 	virtual void setUseHotkey( Bool useHotkey, Color hotKeyColor = 0xffffffff ) override;
 	virtual void setClipRegion( IRegion2D *region ) override;		///< clip text in this region
 
@@ -101,6 +102,7 @@ protected:
 	Bool m_useHotKey;
 	// GeneralsX: State that lets setUseHotkey stop forcing a full re-layout and glyph
 	// texture rebuild on every call (static text calls it every frame), see setUseHotkey.
+	Bool m_italic = FALSE;
 	Bool m_hotKeyRequested;  ///< what setUseHotkey last asked for; m_useHotKey is cleared by draw() when the text has no hotkey
 	Bool m_clipChanged;  ///< the clip region changed since the quads were last built
 	RectClass m_builtScreenResolution;  ///< Render2D screen resolution the renderers were created under

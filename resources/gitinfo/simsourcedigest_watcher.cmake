@@ -629,6 +629,10 @@ set(SIMDIGEST_REGION_FUNCTIONS
     "Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp|BaseHeightMapRenderObjClass::getHeightMapHeight"
     "Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp|BaseHeightMapRenderObjClass::isClearLineOfSight"
     "Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp|BaseHeightMapRenderObjClass::isCliffCell"
+    # GeneralsX (perf32 sprint-3, cut for 0.9.81): the simulation samples the logic height map through these (W3DTerrainLogic), not the members.
+    "Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp|BaseHeightMapRenderObjClass::sampleHeight"
+    "Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp|BaseHeightMapRenderObjClass::sampleClearLineOfSight"
+    "Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp|BaseHeightMapRenderObjClass::sampleCliffCell"
     "Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp|BaseHeightMapRenderObjClass::BaseHeightMapRenderObjClass"
     "Core/GameEngineDevice/Source/W3DDevice/GameClient/BaseHeightMap.cpp|BaseHeightMapRenderObjClass::loadRoadsAndBridges"
     "Core/GameEngineDevice/Source/W3DDevice/GameClient/W3DTerrainVisual.cpp|=m_terrainRenderObject = NEW_REF( HeightMapRenderObjClass, () )"

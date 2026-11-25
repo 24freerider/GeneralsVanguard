@@ -513,6 +513,7 @@ public:
   //-------------------------------------------------------------------------------------------------
   NameKeyType getMaxSimultaneousLinkKey() const { return m_maxSimultaneousLinkKey; }
   UnsignedInt getMaxSimultaneousOfType() const;
+  Bool isMaxSimultaneousFromSuperweaponRestriction() const { return m_maxSimultaneousDeterminedBySuperweaponRestriction; }	///< GeneralsX: a superweapon (Pro Rules)
 
 	void validate();
 

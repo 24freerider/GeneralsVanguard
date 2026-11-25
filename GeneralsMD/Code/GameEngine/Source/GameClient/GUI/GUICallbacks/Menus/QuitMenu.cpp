@@ -113,6 +113,10 @@ static void initGadgetsNoSaveQuit()
 void destroyQuitMenu()
 {
   // destroy the quit menu
+	// GeneralsX: Its question box too: the menu can be open when GAME OVER ends the match under it (canOpenQuitMenu),
+	// and the box would stay up over the score screen. Destroying it from its own Yes is fine: winDestroy takes a window once.
+	if (quitConfirmationWindow)
+		TheWindowManager->winDestroy(quitConfirmationWindow);
 	quitConfirmationWindow = nullptr;
 	if(fullQuitMenuLayout)
 	{
@@ -137,10 +141,23 @@ void destroyQuitMenu()
  */
 static void exitQuitMenu()
 {
-	TheGameLogic->quit(FALSE);
+	// GeneralsX: At GAME OVER without GameLogic::quit's MSG_SELF_DESTRUCT: the outcome stands, and the peers still
+	// watching would be told that a winner who left early has been defeated (as surrenderQuitMenu's own check).
+	if (TheGameLogic->isInMultiplayerGame() && TheScriptEngine->isGameEnding())
+	{
+		if (TheRecorder != nullptr && TheRecorder->getMode() == RECORDERMODETYPE_RECORD)
+			TheRecorder->stopRecording();
+		TheGameLogic->exitGame();
+		TheInGameUI->setClientQuiet( TRUE );
+	}
+	else
+		TheGameLogic->quit(FALSE);
   // destroy the quit menu
 	destroyQuitMenu();
 }
+#if defined(GX_TEST_INSTRUMENTS)
+void gxTestQuitMenuExit() { exitQuitMenu(); }	// GX_TEST_QUIT_AT=<frame>:menu, the Yes of the menu's Exit (GameClient.cpp)
+#endif
 static void noExitQuitMenu()
 {
 	quitConfirmationWindow = nullptr;
@@ -276,7 +293,10 @@ Bool canOpenQuitMenu()
 		&& !TheGameLogic->isLoadingMap() 
 		&& !TheGameLogic->isLoadingSave() 
 		&& !TheGameLogic->isIntroMoviePlaying() 
-		&& (TheScriptEngine == nullptr || !TheScriptEngine->isGameEnding()));
+		// TheSuperHackers @tweak Stubbjax 07/01/2026 The quit menu opens during the match outcome (PR 2074).
+		// GeneralsX: In a network match only: there the outcome lasts until every peer's leave is through and Esc > Exit is
+		// the one way out. Elsewhere it ends by itself in 4 s, and the menu would pause it with Restart and Save live.
+		&& (TheScriptEngine == nullptr || !TheScriptEngine->isGameEnding() || TheGameLogic->isInMultiplayerGame()));
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -329,6 +349,10 @@ void ToggleQuitMenu()
 
 		if ( !TheGameLogic->isInMultiplayerGame() )
 			TheGameLogic->setGamePaused(FALSE);
+		// TheSuperHackers @tweak Stubbjax 07/01/2026 Back to the outcome, whose script hid the cursor
+		// (ScriptActions::doDisableInput; PR 2074).
+		if (TheScriptEngine != nullptr && TheScriptEngine->isGameEnding())
+			TheMouse->setVisibility(FALSE);
 		if(quitMenuLayout && quitMenuLayout == noSaveLoadQuitMenuLayout)
 			TheTransitionHandler->reverse("QuitNoSaveBack");
 		else if( quitMenuLayout && quitMenuLayout == fullQuitMenuLayout )
@@ -436,6 +460,12 @@ void ToggleQuitMenu()
 		HideDiplomacy();
 		HideInGameChat();
 		TheControlBar->hidePurchaseScience();
+		// TheSuperHackers @tweak Stubbjax 07/01/2026 Over the outcome's banner, with the cursor its script hid (PR 2074).
+		if (TheScriptEngine != nullptr && TheScriptEngine->isGameEnding())
+		{
+			quitMenuLayout->bringForward();
+			TheMouse->setVisibility(TRUE);
+		}
 		isVisible = TRUE;
 	}
 

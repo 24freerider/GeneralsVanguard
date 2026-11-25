@@ -199,6 +199,7 @@ void AISkirmishPlayer::processBaseBuilding()
 				continue;
 			}
 			bldg = TheGameLogic->findObjectByID( info->getObjectID() );
+			Object *rebuildHole = nullptr;	// GeneralsX 07/11/2026 TheSuperHackers #2407 bug 2, see below
 			// check for hole.
 			if (info->getObjectID() != INVALID_ID) {
 				// used to have a building.
@@ -219,6 +220,8 @@ void AISkirmishPlayer::processBaseBuilding()
 							if (priorID == spawnerID) {
 								DEBUG_LOG(("AI Found hole to rebuild %s", curPlan->getName().str()));
 								info->setObjectID(obj->getID());
+								rebuildHole = obj;
+								break;
 							}
 						}
  					}
@@ -271,8 +274,35 @@ void AISkirmishPlayer::processBaseBuilding()
 					info->setObjectTimestamp(0); // ready to build.
 				}
 			}
+			// GeneralsX: TheSuperHackers #2407 bug 2 (their suggested fix, scoped): in the pass that relinks an
+			// entry to its GLA rebuild hole, the outer bldg was still the destroyed building's null lookup (the inner bldg above shadows
+			// it), so the entry went on as missing while the hole rebuilt it by itself. With bug 1 fixed below, that sent a worker to build
+			// a second GLA Command Center beside the hole. The hole now counts as standing for a CC entry, and for any entry no script
+			// asked for; another priority entry keeps the stock behaviour, a separate change. (No shipped script asks for a CC; a
+			// map or mod script that did would otherwise still get the second CC,.)
+			if (rebuildHole != nullptr && (!info->isPriorityBuild() || curPlan->isKindOf(KINDOF_COMMANDCENTER))) {
+				bldg = rebuildHole;
+			}
 			if (bldg) {
 				continue; // already built.
+			}
+			// GeneralsX: PRO RULES (Common/GXProRules.h) - an entry the match's rules refuse is never picked, not even as a priority
+			// build: it would fail at the dozer on every pass and hold the slot a buildable entry needs.
+			if (m_player->gxProRulesRefusesBuild(curPlan)) {
+				continue;
+			}
+			// ...nor one whose spot the rules' placement refuses (the derrick group is full, an enemy building too close): picked as
+			// a priority it would hold every later building back (pro-rules r1).
+			// A refused spot with a stock fallback that passes moves there first (a supply centre's dock face too close to an enemy
+			// building); the safety test below then judges the new spot as usual. A keyed layout fallback is not taken here.
+			if (TheGameLogic->getGxProRules() != 0 && info->getLocation() != nullptr
+					&& TheBuildAssistant->gxProRulesPlacement(info->getLocation(), curPlan, m_player) != LBC_OK) {
+				const Coord3D *gxFallback = info->getFallbackLocation();
+				if (gxFallback == nullptr || info->hasLayoutFallback() || !isLocationSafe(gxFallback, curPlan)
+						|| TheBuildAssistant->gxProRulesPlacement(gxFallback, curPlan, m_player) != LBC_OK) {
+					continue;
+				}
+				info->useFallbackSpot();
 			}
 			// Make sure it is safe to build here.
 			// GeneralsX: A supply centre whose dock-face spot is not safe moves to today's spot at once and
@@ -326,7 +356,10 @@ void AISkirmishPlayer::processBaseBuilding()
 				}
 				continue;
 			}
-			if (TheBuildAssistant->canMakeUnit(dozer, bldgPlan)!=CANMAKE_OK) {
+			// GeneralsX: TheSuperHackers #2407 bug 1: ask whether the dozer can build THIS entry. The stock line
+			// passed bldgPlan, the candidate so far, which is nullptr until one is taken, and canMakeUnit(dozer, nullptr) always fails: no
+			// AutomaticallyBuild entry (in the shipped lists, only the Command Center) could ever be picked, so the AI never rebuilt a lost CC.
+			if (TheBuildAssistant->canMakeUnit(dozer, curPlan)!=CANMAKE_OK) {
 				if (info->isBuildable()) {
 					AsciiString bldgName = info->getTemplateName();
 					bldgName.concat(" - Dozer unable to build - money or technology missing.");
@@ -337,9 +370,21 @@ void AISkirmishPlayer::processBaseBuilding()
 			// check if this building has any "rebuilds" left
 			if (info->isBuildable())
 			{
-				if (bldgPlan == nullptr) {
+				// GeneralsX: A lost Command Center goes before the buildings scripts asked for (
+				// measured): after a raid that took the CC, Barracks, Supply Center and War Factory, every pass handed the one build slot
+				// to a requested building, the dozers stayed busy with those and the money went on units, so China never rebuilt its CC in
+				// the 8 minutes after the raid (0 of 3) and USA only 2 of 3. Without its CC USA and China cannot make a dozer. A missing
+				// CC whose dozer, money and spot are ready now takes the slot, and the requested buildings after it in the list cannot take
+				// it back this pass; an under-powered base still builds its power plant first (below). Only a CC entry whose building is
+				// gone (or captured) gets here, so nothing changes while the CC stands.
+				const Bool lostCommandCenter = curPlan->isKindOf(KINDOF_COMMANDCENTER) &&
+					(bldgPlan == nullptr || !bldgPlan->isKindOf(KINDOF_COMMANDCENTER));
+				if (bldgPlan == nullptr || lostCommandCenter) {
 					bldgPlan = curPlan;
 					bldgInfo = info;
+					if (lostCommandCenter) {
+						isPriority = true;
+					}
 				}
 			}
 		}
@@ -376,6 +421,20 @@ void AISkirmishPlayer::processBaseBuilding()
 				}
 				m_frameLastBuildingBuilt = TheGameLogic->getFrame();
 				// only build one building per delay loop
+			}
+			// GeneralsX: A lost Command Center whose build did not start (an enemy unit or structure on its
+			// spot: buildStructureWithDozer's NO_ENEMY_OBJECT_OVERLAP refusal, which unlike its no-legal-spot refusal sets no wait)
+			// waits 5 seconds before it takes the slot again, so the requested buildings get the passes in between instead of losing
+			// every one to it while an enemy holds the spot, and an enemy dozer or harvester that only walked across
+			// the spot costs 5 s, not the whole rebuild delay. The rebuild-delay guard above waits until
+			// timestamp + RebuildDelayTimeSeconds, so the stamp is dated back to leave 5 s of it. Only a CC entry, so only after a CC loss.
+			else if (bldgPlan->isKindOf(KINDOF_COMMANDCENTER) && bldgInfo->getObjectTimestamp() == 0)
+			{
+				const UnsignedInt now = TheGameLogic->getFrame() + 1;	// non-zero: 0 means "ready to build"
+				const Int delayFrames = TheAI->getAiData()->m_rebuildDelaySeconds * LOGICFRAMES_PER_SECOND;
+				const Int retryFrames = 5 * LOGICFRAMES_PER_SECOND;
+				const UnsignedInt back = (delayFrames > retryFrames) ? (UnsignedInt)(delayFrames - retryFrames) : 0;
+				bldgInfo->setObjectTimestamp(now > back ? now - back : 1);
 			}
 
 #else
@@ -709,6 +768,10 @@ void AISkirmishPlayer::buildSpecificAIBuilding(const AsciiString &thingName)
 			}
 			if (info->isPriorityBuild()) {
 				continue; // already marked for priority build.
+			}
+			// GeneralsX: PRO RULES - a script asking for a building the rules refuse marks nothing (processBaseBuilding skips it anyway).
+			if (m_player->gxProRulesRefusesBuild(bldgPlan)) {
+				continue;
 			}
 			foundUnbuilt = true;
 			info->markPriorityBuild();
@@ -2318,6 +2381,13 @@ void AISkirmishPlayer::newMap()
 		}
 		if (info->isInitiallyBuilt()) {
 			buildStructureNow(bldgPlan, info);
+			// GeneralsX: ("the hard AIs do not rebuild CCs"): every skirmish build list gives its
+			// Command Center Rebuilds = 0 (only vanilla China's says -1), and this initial build never adds the one rebuild the other
+			// entries get below, so a lost CC was never buildable again. The CC may now be rebuilt every time it is lost, while the AI
+			// has a dozer and the money (processBaseBuilding's automatic path, TheSuperHackers #2407 bug 1). Not in any CRC.
+			if (bldgPlan->isKindOf(KINDOF_COMMANDCENTER)) {
+				info->setNumRebuilds(BuildListInfo::UNLIMITED_REBUILDS);
+			}
 		} else {
 			info->incrementNumRebuilds(); // the initial build in the normal build list consumes a rebuild, so add one.
 		}
@@ -2533,5 +2603,15 @@ void AISkirmishPlayer::loadPostProcess()
 	// GeneralsX: Chain to the base: it drops build-queue entries whose team no longer
 	// exists (tsh batch2 #417).
 	AIPlayer::loadPostProcess();
+	// GeneralsX: a save written before the Command Center rebuild fix carries the
+	// CC entry's Rebuilds = 0 and newMap() does not run on a load, so its AIs still could not rebuild a lost CC. Give the initially
+	// built CC entry the unlimited rebuilds newMap() gives it; a save written since already has them, so this changes nothing there.
+	for( BuildListInfo *info = m_player->getBuildList(); info; info = info->getNext() )
+	{
+		const ThingTemplate *bldgPlan = info->isInitiallyBuilt() ? TheThingFactory->findTemplate( info->getTemplateName(), FALSE ) : nullptr;	// FALSE: no assert for a template a mod removed
+		if (bldgPlan && bldgPlan->isKindOf(KINDOF_COMMANDCENTER)) {
+			info->setNumRebuilds(BuildListInfo::UNLIMITED_REBUILDS);
+		}
+	}
 }
 

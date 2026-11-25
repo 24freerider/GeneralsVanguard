@@ -1393,6 +1393,13 @@ NetCommandMsg * NetPacket::readRunAheadMetricsMessage(UnsignedByte *data, Int &i
 	memcpy(&averageFps, data + i, sizeof(UnsignedShort));
 	i += sizeof(UnsignedShort);
 	msg->setAverageFps((Int)averageFps);
+
+	// GeneralsX: The board figure (NetPacketRunAheadMetricsCommandData::FixedData). Fixed size: both callers parse a
+	// copy with READER_SLACK zeroed bytes after the real ones and drop a command whose reader went past the end.
+	UnsignedShort boardFpsPlusOne = 0;
+	memcpy(&boardFpsPlusOne, data + i, sizeof(UnsignedShort));
+	i += sizeof(UnsignedShort);
+	msg->setBoardFps((Int)boardFpsPlusOne - 1);
 	return msg;
 }
 
@@ -1446,7 +1453,7 @@ NetCommandMsg * NetPacket::readLatencyReportMessage(UnsignedByte *data, Int &i, 
 	// GeneralsX: Bounded like readDisconnectChatMessage: the fixed payload is now
 	// the latency row AND the fps row, and a reassembled wrapper hands this an exactly sized buffer - a report that ends early
 	// must not be read past. Short = the walk ends here and the command is dropped by the caller.
-	const Int need = MAX_SLOTS * (Int)(sizeof(UnsignedShort) + sizeof(UnsignedByte));
+	const Int need = MAX_SLOTS * (Int)(sizeof(UnsignedShort) + sizeof(UnsignedShort));	// latencyMs + fpsPlusOne
 	if ((bytesAvailable < 0) || (i < 0) || (i > bytesAvailable - need)) {
 		if (bytesAvailable >= 0) {
 			i = bytesAvailable;
@@ -1463,8 +1470,9 @@ NetCommandMsg * NetPacket::readLatencyReportMessage(UnsignedByte *data, Int &i, 
 	}
 	// GeneralsX: The fps row, after the latency row (NetPacketLatencyReportCommandData::FixedData).
 	for (Int slot = 0; slot < MAX_SLOTS; ++slot) {
-		const UnsignedByte fpsPlusOne = data[i];
-		i += sizeof(UnsignedByte);
+		UnsignedShort fpsPlusOne = 0;
+		memcpy(&fpsPlusOne, data + i, sizeof(UnsignedShort));
+		i += sizeof(UnsignedShort);
 		msg->setAverageFps(slot, (Int)fpsPlusOne - 1);
 	}
 

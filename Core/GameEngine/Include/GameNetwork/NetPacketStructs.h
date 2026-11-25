@@ -432,6 +432,10 @@ struct NetPacketRunAheadMetricsCommandData
 	{
 		Real averageLatency;
 		UnsignedShort averageFps;
+		// GeneralsX: The sender's own FPS cell on the Tab boards (ConnectionManager gxBoardFps: frames drawn), for the
+		// router to show and republish: 0 = no figure, n = n - 1 fps (0..65534). Display only - averageFps above stays
+		// the run-ahead clamp's input, capped at 100 on receipt (24/11/2026).
+		UnsignedShort boardFpsPlusOne;
 	};
 
 	static size_t getSize(const NetCommandMsg &msg) { return sizeof(FixedData); }
@@ -539,14 +543,15 @@ struct NetPacketLatencyReportCommandData
 {
 	typedef NetLatencyReportCommandMsg CommandMsg;
 
-	// GeneralsX: ...and each slot's average render fps as the router holds it, one byte per slot:
-	// 0 = no figure, n = n - 1 fps (0..254). Every peer can then show every player's fps, which until now only the router
-	// knew (clients send theirs to the router alone, NetRunAheadMetricsCommandMsg). MAX_SLOTS more bytes every
-	// m_networkRunAheadMetricsTime (5 s); slot-indexed and fixed-size for the reasons above. A byte cannot carry a NaN.
+	// GeneralsX: ...and each slot's average render fps as the router's board shows it, two bytes per slot:
+	// 0 = no figure, n = n - 1 fps (0..65534). Every peer can then show every player's fps, which until now only the
+	// router knew (clients send theirs to the router alone, NetRunAheadMetricsCommandMsg). A byte stopped at 254 and
+	// the boards printed "254+" for a router past it (24/11/2026). 2 * MAX_SLOTS more bytes every
+	// m_networkRunAheadMetricsTime (5 s); slot-indexed and fixed-size for the reasons above.
 	struct FixedData
 	{
 		UnsignedShort latencyMs[MAX_SLOTS];
-		UnsignedByte fpsPlusOne[MAX_SLOTS];
+		UnsignedShort fpsPlusOne[MAX_SLOTS];
 	};
 
 	static size_t getSize(const NetCommandMsg &msg) { return sizeof(FixedData); }

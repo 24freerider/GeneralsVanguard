@@ -2983,12 +2983,16 @@ void ParticleSystem::loadPostProcess()
 		// assign system
 		m_slaveSystem = TheParticleSystemManager->findParticleSystem( m_slaveSystemID );
 
-		// sanity
+		// GeneralsX: a slave the save did not keep: this system goes on without it. A slave that ends on its own is
+		// marked destroyed, and a destroyed system is not saved, while its master still names it until the slave is reaped;
+		// a save made in that window threw here and the whole load failed with "Error loading game" over one smoke trail.
+		// Reforged 4e76855a (Olcay Seygan): "every 32-AI save made at frame 14000 hit it".
 		if( m_slaveSystem == nullptr || m_slaveSystem->isDestroyed() == TRUE )
 		{
 
-			DEBUG_CRASH(( "ParticleSystem::loadPostProcess - m_slaveSystem is null or destroyed" ));
-			throw SC_INVALID_DATA;
+			DEBUG_LOG(( "ParticleSystem::loadPostProcess - slave system %u was not saved, dropped", (UnsignedInt)m_slaveSystemID ));
+			m_slaveSystem = nullptr;
+			m_slaveSystemID = INVALID_PARTICLE_SYSTEM_ID;
 
 		}
 
@@ -3010,12 +3014,15 @@ void ParticleSystem::loadPostProcess()
 		// assign system
 		m_masterSystem = TheParticleSystemManager->findParticleSystem( m_masterSystemID );
 
-		// sanity
+		// GeneralsX: a master the save did not keep. A slave has no position of its own and a masterless one bursts at the
+		// world origin (~ParticleSystem destroys its slave for that reason), so this slave goes with its master.
 		if( m_masterSystem == nullptr || m_masterSystem->isDestroyed() == TRUE )
 		{
 
-			DEBUG_CRASH(( "ParticleSystem::loadPostProcess - m_masterSystem is null or destroyed" ));
-			throw SC_INVALID_DATA;
+			DEBUG_LOG(( "ParticleSystem::loadPostProcess - master system %u was not saved, slave destroyed", (UnsignedInt)m_masterSystemID ));
+			m_masterSystem = nullptr;
+			m_masterSystemID = INVALID_PARTICLE_SYSTEM_ID;
+			destroy();
 
 		}
 

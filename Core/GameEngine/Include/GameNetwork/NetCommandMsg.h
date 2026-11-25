@@ -305,12 +305,17 @@ public:
 	void setAverageLatency(Real avgLat);
 	Int  getAverageFps() const;
 	void setAverageFps(Int fps);
+	/// GeneralsX: The sender's FPS cell on the Tab boards, 0..65534, -1 = no figure. Display only: the run-ahead clamp
+	/// reads getAverageFps.
+	Int  getBoardFps() const { return m_boardFps; }
+	void setBoardFps(Int fps) { m_boardFps = (fps < 0) ? -1 : ((fps > 65534) ? 65534 : fps); }
 
 	virtual Select getSmallNetPacketSelect() const override;
 
 protected:
 	Real m_averageLatency;
 	Int  m_averageFps;
+	Int  m_boardFps;
 };
 
 //-----------------------------------------------------------------------------
@@ -390,8 +395,8 @@ public:
 	UnsignedShort getLatencyMs(Int slot) const;
 	void setLatencyMs(Int slot, UnsignedShort ms);
 
-	/// GeneralsX: The router's average render fps for @p slot (what the run-ahead clamp reads),
-	/// 0..254, or -1 for "no figure". Display only, like the latency row it rides with.
+	/// GeneralsX: The router's board figure for @p slot (ConnectionManager::getSlotAverageFPS: that peer's own FPS cell,
+	/// uncapped), 0..65534, or -1 for "no figure". Display only, like the latency row it rides with.
 	Int getAverageFps(Int slot) const;
 	void setAverageFps(Int slot, Int fps);
 
@@ -399,7 +404,7 @@ public:
 
 protected:
 	UnsignedShort m_latencyMs[MAX_SLOTS];
-	Short m_fps[MAX_SLOTS];		///< -1 = no figure
+	Int m_fps[MAX_SLOTS];		///< -1 = no figure
 };
 
 //-----------------------------------------------------------------------------

@@ -29,6 +29,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules (the microwave scaffold)
 #include "Common/BitFlagsIO.h"
 #include "Common/CRCDebug.h"
 #include "Common/DamageFX.h"
@@ -1345,6 +1346,13 @@ void ActiveBody::internalAddSubdualDamage( Real delta )
 //-------------------------------------------------------------------------------------------------
 Bool ActiveBody::canBeSubdued() const
 {
+	// GeneralsX: PRO RULES - a building still going up cannot be subdued, so a Microwave Tank has nothing to gain by firing at it
+	// and does not, and a scaffold is not frozen half built while the tank sits on it (Reforged rule 8).
+	const Object *me = getObject();
+	if( TheGameLogic->isGxProRule( GXProRules::NO_MICROWAVE_SCAFFOLD ) && me->isKindOf( KINDOF_STRUCTURE )
+			&& me->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+		return FALSE;
+
 	// Any body with subdue listings can be subdued.
 	return getActiveBodyModuleData()->m_subdualDamageCap > 0;
 }

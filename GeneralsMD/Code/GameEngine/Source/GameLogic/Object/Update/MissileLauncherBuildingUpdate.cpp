@@ -253,6 +253,10 @@ UpdateSleepTime MissileLauncherBuildingUpdate::update()
 	if( getObject()->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION) )
 		return UPDATE_SLEEP_NONE;
 
+	// GeneralsX: PRO RULES - a silenced missile never fires, so the doors stay shut for the whole match.
+	if( d->m_specialPowerTemplate != nullptr && gxProRulesSilencesPower( d->m_specialPowerTemplate->getSpecialPowerType() ) )
+		return UPDATE_SLEEP_FOREVER;
+
 	if (!m_specialPowerModule)
 	{
 		m_specialPowerModule = getObject()->getSpecialPowerModule(d->m_specialPowerTemplate);

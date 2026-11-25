@@ -511,6 +511,8 @@ public:  // ********************************************************************
 
 	virtual void setRadiusCursor(RadiusCursorType r, const SpecialPowerTemplate* sp, WeaponSlotType wslot);
 	virtual void setRadiusCursorNone() { setRadiusCursor(RADIUSCURSOR_NONE, nullptr, PRIMARY_WEAPON); }
+	/// GeneralsX: a radius cursor's decal template (the Debug menu's off-map shot marks its aim points with one).
+	const RadiusDecalTemplate &gxRadiusCursorTemplate( RadiusCursorType r ) const { return m_radiusCursors[ r ]; }
 
 	virtual void setInputEnabled( Bool enable );										///< Set the input enabled or disabled
 	virtual Bool getInputEnabled() { return m_inputEnabled; }	///< Get the current input status

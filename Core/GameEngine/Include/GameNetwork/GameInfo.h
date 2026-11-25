@@ -317,6 +317,21 @@ public:
 	void setGxAdminKey( Int slot, const unsigned char key[32] ) { if( slot >= 0 && slot < MAX_SLOTS ) memcpy( m_gxAdminKeys[slot], key, 32 ); }
 	void clearGxAdmin() { m_gxAdminMask = 0; memset( m_gxAdminKeys, 0, sizeof( m_gxAdminKeys ) ); }
 
+	/// GeneralsX: HOST CHEATS (Common/GXHostCheats.h). The lobby setting and the host's own key its cheat orders are
+	/// signed under, one field: "HX=<key>" in the options string, set only by the host's Host Cheats box, so every
+	/// peer and the game list see it, and every joiner sees the very key a start may stamp (LANAPI.h GXHostCheatWire).
+	/// GameLogic adds the host's slot to the signed-cheat slots on a new game when both are set.
+	Bool getGxHostCheats() const { return m_gxHostCheats; }
+	void setGxHostCheats( Bool on ) { m_gxHostCheats = on; }
+	const unsigned char *getGxHostKey() const { return m_gxHostKey; }
+	void setGxHostKey( const unsigned char key[32] ) { if( key != nullptr ) memcpy( m_gxHostKey, key, 32 ); else memset( m_gxHostKey, 0, 32 ); }
+
+	/// GeneralsX: PRO RULES (Common/GXProRules.h). The bits of Reforged's rule set the host switched on: "PR=<hex>" in the options
+	/// string, written only when non-zero, so every peer, the game list and a replay see the same set. Zero Hour only. GameLogic
+	/// copies it on a new game (GameLogic::getGxProRules); nothing in the simulation reads this one.
+	UnsignedInt getGxProRules() const { return m_gxProRules; }
+	void setGxProRules( UnsignedInt mask ) { m_gxProRules = mask; }
+
 	/// GeneralsX: AI in three colours (GameNetwork/GXAiColours.h). stampAiColours is the host's choice at
 	/// Start, from its own Options.ini; applyAiColours is the logic's, after every colour has been drawn. A replay ("AC=" in its header)
 	/// and a save carry the mode, so playing one back follows the recording and never the viewer's own setting.
@@ -355,6 +370,9 @@ protected:
 	GXStressOption m_gxStress;	///< all zero = off
 	RelayMaskType m_gxAdminMask;	///< relay-proven admin slots; 0 = none
 	unsigned char m_gxAdminKeys[MAX_SLOTS][32];	///< each admin slot's per-match public key; zero = none
+	Bool m_gxHostCheats;	///< GeneralsX: the lobby's Host Cheats setting ("HX=1")
+	unsigned char m_gxHostKey[32];	///< GeneralsX: the host's per-match key, stamped at the start; zero = none
+	UnsignedInt m_gxProRules;	///< GeneralsX: the lobby's Pro Rules ("PR=<hex>", GXProRules bits); 0 = off
 	Bool m_legacyObserverLayout;	///< GeneralsX: every observer takes a Player of its own (see slotSharesReplayObserver)
 	Int m_gxAiColours;	///< GeneralsX: GXAiColours::Mode, 0 = every seat its own colour
 };
@@ -391,6 +409,16 @@ enum { GX_REPLAY_OPTIONS_MAX = 4095 };	///< RecorderClass::readAsciiString's buf
 // caller that passes TRUE). Replays get sent around and posted, so it holds no network address of anyone: no NP=, and each
 // human slot's IP and port are placeholders. See buildGameInfoAsciiString.
 AsciiString GameInfoToAsciiString( const GameInfo *game, Int maxLength = 0, Bool forReplayFile = FALSE );
+/// GeneralsX: (desync-commander-1123) The lobby setup the simulation reads, for
+/// gxStartSetupHash (GameNetwork/GXStartSetup.h). Zeroes `out` first; transport fields never enter it.
+struct GXStartSetup;
+void gxStartSetupFromGame( const GameInfo &game, GXStartSetup &out );
+/// gxStartSetupHash(gxStartSetupFromGame(game)): what MSG_GAME_START carries (LANAPI.h, H2).
+UnsignedInt gxStartSetupHashOf( const GameInfo &game );
+/// GeneralsX: (lobby-start-0981f) gxStartSetupHashOf plus every human seat's index and address: what
+/// MSG_SET_ACCEPT carries, accept or observer confirmation - a yes to this setup AND this roster, so a seat taken over by
+/// another address with the same choices (same setup hash) still needs a fresh yes from everybody (lobby-start).
+UnsignedInt gxStartRosterHashOf( const GameInfo &game );
 Bool ParseAsciiStringToGameInfo( GameInfo *game, AsciiString options );
 
 // GeneralsX: M1 Determinism-1 step 2b. map.ini and solo.ini can redefine Weapon, Object,

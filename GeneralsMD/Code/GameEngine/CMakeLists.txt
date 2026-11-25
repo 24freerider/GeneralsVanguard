@@ -143,6 +143,7 @@ set(GAMEENGINE_SRC
 #    Include/GameClient/ClientRandomValue.h
     Include/GameClient/CodeGui.h
     Include/GameClient/CodeGuiSearchField.h
+    Include/GameClient/GXProRulesPanel.h
 #    Include/GameClient/Color.h
 #    Include/GameClient/CommandXlat.h
 #    Include/GameClient/ControlBar.h
@@ -260,6 +261,7 @@ set(GAMEENGINE_SRC
     Include/GameLogic/FiringTracker.h
     Include/GameLogic/FPUControl.h
     Include/GameLogic/GameLogic.h
+    Include/GameLogic/GXCheatPower.h
     Include/GameLogic/GhostObject.h
     Include/GameLogic/Locomotor.h
     Include/GameLogic/LocomotorSet.h
@@ -720,6 +722,7 @@ set(GAMEENGINE_SRC
 #    Source/GameClient/GUI/ChallengeGenerals.cpp
     Source/GameClient/GUI/CodeGui.cpp
     Source/GameClient/GUI/CodeGuiSearchField.cpp
+    Source/GameClient/GUI/GXProRulesPanel.cpp
 #    Source/GameClient/GUI/ControlBar/ControlBar.cpp
 #    Source/GameClient/GUI/ControlBar/ControlBarBeacon.cpp
 #    Source/GameClient/GUI/ControlBar/ControlBarCommand.cpp
@@ -1109,6 +1112,7 @@ set(GAMEENGINE_SRC
 #    Source/GameLogic/System/CrateSystem.cpp
 #    Source/GameLogic/System/Damage.cpp
     Source/GameLogic/System/GameLogic.cpp
+    Source/GameLogic/System/GXCheatPower.cpp
 #    Source/GameLogic/System/GameLogicDispatch.cpp
 #    Source/GameLogic/System/RankInfo.cpp
 #    Source/GameNetwork/Connection.cpp

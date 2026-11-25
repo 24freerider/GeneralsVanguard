@@ -202,7 +202,7 @@ public:
 	/// accepted from that slot - which it then records. Simulation state only. Defined in GameLogicDispatch.cpp.
 	Bool gxAdminOrderAccepted( const GameMessage *msg, const Player *sender );
 	/// GeneralsX: Does a MSG_GX_CHEAT_SPAWN_UNIT at `target` make NEUTRAL units ("civilians":
-	/// nobody commands them, their vehicles come unmanned)? Yes when it is defeated or observing; the
+	/// nobody commands them, their vehicles come unmanned)? Yes when it is DEFEATED (an observer target is refused); the
 	/// orderer's state has no say. Simulation state only. Defined in GameLogicDispatch.cpp.
 	static Bool gxSpawnGoesNeutral( const Player *target );
 

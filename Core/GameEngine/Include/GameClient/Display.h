@@ -220,6 +220,18 @@ public:
 	// TRUE from updateLogicPhase() until the next logic update starts: the client is drawing. A drawable's interpolation
 	// snapshot may only be refreshed then, never from a query made in the middle of a logic update.
 	Bool isRenderPhase() const { return m_renderPhase; }
+	// GeneralsX: TRUE while the window is minimised or (iOS) the app is in the background; set by W3DDisplay::draw. The
+	// Tab boards then show this PC at 0 fps (getBoardFps).
+	Bool isDrawSuspended() const { return m_drawSuspended; }
+	// GeneralsX: This PC's FPS cell on the Tab boards - its own row, and every other player's row for it (sent with the
+	// run-ahead metrics, ConnectionManager): ONE number for this PC wherever it is shown. Frames DRAWN per second
+	// (getDrawnFps), the readout's own figure while it runs (two samples of a moving average a second apart read as two
+	// answers - 120 beside 104 on the Mini), and 0 while nothing is drawn (isDrawSuspended).
+	Int getBoardFps();
+	// The average counts every main-loop iteration (it feeds the network rate negotiation, where a tick catch-up pass is
+	// real capacity), so the share that skipped its draw for catch-up comes off here (FramePacer::getCatchUpPassFraction).
+	Int getDrawnFps();
+	void noteReadoutFps( Int fps );	///< the fps readout (InGameUI, the Network Stats panel's Perf row), while it shows one
 
 protected:
 	virtual void onBeginBatch() { }
@@ -253,6 +265,9 @@ protected:
 
 	GXLogicPhase m_logicPhase;
 	Bool m_renderPhase;
+	Bool m_drawSuspended;
+	Int m_readoutFps;					///< -1 = the readout has published nothing
+	UnsignedInt m_readoutFpsMs;
 };
 
 // the singleton

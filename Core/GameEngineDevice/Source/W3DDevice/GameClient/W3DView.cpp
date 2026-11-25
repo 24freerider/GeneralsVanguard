@@ -188,6 +188,8 @@ W3DView::W3DView()
 	m_gxCamPoseFrame = 0xffffffff;
 	m_gxCamDrawnFrame = 0xffffffff;
 	m_gxCamContinues = FALSE;
+	m_gxCamHeightScale = 1.0f;
+	m_gxCamRangeOpen = TRUE;
 	m_gxCamPrev.pos.zero();
 	m_gxCamPrev.angle = m_gxCamPrev.zoom = m_gxCamPrev.fxPitch = 0.0f;
 	m_gxCamCur = m_gxCamPrev;
@@ -1801,6 +1803,37 @@ void W3DView::update()
 		m_gxCamDrawnFrame = TheGameLogic->getFrame();
 	}
 
+	// GeneralsX: The host's camera range binds players, not spectators (GXHostCamera), and a
+	// player defeated mid-match spectates. Once the seat is final the cached range is taken again whenever it was built
+	// under the other answer - a defeat, or a start that cached it before the local player existed - keeping the
+	// camera's height, as the Extras and Debug menus' Apply does. Not during a scripted camera move: setZoom and
+	// setHeightAboveGround end it, so the refresh waits until the script lets go. A player the host's range binds is
+	// told so once; the lobby could not, as a seat turns observer only after the join that raised its line.
+	if (TheGameLogic != NULL && TheGameLogic->isInMultiplayerGame() && TheGameLogic->getFrame() > 0)
+	{
+		if (GXHostCamera::debugRangeAllowed() != m_gxCamRangeOpen && !isDoingScriptedCamera())
+		{
+			setCameraHeightAboveGroundLimitsToDefault(m_gxCamHeightScale);
+			setHeightAboveGround(getHeightAboveGround());
+			const Real maxAbove = getZoomReferenceHeight();
+			if (maxAbove > 0.0f)
+				setZoom(getHeightAboveGround() / maxAbove);
+		}
+#if RTS_ZEROHOUR	// Generals has no GXLobbyLANAPI to hold the lobby's line, so it keeps that one instead of saying it twice
+		GXHostCamera::Limits host;
+		if (GXHostCamera::takeHostCameraNotice(&host) && TheInGameUI != NULL)
+		{
+			UnicodeString line;
+			line.format(L"Camera zoom is set by the host: %d-%d.", (Int)(host.minHeight + 0.5f), (Int)(host.maxHeight + 0.5f));
+			RGBColor grey;	// the notice gray, as the match's relay lines (GXMatchChat.h)
+			grey.red = grey.green = grey.blue = 0.63f;
+			TheInGameUI->messageNoFormat(&grey, line);
+			fprintf(stderr, "[GXHCAM] told the player: host range %d-%d\n", (Int)(host.minHeight + 0.5f), (Int)(host.maxHeight + 0.5f));
+			fflush(stderr);
+		}
+#endif
+	}
+
 	// GeneralsX: The zoom and ground-follow easing below (zoomCameraToDesiredHeight,
 	// movePivotToGround) run once per DRAW, so they step by the time since the last draw. They stepped by the pacer's last
 	// ITERATION, the same time at 1x, but fast forward draws 1 iteration in k (FramePacer::isFastForwardDrawDue) and a
@@ -3079,6 +3112,8 @@ Real W3DView::getWholeMapCameraHeightSetting()
 //-------------------------------------------------------------------------------------------------
 void W3DView::setCameraHeightAboveGroundLimitsToDefault(Real heightScale)
 {
+	m_gxCamHeightScale = heightScale;
+	m_gxCamRangeOpen = GXHostCamera::debugRangeAllowed();	// the answer this cache is built under (update)
 	const Real aspectRatioScale = gxCameraAspectRatioScale();
 
 	// GeneralsX: Host-authoritative camera limits: see GXHostCamera.h.

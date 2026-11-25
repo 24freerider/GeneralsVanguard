@@ -197,6 +197,8 @@ size_t NetPacketRunAheadMetricsCommandData::copyBytes(UnsignedByte *buffer, cons
 	FixedData data;
 	data.averageLatency = cmdMsg->getAverageLatency();
 	data.averageFps = cmdMsg->getAverageFps();
+	const Int boardFps = cmdMsg->getBoardFps();
+	data.boardFpsPlusOne = (UnsignedShort)((boardFps < 0) ? 0 : (min(boardFps, 65534) + 1));
 
 	return network::writeObject(buffer, data);
 }
@@ -226,7 +228,7 @@ size_t NetPacketLatencyReportCommandData::copyBytes(UnsignedByte *buffer, const 
 	{
 		data.latencyMs[slot] = cmdMsg->getLatencyMs(slot);
 		const Int fps = cmdMsg->getAverageFps(slot);
-		data.fpsPlusOne[slot] = (UnsignedByte)((fps < 0) ? 0 : (min(fps, 254) + 1));
+		data.fpsPlusOne[slot] = (UnsignedShort)((fps < 0) ? 0 : (min(fps, 65534) + 1));
 	}
 
 	return network::writeObject(buffer, data);

@@ -1,6 +1,6 @@
 # Copyright 2026 GeneralsX contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build GeneralsX-Setup.exe from GeneralsX.iss with the payload pinned. Mirrors .github/workflows/build-launcher.yml.
+# Build GeneralsVanguard-Setup.exe from GeneralsX.iss with the payload pinned. Mirrors .github/workflows/build-launcher.yml.
 param(
   [string]$Iss = "C:\dev\GeneralsX.iss",
   [Parameter(Mandatory=$true)][string]$PayloadUrl,
@@ -35,8 +35,8 @@ Get-ChildItem $OutDir -Filter *.exe -ErrorAction SilentlyContinue | Remove-Item 
 & $iscc "/DPayloadUrl=$PayloadUrl" "/DPayloadSha256=$PayloadSha256" "/DAppVersion=$AppVersion" "/O$OutDir" $Iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
 
-$exe = Join-Path $OutDir "GeneralsX-Setup.exe"
-if (-not (Test-Path $exe)) { throw "no GeneralsX-Setup.exe produced" }
+$exe = Join-Path $OutDir "GeneralsVanguard-Setup.exe"
+if (-not (Test-Path $exe)) { throw "no GeneralsVanguard-Setup.exe produced" }
 
 $len = (Get-Item $exe).Length
 $sha = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()

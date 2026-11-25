@@ -79,7 +79,9 @@ static const Int g_announceSlotWorstCase   = 26;
 // allowance because it is written once per announce. GX_STRESS_ANNOUNCE_BYTES covers the stress "ST=" field, written
 // only by a stress-test host. This assert bounds the structure; the binding limit is g_lanAnnounceOptionsRoom,
 // enforced at runtime by GameInfoToAsciiString. The AD= admin slots are not announced.
-static const Int g_announcePrefixAllowance = 130 + 28 + GX_STRESS_ANNOUNCE_BYTES;
+// +47 for host cheats' "HX=<43-character key>;" (GameInfo.cpp), announced so the game list and every joiner see it.
+// +12 for Pro Rules' "PR=<hex>;" (Common/GXProRules.h): 8 bytes today ("PR=1FFF;"), room for 32 rules ("PR=FFFFFFFF;").
+static const Int g_announcePrefixAllowance = 130 + 28 + GX_STRESS_ANNOUNCE_BYTES + 47 + 12;
 static_assert(MAX_HUMAN_SLOTS * g_announceSlotWorstCase + g_announcePrefixAllowance
 	<= m_lanMaxOptionsLength,
 	"MAX_HUMAN_SLOTS does not fit the lobby announce budget - widening the relay mask does NOT "
@@ -167,6 +169,10 @@ public:
 		// old peer renders an unknown reason as the LAST value it knows, so inserting anywhere but
 		// the end silently renumbers every reason after it.
 		RET_DEBUG_PEER,			// OnGameJoin - the host does not admit debug/instrumented builds
+
+		// GeneralsX: APPENDED, same rule. The host took this address out of a seat moments ago (LobbyKickHolds) and tells
+		// it so, instead of leaving its join to time out.
+		RET_KICKED,				// OnGameJoin - the host removed us from this game
 	};
 	UnicodeString getErrorStringFromReturnType( ReturnType ret );
 
@@ -275,6 +281,14 @@ const UnsignedInt BUILDKIND_WIRE_TAG = 0x4758424Bu; // 'GXBK'
 // re-sends idempotent at the receiver: the legacy duplicate gate was !isGameInProgress, which disarms once a
 // transfer-only start restores the lobby, so a late copy would start the peers without the host.
 const UnsignedInt STARTNONCE_WIRE_TAG = 0x4758534Eu; // 'GXSN'
+const UnsignedInt STARTSETUP_WIRE_TAG = 0x47585355u; // 'GXSU' - Accept.setup* and GameStart.setup* (desync-commander-1123 H2)
+const UnsignedInt STARTROUND_WIRE_TAG = 0x47585252u; // 'GXRR' - Accept.round* (lobby-start-0981f)
+const UnsignedInt STARTXFER_WIRE_TAG = 0x47585846u; // 'GXXF' - GameStart.transfer* (lobby-start-0981f)
+
+// GeneralsX: Presence sentinel for a deny's echo of the request it refuses (GameNotJoined.replyTag, wh1ter0se e2ba): which join
+// attempt, and which kind of knock (plain, password answer, admin claim). A deny without it is from an older host, read as
+// before; a deny with it to another attempt is a delayed copy and is dropped, as a stale accept is.
+const UnsignedInt JOINREPLY_WIRE_TAG = 0x4758524Au; // 'GXRJ'
 
 // Presence sentinel for the host camera height limits (see GXHostCamWire and GXHostCamSeam.h). It is required:
 // fillInLANMessage does not memset the message and RequestGameStart builds its LANMessage on the stack, so unwritten
@@ -424,6 +438,63 @@ inline Bool GXAdminWireRead( const GXAdminWire &w, GameInfo &game )
 	return FALSE;
 }
 
+// GeneralsX: HOST CHEATS (Common/GXHostCheats.h) on MSG_GAME_START, authoritative like the admin arm above: whether this
+// match runs with host cheats, and the host's own per-match key (GameClient/GXAdminKey.h) its cheat orders are signed
+// under. Written on every start, off included. A joiner refuses a start that says ON unless its own lobby copy of the
+// options said ON with THIS key ("HX=<key>", LANAPI::OnGameStart): nobody starts a host-cheats match the lobby did not
+// show, and no start - delayed from an earlier match, or forged - can install a key the lobby did not announce.
+const UnsignedInt HOSTCHEAT_WIRE_TAG = 0x47584843u; // 'GXHC'
+struct GXHostCheatWire
+{
+	UnsignedInt tag;        ///< HOSTCHEAT_WIRE_TAG, or garbage/zero from a peer that never wrote it
+	UnsignedInt on;         ///< 1 = host cheats on; anything else = off
+	unsigned char key[32];  ///< the host's key when on; zero otherwise
+};
+
+inline void GXHostCheatWireWrite( GXHostCheatWire &w, const GameInfo &game )
+{
+	memset( &w, 0, sizeof( w ) );
+	w.tag = HOSTCHEAT_WIRE_TAG;
+	if( !game.getGxHostCheats() )
+		return;
+	w.on = 1;
+	memcpy( w.key, game.getGxHostKey(), 32 );
+}
+
+/// TRUE when the start says host cheats are on, with its key in `key`. An unstamped arm reads as off, no key.
+inline Bool GXHostCheatWireRead( const GXHostCheatWire &w, unsigned char key[32] )
+{
+	memset( key, 0, 32 );
+	if( w.tag != HOSTCHEAT_WIRE_TAG || w.on != 1 )
+		return FALSE;
+	memcpy( key, w.key, 32 );
+	return TRUE;
+}
+
+// GeneralsX: PRO RULES (Common/GXProRules.h) on MSG_GAME_START, authoritative like the camera and admin arms: the rules this
+// match is played under, as the host's lobby had them at the instant of the start. A joiner ADOPTS it (LANAPI::handleGameStart)
+// rather than trusting a lobby options string that may be stale, so every peer starts on one mask; GameLogic::crc then folds a
+// non-zero mask in, so a peer that somehow differed desyncs at the first check instead of quietly playing other rules. Written on
+// every start, 0 included. An unstamped arm reads as no rules.
+const UnsignedInt PRORULES_WIRE_TAG = 0x47585052u; // 'GXPR'
+struct GXProRulesWire
+{
+	UnsignedInt tag;   ///< PRORULES_WIRE_TAG, or garbage/zero from a peer that never wrote it
+	UnsignedInt mask;  ///< GXProRules bits; 0 = none
+};
+
+inline void GXProRulesWireWrite( GXProRulesWire &w, const GameInfo &game )
+{
+	w.tag = PRORULES_WIRE_TAG;
+	w.mask = game.getGxProRules();
+}
+
+/// The start's mask; 0 for an unstamped arm.
+inline UnsignedInt GXProRulesWireRead( const GXProRulesWire &w )
+{
+	return ( w.tag == PRORULES_WIRE_TAG ) ? w.mask : 0;
+}
+
 struct LANMessage
 {
 	enum Type				          ///< What kind of message are we?
@@ -492,6 +563,27 @@ struct LANMessage
 			// GeneralsX: The relay-proven admin slots and keys; see GXAdminWire. Written on
 			// EVERY start, 0 included, for the reason `cam` is.
 			GXAdminWire admin;
+			// GeneralsX: HOST CHEATS; see GXHostCheatWire. Written on EVERY start, off included.
+			GXHostCheatWire hostCheat;
+			// GeneralsX: The room this start belongs to: drawn at random, non-zero, when the host creates the room
+			// (RequestGameCreate), learned by a joiner from its accept, checked in handleGameStart BEFORE the nonce gate. A
+			// host that recreates its LANAPI counts nonces from 1 again, so a delayed start from its PREVIOUS room could
+			// pass this room's nonce floor. Random, not counted, for the same reason.
+			UnsignedInt roomId;
+			// GeneralsX: PRO RULES; see GXProRulesWire. Written on EVERY start, 0 included.
+			GXProRulesWire proRules;
+			// GeneralsX: (desync-commander-1123 H2) The lobby setup the host starts, as
+			// gxStartSetupHash (GameNetwork/GXStartSetup.h), tagged STARTSETUP_WIRE_TAG. A joiner whose own copy hashes
+			// otherwise started on stale lobby options and would desync everyone at the first CRC check: it refuses to start
+			// (LANAPICallbacks.cpp OnGameStart) instead. Written on EVERY start.
+			UnsignedInt setupTag;
+			UnsignedInt setupHash;
+			// GeneralsX: (lobby-start-0981f) WHO STILL LACKS THE MAP, as the host saw it when it started
+			// (bit i = slot i), tagged STARTXFER_WIRE_TAG. Every peer decides "this start only transfers the map" from the seats'
+			// has-map flags; a joiner that missed one announcement would play while the others transfer, so a joiner takes the
+			// host's flags from here before it decides (handleGameStart). Written on EVERY start (lobby-start).
+			UnsignedInt transferTag;
+			RelayMaskType transferMask;
 		} GameStart;
 
 		// GameJoined is sent with REQUEST_GAME_LEAVE
@@ -545,6 +637,14 @@ struct LANMessage
 			// The sentinel matters most here: MSG_REQUEST_JOIN is the first message from an unknown machine, blind-cast
 			// before the host decides to admit it, so uninitialised bytes are the norm. sizeof(LANMessage) must not move.
 			GXHostCamWire cam;
+			// GeneralsX: This join's attempt id: fresh and non-zero per RequestGameJoin (a user join), kept by its password and
+			// admin retries and by the 1 Hz reassert. Both accept paths echo it (gxStampJoinAccept), and handleJoinAccept takes only the accept that echoes
+			// our newest request's, so a delayed accept from an EARLIER attempt cannot seed an older start nonce.
+			// Random, not counted: a restarted joiner would count from 1 again. Appended last.
+			UnsignedInt joinAttempt;
+			// GeneralsX: Which claim of this join this request is (1, 2, ...; 0 = not a claim), echoed on the deny, so a late
+			// verdict on an EARLIER claim cannot spend or end the newest one (jfs r4). Appended last.
+			UnsignedInt claimSeq;
 		} GameToJoin;
 
 		// GameJoined is sent with JOIN_ACCEPT
@@ -572,6 +672,16 @@ struct LANMessage
 			// Appended last, so GameJoined.playerIP keeps the offset handleJoinDeny relies on - the
 			// same rule the sim and buildTag fields above were added under.
 			GXHostCamWire cam;
+			// GeneralsX: The host's newest start nonce (STARTNONCE_WIRE_TAG, 0 = none issued). A rejoin used to reset the
+			// joiner's start-nonce history to nothing, so a delayed copy of an EARLIER start - a map-transfer round's, or a
+			// previous match's - could still launch it, on that start's admin and host-cheat stamps rather than the ones
+			// the host runs. Seeded from this, every start up to it is stale. Appended last.
+			UnsignedInt startNonceTag;
+			UnsignedInt startNonce;
+			// GeneralsX: The request's joinAttempt, echoed (see GameToJoin), and the host's room id (see GameStart.roomId),
+			// which the joiner keeps for this room's starts. Appended last.
+			UnsignedInt joinAttempt;
+			UnsignedInt roomId;
 		} GameJoined;
 
 		// GameNotJoined is sent with JOIN_DENY
@@ -603,6 +713,13 @@ struct LANMessage
 			// Appended last, so GameNotJoined.playerIP keeps the offset handleJoinDeny reads.
 			UnsignedInt buildTag;
 			UnsignedInt buildFlags;
+			// GeneralsX: The request this deny refuses (JOINREPLY_WIRE_TAG): its GameToJoin.joinAttempt, so a delayed deny
+			// cannot end a later join, and its GameToJoin.pwTag, so the joiner knows whether its admin claim was the knock
+			// judged (LobbyJoinTally::full). Appended last.
+			UnsignedInt replyTag;
+			UnsignedInt joinAttempt;
+			UnsignedInt answersTag;
+			UnsignedInt answersSeq;		///< the request's GameToJoin.claimSeq (jfs r4)
 		} GameNotJoined;
 
 		// Accept is sent with SET_ACCEPT
@@ -610,6 +727,29 @@ struct LANMessage
 		{
 			WideCharWindows gameName[g_lanGameNameLength+1];
 			Bool isAccepted;
+			// GeneralsX: (desync-commander-1123 H2) WHICH setup this accept accepts: the sender's
+			// gxStartSetupHash, tagged STARTSETUP_WIRE_TAG. The host counts an accept only for the setup it holds NOW
+			// (handleSetAccept), so an accept that crossed the host's last change on the wire cannot start a match on it.
+			// Since lobby-start-0981f it is gxStartRosterHashOf: the setup AND every human seat's address (GameInfo.h).
+			UnsignedInt setupTag;
+			UnsignedInt setupHash;
+			// GeneralsX: (lobby-start-0981f) WHICH START ROUND this accept is for: the newest start nonce
+			// the sender had taken (LANAPI::m_lastStartNonceProcessed - a joiner learns the host's from its join accept, then
+			// from every start it takes), tagged STARTROUND_WIRE_TAG. A start that only transfers the map puts the lobby back
+			// with every accept reset, under the same setup; an accept sent before that start and still in flight names the
+			// earlier round, and the host does not count it (handleSetAccept).
+			UnsignedInt roundTag;
+			UnsignedInt round;
+			// GeneralsX: (lobby-start-0981f) 1 = a SETUP CONFIRMATION, not a ready click (valid with
+			// roundTag): an observer's client sends one by itself for every slot list it receives (handleGameOptions), so the
+			// host knows the observer holds the setup it starts without the observer pressing anything, and the ready flag (which
+			// locks a joiner's own combos in the lobby UI) is never touched by it.
+			UnsignedInt confirmOnly;
+			// GeneralsX: (lobby-start-0981f) the sender's own map availability, checked against its map
+			// cache as it sends (valid with roundTag). The host applies it with the ack (handleSetAccept), so a fresh observer's
+			// confirmation can never count before the host knows it lacks the map - a new seat reads "has it" until told, and
+			// the start's transfer mask would then send it into a match without the map (lobby-start).
+			UnsignedInt hasMap;
 		} Accept;
 
 		// Accept is sent with MAP_AVAILABILITY
@@ -677,6 +817,45 @@ static_assert(offsetof(LANMessage, GameJoined.cam) + sizeof(GXHostCamWire)
 static_assert(offsetof(LANMessage, GameStart.cam) + sizeof(GXHostCamWire)
 	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
 	"GameStart.cam now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+// GeneralsX: The whole start arm - the admin keys and the host-cheat key included - inside the bytes actually sent.
+static_assert(offsetof(LANMessage, GameStart.hostCheat) + sizeof(GXHostCheatWire)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameStart.hostCheat now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, GameStart.proRules) + sizeof(GXProRulesWire)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameStart.proRules now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, GameJoined.startNonce) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameJoined.startNonce now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, GameJoined.roomId) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameJoined.roomId now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, GameStart.setupHash) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameStart.setupHash now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, Accept.setupHash) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"Accept.setupHash now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, GameStart.transferMask) + sizeof(RelayMaskType)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameStart.transferMask now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, Accept.hasMap) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"Accept.hasMap now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(sizeof(LANMessage::Accept) <= sizeof(LANMessage::GameInfo),
+	"Accept has outgrown GameInfo - sizeof(LANMessage) just moved; see the note above");
+static_assert(offsetof(LANMessage, GameStart.roomId) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameStart.roomId now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, GameNotJoined.answersSeq) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameNotJoined.answersSeq now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, GameToJoin.claimSeq) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameToJoin.claimSeq now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
+static_assert(offsetof(LANMessage, GameToJoin.joinAttempt) + sizeof(UnsignedInt)
+	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
+	"GameToJoin.joinAttempt now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
 static_assert(offsetof(LANMessage, GameToJoin.cam) + sizeof(GXHostCamWire)
 	<= offsetof(LANMessage, GameOptions.options) + g_lanLegacyOptionsLength + 1,
 	"GameToJoin.cam now falls outside the bytes wireSize() actually sends - it would be written and never transmitted");
@@ -882,12 +1061,26 @@ public:
 	virtual void RequestGameJoinDirectConnect( UnsignedInt ipaddress ) override;						///< Request to join a game at an IP address
 	virtual void RequestGameLeave() override;																				///< Tell everyone we're leaving
 	virtual void RequestAccept() override;																						///< Indicate we're OK with the game options
+	/// GeneralsX: (lobby-start-0981f) An observer's own setup confirmation (Accept.confirmOnly).
+	void RequestSetupConfirm();
+	/// Host: has the human in `slot` confirmed (or accepted) THIS lobby's setup in THIS start round, from its seat's address?
+	Bool hostSeatHoldsCurrentSetup( Int slot ) const;
 	virtual void RequestHasMap() override;																						///< Send our map status
 	virtual void RequestChat( UnicodeString message, ChatType format ) override;						///< Send a chat message
 	virtual void RequestPlayerChat( UnicodeString message ) override;								///< Send a chat line the player typed, honouring /me
 	virtual void RequestGameStart() override;																				///< Tell everyone the game is starting
 	virtual void resendPendingGameStart() override;													///< re-emit the stored start, nonce-idempotent
 	virtual void RequestGameStartTimer( Int seconds ) override;
+	/// GeneralsX: a start notice that is not a tick, on the same MSG_GAME_START_TIMER (retail only ever sent seconds > 0):
+	/// seconds < 0 = the host forced a start and -seconds are left to accept; 0 = the host called the start off. Host only.
+	void RequestGameStartNotice( Int seconds );
+	/// GeneralsX: a start is under way in this room: this peer's own countdown, or the last notice its host sent (a tick,
+	/// a forced start) has not run out or been called off. A joiner's screen reads this instead of the chat it may cover.
+	Bool isStartUnderWay() const;
+	/// GeneralsX: how long one start notice holds: the host sends one a second, so this covers one lost packet.
+	static const UnsignedInt GX_START_HEARD_MS = 2500;
+	/// GeneralsX: the seconds left to accept in the host's forced start this peer has heard of, or 0 (none, or a countdown).
+	Int gxForceSecondsLeft() const;
 	virtual void RequestGameOptions( AsciiString gameOptions, Bool isPublic, UnsignedInt ip = 0 ) override;		///< Change the game options
 	virtual void RequestGameCreate( UnicodeString gameName, Bool isDirectConnect ) override;	///< Try to host a game
 	virtual void RequestGameAnnounce() override;																			///< Send out game info if host
@@ -972,9 +1165,18 @@ protected:
 	LANMessage					m_lastStartMsg;					///< verbatim copy of the last MSG_GAME_START sent (host)
 	Bool								m_lastStartValid;				///< m_lastStartMsg holds a live start
 	UnsignedInt					m_startNonceCounter;		///< host-monotonic; 0 is never issued
+	UnsignedInt					m_seatSetupIP[MAX_SLOTS];		///< host: the address of the last tagged accept/confirmation per seat
+	UnsignedInt					m_seatSetupHash[MAX_SLOTS];	///< ...the setup it named
+	UnsignedInt					m_seatSetupRound[MAX_SLOTS];	///< ...and its start round (hostSeatHoldsCurrentSetup)
 	UnsignedInt					m_lastStartNonceProcessed;	///< receiver: last nonce OnGameStart ran for (0 = none)
+	UnsignedInt					m_roomId;					///< the room we are in: drawn by its host, learned from the accept (0 = none)
+	UnsignedInt					m_joinAttempt;				///< joiner: this join's id, drawn per RequestGameJoin (GameToJoin.joinAttempt)
 	Bool						m_gxStartAdminUnconfirmed;	///< receiver: the start being run was stamped "unconfirmed" (GXAdminWireRead)
+	Bool						m_gxStartHostCheatsUnshown;
+	Bool						m_gxStartSetupStale;		///< receiver: the start's setup hash is not this lobby copy's (H2) - refuse	///< receiver: the start says host cheats ON, this lobby never showed it
 	UnsignedInt					m_startResendNext;			///< resendPendingGameStart self-throttle, 0 = now
+	UnsignedInt					m_gxStartHeardUntil;		///< receiver: this room's host's last start notice holds until then (timeGetTime), 0 = none
+	UnsignedInt					m_gxForceEnd;				///< receiver: when the host's forced start it last heard of runs out (timeGetTime), 0 = none
 
 	Bool								m_isInLANMenu;		///< true while we are in a LAN menu (lobby, game options, direct connect)
 	Bool								m_inLobby;											///< Are we in the lobby (not in a game)?
@@ -988,9 +1190,22 @@ public:
 	/// is what owns the socket the relay talks on. Exposed rather than mirrored through LANAPI so
 	/// there is one copy of the listing state.
 	Transport* getTransport() { return m_transport; }
+	/// GeneralsX: The match this peer is in, as the out-of-sync report names it
+	/// (DesyncReport.cpp): the start nonce it took (the host's own, since RequestGameStart records it) and the room's id,
+	/// the same on every peer that took that start. 0 = none. Read-only.
+	UnsignedInt getStartNonceTaken() const { return m_lastStartNonceProcessed; }
+	UnsignedInt getRoomId() const { return m_roomId; }
 	/// GeneralsX: A join, a direct connect or a leave is in flight. The relay
 	/// browser's join sets no menu flag (see relayJoinSelectedGame), so this is the only record of it.
 	Bool hasPendingAction() const { return m_pendingAction != ACT_NONE; }
+	/// GeneralsX: The host takes `slot` from its human (the player box: Open, Closed or an AI) - unless the relay names that
+	/// human an admin now: then nothing changes, the room is told once, and this returns FALSE.
+	Bool hostRemoveSeat( Int slot, SlotState to );
+	/// GeneralsX: (lobby-start-0981f) The host drops `slot`'s human the way it drops one it stopped
+	/// hearing (LANAPI::update's seat timeout: "dropped" to the room, the seat freed, every accept reset): for an observer
+	/// whose client never confirmed the setup (HeadlessMatch.cpp hostMayStart). No relay question: this is the timeout's
+	/// path, not a kick.
+	void hostDropSeat( Int slot );
 
 	// GeneralsX: Relay lobby chat, surfaced on LANAPI because that is
 	// what the lobby menu already holds. Both are thin passes to Transport; see the protocol note
@@ -1035,7 +1250,12 @@ public:
 	/// second challenge from one address, as if delayed in flight, and drops its copies. TRUE when `msg` was held or dropped.
 	Bool testHoldLateAnswer( const LANMessage *msg, UnsignedInt senderIP, Bool viaRelay );
 	Bool testReleaseLateAnswer();		///< judges the held request now; FALSE when none was held
+	/// GX_TEST_TRANSFER_STALE_ACCEPT (HeadlessMatch, net-kill-gates.sh transfer-stale-accept): send the last accept this
+	/// peer sent, byte for byte, again - a copy delayed in flight. FALSE when it has sent none.
+	Bool testResendLastAccept();
 private:
+	LANMessage	m_testLastAccept;		///< the last MSG_SET_ACCEPT RequestAccept sent
+	Bool		m_testHaveLastAccept;
 	LANMessage	m_testLate;
 	UnsignedInt	m_testLateIP;
 	Bool		m_testLateVia;
@@ -1058,6 +1278,9 @@ private:
 	LobbyAdminAsks	m_hostAdminAsks;												///< relayProvesAdmin's ask budget and its line of deferred joiners
 	LobbySeatProof	m_hostSeatProof[MAX_SLOTS];										///< the answered request that won each slot, for the re-accept fast path
 	Bool			m_hostSeatByAdmin[MAX_SLOTS];									///< the bypass gave this seat: the room was told once already
+	Bool			m_hostSeatObserverOnly[MAX_SLOTS];								///< the admin overflow seat (LobbyFullGate): an observer past the open slots, an admin's alone
+	UnsignedInt		m_hostAdminKickToldIp[MAX_SLOTS];								///< the admin whose kick from this seat the room was last told of (hostRemoveSeat), 0 = none
+	UnsignedInt		m_hostAdminKickToldMs[MAX_SLOTS];								///< ...and when
 	LobbySeatHolder	m_hostSeat[MAX_SLOTS];											///< who holds each seat
 	LobbyKickHolds	m_hostKickHolds;												///< the addresses just kicked, not answered for a while
 	LobbyWrongAnswers	m_hostWrongAnswers;											///< wrong password answers per address, and the holds they earn
@@ -1082,6 +1305,7 @@ private:
 	/// a reminder, a player who set one to join a friend's lobby would silently lock everybody
 	/// out of the next game they host and have no way to notice.
 	Bool					m_pendingLobbyNotice;
+	Bool					m_pendingObserverNotice;	///< GeneralsX: seated in an admin overflow seat; say so once the lobby screen exists
 
 
 	UnsignedInt					m_broadcastAddr;
@@ -1171,6 +1395,7 @@ protected:
 	// password protected and whether it is listed. Same deferral and same file as the above,
 	// because it needs the same listbox.
 	void flushPendingLobbyNotice();
+	void flushPendingObserverNotice();
 	// GeneralsX: Tells a joiner that the host's camera limits differ from
 	// its own and will govern this match. Same deferral, same window and same file as the two above.
 	void flushPendingHostCameraNotice();
@@ -1186,7 +1411,8 @@ protected:
 	void handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool viaRelay );
-	void reacceptSeat( Int seated, UnsignedInt senderIP );		///< GeneralsX: re-send the accept for a seat senderIP holds
+	void gxStampJoinAccept( LANMessage &reply, UnsignedInt joinAttempt );				///< GeneralsX: everything an accept appends, for every accept path
+	void reacceptSeat( Int seated, UnsignedInt senderIP, UnsignedInt joinAttempt );		///< GeneralsX: re-send the accept for a seat senderIP holds
 	void endHostSeat( Int slot, Bool kicked );					///< GeneralsX: a seat ends: a leave, or the host taking it away (kicked)
 	void endRemovedHostSeats();									///< GeneralsX: ends every seat its holder no longer holds, as a kick
 	void handleJoinAccept( LANMessage *msg, UnsignedInt senderIP );

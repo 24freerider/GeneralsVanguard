@@ -36,7 +36,10 @@
 #include "Common/UserPreferences.h"
 #include "Common/QuotedPrintable.h"
 #include "GameClient/AnimateWindowManager.h"
+#include "GameClient/GXAdminKey.h"	// GeneralsX: host cheats - the key the host announces
 #include "GameClient/CodeGui.h"		// the host password row is built in code, not in the .wnd
+#include "GameClient/GXProRulesPanel.h"	// GeneralsX: Pro Rules box + panel
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules
 #include "GameClient/GXLobbyCommands.h"
 #include "GameClient/GXLobbySlotMemory.h"
 #include "GameClient/GXMatchChat.h"		// gxLobbyDrainRelayNotices - the operator's voice in this room
@@ -66,6 +69,7 @@
 #include "GameNetwork/LANAPICallbacks.h"
 #include "Common/MultiplayerSettings.h"
 #include "GameClient/GameText.h"
+#include "GameClient/GXQuickSetup.inl"
 #include "GameClient/LanStartCountdown.h"
 #include "GameNetwork/GUIUtil.h"
 
@@ -148,6 +152,9 @@ static GameWindow *checkboxLimitSuperweapons = nullptr;
 // GeneralsX: Limit Armies ("O=Y"): built beside Limit Superweapons in
 // InitLanGameGadgets - the retail layout has no such control. Matched by pointer, not id.
 static GameWindow *checkboxLimitArmies = nullptr;
+// GeneralsX: HOST CHEATS ("HX=1", Common/GXHostCheats.h): built under SELECT MAP in InitLanGameGadgets. Matched by pointer.
+static GameWindow *checkboxHostCheats = nullptr;
+static Int s_hostCheatsShown = -1;	///< what this room last told its player about Host Cheats: -1 nothing yet, 0 off, 1 on
 static GameWindow *comboBoxStartingCash = nullptr;
 static GameWindow *windowMap = nullptr;
 
@@ -488,7 +495,8 @@ static Bool lanPasswordRowHandle( UnsignedInt msg, GameWindow *control )
 
 // Ready-gated start, forced start and host-only cancel. The host cannot start until every other human has
 // accepted, or may force a start after a fixed window. No new wire message (LANMessage is in the digest):
-// the countdown is retail's MSG_GAME_START_TIMER; force and cancel ride on LANCHAT_SYSTEM chat. State is host-only.
+// the countdown is retail's MSG_GAME_START_TIMER; force and cancel ride on LANCHAT_SYSTEM chat, plus a start notice on the same
+// MSG_GAME_START_TIMER (LANAPI::RequestGameStartNotice) so a joiner's screen knows without reading chat. State is host-only.
 static LanStart::State s_lanStart = { LanStart::PHASE_IDLE, 0, -1 };
 
 /// Slots this menu closed when the start began, so a cancel reopens exactly those and does not
@@ -685,6 +693,9 @@ static void gxUpdateStartControl()
 	buttonStart->winEnable( TRUE );
 	if( buttonSelectMap != nullptr )
 		buttonSelectMap->winEnable( want != GXSTART_CTRL_CANCEL );
+	// Host Cheats likewise: turning them on under a countdown would start a match some players never saw them in.
+	if( checkboxHostCheats != nullptr )
+		checkboxHostCheats->winEnable( want != GXSTART_CTRL_CANCEL );
 }
 
 /// Hand the countdown to the engine and lock the lobby down.
@@ -737,14 +748,22 @@ static void gxBeginCountdown()
 	gxUpdateStartControl();
 }
 
+/// When the host next tells every joiner's screen that its forced start is still open (LANAPI::RequestGameStartNotice). Once a
+/// second, like the countdown's own ticks, so a joiner who arrives in the window or loses one notice knows within a second.
+static UnsignedInt s_forceNoticeNext = 0;
+
 /// Arm the forced start: the stragglers get LanStart::FORCE_WINDOW_MS to accept.
 static void gxBeginForceWindow()
 {
 	LanStart::beginForceWindow( s_lanStart, timeGetTime() );
 	gxLobbyTrace("force window armed for %u ms", LanStart::FORCE_WINDOW_MS);
-	gxLobbySay( TheGameText->FETCH_OR_SUBSTITUTE_FORMAT("LAN:ForceStartArmed",
+	TheLAN->RequestGameStartNotice( -(Int)( LanStart::FORCE_WINDOW_MS / 1000u ) );	// every joiner's screen: a start is under way
+	s_forceNoticeNext = timeGetTime() + 1000u;
+	// Said on this screen only: every joiner's own screen says it from the first notice it hears, with the seconds then left,
+	// so one who joins late or loses a packet is told too, and nobody reads it twice (LanGameOptionsMenuUpdate).
+	TheLAN->OnChat( L"SYSTEM", TheLAN->GetLocalIP(), TheGameText->FETCH_OR_SUBSTITUTE_FORMAT("LAN:ForceStartArmed",
 		L"The host is starting the game. Accept within %d seconds.",
-		(Int)(LanStart::FORCE_WINDOW_MS / 1000u)) );
+		(Int)(LanStart::FORCE_WINDOW_MS / 1000u)), LANAPI::LANCHAT_SYSTEM );
 	gxUpdateStartControl();
 }
 
@@ -761,7 +780,10 @@ static void gxCancelStart( const UnicodeString &why )
 	gxLobbyTrace("cancel from phase=%d", (Int)s_lanStart.phase);
 	LanStart::reset( s_lanStart );
 	if( TheLAN != nullptr )
+	{
 		TheLAN->ResetGameStartTimer();
+		TheLAN->RequestGameStartNotice( 0 );	// every joiner's screen: the start is off
+	}
 
 	if( myGame != nullptr )
 	{
@@ -800,6 +822,7 @@ static void gxCancelStart( const UnicodeString &why )
 // reopening seats here invites a mid-flight join that immediately forces another round.
 void lanNotifyTransferOnlyStart( void )
 {
+	GXProRulesPanel::close();	// GeneralsX: PRO RULES - the room comes back to ready up, not to the rules
 	LANbuttonPushed = FALSE;
 	LanStart::reset( s_lanStart );
 	if (TheLAN != nullptr)
@@ -832,6 +855,13 @@ static void gxDriveStartPhase()
 	}
 
 	const Bool ready = gxEveryPeerReady( myGame );
+	if( s_lanStart.phase == LanStart::PHASE_FORCE_WINDOW && LanStart::reached( timeGetTime(), s_forceNoticeNext ) )
+	{
+		const Int left = LanStart::remainingSeconds( s_lanStart, timeGetTime() );
+		if( left > 0 )
+			TheLAN->RequestGameStartNotice( -left );
+		s_forceNoticeNext = timeGetTime() + 1000u;
+	}
 
 	switch( LanStart::tick( s_lanStart, timeGetTime(), ready != FALSE ) )
 	{
@@ -851,8 +881,9 @@ static void gxDriveStartPhase()
 
 		case LanStart::EVENT_FORCE_EXPIRED:
 			gxLobbyTrace("force window expired; accepting on behalf of the stragglers");
+			// They are accepted on their behalf below and play: the old line said they were left out.
 			gxLobbySay( TheGameText->FETCH_OR_SUBSTITUTE("LAN:ForceStartExpired",
-				L"Out of time - starting without the players who did not accept.") );
+				L"Time is up. Starting the game.") );
 			// Accept on their behalf so the slot list the match is built from agrees with what
 			// just happened, and so the countdown's own "did the lobby change under me" check
 			// does not immediately read the stragglers as a cancellation.
@@ -1706,6 +1737,190 @@ static void handleLimitArmiesClick()
 	}
 }
 
+/// The line every player's chat shows when Host Cheats change, the host's included, and a joiner's on arrival.
+static void lanHostCheatsSay( Bool on )
+{
+	if( TheLAN == nullptr )
+		return;
+	const UnicodeString text = on
+		? TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXHostCheatsOn",
+			L"Host Cheats ON: the host can spawn units, give or take cash, reveal the map, delete units and defeat any player. This match counts for nobody's stats." )
+		: TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXHostCheatsOff", L"Host Cheats OFF." );
+	TheLAN->OnChat( L"SYSTEM", TheLAN->GetLocalIP(), text, LANAPI::LANCHAT_SYSTEM );
+}
+
+/// Bring this room's Host Cheats box and its chat line up to the game's setting - on every peer, whether the change came
+/// from the host's click, an options message or an announce. The line is said even when the box could not be built.
+static void lanHostCheatsSync( const GameInfo *game )
+{
+	if( game == nullptr )
+		return;
+	const Bool on = game->getGxHostCheats();
+	if( checkboxHostCheats != nullptr && GadgetCheckBoxIsChecked( checkboxHostCheats ) != on )
+		GadgetCheckBoxSetChecked( checkboxHostCheats, on );	// its GBM_SELECTED finds nothing to change (handleHostCheatsClick)
+	if( s_hostCheatsShown != (Int)on )
+	{
+		if( s_hostCheatsShown >= 0 || on )
+			lanHostCheatsSay( on );
+		s_hostCheatsShown = (Int)on;
+	}
+}
+
+/// GeneralsX: HOST CHEATS. Host only, like Limit Armies: sends the new options round - with the host's own key, which
+/// every joiner then holds ("HX=<key>") - and resets every accept, so nobody starts on a setting they did not see. Not
+/// while a start is under way, and not remembered in LANPreferences: every lobby opens with them off. A joiner's copy is
+/// disabled and only ever set from the host's options (lanHostCheatsSync).
+static void handleHostCheatsClick()
+{
+	LANGameInfo *myGame = TheLAN->GetMyGame();
+	if (!myGame || !myGame->amIHost() || checkboxHostCheats == nullptr)
+		return;
+
+	const Bool on = GadgetCheckBoxIsChecked( checkboxHostCheats );
+	if (on == myGame->getGxHostCheats())
+		return;
+	unsigned char key[32];
+	if (s_lanStart.phase != LanStart::PHASE_IDLE || myGame->isGameInProgress() || (on && !gxAdminKeyHostPub( key, TheNetwork != nullptr )))
+	{
+		lanHostCheatsSync( myGame );	// back to what the game says: too late to change, or no key to sign with
+		return;
+	}
+	myGame->setGxHostCheats( on );
+	myGame->setGxHostKey( on ? key : nullptr );
+	myGame->resetAccepted();
+	if (!s_isIniting)
+	{
+		TheLAN->RequestGameOptions(GenerateGameOptionsString(), true);
+		lanUpdateSlotList();
+	}
+	lanHostCheatsSync( myGame );
+}
+
+// GeneralsX: PRO RULES (Common/GXProRules.h, GameClient/GXProRulesPanel.h). The host's box opens the rules for editing; every
+// other player's opens them read-only. Host only, like Limit Armies: a change sends the options round and resets every accept.
+static Bool s_proRulesSeen = FALSE;	///< this room has told its player about the rules once
+static UnsignedInt s_proRulesShown = 0;	///< the mask this room last told its player about
+
+/// A start is under way: the host's own start phase (a forced start or the countdown), or for everyone else what LANAPI heard
+/// from the host (LANAPI::isStartUnderWay) - never the chat lines the rules panel may cover.
+static Bool lanStartUnderWay( const LANGameInfo *game )
+{
+	if( game == nullptr || TheLAN == nullptr )
+		return FALSE;
+	return game->amIHost() ? s_lanStart.phase != LanStart::PHASE_IDLE : TheLAN->isStartUnderWay();
+}
+
+/// The host, and no start under way: the rules a lobby starts with must be the ones every joiner was shown.
+static Bool lanProRulesEditable( const LANGameInfo *game )
+{
+#if defined(GX_TEST_INSTRUMENTS)
+	// GX_TEST_PRO_RULES_PANEL=guest: the host's own screen shows the panel as a guest sees it (pictures; test builds only)
+	if( const char *pic = getenv( "GX_TEST_PRO_RULES_PANEL" ) )
+		if( strcmp( pic, "guest" ) == 0 )
+			return FALSE;
+#endif
+	return game != nullptr && game->amIHost() && s_lanStart.phase == LanStart::PHASE_IDLE && !game->isGameInProgress();
+}
+
+/// Bring the box and the panel up to the game's rules - on every peer, whatever brought the change (the host's click, an options
+/// message, an announce: LanGameOptionsMenuUpdate checks every frame) - and say a change once in every player's chat.
+static void lanProRulesSync( LANGameInfo *game )
+{
+	if( game == nullptr )
+		return;
+	const UnsignedInt mask = game->getGxProRules();
+	GXProRulesPanel::sync( mask, lanProRulesEditable( game ) );
+	if( TheLAN != nullptr && ( s_proRulesSeen ? s_proRulesShown != mask : mask != 0 ) )
+		TheLAN->OnChat( L"SYSTEM", TheLAN->GetLocalIP(), GXProRulesPanel::describeChange( s_proRulesShown, mask ), LANAPI::LANCHAT_SYSTEM );
+	s_proRulesSeen = TRUE;
+	s_proRulesShown = mask;
+}
+
+/// The host switched rules in the panel.
+static void lanProRulesChanged( UnsignedInt mask )
+{
+	LANGameInfo *myGame = TheLAN != nullptr ? TheLAN->GetMyGame() : nullptr;
+	if( !lanProRulesEditable( myGame ) || mask == myGame->getGxProRules() )
+	{
+		lanProRulesSync( myGame );	// too late to change, or nothing to: back to what the game says
+		return;
+	}
+	myGame->setGxProRules( mask );
+	myGame->resetAccepted();
+	if( !s_isIniting )
+	{
+		TheLAN->RequestGameOptions( GenerateGameOptionsString(), true );
+		lanUpdateSlotList();
+		// Remembered as Limit Armies is (LANPreferences): the next lobby this host opens starts with the same rules.
+		char value[ GXProRules::WIRE_MAX ];
+		LANPreferences lanPref;
+		lanPref[ "ProRules" ] = ( GXProRules::format( mask, value, sizeof( value ) ) > 0 ) ? value : "0";
+		lanPref.write();
+	}
+	lanProRulesSync( myGame );
+}
+
+/// Build the Pro Rules box in the Starting Cash row, between the cash drop-down and Limit Superweapons - the one gap every
+/// layout has, 800x600 included. Built only when the box fits there.
+static void lanProRulesCreate( void )
+{
+	if( checkboxLimitSuperweapons == nullptr || comboBoxStartingCash == nullptr
+			|| comboBoxStartingCash->winGetParent() != checkboxLimitSuperweapons->winGetParent() )
+		return;
+	Int cx = 0, cy = 0, cw = 0, ch = 0, sx = 0, sy = 0;
+	comboBoxStartingCash->winGetPosition( &cx, &cy );
+	comboBoxStartingCash->winGetSize( &cw, &ch );
+	checkboxLimitSuperweapons->winGetPosition( &sx, &sy );
+	const Int gap = CodeGuiAtLeast( CodeGuiScaleX( 8 ), 4 );
+	const Int x = cx + cw + gap;
+	const Int w = sx - gap - x;
+	if( w < CodeGuiAtLeast( CodeGuiScaleX( 70 ), 60 ) )
+	{
+		fprintf( stderr, "[GXPRORULES] lobby: no room for the Pro Rules box in the Starting Cash row (%d px)\n", w );
+		return;
+	}
+	GXProRulesPanel::Looks looks;
+	looks.checkbox = checkboxLimitSuperweapons;
+	looks.frame = checkboxLimitSuperweapons->winGetParent();
+	looks.title = TheWindowManager->winGetWindowFromId( parentLanGameOptions,
+		TheNameKeyGenerator->nameToKey( "LanGameOptionsMenu.wnd:StaticTextMapPreview" ) );
+	looks.caption = textEntryMapDisplay;
+	looks.floor = buttonStart;	// a joiner's ACCEPT
+	GXProRulesPanel::create( looks, x, sy, w, "LanGameOptionsMenu.wnd", lanProRulesChanged );
+	Int px = 0, py = 0;
+	checkboxLimitSuperweapons->winGetParent()->winGetScreenPosition( &px, &py );
+	gxLobbyTrace("pro rules box screen x=%d y=%d w=%d", px + x, py + sy, w);
+}
+
+/// GeneralsX: Build the Host Cheats box under SELECT MAP: on every layout the column below that button is empty down
+/// to the Limit Superweapons row. The retail checkbox's own art, as Limit Armies wears it. Built only when a whole row
+/// fits between the two, after the seat rows and the password row have moved everything they move.
+static void lanHostCheatsCreate( void )
+{
+	checkboxHostCheats = nullptr;
+	if (checkboxLimitSuperweapons == nullptr || buttonSelectMap == nullptr
+			|| buttonSelectMap->winGetParent() != checkboxLimitSuperweapons->winGetParent())
+		return;
+	Int mx = 0, my = 0, mw = 0, mh = 0, sx = 0, sy = 0, sw = 0, sh = 0;
+	buttonSelectMap->winGetPosition( &mx, &my );
+	buttonSelectMap->winGetSize( &mw, &mh );
+	checkboxLimitSuperweapons->winGetPosition( &sx, &sy );
+	checkboxLimitSuperweapons->winGetSize( &sw, &sh );
+	const Int gap = CodeGuiAtLeast( CodeGuiScaleY( 6 ), 3 );
+	const Int y = my + mh + gap;
+	if (y + sh + gap > sy)
+	{
+		fprintf( stderr, "[GXHOSTCHEAT] lobby: no room for the Host Cheats box under SELECT MAP (%d + %d > %d)\n", y, sh, sy - gap );
+		return;
+	}
+	const UnicodeString label = TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXHostCheats", L"Host Cheats" );
+	const UnicodeString tip = TheGameText->FETCH_OR_SUBSTITUTE( "TOOLTIP:GXHostCheats",
+		L"The host may spawn units, give or take cash, reveal the map, delete units and defeat any player. Every player sees it is on, and the match counts for nobody's stats." );
+	checkboxHostCheats = CodeGuiCheckboxLike( checkboxLimitSuperweapons,
+		"LanGameOptionsMenu.wnd:CheckboxLimitSuperweapons", "LanGameOptionsMenu.wnd:CheckboxGXHostCheats",
+		mx, y, mw, label.str(), tip.str() );
+}
+
 // The LAN host's armies survive a match, a re-host and a restart, so they are stored in LANPreferences (Network.ini).
 // LobbySlots holds armies by slot plus the host's team and start position, written as soon as the host changes them.
 // LobbySlotsMap is the map those positions were picked on. In this file because LANAPI* is in the digest.
@@ -1902,6 +2117,8 @@ void InitLanGameGadgets()
 	DEBUG_ASSERTCRASH(listboxChatWindowLanGame, ("Could not find the listboxChatWindowLanGame"));
 	textEntryChat = TheWindowManager->winGetWindowFromId( parentLanGameOptions, textEntryChatID );
 	DEBUG_ASSERTCRASH(textEntryChat, ("Could not find the textEntryChat"));
+	if( textEntryChat != nullptr && TheLAN != nullptr && TheLAN->GetMyGame() != nullptr && TheLAN->GetMyGame()->amIHost() )
+		GadgetTextEntrySetPlaceholder( textEntryChat, UnicodeString( L"/setup 1v31 hard autopos" ) );
 	textEntryMapDisplay = TheWindowManager->winGetWindowFromId( parentLanGameOptions, textEntryMapDisplayID );
 	DEBUG_ASSERTCRASH(textEntryMapDisplay, ("Could not find the textEntryMapDisplay"));
   checkboxLimitSuperweapons = TheWindowManager->winGetWindowFromId( parentLanGameOptions, checkboxLimitSuperweaponsID );
@@ -1923,18 +2140,52 @@ void InitLanGameGadgets()
 		checkboxLimitSuperweapons->winGetSize( &sw, &sh );
 		checkboxLimitSuperweapons->winGetParent()->winGetSize( &pw, &ph );
 		const Int gap = CodeGuiAtLeast( CodeGuiScaleX( 4 ), 2 );
-		const Int x = sx + sw + gap;
+		const UnicodeString label = TheGameText->FETCH_OR_SUBSTITUTE( "GUI:LimitArmies", L"Limit Armies" );
+		const UnicodeString tip = TheGameText->FETCH_OR_SUBSTITUTE( "TOOLTIP:LimitArmies",
+			L"Only USA, China and GLA may be chosen - no generals." );
+		// From the end of the Limit Superweapons LABEL, not of its authored window: W3DCheckBox draws the text from x + height
+		// (past the box), and at 800x600 "Limit Superweapons" in the retail face runs past its 152-unit window, so a box placed
+		// from the window's edge sat on the label's last letters.
+		// Limit Armies then needs its own whole label's room; failing that it stays at the window's edge and the Limit
+		// Superweapons face steps down until its label ends before the box (the clone below wears the same face).
+		WinInstanceData *swInst = checkboxLimitSuperweapons->winGetInstanceData();
+		const UnicodeString swText = ( swInst != nullptr ) ? swInst->getText() : UnicodeString::TheEmptyString;
+		const Int hair = CodeGuiAtLeast( CodeGuiScaleX( 2 ), 2 );
+		Int labelEnd = sx + sh + CodeGuiTextWidth( checkboxLimitSuperweapons, swText.str() ) + hair;
+		if( labelEnd < sx + sw )
+			labelEnd = sx + sw;
+		Int x = labelEnd + gap;
+		const Int need = sh + CodeGuiTextWidth( checkboxLimitSuperweapons, label.str() ) + hair;
+		if( x > sx + sw + gap && pw - x - gap < need )
+		{
+			x = sx + sw + gap;
+			CodeGuiFitTextWidth( checkboxLimitSuperweapons, sw - sh - hair );
+		}
 		const Int room = pw - x - gap;
 		const Int w = (room < sw) ? room : sw;
-		if (w > 0)
+		// The box plus a readable word of label, or no box: a strip narrower than that would draw the whole label past its
+		// click target (W3DCheckBox starts the text at x + height). Retail layouts leave ~140 units.
+		if (w < sh + CodeGuiAtLeast( CodeGuiScaleX( 40 ), 30 ))
+			fprintf( stderr, "[GXLIMITARMIES] lobby: no room for the Limit Armies box after Limit Superweapons (%d px)\n", w );
+		else
 		{
-			const UnicodeString label = TheGameText->FETCH_OR_SUBSTITUTE( "GUI:LimitArmies", L"Limit Armies" );
-			const UnicodeString tip = TheGameText->FETCH_OR_SUBSTITUTE( "TOOLTIP:LimitArmies",
-				L"Only USA, China and GLA may be chosen - no generals." );
 			checkboxLimitArmies = CodeGuiCheckboxLike( checkboxLimitSuperweapons,
 				"LanGameOptionsMenu.wnd:CheckboxLimitSuperweapons", "LanGameOptionsMenu.wnd:CheckboxLimitArmies",
 				x, sy, w, label.str(), tip.str() );
+			// Its own label inside its own box, whatever width the row left it: a label past the
+			// window's edge is drawn but not clickable there.
+			if( checkboxLimitArmies != nullptr )
+				CodeGuiFitTextWidth( checkboxLimitArmies, w - sh - hair );
 		}
+	}
+
+	// GeneralsX: "Starting Cash" on ONE line. The retail caption (96 units wide) wraps it onto two at 800x600; the face steps
+	// down until the text fits the width W3DStaticText wraps at. Where it already fits (1080p) nothing changes.
+	if( GameWindow *cashCaption = lanStartingCashCaption() )
+	{
+		Int cw = 0, ch = 0;
+		cashCaption->winGetSize( &cw, &ch );
+		CodeGuiFitTextWidth( cashCaption, cw - LAN_STATIC_TEXT_WRAP_INSET - 1 );
 	}
 
 	windowMap = TheWindowManager->winGetWindowFromId( parentLanGameOptions,windowMapID  );
@@ -2065,6 +2316,10 @@ void InitLanGameGadgets()
 
 	// After the password row: the summary ends where the chat list now starts.
 	lanSeatSummaryCreate();
+
+	// Last: under SELECT MAP, measured where everything above left it.
+	lanHostCheatsCreate();
+	lanProRulesCreate();	// GeneralsX: PRO RULES
 }
 
 void DeinitLanGameGadgets()
@@ -2084,6 +2339,11 @@ void DeinitLanGameGadgets()
 	textEntryMapDisplay = nullptr;
   checkboxLimitSuperweapons = nullptr;
 	checkboxLimitArmies = nullptr;
+	checkboxHostCheats = nullptr;
+	s_hostCheatsShown = -1;
+	GXProRulesPanel::destroy();	// GeneralsX: PRO RULES
+	s_proRulesSeen = FALSE;
+	s_proRulesShown = 0;
   comboBoxStartingCash = nullptr;
 	if (windowMap)
 	{
@@ -2161,6 +2421,14 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
     game->setStartingCash( pref.getStartingCash() );
     game->setSuperweaponRestriction( pref.getSuperweaponRestricted() ? 1 : 0 );
 		game->setOldFactionsOnly( pref.getBool( "LimitArmies", FALSE ) );
+		{
+			// GeneralsX: PRO RULES - the host's last rules (lanProRulesChanged), read with the lobby's strict parser; off otherwise.
+			UnsignedInt proRules = 0;
+			LANPreferences::const_iterator it = pref.find( "ProRules" );
+			if( it == pref.end() || !GXProRules::parse( it->second.str(), it->second.getLength(), &proRules ) )
+				proRules = 0;
+			game->setGxProRules( proRules );
+		}
 		if (lanSlotMemoryApplies( game ))
 			armiesNoRoom = lanSlotMemoryRestore( game, pref, &armiesKept );
 		EnforceArmyLimit( game );	// the host's own remembered faction may be a general, and so may a remembered army's
@@ -2195,6 +2463,8 @@ void LanGameOptionsMenuInit( WindowLayout *layout, void *userData )
     checkboxLimitSuperweapons->winEnable( FALSE ); // Can look but only host can touch
 		if (checkboxLimitArmies)
 			checkboxLimitArmies->winEnable( FALSE );     // Ditto
+		if (checkboxHostCheats)
+			checkboxHostCheats->winEnable( FALSE );      // Ditto
     comboBoxStartingCash->winEnable( FALSE );      // Ditto
 		TheLAN->GetMyGame()->setMapCRC( TheLAN->GetMyGame()->getMapCRC() );		// force a recheck
 		TheLAN->GetMyGame()->setMapSize( TheLAN->GetMyGame()->getMapSize() ); // of if we have the map
@@ -2285,6 +2555,9 @@ void updateGameOptions()
 
     GadgetCheckBoxSetChecked( checkboxLimitSuperweapons, theGame->getSuperweaponRestriction() != 0 );
 		// Only on a change, and then the faction lists are wrong too (retail WOLGameSetupMenu pattern).
+		// GeneralsX: HOST CHEATS - a joiner learns of a change (or, on arrival, that they are on) here: the box and a line.
+		lanHostCheatsSync( theGame );
+		lanProRulesSync( theGame );	// GeneralsX: PRO RULES
 		if (checkboxLimitArmies && GadgetCheckBoxIsChecked( checkboxLimitArmies ) != theGame->oldFactionsOnly())
 		{
 			GadgetCheckBoxSetChecked( checkboxLimitArmies, theGame->oldFactionsOnly() );
@@ -2493,6 +2766,44 @@ void LanGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 	gxRefreshLobbyTitle();
 	//TheLAN->update(); // this is handled in the lobby
 
+	// GeneralsX: PRO RULES - an announce can change this room's options without the screen's options refresh, and a start
+	// under way changes who may edit: catch both here, once per change.
+	if( TheLAN != nullptr && TheLAN->GetMyGame() != nullptr && !LANisShuttingDown )
+	{
+		static UnsignedInt s_lastMask = 0;
+		static Bool s_lastEditable = FALSE;
+		LANGameInfo *game = TheLAN->GetMyGame();
+		const Bool editable = lanProRulesEditable( game );
+		if( game->getGxProRules() != s_lastMask || editable != s_lastEditable || game->getGxProRules() != s_proRulesShown )
+		{
+			s_lastMask = game->getGxProRules();
+			s_lastEditable = editable;
+			lanProRulesSync( game );
+		}
+		// A joiner: the host's forced start, said once per window on this screen from the first notice heard.
+		static Bool s_forceSaid = FALSE;
+		const Int forceLeft = game->amIHost() ? 0 : TheLAN->gxForceSecondsLeft();
+		if( forceLeft > 0 && !s_forceSaid )
+			TheLAN->OnChat( L"SYSTEM", TheLAN->GetLocalIP(), TheGameText->FETCH_OR_SUBSTITUTE_FORMAT("LAN:ForceStartArmed",
+				L"The host is starting the game. Accept within %d seconds.", forceLeft), LANAPI::LANCHAT_SYSTEM );
+		s_forceSaid = forceLeft > 0;
+		if( GXProRulesPanel::isOpen() && lanStartUnderWay( game ) )
+		{
+			GXProRulesPanel::close();	// a start is under way: its prompts and ticks are in the chat this panel covers
+			gxLobbyTrace("pro rules panel closed: a start is under way (host=%d)", (Int)game->amIHost());
+		}
+#if defined(GX_TEST_INSTRUMENTS)
+		// GX_TEST_PRO_RULES_PANEL=1|guest: open the rules panel once, as soon as the screen is up (pictures; test builds only)
+		static Bool s_pictureOpened = FALSE;
+		if( !s_pictureOpened && getenv( "GX_TEST_PRO_RULES_PANEL" ) != nullptr && !s_isIniting )
+		{
+			s_pictureOpened = TRUE;
+			GXProRulesPanel::open();
+			lanProRulesSync( game );
+		}
+#endif
+	}
+
 	// GeneralsX: THE OPERATOR'S VOICE IN THE GAME-SETUP ROOM. The admin
 	// panel's Say addresses a game's room, and a relay game sits HERE between "joined" and "started" - but
 	// this screen had no drain, so the line was queued and shown only later, stale, at the start of the
@@ -2581,10 +2892,73 @@ static void lanGameSay( const UnicodeString &line, Color color )
 	lanGameRow(UnicodeString(L"[S]"), line, GXChatNoticeColor(color));
 }
 
+Bool GXLanGameHasChat( void )
+{
+	return listboxChatWindowLanGame != nullptr;
+}
+
+Bool GXLanGameNotice( const UnicodeString &line, Color color )
+{
+	if (listboxChatWindowLanGame == nullptr)
+		return FALSE;
+	lanGameSay(line, color);
+	return TRUE;
+}
+
+/// GeneralsX: /setup: the skirmish quick setup line, for the host's room (GXQuickSetup.inl). The
+/// changes are the ones the combo boxes make; RequestGameOptions below is what sends them, as it does for a click.
+static void lanQuickSetup( const AsciiString &words )
+{
+	LANGameInfo *game = TheLAN != nullptr ? TheLAN->GetMyGame() : nullptr;
+	if( game == nullptr )
+		return;
+	if( !game->amIHost() )
+	{
+		lanGameSay( UnicodeString( L"Only the host can use /setup" ), chatSystemColor );
+		return;
+	}
+
+	GXQuickSetupSpec spec;
+	std::string error;
+	UnicodeString line;
+	Bool aiFlipped[ MAX_SLOTS ];
+	if( !gxqsParse( words.str(), spec, error ) )
+	{
+		line.translate( AsciiString( error.c_str() ) );
+		lanGameSay( line, chatSystemColor );
+		return;
+	}
+	// A running start countdown closed the empty seats and reopens them when it is cancelled (s_lanStartClosedSlot), and
+	// the seat changes below cancel it. Cancel it first, so the seats /setup closes stay closed.
+	if( s_lanStart.phase != LanStart::PHASE_IDLE )
+		gxCancelStart( UnicodeString( L"Start cancelled: the host changed the seats with /setup" ) );
+	if( !gxqsApply( spec, game, game->getLocalSlotNum(), line, aiFlipped ) )
+	{
+		lanGameSay( line, chatSystemColor );
+		return;
+	}
+
+	for( Int i = 0; i < MAX_SLOTS; ++i )
+		if( aiFlipped[ i ] )
+			PopulatePlayerTemplateComboBox( i, comboBoxPlayerTemplate, game, !game->getSlot( i )->isAI(), TRUE );
+
+	game->resetAccepted();
+	updateGameOptions();
+	TheLAN->RequestGameOptions( GenerateGameOptionsString(), true );
+	lanUpdateSlotList();
+	lanGameSay( line, chatSystemColor );
+}
+
 static Bool gxHandleLobbySlashCommand( UnicodeString &txtInput )
 {
 	AsciiString ascii;
 	ascii.translate(txtInput);
+
+	if( ascii.startsWithNoCase( "/setup" ) && ( ascii.getLength() == 6 || ascii.getCharAt( 6 ) == ' ' ) )
+	{
+		lanQuickSetup( AsciiString( ascii.str() + 6 ) );
+		return TRUE;
+	}
 
 	if (GXLobbyChatCommand(ascii, GX_LOBBY_SCREEN_GAME, listboxChatWindowLanGame, lanGameSay))
 		return TRUE;
@@ -2714,10 +3088,10 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 						  {
 							  if( myGame->getLANSlot(i)->getState() == SLOT_PLAYER )
 							  {
-								  UnicodeString name = myGame->getPlayerName(i);
-								  myGame->getLANSlot(i)->setState(SlotState(pos));
-								  myGame->resetAccepted();
-								  TheLAN->OnPlayerLeave(name);
+								  // GeneralsX: LANAPI::hostRemoveSeat does what this did - unless the relay names the player an admin
+								  // then the seat stays, the room is told, and the box goes back to the player.
+								  if( !TheLAN->hostRemoveSeat( i, SlotState(pos) ) )
+									  lanUpdateSlotList();
 							  }
 							  else if( myGame->getLANSlot(i)->getState() != pos )
 							  {
@@ -2758,6 +3132,19 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 				// from the layout, and tested before the id chain below for the same reason.
 				if( lanPasswordRowHandle( msg, control ) )
 					break;
+				// GeneralsX: PRO RULES - the box opens or closes the rules panel (its rows report to the panel itself); it does not
+				// open while a start is under way, which closes it.
+				Bool proRulesRefused = FALSE;
+				if( GXProRulesPanel::handleSelected( control, !lanStartUnderWay( TheLAN->GetMyGame() ), &proRulesRefused ) )
+				{
+					if( proRulesRefused )
+					{
+						lanGameSay( TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXProRulesStartUnderWay", L"A start is under way." ), chatSystemColor );
+						gxLobbyTrace("pro rules panel stays shut: a start is under way");
+					}
+					lanProRulesSync( TheLAN->GetMyGame() );
+					break;
+				}
 
 				if ( controlID == buttonBackID )
 				{
@@ -2802,6 +3189,7 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 				}
 				else if ( controlID == buttonSelectMapID )
 				{
+					GXProRulesPanel::close();	// GeneralsX: the map picker opens over the screen; the rules panel would sit on top of it
 					//buttonBack->winEnable( false );
 
 					mapSelectLayout = TheWindowManager->winCreateLayout( "Menus/LanMapSelectMenu.wnd" );
@@ -2850,6 +3238,10 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 				else if ( checkboxLimitArmies != nullptr && control == checkboxLimitArmies )
 				{
 					handleLimitArmiesClick();
+				}
+				else if ( checkboxHostCheats != nullptr && control == checkboxHostCheats )
+				{
+					handleHostCheatsClick();
 				}
 				else
 				{
@@ -2907,6 +3299,12 @@ WindowMsgHandledType LanGameOptionsMenuSystem( GameWindow *window, UnsignedInt m
 
 			GameWindow *control = (GameWindow *)mData1;
 			Int controlID = control->winGetWindowId();
+			// GeneralsX: HOST CHEATS - the stock checkbox clears its own tick on a right-click; the setting is unchanged.
+			if (checkboxHostCheats != nullptr && control == checkboxHostCheats)
+			{
+				lanHostCheatsSync( TheLAN->GetMyGame() );
+				break;
+			}
 			for (Int i = 0; i < MAX_SLOTS; i++)
 			{
 				if (controlID == buttonMapStartPositionID[i])

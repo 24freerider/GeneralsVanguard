@@ -127,6 +127,35 @@ inline LobbyPwGate LobbyPasswordGate( Bool offered, Bool claimsAdmin, Answered a
 	}
 }
 
+// GeneralsX: THE ADMIN OVERFLOW SEAT. A game with no open human slot that has not started seats a joiner the
+// relay names an admin - the same proof as the password bypass, asked only for a knock that claims it - as an OBSERVER in
+// a slot no human holds, so nobody's seat, team or start position moves. Everyone else is told the game is full.
+enum LobbyFullStep
+{
+	LOBBYPW_FULL_REFUSE,	///< RET_GAME_FULL
+	LOBBYPW_FULL_SEAT,		///< seat it as an observer in a free slot, and tell the room
+	LOBBYPW_FULL_DEFER		///< no reply at all: the joiner re-sends the same request every second until answered
+};
+
+/// `seatFree`: a slot below MAX_HUMAN_SLOTS holds nobody. `provenAlready`: the password gate's relay answer for THIS request
+/// named the joiner (one request, one ask). The relay is asked only when its answer could seat somebody.
+template <class RelayProvesAdmin>
+inline LobbyFullStep LobbyFullGate( Bool seatFree, Bool provenAlready, Bool claimsAdmin, RelayProvesAdmin relayProvesAdmin )
+{
+	if (!seatFree)
+		return LOBBYPW_FULL_REFUSE;
+	if (provenAlready)
+		return LOBBYPW_FULL_SEAT;
+	if (!claimsAdmin)
+		return LOBBYPW_FULL_REFUSE;
+	switch (relayProvesAdmin())
+	{
+		case LOBBYPW_ADMIN_YES:		return LOBBYPW_FULL_SEAT;
+		case LOBBYPW_ADMIN_LATER:	return LOBBYPW_FULL_DEFER;
+		default:					return LOBBYPW_FULL_REFUSE;
+	}
+}
+
 /// A knock at a protected game without a right answer asks the relay, and the host's lobby loop waits for the answer, so
 /// the relay is asked at most once per window - one bounded wait, however many knocks are queued. A deferred joiner that
 /// has not re-sent for LOBBYPW_ADMIN_GONE_MS (it re-sends every second) has given up. Milliseconds.
@@ -416,6 +445,26 @@ struct LobbyChallengeRing
 /// Twice the joiner's 5 s action, as LOBBYPW_RESEND_MS. Milliseconds.
 enum { LOBBYPW_KICK_HOLD_MS = 10000 };
 
+/// GeneralsX: A refusal that judged one of our admin claims (the deny's echo names the claim) but not the newest one is a late
+/// verdict: it neither spends a claim nor ends the join (jfs r4). `answersClaim`: the echo says the refused knock was a
+/// claim; `answersSeq`: which; `claims`: how many this join has sent.
+inline Bool LobbyStaleClaimVerdict( Bool echo, Bool answersClaim, UnsignedInt answersSeq, Int claims )
+{
+	return echo && answersClaim && claims > 0 && answersSeq != (UnsignedInt)claims;
+}
+
+/// GeneralsX: A host's kick of a relay-proven admin is refused and the room told (LANAPI::hostRemoveSeat, wh1ter0se c19f). The
+/// same seat holder kicked again inside this window is refused on that answer, unasked and untold: repeated clicks neither
+/// spam the room nor stall the host's screen on a relay ask each. Milliseconds.
+enum { LOBBYPW_ADMIN_KICK_TOLD_MS = 10000 };
+
+/// The kick of `ip` falls inside the window of the last refusal told for this seat (`toldIp` at `toldMs`; 0 = none).
+/// Unsigned subtraction, right across the timeGetTime wrap.
+inline Bool LobbyAdminKickToldRecently( UnsignedInt toldIp, UnsignedInt toldMs, UnsignedInt ip, UnsignedInt now )
+{
+	return toldIp != 0 && toldIp == ip && (UnsignedInt)(now - toldMs) < (UnsignedInt)LOBBYPW_ADMIN_KICK_TOLD_MS;
+}
+
 /// Who holds one host seat, so the seat's end, however it comes, takes away what belongs to it: LANAPI::endHostSeat.
 struct LobbySeatHolder
 {
@@ -661,11 +710,15 @@ struct LobbyJoinTally
 	UnsignedInt	answered[LOBBYPW_JOIN_ANSWERS];		///< the challenges those answers were to
 	Int			selfChecks;							///< relay asks about our own address, before the first claim
 	UnsignedInt	selfCheckMs;						///< when the last one began
+	UnsignedInt	claimMs;							///< GeneralsX: when full() last sent a claim (a verdict inside its window is a copy's)
+	Bool		sawFull;							///< GeneralsX: the host said the game is full during this join
 
 	void reset()
 	{
 		answers = claims = selfChecks = 0;
 		selfCheckMs = 0;
+		claimMs = 0;
+		sawFull = FALSE;
 		for (Int k = 0; k < LOBBYPW_JOIN_ANSWERS; ++k)
 			answered[k] = 0;
 	}
@@ -703,26 +756,82 @@ struct LobbyJoinTally
 	template <class RelayNamesUs>
 	LobbyNeedsStep needs( Bool canAnswer, UnsignedInt challenge, Bool mayClaim, UnsignedInt now, RelayNamesUs relayNamesUs )
 	{
-		if (canAnswer && answers < LOBBYPW_JOIN_ANSWERS && !hasAnswered(challenge))
+		// GeneralsX: never once a claim is out (a full game's, full()): the answer would replace the claim the host is judging,
+		// and a password does not open a full game (jfs plan r1).
+		if (canAnswer && claims == 0 && answers < LOBBYPW_JOIN_ANSWERS && !hasAnswered(challenge))
 			return LOBBYPW_NEEDS_ANSWER;
 		if (mayClaim && claims < LOBBYPW_JOIN_RETRIES)
 		{
+			// GeneralsX: a refusal inside the window after our last claim is a copy's verdict: it spends nothing (jfs r2).
 			if (claims > 0)
-				return LOBBYPW_NEEDS_CLAIM;
-			if (selfChecks > 0 && !LobbyPasswordAdminAskDue( selfCheckMs, now ))
-				return LOBBYPW_NEEDS_WAIT;
-			if (selfChecks < LOBBYPW_SELF_CHECKS)
 			{
-				++selfChecks;
-				selfCheckMs = now;
-				switch (relayNamesUs())
-				{
-					case LOBBYPW_ADMIN_YES:		return LOBBYPW_NEEDS_CLAIM;
-					case LOBBYPW_ADMIN_LATER:	if (selfChecks < LOBBYPW_SELF_CHECKS) return LOBBYPW_NEEDS_WAIT; break;
-					default:					break;
-				}
+				if (!LobbyPasswordAdminAskDue( claimMs, now ))
+					return LOBBYPW_NEEDS_WAIT;
+				claimMs = now;
+				return LOBBYPW_NEEDS_CLAIM;
 			}
+			const LobbyNeedsStep asked = selfCheck( now, relayNamesUs );
+			if (asked == LOBBYPW_NEEDS_CLAIM)
+				claimMs = now;
+			if (asked != LOBBYPW_NEEDS_END)
+				return asked;
 		}
 		return (answers > 0 || claims > 0) ? LOBBYPW_NEEDS_WAIT : LOBBYPW_NEEDS_END;
+	}
+
+	/// GeneralsX: A GAME_FULL from the host we asked (the admin overflow seat, LobbyFullGate). `judged`: it answers a claim of
+	/// ours (the deny's echo). With a claim out: a judged FULL claims again, LOBBYPW_JOIN_RETRIES claims in all - the host's
+	/// "no" may be its relay ask timing out, as with needs() - and then ends the join ("This game is full"); any other FULL
+	/// answers an earlier request, so wait, the claim's 1 Hz re-send goes on. Before any claim, with a relay to ask, the same
+	/// self-check as needs(), on the same budget, so a full AND passworded game never asks more than a passworded one.
+	/// A judged FULL inside LOBBYPW_ADMIN_ASK_EVERY_MS of our last claim is a verdict on a copy of an earlier one (the 1 Hz
+	/// re-send): it spends nothing, so copies arriving together cannot use up the claims before the newest is judged (
+	/// jfs r1).
+	template <class RelayNamesUs>
+	LobbyNeedsStep full( Bool judged, Bool mayClaim, UnsignedInt now, RelayNamesUs relayNamesUs )
+	{
+		sawFull = TRUE;
+		if (claims > 0)
+		{
+			if (!judged || !LobbyPasswordAdminAskDue( claimMs, now ))
+				return LOBBYPW_NEEDS_WAIT;
+			if (claims >= LOBBYPW_JOIN_RETRIES)
+				return LOBBYPW_NEEDS_END;
+			claimMs = now;
+			return LOBBYPW_NEEDS_CLAIM;
+		}
+		if (!mayClaim)
+			return LOBBYPW_NEEDS_END;
+		const LobbyNeedsStep step = selfCheck( now, relayNamesUs );
+		if (step == LOBBYPW_NEEDS_CLAIM)
+			claimMs = now;
+		return step;
+	}
+
+	/// GeneralsX: The host said FULL and every claim this join may send is spent: whatever refuses us now (a NEEDS_PASSWORD
+	/// to a claim whose relay ask timed out), the answer to give the player is the full game (jfs r1).
+	/// Not inside the window after the final claim: a refusal there is a copy's, and that claim is still being judged (jfs r3).
+	Bool fullIsLastWord( UnsignedInt now ) const
+	{
+		return sawFull && claims >= LOBBYPW_JOIN_RETRIES && LobbyPasswordAdminAskDue( claimMs, now );
+	}
+
+	/// The relay's word on our own address, before the first claim: LOBBYPW_SELF_CHECKS asks at most, LOBBYPW_ADMIN_ASK_EVERY_MS
+	/// apart. CLAIM on a yes; WAIT inside the window, or on no answer in time with an ask left; END otherwise.
+	template <class RelayNamesUs>
+	LobbyNeedsStep selfCheck( UnsignedInt now, RelayNamesUs relayNamesUs )
+	{
+		if (selfChecks > 0 && !LobbyPasswordAdminAskDue( selfCheckMs, now ))
+			return LOBBYPW_NEEDS_WAIT;
+		if (selfChecks >= LOBBYPW_SELF_CHECKS)
+			return LOBBYPW_NEEDS_END;
+		++selfChecks;
+		selfCheckMs = now;
+		switch (relayNamesUs())
+		{
+			case LOBBYPW_ADMIN_YES:		return LOBBYPW_NEEDS_CLAIM;
+			case LOBBYPW_ADMIN_LATER:	return (selfChecks < LOBBYPW_SELF_CHECKS) ? LOBBYPW_NEEDS_WAIT : LOBBYPW_NEEDS_END;
+			default:					return LOBBYPW_NEEDS_END;
+		}
 	}
 };

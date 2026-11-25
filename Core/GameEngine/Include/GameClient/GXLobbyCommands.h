@@ -132,41 +132,19 @@ extern Color GXLobbyRoleTextColor( GXAssertRole role, Color fallback );
 /// Returns `fallback` for GX_ROLE_PLAYER, so a caller keeps whatever it already decided.
 extern Color GXLobbyRoleNameColor( GXAssertRole role, Color fallback );
 
-/// "HH:MM " (or "9:16PM " where the OS clock is 12-hour) - local wall-clock, and it goes on EVERY line. The cost
-/// is width: the pane word-wraps, so six to eight characters on every line wrap long lines one word sooner.
-/// LOCAL time, not UTC, no timezone suffix. The bare form, used by a line whose speaker is named in the body
-/// (player chat, your own echo); a TAGGED line puts the tag in front of the stamp, see below.
+/// "HH:MM:SS " (or "9:16:05PM " where the OS clock is 12-hour) - local wall-clock, and it goes on EVERY line.
+/// LOCAL time, not UTC, no timezone suffix. In a two-column chat box it is the time cell (GXChatBoxAdd); in a
+/// one-column box it is inline, after the tag when there is one.
 extern UnicodeString GXLobbyTimestamp( void );
-
-// THE TAG GOES BEFORE THE STAMP, and a run of tagged lines prints its prefix once.
-//   1. "[S]04:44 " rather than "04:44 [S] ": the tag leads because it is the field a reader sorts by.
-//   2. A consecutive run sharing one prefix prints it ONCE - see GXLobbyChatRow.
-// The full tag set is exactly two. An untagged row (player chat) keeps the bare stamp.
-
-/// "[S]HH:MM " - a line this client produced, for this player alone. Nobody else sees it.
-extern UnicodeString GXLobbySystemPrefix( void );
-
-/// "[L]HH:MM " - a line the room produced: a name change, somebody being refused.
-extern UnicodeString GXLobbyRoomPrefix( void );
-
-/// Compose one chat row, printing `prefix` only when it is not a repeat of the row above. Call it IMMEDIATELY
-/// before adding the result to `listbox` as exactly ONE new entry. An EMPTY prefix never folds and closes any
-/// open block. EVERY writer to a lobby chat listbox must come through here, or an unrelated row lands inside a
-/// block. Per-row, not one entry with '\n': a row has ONE colour.
-extern UnicodeString GXLobbyChatRow( GameWindow *listbox, const UnicodeString &prefix,
-									 const UnicodeString &body );
-
-/// Forget any open block. For a screen coming up or going down, so a block cannot span a visit.
-extern void GXLobbyChatRowReset( void );
 
 // GeneralsX @feature The chat boxes: a gray time column beside the words, the same on every chat screen.
 //
 /// Give a chat listbox its time column. Call once, when the screen creates the box, before its first
 /// row (it empties the box). FALSE leaves it one column: the time then goes inline, in the line's colour.
 extern Bool GXChatBoxUseTimeColumn( GameWindow *listbox );
-/// One chat row: the time, then `body`. `tag` is empty for somebody talking, "[S]" for a notice this
-/// client raised, "[L]" for one the room sent (a run of notices prints its tag and time once).
-/// Returns the row index, or -1. EVERY writer to a chat box comes through here.
+/// One chat row: the time (and the tag after it, in the time column), then `body`. `tag` is empty for
+/// somebody talking, "[S]" for a notice this client raised, "[L]" for one the room sent. Every line is its
+/// own row with its own stamp. Returns the row index, or -1. EVERY writer to a chat box comes through here.
 extern Int GXChatBoxAdd( GameWindow *listbox, const UnicodeString &tag, const UnicodeString &body, Color color );
 /// Move rows that another writer added without a column (they land in the time column) into the text
 /// column, as "[S]" notices. For code this branch cannot change.

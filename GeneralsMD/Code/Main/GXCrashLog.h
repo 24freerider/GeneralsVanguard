@@ -48,6 +48,20 @@ bool GXCrashLog_Install(const char *dir, const char *build);
 bool GXCrashLog_Write(const char *reason, void *const *frames, int n);
 
 /**
+ * WHERE AND ON WHAT (GeneralsX: wh1ter0se f419, 0.9.81). The block of header lines every later log
+ * carries between time: and backtrace:, already formatted by the engine ("spec: gpu=...\nmatch: skirmish\n...", the grammar
+ * tools/admin/ingest/crash.js CONTEXT admits). Copied; cut at its last whole line past the buffer. NOT signal-safe, so the
+ * engine calls it outside any handler, when the match or the hardware changes (GXReplayDiag.cpp gxCrashContextPoll). The
+ * handler reads a whole copy: two buffers, the one being written is never the one the handler is given.
+ */
+void GXCrashLog_SetContext(const char *lines);
+
+/**
+ * The logic frame and its tick rate, written as "frame: <n> hz <hz>". Two stores, so any thread, any time; 0 Hz writes no line.
+ */
+void GXCrashLog_SetFrame(unsigned frame, unsigned hz);
+
+/**
  * Strip every directory from every path in s[0..n), in place: a token (split on whitespace and
  * ()[]<>"',;=) that contains '/' or '\\' keeps only what follows the last one.
  * "/home/me/GX/GeneralsXZH(+0x1)" -> "GeneralsXZH(+0x1)". Returns the new length.

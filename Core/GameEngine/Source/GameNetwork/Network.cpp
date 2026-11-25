@@ -273,6 +273,7 @@ protected:
 	int64_t m_lastFrameDelay;	///< GeneralsX: the delay timeForNewFrame last used (self-slug included), for getPacerFramesDue
 	int64_t m_nextFrameTime;														///< When did we execute the last frame?  For slugging the GameLogic...
 
+	UnsignedInt m_leftTime;																		///< GeneralsX: timeGetTime() when NETLOCALSTATUS_LEFT was set, for endOfGameCheck
 	Bool m_frameDataReady;																		///< Is the frame data for the next frame ready to be executed by TheGameLogic?
 	Bool m_isStalling;
 
@@ -416,6 +417,7 @@ void Network::init()
 	#endif
 	m_nextFrameTime = 0;
 	m_lastFrameDelay = 0;
+	m_leftTime = 0;
 	m_sawCRCMismatch = FALSE;
 	m_checkCRCsThisFrame = FALSE;
 
@@ -599,7 +601,11 @@ void Network::GetCommandsFromCommandList() {
 		next = msg->next();
 		if (isMessageTypeWithinNetworkRange(msg->getType())) { // Is this something we should be sending to the other players?
 			if (m_localStatus == NETLOCALSTATUS_INGAME) {
-				if (msg->getType() >= GameMessage::MSG_GX_CHEAT_GIVE_MONEY && msg->getType() <= GameMessage::MSG_GX_CHEAT_DELETE_OBJECTS)
+				if ((msg->getType() >= GameMessage::MSG_GX_CHEAT_GIVE_MONEY && msg->getType() <= GameMessage::MSG_GX_CHEAT_DELETE_OBJECTS)
+#if RTS_ZEROHOUR
+						|| msg->getType() == GameMessage::MSG_GX_CHEAT_FIRE_POWER	// GeneralsX: the Debug menu's Powers tab
+#endif
+					)
 					gxSealAdminOrder(msg, (Int)m_conMgr->getLocalPlayerID());
 				m_conMgr->sendLocalGameMessage(msg, getExecutionFrame());
 			}
@@ -694,6 +700,13 @@ Bool Network::processCommand(GameMessage *msg)
 		m_localStatus = NETLOCALSTATUS_LEAVING;
 		return TRUE;
 	}
+	// GeneralsX: A leave already under way is not left a second time. The quit menu opens at GAME OVER
+	// (QuitMenu.cpp canOpenQuitMenu), so the end-game timer's exitGame can follow the player's own Exit by a tick: executed
+	// here it would end the match before the PLAYERLEAVE above was ever sent, and leave the others waiting for this slot.
+	// Once it has executed (NETLOCALSTATUS_LEFT) an Exit leaves at once.
+	if ((msg->getType() == GameMessage::MSG_CLEAR_GAME_DATA) && (m_localStatus == NETLOCALSTATUS_LEAVING)) {
+		return TRUE;
+	}
 	return FALSE;
 }
 
@@ -773,6 +786,7 @@ void Network::processFrameSynchronizedNetCommand(NetCommandRef *msg) {
 		if (retval == PLAYERLEAVECODE_LOCAL) {
 			DEBUG_LOG(("Network::processFrameSynchronizedNetCommand - Local player left the game on frame %d.", TheGameLogic->getFrame()));
 			m_localStatus = NETLOCALSTATUS_LEFT;
+			m_leftTime = timeGetTime();
 		} else if (retval == PLAYERLEAVECODE_PACKETROUTER) {
 			DEBUG_LOG(("Network::processFrameSynchronizedNetCommand - Packet router left the game on frame %d", TheGameLogic->getFrame()));
 		} else {
@@ -1184,6 +1198,12 @@ void Network::update()
 			m_frameDataReady = TRUE; // Tell the GameEngine to run the commands for the new frame.
 		}
 	}
+	else if (m_localStatus == NETLOCALSTATUS_LEFT) {
+		// GeneralsX: This player has left the lockstep and waits for its last commands to be acked
+		// (endOfGameCheck). Nobody sends it frames any more, so the logic goes on without them - at the match's rate, as any
+		// other frame, not once per main-loop pass (isFrameDataReady was TRUE on every one of them: 317 ticks/s at 317 fps).
+		m_frameDataReady = timeForNewFrame();
+	}
 	else {
 		// GeneralsX: Keep stall check in nanoseconds on Linux
 		int64_t curTime;
@@ -1233,8 +1253,16 @@ void Network::liteupdate() {
 }
 
 void Network::endOfGameCheck() {
+	// GeneralsX: How long the last commands are still offered once EVERYBODY has left (the match ended for all
+	// of them on one frame, GAME OVER). They are mostly never acked then: each executed leave moved the packet router on and
+	// resent the pending commands to the next peer in line (resendPendingCommands), a peer that has left sends no more acks
+	// (Connection::sendNetCommandMsg) and one that is done is gone. The wait was MaxQuitFlushTime, 30 s of GAME OVER. A peer
+	// that still needs them is at most a run-ahead behind: twice that, and at least 3 s for one whose link is down just now
+	// (Trade-off: one that is down for longer waits for them until its disconnect screen, 5 s; confirming delivery to each
+	// peer would take acks from peers that have left). With anyone still playing the full wait stands: they need this leave.
+	const UnsignedInt flushMs = (UnsignedInt)max(3000, 2000 * m_runAhead / max(1, m_frameRate));
 	if (m_conMgr != nullptr) {
-		if (m_conMgr->canILeave()) {
+		if (m_conMgr->canILeave() || (m_conMgr->hasEveryoneLeft() && timeGetTime() - m_leftTime > flushMs)) {
 			m_conMgr->disconnectLocalPlayer();
 			TheGameLogic->exitGame();
 			m_localStatus = NETLOCALSTATUS_POSTGAME;
@@ -1358,11 +1386,8 @@ Int Network::getPacerFramesDue()
 /**
  * Returns true if the game commands for the next frame have been put on the command list.
  */
-// KNOWN, not fixed: the NETLOCALSTATUS_LEFT term is not paced by timeForNewFrame(). After the local PLAYERLEAVE
-// executes this is TRUE on every main-loop iteration until the game exits, so logic free-runs on unrelayed frames.
-// Fix shape: handle LEFT in Network::update() behind timeForNewFrame() and drop this term.
 Bool Network::isFrameDataReady() {
-	return (m_frameDataReady || (m_localStatus == NETLOCALSTATUS_LEFT));
+	return m_frameDataReady;
 }
 
 Bool Network::isStalling()

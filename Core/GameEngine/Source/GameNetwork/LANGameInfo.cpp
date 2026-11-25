@@ -239,6 +239,9 @@ void LANDisplayGameList( GameWindow *gameListbox, LANGameInfo *gameList )
 			{
 				txtGName.concat(L"]");
 			}
+			// GeneralsX: HOST CHEATS - the list says so before anybody joins (the announce's "HX=1").
+			if( gameList->getGxHostCheats() )
+				txtGName.concat(TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXHostCheatsTag", L"  (cheats)"));
 			Int addedIndex = GadgetListBoxAddEntryText(gameListbox, txtGName, (gameList->isGameInProgress())?gameInProgressColor:gameColor, -1, -1);
 			GadgetListBoxSetItemData(gameListbox, (void *)gameList, addedIndex, 0 );
 
@@ -290,6 +293,7 @@ Bool ParseGameOptionsString(LANGameInfo *game, AsciiString options)
 	Bool wasInGame = oldLocalSlotNum >= 0;
 //	Int hadMap = wasInGame && game->getSlot(oldLocalSlotNum)->hasMap();
 	AsciiString oldMap = game->getMap();
+	const Bool oldHostCheats = game->getGxHostCheats();	// GeneralsX: host cheats - an announce can change them too
 	UnsignedInt oldMapCRC, newMapCRC;
 	oldMapCRC = game->getMapCRC();
 
@@ -315,7 +319,8 @@ Bool ParseGameOptionsString(LANGameInfo *game, AsciiString options)
 		{
 //			Int hasMap = game->getSlot(newLocalSlotNum)->hasMap();
 			newMapCRC = game->getMapCRC();
-			if ( (oldMapCRC ^ newMapCRC)/*(hasMap ^ hadMap)*/ || (!wasInGame && isInGame) )
+			if ( (oldMapCRC ^ newMapCRC)/*(hasMap ^ hadMap)*/ || (!wasInGame && isInGame)
+					|| oldHostCheats != game->getGxHostCheats() )
 			{
 				// it changed.  send it
 				TheLAN->RequestHasMap();

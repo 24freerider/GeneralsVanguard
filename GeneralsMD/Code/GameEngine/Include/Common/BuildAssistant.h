@@ -38,6 +38,8 @@
 
 // FORWARD DECLARATIONS ///////////////////////////////////////////////////////////////////////////
 class ThingTemplate;
+#include <vector>
+
 class Player;
 class Object;
 
@@ -93,6 +95,8 @@ enum LegalBuildCode CPP_11(: Int)
 	LBC_SHROUD,
 	LBC_TOO_CLOSE_TO_SUPPLIES,
 	LBC_GENERIC_FAILURE,
+	LBC_TOO_CLOSE_TO_ENEMY,					///< GeneralsX: Pro Rules - within GXProRules::ENEMY_CLEARANCE of an enemy building
+	LBC_TOO_MANY_DERRICK_DEFENSES,	///< GeneralsX: Pro Rules - the player's own towers round this oil derrick group are full
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -146,6 +150,10 @@ public:
 																	 const Coord3D *start, const Coord3D *end, Real angle,
 																	 Player *owningPlayer );
 
+	/// GeneralsX: PRO RULES placement (NO_BUILD_NEAR_ENEMY, TWO_DEFENCES_PER_DERRICK), asked last by isLocationLegalToBuild and
+	/// by the skirmish AI before it picks a build-list entry. Simulation state only.
+	LegalBuildCode gxProRulesPlacement( const Coord3D *worldPos, const ThingTemplate *build, const Player *owner ) const;
+
 	/// query if we can build at this location
 	virtual LegalBuildCode isLocationLegalToBuild( const Coord3D *worldPos,
 																								 const ThingTemplate *build,
@@ -191,6 +199,7 @@ public:
 	void xferTheSellList(Xfer *xfer );
 
 protected:
+
 
 	/// some objects will be "cleared" automatically when constructing
 	Bool isRemovableForConstruction( Object *obj );

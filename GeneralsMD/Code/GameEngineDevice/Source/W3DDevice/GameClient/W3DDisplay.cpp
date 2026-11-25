@@ -94,6 +94,7 @@ static void drawFramerateBar();
 #include "W3DDevice/Common/W3DConvert.h"
 #include "W3DDevice/GameClient/GxDepthShot.h"
 #include "W3DDevice/GameClient/GXReplayDiagDevice.h"
+#include "GameClient/GXBenchmark.h"
 #include "GameClient/GXReplayDiag.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
 #include "W3DDevice/GameClient/W3DGameClient.h"
@@ -136,6 +137,7 @@ static void drawFramerateBar();
 #include "GameLogic/GameLogic.h"
 #include "GameClient/GXReplayStrip.h"	// GeneralsX: passRenders, the replay fast mode's draws
 #include "GameClient/GXRenderSplit.h"	// GeneralsX: render-split step 6: light pulses from the tick
+#include "GameClient/SaveLoadFeedback.h"	// GeneralsX: TheGXCrashContextRefresh, the crash log names the device once it exists
 #include "W3DDevice/GameClient/GXCap.h"	// GeneralsX: GXCAP capture hook
 extern void skyBoxMapReset();	// W3DWater.cpp
 #include "W3DDevice/GameClient/GxNativeInstall.h"	// GeneralsX: GX_RENDERER=native session switch
@@ -1596,6 +1598,11 @@ void W3DDisplay::init()
 			fprintf(stderr, "ERROR: WW3D::Init() failed with %s - DirectX8/DXVK initialization error\n", error_name);
 			throw ERROR_INVALID_D3D;	//failed to initialize.  User probably doesn't have DX 8.1
 		}
+		// GeneralsX: The D3D8 interface exists: a crash creating the device below still names the
+		// renderer and the adapter (lead); refreshed again once Set_Render_Device has made the device.
+		if (TheGXCrashContextRefresh != nullptr)
+			TheGXCrashContextRefresh(GX_CRASH_REFRESH_NOW);
+
 
 		// GeneralsX @bugfix felipebraz 16/02/2026 Show window after DirectX8/DXVK initialized
 		#ifndef _WIN32
@@ -1827,6 +1834,11 @@ void W3DDisplay::init()
 			DEBUG_CRASH( ("Unable to set render device") );
 			return;
 		}
+		// GeneralsX: The device exists now (Set_Render_Device, not WW3D::Init, made it:
+		// ): every later crash log names the graphics card, its driver and the mode, not only one after the
+		// first client frame.
+		if (TheGXCrashContextRefresh != nullptr)
+			TheGXCrashContextRefresh(GX_CRASH_REFRESH_NOW);
 		WW3D::Set_Texture_Bitdepth(getBitDepth());
 
 		#ifdef SAGE_USE_SDL3
@@ -3082,6 +3094,14 @@ void W3DDisplay::draw()
 	updateAverageFPS();
 
 	extern HWND ApplicationHWnd;
+	// GeneralsX: the boards' 0 fps (Display::getBoardFps). IsIconic is a stub off Windows (wnd_compat.h), so SDL says
+	// whether the window is minimised there; this only labels the figure - the drawing below is unchanged.
+	Bool sdlMinimised = FALSE;
+#if defined(SAGE_USE_SDL3) && !defined(_WIN32)
+	extern SDL_Window* TheSDL3Window;
+	sdlMinimised = TheSDL3Window != nullptr && (SDL_GetWindowFlags(TheSDL3Window) & SDL_WINDOW_MINIMIZED) != 0;
+#endif
+	m_drawSuspended = (ApplicationHWnd && ::IsIconic(ApplicationHWnd)) || sdlMinimised || GX_IsRenderSuspended();
 	if (ApplicationHWnd && ::IsIconic(ApplicationHWnd)) {
 		// GeneralsX: Idea of upstream efe3d03e6: in Zero Hour this function
 		// owns the only per-frame particle update, and a network match keeps simulating while
@@ -3542,6 +3562,7 @@ AGAIN:
 				WW3D::End_Render();	// the Present hook marks flush (before Present) and pres (after)
 				gxRenderCompleted = TRUE;	// see the [GXDRAW] note on the declaration
 				gxReplayDiagFrameDrawn();
+				gxBenchmarkFrameDrawn();	// GeneralsX: the launcher benchmark times this frame (GXBenchmark.inl)
 				gxShotDrawRendered();	// GeneralsX: GX_SHOT reads only a rendered frame (GameClient.cpp)
 			}
 			else

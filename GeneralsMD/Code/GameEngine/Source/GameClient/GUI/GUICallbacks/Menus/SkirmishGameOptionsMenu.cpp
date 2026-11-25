@@ -44,6 +44,10 @@
 #include "GameClient/AnimateWindowManager.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/CodeGui.h"		// the slot rows past what the .wnd authors are built in code
+#include "GameClient/GXProRulesPanel.h"	// GeneralsX: Pro Rules box + panel
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules
+static void skirmishProRulesCreate( GameWindow *checkBoxLimitSuperweaponsIn, GameWindow *start, GameWindow *back,
+	GameWindow *mapDisplay, GameWindow *screen );	// GeneralsX: Pro Rules
 #include "GameClient/WindowLayout.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/Shell.h"
@@ -64,12 +68,15 @@
 
 #include "Common/MultiplayerSettings.h"
 #include "GameClient/GameText.h"
+#include "GameClient/GXQuickSetup.inl"
 #include "GameClient/ExtendedMessageBox.h"
 #include "GameClient/MessageBox.h"
 #include "GameNetwork/GameInfo.h"
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/IPEnumeration.h"
 #include "WWDownload/Registry.h"
+#include <algorithm>
+#include <vector>
 
 
 SkirmishGameInfo *TheSkirmishGameInfo = nullptr;
@@ -133,6 +140,9 @@ static GameWindow *textEntryMapDisplay = nullptr;
 static GameWindow *buttonReset = nullptr;
 static GameWindow *windowMap = nullptr;
 static GameWindow *textEntryPlayerName = nullptr;
+static NameKeyType textEntryQuickSetupID = NAMEKEY_INVALID;
+static GameWindow *textEntryQuickSetup = nullptr;
+static GameWindow *staticTextQuickSetupHint = nullptr;
 static GameWindow *checkBoxLimitSuperweapons = nullptr;
 // GeneralsX: Limit Armies ("O=Y"), built above Limit Superweapons in
 // InitSkirmishGameGadgets - the retail layout has no such control. Matched by pointer, not id.
@@ -1211,6 +1221,39 @@ static void handleLimitSuperweaponsClick()
 //-------------------------------------------------------------------------------------------------
 /** Initialize the Gadgets Options Menu */
 //-------------------------------------------------------------------------------------------------
+// GeneralsX: the quick setup line and its hint sit BEHIND every seat column. A lower seat's open
+// drop-down hangs over them (opening a combo shows its list but never raises the combo), and they must neither cover its
+// entries nor take their clicks. `w` goes right after the seat column's window that is lowest among its siblings.
+static void skirmishQuickSetupBehindSeats( GameWindow *w, const char *const *cols, Int colCount )
+{
+	GameWindow *owner = ( w != nullptr ) ? w->winGetParent() : nullptr;
+	if( owner == nullptr )
+		return;
+	std::vector<GameWindow *> seats;		// the owner's children that are, or hold, a seat column's window
+	for( Int c = 0; c < colCount; ++c )
+		for( Int r = 0; r < MAX_SLOTS; ++r )
+		{
+			AsciiString name;
+			name.format( cols[ c ], r );
+			GameWindow *s = TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( name ) );
+			while( s != nullptr && s->winGetParent() != owner )
+				s = s->winGetParent();
+			if( s != nullptr && s != w )
+				seats.push_back( s );
+		}
+	GameWindow *last = nullptr;
+	for( GameWindow *k = owner->winGetChild(); k != nullptr; k = k->winGetNext() )
+		if( std::find( seats.begin(), seats.end(), k ) != seats.end() )
+			last = k;
+	if( last == nullptr )
+		return;
+	TheWindowManager->unlinkChildWindow( w );
+	if( last->winGetNext() != nullptr )
+		TheWindowManager->insertWindowAheadOf( w, last->winGetNext() );
+	else
+		TheWindowManager->addWindowToParentAtEnd( w, owner );
+}
+
 void InitSkirmishGameGadgets()
 {
 	//Initialize the gadget IDs
@@ -1269,9 +1312,52 @@ void InitSkirmishGameGadgets()
 		}
 	}
 
+	// GeneralsX: PRO RULES - in the action row, between PLAY GAME and BACK.
+	skirmishProRulesCreate( checkBoxLimitSuperweapons, buttonStart, buttonExit, textEntryMapDisplay, parentSkirmishGameOptions );
+
 	textEntryPlayerNameID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:TextEntryPlayerName" );
   textEntryPlayerName = TheWindowManager->winGetWindowFromId( nullptr, textEntryPlayerNameID );
 	DEBUG_ASSERTCRASH(textEntryPlayerName, ("Could not find the textEntryPlayerName" ));
+
+	// GeneralsX: The quick setup line, in the empty band between the seat rows and Game Speed.
+	// The authored rows are what it lines up with, read before CodeGuiRowsScrollSetup moves anything: the field runs from
+	// the first column to the end of the team column and its scroll bar, and starts under the last authored row. Positions
+	// are parent-relative, so they are measured here, never scaled from the screen. The field wears the player name's art;
+	// the hint under it says what a line did or the one word it did not understand.
+	Int nameX = 0, nameY = 0, nameW = 0, nameH = 0;
+	textEntryPlayerName->winGetPosition( &nameX, &nameY );
+	textEntryPlayerName->winGetSize( &nameW, &nameH );
+	GameWindow *firstCombo = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:ComboBoxPlayer1" ) );
+	GameWindow *teamCombo = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:ComboBoxTeam0" ) );
+	Int rowX = 0, rowY = nameY + nameH, teamX = 0, teamY = 0, teamW = 0, teamH = 0;
+	if( firstCombo != nullptr )
+		firstCombo->winGetPosition( &rowX, &rowY );
+	if( teamCombo != nullptr )
+	{
+		teamCombo->winGetPosition( &teamX, &teamY );
+		teamCombo->winGetSize( &teamW, &teamH );
+	}
+	const Int rowsBottom = nameY + ( rowY - nameY ) * 8;
+	const Int entryY = rowsBottom + CodeGuiScaleY( 3 );
+	const Int entryH = CodeGuiScaleY( 19 );
+	const Int entryW = teamX + teamW + CodeGuiScaleX( 11 ) - nameX;
+	textEntryQuickSetupID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:TextEntryQuickSetup" );
+	textEntryQuickSetup = CodeGuiTextEntryLike( textEntryPlayerName,
+		"SkirmishGameOptionsMenu.wnd:TextEntryPlayerName", "SkirmishGameOptionsMenu.wnd:TextEntryQuickSetup",
+		nameX, entryY, entryW, entryH, 120, 14 );
+	if( textEntryQuickSetup != nullptr )
+	{
+		CodeGuiFitFontToHeight( textEntryQuickSetup, entryH );	// 14 pt is for 1080p: at 800x600 a 19 px field clips it
+		GadgetTextEntrySetPlaceholder( textEntryQuickSetup, UnicodeString( L"1v31 hard autopos" ) );
+	}
+	staticTextQuickSetupHint = CodeGuiLabel( textEntryPlayerName->winGetParent(),
+		nameX + CodeGuiScaleX( 2 ), entryY + entryH + CodeGuiScaleY( 1 ), entryW, CodeGuiScaleY( 11 ),
+		"SkirmishGameOptionsMenu.wnd:StaticTextQuickSetupHint", L"Quick setup: type a line like the example and press Enter", FALSE, 11 );
+	if( staticTextQuickSetupHint != nullptr )
+		CodeGuiFitFontToHeight( staticTextQuickSetupHint, CodeGuiScaleY( 11 ) );
+	if( staticTextQuickSetupHint != nullptr )
+		staticTextQuickSetupHint->winSetEnabledTextColors( TheWindowManager->winMakeColor( 175, 175, 175, 255 ),
+																												TheWindowManager->winMakeColor( 0, 0, 0, 255 ) );
 
 	windowMap = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions,windowMapID  );
 	DEBUG_ASSERTCRASH(windowMap, ("Could not find the SkirmishGameOptionsMenu.wnd:MapWindow" ));
@@ -1296,6 +1382,8 @@ void InitSkirmishGameGadgets()
 														TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:ListboxInfo" ) ),
 													textEntryPlayerName );
 	CodeGuiRowsEnsure( parentSkirmishGameOptions, "SkirmishGameOptionsMenu.wnd:ButtonMapStartPosition%d", MAX_SLOTS, CODEGUI_ROWS_FREE );
+	skirmishQuickSetupBehindSeats( textEntryQuickSetup, skirmishSeatColumns, (Int)( sizeof( skirmishSeatColumns ) / sizeof( skirmishSeatColumns[ 0 ] ) ) );
+	skirmishQuickSetupBehindSeats( staticTextQuickSetupHint, skirmishSeatColumns, (Int)( sizeof( skirmishSeatColumns ) / sizeof( skirmishSeatColumns[ 0 ] ) ) );
 
 	Int i = 0;
 	for (; i < MAX_SLOTS; i++)
@@ -1587,6 +1675,15 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 
   TheSkirmishGameInfo->setStartingCash( prefs.getStartingCash() );
   TheSkirmishGameInfo->setSuperweaponRestriction( prefs.getSuperweaponRestricted() ? 1 : 0 );
+	{
+		// GeneralsX: PRO RULES - the player's last rules, read with the lobby's strict parser; off otherwise.
+		UnsignedInt proRules = 0;
+		SkirmishPreferences::const_iterator it = prefs.find( "ProRules" );
+		if( it == prefs.end() || !GXProRules::parse( it->second.str(), it->second.getLength(), &proRules ) )
+			proRules = 0;
+		TheSkirmishGameInfo->setGxProRules( proRules );
+		GXProRulesPanel::sync( proRules, TRUE );
+	}
   // GeneralsX: Remembered like Limit Superweapons. The faction lists were
   // filled in InitSkirmishGameGadgets before this was known, so they are rebuilt here, and any slot
   // the saved slot list put on a general goes back to Random.
@@ -1698,6 +1795,7 @@ static void shutdownComplete( WindowLayout *layout )
 //-------------------------------------------------------------------------------------------------
 void SkirmishGameOptionsMenuShutdown( WindowLayout *layout, void *userData )
 {
+	GXProRulesPanel::destroy();	// GeneralsX: PRO RULES - its windows go with the screen
 	SignalUIInteraction(SHELL_SCRIPT_HOOK_SKIRMISH_CLOSED);
 
 	TheMouse->setCursor(Mouse::ARROW);
@@ -1801,6 +1899,43 @@ WindowMsgHandledType SkirmishGameOptionsMenuInput( GameWindow *window, UnsignedI
 //-------------------------------------------------------------------------------------------------
 /** Skirmish Game Options menu window system callback */
 //-------------------------------------------------------------------------------------------------
+/// Enter in the quick setup line. A refused line stays in the box to be fixed; an applied one clears, so the example comes back.
+static void skirmishApplyQuickSetup()
+{
+	if( textEntryQuickSetup == nullptr || TheSkirmishGameInfo == nullptr )
+		return;
+	UnicodeString typed = GadgetTextEntryGetText( textEntryQuickSetup );
+	typed.trim();
+	if( typed.isEmpty() )
+		return;
+
+	AsciiString ascii;
+	ascii.translate( typed );
+	GXQuickSetupSpec spec;
+	std::string error;
+	UnicodeString line;
+	Bool aiFlipped[ MAX_SLOTS ];
+	Bool ok = gxqsParse( ascii.str(), spec, error ) ? TRUE : FALSE;
+	if( ok )
+		ok = gxqsApply( spec, TheSkirmishGameInfo, 0, line, aiFlipped );
+	else
+		line.translate( AsciiString( error.c_str() ) );
+
+	if( ok )
+	{
+		skirmishRefreshArmyCombos();
+		updateSkirmishGameOptions();
+		skirmishUpdateSlotList();
+		GadgetTextEntrySetText( textEntryQuickSetup, UnicodeString::TheEmptyString );
+	}
+	if( staticTextQuickSetupHint != nullptr )
+	{
+		const Color color = ok ? TheWindowManager->winMakeColor( 150, 230, 120, 255 ) : TheWindowManager->winMakeColor( 255, 190, 80, 255 );
+		staticTextQuickSetupHint->winSetEnabledTextColors( color, TheWindowManager->winMakeColor( 0, 0, 0, 255 ) );
+		GadgetStaticTextSetText( staticTextQuickSetupHint, line );
+	}
+}
+
 WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 														 WindowMsgData mData1, WindowMsgData mData2 )
 {
@@ -1888,6 +2023,9 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 ///				static NameKeyType buttonResetFPSID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:ButtonResetFPS" );
 				if(buttonPushed)
 					break;
+				// GeneralsX: PRO RULES - the box opens or closes the rules panel (its rows report to the panel itself).
+				if( GXProRulesPanel::handleSelected( control ) )
+					break;
 				if ( controlID == buttonExitID )
 				{
 					buttonPushed = TRUE;
@@ -1912,6 +2050,7 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 //				}
 				else if ( controlID == buttonSelectMapID )
 				{
+					GXProRulesPanel::close();	// GeneralsX: the map picker opens over the screen
 					sandboxOk = FALSE;
 					//buttonBack->winEnable( false );
 					skirmishMapSelectLayout = TheWindowManager->winCreateLayout( "Menus/SkirmishMapSelectMenu.wnd" );
@@ -2027,6 +2166,12 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
       {
         GameWindow *control = (GameWindow *)mData1;
 				Int controlID = control->winGetWindowId();
+        if( controlID == textEntryQuickSetupID )
+        {
+          if( msg == GEM_EDIT_DONE )
+            skirmishApplyQuickSetup();
+          break;
+        }
         if( controlID == textEntryPlayerNameID)
         {
           TheSkirmishGameInfo->getSlot(0)->setName(GadgetTextEntryGetText(textEntryPlayerName));
@@ -2040,6 +2185,59 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 			return MSG_IGNORED;
 	}
 	return MSG_HANDLED;
+}
+
+// GeneralsX: PRO RULES (Common/GXProRules.h, GameClient/GXProRulesPanel.h) in a skirmish: the player is the host, so the box always
+// opens the rules for editing; the computer players are held to the same doors. Remembered in SkirmishPreferences like Limit Armies.
+static void skirmishProRulesChanged( UnsignedInt mask )
+{
+	if( TheSkirmishGameInfo == nullptr )
+		return;
+	TheSkirmishGameInfo->setGxProRules( mask );
+	SkirmishPreferences prefs;
+	char value[ GXProRules::WIRE_MAX ];
+	prefs[ "ProRules" ] = ( GXProRules::format( mask, value, sizeof( value ) ) > 0 ) ? value : "0";
+	prefs.write();
+	GXProRulesPanel::sync( mask, TRUE );
+}
+
+/// Build the Pro Rules box in the action row, centred in the free stretch between PLAY GAME and BACK. Retail's skirmish layout
+/// (SkirmishGameOptionsMenu.wnd, 800x600, every gadget scales with it) has no room beside Starting Cash or above Limit Armies,
+/// and the only gadgets authored between those two buttons (ButtonResetFPS, ButtonReset) are HIDDEN. Measured from the live
+/// gadgets, so it holds at every resolution; built only where it fits, with a stderr line when it does not.
+static void skirmishProRulesCreate( GameWindow *checkBoxLimitSuperweaponsIn, GameWindow *start, GameWindow *back,
+	GameWindow *mapDisplay, GameWindow *screen )
+{
+	GameWindow *parent = checkBoxLimitSuperweaponsIn != nullptr ? checkBoxLimitSuperweaponsIn->winGetParent() : nullptr;
+	if( parent == nullptr || start == nullptr || back == nullptr )
+		return;
+	// screen positions, so the buttons need not share the box's parent
+	Int px = 0, py = 0, stx = 0, sty = 0, stw = 0, sth = 0, bx = 0, by = 0, bw = 0, bh = 0, cw = 0, ch = 0;
+	parent->winGetScreenPosition( &px, &py );
+	start->winGetScreenPosition( &stx, &sty );
+	start->winGetSize( &stw, &sth );
+	back->winGetScreenPosition( &bx, &by );
+	back->winGetSize( &bw, &bh );
+	checkBoxLimitSuperweaponsIn->winGetSize( &cw, &ch );
+	// gap and minimum from the live template (152 x 24 authored), not the display: they scale exactly as the layout does
+	const Int gap = CodeGuiAtLeast( ch / 3, 4 );
+	const Int left = stx + stw + gap, right = bx - gap;
+	const Int w = right - left < cw ? right - left : cw;	// Limit Superweapons' own width when the stretch allows
+	if( w < cw / 2 )
+	{
+		fprintf( stderr, "[GXPRORULES] skirmish: no room for the Pro Rules box in the action row (%d px)\n", right - left );
+		return;
+	}
+	const Int x = left + ( right - left - w ) / 2 - px;
+	const Int y = by + ( bh - ch ) / 2 - py;
+	GXProRulesPanel::Looks looks;
+	looks.checkbox = checkBoxLimitSuperweaponsIn;
+	looks.frame = parent;
+	looks.title = TheWindowManager->winGetWindowFromId( screen,
+		TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:StaticTextMapPreview" ) );
+	looks.caption = mapDisplay;
+	looks.floor = start;	// the panel stays above the action row: PLAY GAME, BACK and this box stay in reach
+	GXProRulesPanel::create( looks, x, y, w, "SkirmishGameOptionsMenu.wnd", skirmishProRulesChanged );
 }
 
 void populateSkirmishBattleHonors()

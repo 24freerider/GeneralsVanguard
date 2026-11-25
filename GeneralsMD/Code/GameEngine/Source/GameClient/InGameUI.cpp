@@ -78,6 +78,7 @@
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/GXMessageCoalesce.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/HintSpy.h"
 #include "GameClient/GXNoShroud.h"
 #include "GameClient/GXSpectatorFeed.h"
 #include "GameClient/GXRenderSplit.h"	// GeneralsX: render-split step 1
@@ -499,7 +500,7 @@ void SuperweaponInfo::setText(const UnicodeString& name, const UnicodeString& ti
 // ------------------------------------------------------------------------------------------------
 // GeneralsX: A superweapon time's colour: the players bar's lift (brightenForText, 35% toward white), so a row is the colour of
 // that player's name in the bar and the dark colours read on dark ground (16/11/2026; no text has a shadow or an
-// outline). Near-black keeps its stronger text lift (GXTextColor.h). m_color stays raw.
+// outline, owner 04/10). Near-black keeps its stronger text lift (GXTextColor.h). m_color stays raw.
 static Color gxSwTextColor( Color c )
 {
 	return gxIsNearBlack( c ) ? gxPlayerTextColor( c ) : brightenForText( c );
@@ -756,6 +757,10 @@ void InGameUI::addSuperweapon(Int playerIndex, const AsciiString& powerName, Obj
 	// GeneralsX: called from inside the logic tick, the entry is queued and
 	// added when the tick ends, with the owner's science and colour read now (GXSuperweaponCallState, GXRenderSplit.h).
 	// The draw walks m_superweapons (postDraw); the simulation never reads it back.
+	// GeneralsX: PRO RULES - a silenced silo's missile gets no countdown on anybody's screen and no "missile ready" announcement
+	// (EVA reads this list). The match's mask is fixed at the start, so either thread reads the same answer.
+	if (powerTemplate != nullptr && gxProRulesSilencesPower( powerTemplate->getSpecialPowerType() ))
+		return;
 	GXRenderSplit &split = GXRenderSplit::get();
 	if( split.simSide() )
 	{
@@ -1820,12 +1825,20 @@ InGameUI::InGameUI()
 }
 
 static void gxSpectatorHudFreeStrings();		// GeneralsX: GXSpectatorHud.inl, included at the end of this file
+static Bool gxSpectatorHudOn();
 static void gxSpectatorHudUpdate();		// the General's button state, once per update like retail's ControlBar::update
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 static void gxVoteKickFreeStrings();	// GeneralsX: GXVoteKickHud.inl, included at the end of this file
 static void gxSwMoreFree();	// GeneralsX: the superweapon rows' "+N more" strings, below
+// GeneralsX @feature The net stats panel, GXNetStatsHud.inl, included at the end of this file.
+static Bool gxNetStatsOn();
+static Int gxNetStatsCorner();
+static void gxNetStatsReset();
+static void gxNetStatsFreeStrings();
+static Bool gxNetStatsDraw( Bool online, Bool perfPref, Bool clockPref, Int anchorX, Int anchorY, Int clockBottom,
+	Int *outX, Int *outY, Int *outW, Int *outH );
 
 InGameUI::~InGameUI()
 {
@@ -1841,6 +1854,7 @@ InGameUI::~InGameUI()
 	// free all the display strings if we're
 	removeMilitarySubtitle();
 	gxSpectatorHudFreeStrings();		// GeneralsX: the HUD's cached strings, before TheDisplayStringManager goes
+	gxNetStatsFreeStrings();
 
 	stopMovie();
 	stopCameoMovie();
@@ -2382,7 +2396,6 @@ void InGameUI::handleBuildPlacements()
 					if( m_placeIcon[ i ] == nullptr )
 					{
 						UnsignedInt drawableStatus = DRAWABLE_STATUS_NO_STATE_PARTICLES;
-						drawableStatus |= TheGlobalData->m_objectPlacementShadows ? DRAWABLE_STATUS_SHADOWS : 0;
 						m_placeIcon[ i ] = TheThingFactory->newDrawable( m_pendingPlaceType, drawableStatus );
 					}
 
@@ -2495,6 +2508,16 @@ void InGameUI::update()
 		}
 	}
 #endif
+
+	// GeneralsX: GAME OVER of a network match: Esc opens the quit menu there (QuitMenu.cpp canOpenQuitMenu). Said once,
+	// in the message list; the spectator HUD's chip says it instead, for as long as it lasts.
+	{
+		static Bool s_wasOver = FALSE;
+		const Bool over = TheGameLogic->isInMultiplayerGame() && TheScriptEngine->isGameEnding();
+		if( over && !s_wasOver && !gxSpectatorHudOn() )
+			messageNoFormat( TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXGameOverEsc", L"Press Esc to open the menu and leave the match." ) );
+		s_wasOver = over;
+	}
 
 	/// @todo make sure this code gets called even when the UI is not being drawn
 	if ( m_videoStream && m_videoBuffer )
@@ -2928,8 +2951,8 @@ static DisplayString *gxSwMore( GameFont *font, Int n )
 	}
 	return s_gxSwMore;
 }
-// GeneralsX: Which timers the player wants (Options.ini SuperweaponTimers / SuperweaponTimerSoonSeconds, GXSuperweaponTimers.h)
-// Read at the first countdown frame of each match: the launcher writes the keys between matches. Display state only.
+// GeneralsX: Which timers the player wants (Options.ini SuperweaponTimers / SuperweaponTimerSoonSeconds, GXSuperweaponTimers.h; wh1ter0se
+// ), read at the first countdown frame of each match: the launcher writes the keys between matches. Display state only.
 static GxSwTimersMode s_gxSwMode = GX_SW_TIMERS_ALL;
 static Int s_gxSwSoonSeconds = kGxSwTimerSoonDefault;
 static Bool s_gxSwSettingsRead = FALSE;
@@ -3070,6 +3093,7 @@ void InGameUI::reset()
 	}
 	m_isQuitMenuVisible = FALSE;
 	m_inputEnabled = true;
+	gxPendingRallyReset();	// GeneralsX: a rally point sent in the match that is ending is not this one's (HintSpy.h)
 	// reset the command bar
 	// GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
 	TheControlBar->reset();
@@ -3192,6 +3216,8 @@ void InGameUI::reset()
 	gxVoteKickFreeStrings();	// GeneralsX: the vote banner's cached text goes back to the manager at every match end
 	gxSwMoreFree();
 	s_gxSwSettingsRead = FALSE;	// GeneralsX: the next match reads the timer setting again
+	gxNetStatsFreeStrings();	// GeneralsX: and the net stats panel's; its settings are read again for the next match
+	gxNetStatsReset();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4015,7 +4041,14 @@ void InGameUI::createMoveHint( const GameMessage *msg )
 //-------------------------------------------------------------------------------------------------
 void InGameUI::createAttackHint( const GameMessage *msg )
 {
-
+	// GeneralsX: the target flashes on the click, as a building being garrisoned does, instead of showing nothing until
+	// logic runs the order a run-ahead later (Reforged 44d69189, Olcay Seygan). A force attack on the ground names no object.
+	if( msg->getArgumentCount() < 1 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_OBJECTID )
+		return;
+	const Object *target = TheGameLogic->findObjectByID( msg->getArgument( 0 )->objectID );
+	Drawable *draw = target != nullptr ? target->getDrawable() : nullptr;
+	if( draw != nullptr )
+		draw->flashAsSelected();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4023,7 +4056,7 @@ void InGameUI::createAttackHint( const GameMessage *msg )
 //-------------------------------------------------------------------------------------------------
 void InGameUI::createForceAttackHint( const GameMessage *msg )
 {
-
+	createAttackHint( msg );	// GeneralsX: a unit or building aimed at flashes, as with an attack
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4858,7 +4891,6 @@ void InGameUI::placeBuildAvailable( const ThingTemplate *build, Drawable *buildD
 			{
 				// create a drawable of what we are building to be "attached" at the cursor
 				UnsignedInt drawableStatus = DRAWABLE_STATUS_NO_STATE_PARTICLES;
-				drawableStatus |= TheGlobalData->m_objectPlacementShadows ? DRAWABLE_STATUS_SHADOWS : 0;
 				draw = TheThingFactory->newDrawable( build, drawableStatus );
 			}
 			if (sourceObject)
@@ -5329,7 +5361,26 @@ void InGameUI::postWindowDraw()
 	// new key would sit in Common/, inside the SimID digest. Resends are multiplayer-only, since the counter is
 	// meaningless without a network game. tps is not: the logic rate is local and matters most in singleplayer, but it
 	// is excluded from the shell, whose map advances logic frames.
-	if (m_networkLatencyPointSize > 0 && TheGameLogic->isInMultiplayerGame())
+	// GeneralsX @feature With GXHud.ini NetStats=1 the net stats panel replaces this row during a match
+	// (GXNetStatsHud.inl); the menus keep the row. At the top left it stands where the row stood, so the message list
+	// and the game clock keep off it the same way; anywhere else it is drawn after the clock, to keep under it.
+	const Bool netStatsPanel = !TheGameLogic->isInShellGame() && TheGameLogic->isInGame() && gxNetStatsOn();
+	const Bool netStatsOnline = TheGameLogic->isInMultiplayerGame() && TheNetwork != NULL;
+	const Bool netStatsTopLeft = netStatsPanel && gxNetStatsCorner() == 0;
+	Int nsX = 0, nsY = 0, nsW = 0, nsH = 0;
+	Bool nsDrawn = FALSE;
+	if (netStatsTopLeft)
+	{
+		nsDrawn = gxNetStatsDraw( netStatsOnline, m_renderFpsPointSize > 0, m_systemTimePointSize > 0, hudAnchorX(),
+			hudAnchorY(), 0, &nsX, &nsY, &nsW, &nsH );
+		if (nsDrawn)
+		{
+			hudOffsetX = nsX - hudAnchorX() + nsW + kHudGapPx;
+			hudRowHeight = nsY - hudAnchorY() + nsH;
+		}
+	}
+
+	if (!netStatsPanel && m_networkLatencyPointSize > 0 && TheGameLogic->isInMultiplayerGame())
 	{
 		const Int rowX = hudOffsetX;
 		drawNetworkLatency(hudOffsetX, hudOffsetY);
@@ -5339,7 +5390,7 @@ void InGameUI::postWindowDraw()
 		hudRowHeight = gxHudRowHeight(hudRowHeight, hudOffsetX != rowX, m_networkResendString);
 	}
 
-	if (m_renderFpsPointSize > 0)
+	if (!netStatsPanel && m_renderFpsPointSize > 0)
 	{
 		const Int rowX = hudOffsetX;
 		drawRenderFps(hudOffsetX, hudOffsetY);
@@ -5353,7 +5404,7 @@ void InGameUI::postWindowDraw()
 		hudRowHeight = gxHudRowHeight(hudRowHeight, hudOffsetX != rowX, m_logicRateString);
 	}
 
-	if (m_systemTimePointSize > 0)
+	if (!netStatsPanel && m_systemTimePointSize > 0)
 	{
 		const Int rowX = hudOffsetX;
 		drawSystemTime(hudOffsetX, hudOffsetY);
@@ -5362,9 +5413,9 @@ void InGameUI::postWindowDraw()
 
 	s_gxHudRowBottom = hudRowHeight > 0 ? hudAnchorY() + hudRowHeight : 0;
 	s_gxHudRowTop = hudAnchorY();
-	s_gxHudReadoutsCustom = (m_renderFpsPointSize > 0 && !isAtHudAnchorPos(m_renderFpsPosition))
+	s_gxHudReadoutsCustom = !netStatsPanel && ((m_renderFpsPointSize > 0 && !isAtHudAnchorPos(m_renderFpsPosition))
 		|| (m_systemTimePointSize > 0 && !isAtHudAnchorPos(m_systemTimePosition))
-		|| (m_networkLatencyPointSize > 0 && TheGameLogic->isInMultiplayerGame() && !isAtHudAnchorPos(m_networkLatencyPosition));
+		|| (m_networkLatencyPointSize > 0 && TheGameLogic->isInMultiplayerGame() && !isAtHudAnchorPos(m_networkLatencyPosition)));
 	s_gxHudRowX0 = hudAnchorX();
 	s_gxHudRowX1 = hudAnchorX() + hudOffsetX;
 	if ( (m_gameTimePointSize > 0) && !TheGameLogic->isInShellGame() && TheGameLogic->isInGame() )
@@ -5375,6 +5426,24 @@ void InGameUI::postWindowDraw()
 	{
 		m_gameTimeShiftY = 0;
 		s_gxClockBottom = 0;
+	}
+	if (netStatsPanel && !netStatsTopLeft)
+		nsDrawn = gxNetStatsDraw( netStatsOnline, m_renderFpsPointSize > 0, m_systemTimePointSize > 0, hudAnchorX(),
+			hudAnchorY(), s_gxClockBottom, &nsX, &nsY, &nsW, &nsH );
+	if (nsDrawn)
+	{
+		// No row is drawn while the panel is on, so its rectangle is the panel's AS DRAWN (place() may have clamped or moved
+		// it off the anchor): the message list keeps off it wherever it is.
+		s_gxHudRowTop = nsY;
+		s_gxHudRowBottom = nsY + nsH;
+		s_gxHudRowX0 = nsX;
+		s_gxHudRowX1 = nsX + nsW;
+	}
+	if (nsDrawn && s_gxReadoutCount < GX_READOUT_MAX)
+	{
+		// One rect for the whole panel, so the spectator toasts keep off it like any readout.
+		Int *r = s_gxReadout[ s_gxReadoutCount++ ];
+		r[ 0 ] = nsX; r[ 1 ] = nsY; r[ 2 ] = nsW; r[ 3 ] = nsH;
 	}
 
 	// GeneralsX: SpectatorUI=generalsx replaces the observer table and the banner stack with
@@ -5860,12 +5929,13 @@ void InGameUI::postDraw()
 			const Int segGap = max( 4, fontH * 2 / 3 );	// about two spaces, between powers
 			const Int indent = fontH;						// a continuation line's hanging indent
 
-			// The strings' sizes, once a frame. A power's label rides with its soonest time; widest = the widest time with its label.
-			Int swWidest = 0;
+			// The strings' sizes, once a frame. A power's label rides with its soonest time; swRowWidest = the widest whole row
+			// on one line, with its gaps (the lane beside the shortcut tray must hold it, below).
+			Int swRowWidest = 0;
 			for ( size_t ri = 0; ri < swRows.size(); ++ri )
 			{
 				const GxSwRow &row = swRows[ ri ];
-				Int prevSeg = -1;
+				Int prevSeg = -1, rowW = 0;
 				for ( Int k = row.first; k < row.first + row.count; ++k )
 				{
 					GxSwTime &t = swTimes[ k ];
@@ -5874,14 +5944,18 @@ void InGameUI::postDraw()
 					t.nameW = t.info->gxNameWidth();
 					t.timeW = t.info->gxTimeWidth();
 					t.h = (Int)t.info->getHeight();
-					swWidest = max( swWidest, t.nameW + timeGap + t.timeW );
+					rowW += ( rowW > 0 ? ( t.label ? segGap : timeGap ) : 0 ) + ( t.label ? t.nameW + timeGap : 0 ) + t.timeW;
 				}
+				swRowWidest = max( swRowWidest, rowW );
 			}
 
 			// The block ends above the General's button and the right HUD (ControlBar.wnd:RightHUD, the top of the bar on the right),
 			// or the retail margin if that is higher. Beside the shortcut tray it narrows: above the tray's top it is the
 			// whole block, below it a lane from the same left edge to a gap short of the tray, never under the tray. No lane when the
-			// widest time with its label would not fit in it: the block then ends above the tray.
+			// widest row would not fit in it on one line: the block then ends above the tray (the rest goes to "+N more"). It used
+			// to be the widest single time with its label, and at 1280x720 a 12-player list of Nuke / Uplink / Scud wrapped its last
+			// rows in the lane, "Scud 5:47" alone on a line shifted left (FOLLOWUP_superweapon-lane-wrap-0982; 24/11: no
+			// row may wrap).
 			static const NameKeyType swGeneralKey = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ButtonGeneral" );
 			static const NameKeyType swRightHudKey = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:RightHUD" );
 			Int swFloor = bottomMargin;
@@ -5895,7 +5969,7 @@ void InGameUI::postDraw()
 			if ( gxSwShortcutTrayRect( r ) && r[ 0 ] < swRight && r[ 2 ] > swLeft && r[ 3 ] > startY )
 			{
 				laneTop = min( swFloor, r[ 1 ] - swGap );
-				if ( r[ 0 ] - segGap - swLeft >= swWidest )
+				if ( r[ 0 ] - segGap - swLeft >= swRowWidest )
 					laneRight = r[ 0 ] - segGap;
 				else
 					swFloor = laneTop;
@@ -6399,6 +6473,17 @@ void InGameUI::displayCantBuildMessage( LegalBuildCode lbc )
 		//---------------------------------------------------------------------------------------------
 		case LBC_TOO_CLOSE_TO_SUPPLIES:
 			message( "GUI:CantBuildTooCloseToSupplies" );
+			break;
+
+		//---------------------------------------------------------------------------------------------
+		// GeneralsX: PRO RULES (Common/GXProRules.h) - the two placement rules say why the ghost is red
+		case LBC_TOO_CLOSE_TO_ENEMY:
+			message( TheGameText->FETCH_OR_SUBSTITUTE( "GUI:CantBuildTooCloseToEnemy", L"Pro Rules: can't build this close to an enemy building." ) );
+			break;
+
+		//---------------------------------------------------------------------------------------------
+		case LBC_TOO_MANY_DERRICK_DEFENSES:
+			message( TheGameText->FETCH_OR_SUBSTITUTE( "GUI:CantBuildTooManyDerrickDefenses", L"Pro Rules: you already have two defences by these oil derricks." ) );
 			break;
 
 		//---------------------------------------------------------------------------------------------
@@ -8223,17 +8308,21 @@ WindowMsgHandledType IdleWorkerSystem( GameWindow *window, UnsignedInt msg,
 }
 
 
+// GeneralsX: Frames DRAWN (Display::getDrawnFps): the readout's figure. Your own Tab-board row shows this PC's board
+// figure (Display::getBoardFps) - the readout's last one while it runs - and so does every other player's board for this
+// PC: one number for this PC wherever it is shown.
+static UnsignedInt gxDrawnFps() { return (UnsignedInt)TheDisplay->getDrawnFps(); }
+static Int gxOwnFps() { return TheDisplay->getBoardFps(); }
+
 void InGameUI::updateRenderFpsString()
 {
-	// GeneralsX: Frames DRAWN: the average counts every main-loop iteration (it feeds the network
-	// rate negotiation, where a tick catch-up pass is real capacity), so the share that skipped its draw for catch-up comes
-	// off here (FramePacer::getCatchUpPassFraction, over the same ~30 iterations).
-	const Real drawnShare = (TheFramePacer != NULL) ? 1.0f - TheFramePacer->getCatchUpPassFraction() : 1.0f;
-	const UnsignedInt renderFps = (UnsignedInt)(TheDisplay->getAverageFPS() * drawnShare + 0.5f);
+	const UnsignedInt renderFps = gxDrawnFps();
+	TheDisplay->noteReadoutFps((Int)renderFps);
 	if (renderFps != m_lastRenderFps)
 	{
+		// GeneralsX: the unit, as "ms" and "tps" beside it carry theirs: a bare number read as anything but frames.
 		UnicodeString fpsStr;
-		fpsStr.format(L"%u", renderFps);
+		fpsStr.format(L"%ufps", renderFps);
 		m_renderFpsString->setText(fpsStr);
 		m_lastRenderFps = renderFps;
 	}
@@ -8348,11 +8437,16 @@ void InGameUI::drawNetworkResends(Int &x, Int &y)
 	const UnsignedInt nowMs = timeGetTime();
 	const UnsignedInt total = TheGxNetRetries;
 
+	// This player has left the lockstep (GAME OVER, or their own exit): what still counts up is the last commands, offered
+	// to peers that are gone. That is the end of the session, not packet loss, so the readout goes back to "--".
+	const Bool left = !TheNetwork->isPlayerConnected(TheNetwork->getLocalPlayerID());
+
 	// Prime, or re-prime after a gap nobody observed. The counters are process-global and free
 	// running, so without this the first window of a match would inherit everything the lobby and
 	// the previous match accumulated - a large, permanent, entirely false reading.
-	if (!m_networkResendPrimed || (nowMs - m_lastNetworkResendSampleMs) >= kHudCounterStaleMs)
+	if (!m_networkResendPrimed || left || (nowMs - m_lastNetworkResendSampleMs) >= kHudCounterStaleMs)
 	{
+		const Bool writeSentinel = !m_networkResendPrimed || m_lastNetworkResends != HUD_COUNTER_NO_SAMPLE;	// as drawLogicRate
 		m_networkResendPrimed = TRUE;
 		std::fill(m_networkResendBuckets, m_networkResendBuckets + NETWORK_RESEND_BUCKETS, 0u);
 		m_networkResendBucketIndex = 0;
@@ -8365,9 +8459,12 @@ void InGameUI::drawNetworkResends(Int &x, Int &y)
 		// freshly created DisplayString is empty, and that path only calls setText when the value
 		// CHANGES - so an unwritten sentinel would leave the slot blank until the first bucket
 		// closed and then shove everything drawn after it sideways.
-		UnicodeString resendStr;
-		resendStr.format(L"-- resent");
-		m_networkResendString->setText(resendStr);
+		if (writeSentinel)
+		{
+			UnicodeString resendStr;
+			resendStr.format(L"-- resent");
+			m_networkResendString->setText(resendStr);
+		}
 	}
 	m_lastNetworkResendSampleMs = nowMs;
 
@@ -8472,7 +8569,7 @@ void InGameUI::drawRenderFps(Int &x, Int &y)
 	if (renderFpsLimit != m_lastRenderFpsLimit)
 	{
 		UnicodeString fpsLimitStr;
-		fpsLimitStr.format(L"[%u]", renderFpsLimit);
+		fpsLimitStr.format(L" [%u]", renderFpsLimit);		// "496fps [500]": the space parts the unit from the limit
 		m_renderFpsLimitString->setText(fpsLimitStr);
 		m_lastRenderFpsLimit = renderFpsLimit;
 	}
@@ -9107,3 +9204,5 @@ void InGameUI::drawPlayerInfoList()
 #include "GXVoteKickHud.inl"
 // GeneralsX: The replay strip, same reason; shares the HUD helpers above.
 #include "GXReplayStrip.inl"
+// GeneralsX @feature The net stats panel, same reason.
+#include "GXNetStatsHud.inl"

@@ -273,6 +273,9 @@ public:
 
   // Check MaxSimultaneousOfType
   Bool canBuildMoreOfType( const ThingTemplate *whatToBuild ) const;
+	/// GeneralsX: PRO RULES (Common/GXProRules.h) - TRUE when the match's rules refuse this player another `tmpl`: banned outright, or
+	/// its Pro Rules cap (the Superweapon General's one cannon) already standing or queued. FALSE when the rules have nothing to say.
+	Bool gxProRulesRefusesBuild( const ThingTemplate *tmpl ) const;
 
 	/// Difficulty level for this player.
 	GameDifficulty getPlayerDifficulty() const;

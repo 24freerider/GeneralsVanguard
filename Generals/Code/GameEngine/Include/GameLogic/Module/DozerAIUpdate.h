@@ -98,6 +98,41 @@ enum DozerBuildSubTask CPP_11(: Int)  // These enums are saved in the game save 
 };
 
 // ------------------------------------------------------------------------------------------------
+/** GeneralsX: A builder keeps the one dock point newTask chose for a BUILD task. When the path
+	* search cannot reach it (a pinched cell between two packed buildings, upstream TheSuperHackers #2157), the move ends
+	* short, the action machine sends the builder back to the SAME point, and that repeats every ~62 frames for ever: the
+	* scaffold sits at 0% with an idle-looking dozer.
+	* This tracks the short arrivals of a builder that is not disabled, at a dock point with no cell it could stand on within
+	* its arrival tolerance (DozerAIUpdate::isUnusableDockPoint) - anything else keeps retail behaviour untouched. A first
+	* one keeps retail behaviour (retry the point); a second in a row at the same
+	* place asks for a new point chosen from where the builder stands, as a resume order would. Only when that has not
+	* reached a dock point after DOZER_MAX_BUILD_REPICKS re-picks AND DOZER_BUILD_GIVE_UP_SECONDS since the first one does
+	* the builder give the task up (the scaffold stays for a later order), so a blockage that clears within that time
+	* never costs the order. Saved with the dozer/worker (xfer version 3); never part of the game CRC. */
+// ------------------------------------------------------------------------------------------------
+enum { DOZER_MAX_BUILD_REPICKS = 3, DOZER_BUILD_GIVE_UP_SECONDS = 30 };
+
+struct DozerBuildStallTracker
+{
+	enum Verdict
+	{
+		RETRY,		///< retail: go back to the same dock point
+		REPICK,		///< choose the dock point again from here
+		GIVE_UP		///< cancel the task, keep the scaffold
+	};
+
+	DozerBuildStallTracker() { reset(); }
+	void reset() { m_shortAt.zero(); m_shortValid = FALSE; m_repicks = 0; m_firstRepickFrame = 0; }
+	Verdict onShortArrival( const Coord3D &here, UnsignedInt frame );	///< a BUILD move ended short of its dock point at 'here'
+	void xfer( Xfer *xfer );
+
+	Coord3D m_shortAt;		///< where the last BUILD move ended short
+	Bool m_shortValid;		///< m_shortAt holds a short arrival not yet answered by a re-pick
+	Int m_repicks;				///< re-picks since this task last reached a dock point
+	UnsignedInt m_firstRepickFrame;	///< logic frame of the first of those re-picks
+};
+
+// ------------------------------------------------------------------------------------------------
 /** This is no longer a leaf behavior.  Someone else needs to combine this
 	* with another major AIUpdate.  So provide an interface to satisfy the people
 	* who look this up by name. */
@@ -146,6 +181,9 @@ public:
 	virtual void internalTaskComplete( DozerTask task ) = 0;					///< set a dozer task as successfully completed
 	virtual void internalCancelTask( DozerTask task ) = 0;						///< cancel this task from the dozer
 	virtual void internalTaskCompleteOrCancelled( DozerTask task ) = 0;	///< this is called when tasks are cancelled or completed
+	// GeneralsX: see DozerBuildStallTracker (upstream TheSuperHackers #2157)
+	virtual Bool onBuildMoveEndedShort() = 0;	///< a BUILD move ended short of its dock point; TRUE = the task was given up
+	virtual void onBuildMoveArrived() = 0;		///< a BUILD move reached its dock point
 
 	/** return a dock point for the action and task (if valid) ... note it can return nullptr
 	if no point has been set for the combination of task and point */
@@ -200,6 +238,7 @@ class DozerAIUpdate : public AIUpdateInterface, public DozerAIInterface
 public:
 	static Bool findGoodBuildOrRepairPosition(const Object* me, const Object* target, Coord3D& positionOut);
 	static Object* findGoodBuildOrRepairPositionAndTarget(Object* me, Object* target, Coord3D& positionOut);
+	static Bool isUnusableDockPoint(Object* me, const Coord3D& pos);	///< GeneralsX: see DozerBuildStallTracker
 
 public:
 
@@ -247,6 +286,8 @@ public:
 	virtual void internalTaskComplete( DozerTask task ) override;					///< set a dozer task as successfully completed
 	virtual void internalCancelTask( DozerTask task ) override;						///< cancel this task from the dozer
 	virtual void internalTaskCompleteOrCancelled( DozerTask task ) override;	///< this is called when tasks are cancelled or completed
+	virtual Bool onBuildMoveEndedShort() override;	///< see DozerAIInterface
+	virtual void onBuildMoveArrived() override { m_buildStall.reset(); }
 
 	/** return a dock point for the action and task (if valid) ... note it can return nullptr
 	if no point has been set for the combination of task and point */
@@ -311,6 +352,7 @@ protected:
 	} m_dockPoint[ DOZER_NUM_TASKS ][ DOZER_NUM_DOCK_POINTS ];
 
 	DozerBuildSubTask m_buildSubTask;		///< for building and actually docking for the build
+	DozerBuildStallTracker m_buildStall;	///< GeneralsX: short arrivals of the BUILD move
 
 private:
 

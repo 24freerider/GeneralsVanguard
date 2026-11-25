@@ -61,6 +61,8 @@
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
+#include "GameClient/CodeGui.h"			// CodeGuiTemplateFont / CodeGuiMapAuthoredRect: the Discord label sits in EA's 800x600 foot band
+#include "GameClient/GadgetStaticText.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/Image.h"
 #include "GameClient/GadgetRadioButton.h"
@@ -89,6 +91,7 @@
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameClient/GXFriendsKey.h"	// GXFriendsKeyOnline
+#include "GameClient/GXBuddyRCData.h"	// GX_RC_PEER_MAX
 #include "GameNetwork/NetworkInterface.h"	// TheNetwork, for GXFriendsKeyHere
 #include "GameNetwork/Transport.h"
 #include "GameNetwork/GXRelaySay.h"
@@ -281,6 +284,101 @@ static NameKeyType comboLobbyGroupRoomsID = NAMEKEY_INVALID;
 
 // Window Pointers ------------------------------------------------------------------------
 static GameWindow *parentWOLLobby = nullptr;
+
+// GeneralsX: "Issues? Discord: whattheactualfu" - always on, bottom-right of the Online lobby
+// Drawn the way the main menu's "Generals Vanguard" mark is (MainMenu.cpp initLabelVersion): the
+// LabelSmall template face with a black border, a static text that takes no input. IN CODE, not in
+// Generals.csf nor a .wnd: a string-table or layout change re-ships the data tier (~243 MB). It lives in the foot
+// band below the lobby's gadget frame, which no list, chat box or button reaches (GadgetParent ends at 564,
+// ButtonBack at 552) - right-aligned from the measured text and the display width, so it is in the corner at
+// 800x600, 1080p and 1440p alike. WHERE in the band (measured's frames, 23/11/2026,
+// finding): the shell art draws a ruler - a bright line with tick marks - across the band at authored y 571-576,
+// and EA's version-line band (560-578) put this label's baseline right on it, so it read struck through. The only
+// dark rows above the ruler (552-558, 560-563) are 6-7 px tall, under the text's ~11, so the label sits fully BELOW
+// the ruler instead, authored 577-595: plain terrain under a faint grid, 4 px clear of the tick line and of the
+// bottom edge at 800x600, 8 and 15 px at 1080p.
+static GameWindow *s_gxDiscordLabel = nullptr;
+
+static void gxDiscordLabelCreate( GameWindow *parent )
+{
+	if (s_gxDiscordLabel != nullptr || parent == nullptr || TheWindowManager == nullptr || TheDisplay == nullptr
+		|| TheDisplayStringManager == nullptr)
+		return;
+
+	const UnicodeString text(L"Issues? Discord: whattheactualfu");
+	GameFont *font = CodeGuiTemplateFont("LabelSmall");
+	if (font == nullptr)
+		font = TheWindowManager->winFindFont("Arial", 8, FALSE);
+	// GeneralsX: bold, in Discord's colour. The bold cut of the same face at the
+	// same size, the way the lobby's presence headers get theirs (gxPresUiInit), so the label's weight follows the layout
+	// scale with the template. Measured BEFORE the probe below: the bold cut is wider.
+	if (font != nullptr && TheFontLibrary != nullptr)
+	{
+		GameFont *bold = TheFontLibrary->getFont(font->nameString, font->pointSize, TRUE);
+		if (bold != nullptr)
+			font = bold;
+	}
+
+	Int textW = 0, textH = 0;
+	DisplayString *probe = TheDisplayStringManager->newDisplayString();
+	if (probe == nullptr)
+		return;
+	probe->setFont(font);
+	probe->setText(text);
+	probe->getSize(&textW, &textH);
+	TheDisplayStringManager->freeDisplayString(probe);
+	if (textW <= 0 || textH <= 0)
+		return;
+
+	// The band and the right margin, mapped from 800x600 as the parser maps a top-level control: y and height are
+	// the rows below the ruler (577-595, see above), the margin is 8 authored px, so the label keeps its place at
+	// every size.
+	Int bandX, bandY, margin, bandH;
+	CodeGuiMapAuthoredRect(0, 577, 8, 595, &bandX, &bandY, &margin, &bandH);
+	// A static text word-wraps at its width less 10 (GadgetStaticText.cpp, the same rule the untrusted-line
+	// fitter mirrors), so the gadget is the text plus that slack plus a 2 px margin each side; the slack sits past
+	// the text's right end, so x is placed from the TEXT's right edge, not the gadget's. Measured 23/11/2026: a
+	// gadget of text + 4 wrapped the label onto two lines and clipped both.
+	const Int pad = 2;
+	const Int wrapSlack = 10;
+	const Int width = textW + wrapSlack + 2 * pad;
+	const Int height = (bandH > textH) ? bandH : textH;
+	const Int x = TheDisplay->getWidth() - margin - pad - textW - pad;
+	const Int y = bandY + (bandH - height) / 2;
+
+	WinInstanceData instData;
+	TextData textData;
+	instData.init();
+	memset(&textData, 0, sizeof(textData));
+	textData.centered = FALSE;
+	textData.centeredVertically = TRUE;
+	textData.leftMargin = pad;
+	textData.topMargin = 0;
+	instData.m_style = GWS_STATIC_TEXT;
+	instData.m_textLabelString = "GXDiscordLabel";
+
+	s_gxDiscordLabel = TheWindowManager->gogoGadgetStaticText(parent, WIN_STATUS_ENABLED | WIN_STATUS_NO_INPUT,
+		x, y, width, height, &instData, &textData, font, FALSE);
+	if (s_gxDiscordLabel == nullptr)
+		return;
+	// Discord Blurple is #5865F2 (discord.com/branding). Measured's 1080p lobby frame (23/11/2026): the foot
+	// band under the label averages (25,25,39), and pure Blurple on it is 3.77:1 - under the 4.5:1 a line this small
+	// needs, 3.2:1 on the band's brighter patches. #7984F5 is Blurple 20% toward white, hue kept (the brand kit's only
+	// published tint, Light Blurple #E0E3FF, is near white and no longer reads as Discord): 5.3:1 on the band, 4.5:1 on
+	// its brightest patches, with the same black border the version line has. Full alpha: the white mark's 240 was a
+	// softening the colour does not want.
+	s_gxDiscordLabel->winSetEnabledTextColors(GameMakeColor(0x79, 0x84, 0xF5, 255), GameMakeColor(0, 0, 0, 255));
+	s_gxDiscordLabel->winSetDisabledTextColors(GameMakeColor(192, 192, 192, 255), GameMakeColor(64, 64, 64, 255));
+	GadgetStaticTextSetText(s_gxDiscordLabel, text);
+}
+
+static void gxDiscordLabelDestroy( void )
+{
+	if (s_gxDiscordLabel == nullptr)
+		return;
+	TheWindowManager->winDestroy(s_gxDiscordLabel);
+	s_gxDiscordLabel = nullptr;
+}
 static GameWindow *buttonBack = nullptr;
 static GameWindow *buttonHost = nullptr;
 static GameWindow *buttonRefresh = nullptr;
@@ -550,6 +648,13 @@ static void relayClaimPersistedNickname()
 // out-of-bounds write (reachable via "/ignore <name>").
 // MUST equal Transport::GX_ROSTER_MAX and relay.js MEMBERS_PER_ROOM; a literal as those are private or in the digest.
 enum { GX_ROOM_SLOTS = 34 };
+/// GeneralsX @feature PEOPLE WHO ARE NOT IN OUR ROOM. Every table below is keyed by a "peer": 1..GX_ROOM_SLOTS is a room
+/// slot, as ever, and the keys above GX_REMOTE_BASE are remote peers - a person known by the HANDLE of their signed-in account
+/// (GXLobbyPresence::sendSocial), who may be in a match, in a game's setup room or in another lobby. A handle never changes
+/// hands, so nothing keyed on a remote peer expires the way a recycled slot's state does (relayIsRemotePeer). The base is past
+/// every address octet, so no slot read off the wire is ever a remote peer.
+enum { GX_REMOTE_BASE = 255, GX_REMOTE_PEERS = 64, GX_PEER_KEYS = GX_REMOTE_BASE + GX_REMOTE_PEERS };
+static_assert((int)GX_PEER_KEYS == (int)GX_RC_PEER_MAX, "the right-click payload and the friends overlay size their tables by GX_RC_PEER_MAX");
 /// Comfortably over the relay's MAX_NICK_LEN (20) and over Transport's own GX_NICK_MAX (24),
 /// which is private. Sized here rather than shared so this file cannot be broken by a change
 /// inside the digest.
@@ -577,44 +682,48 @@ enum { GX_LOBBY_ROOM_MAX = 32 };
 //
 // This is the FALLBACK path now. A slot whose durable id is known is ignored durably instead, in
 // the store, and the two are checked in that order - see relaySlotIsIgnored.
-static Bool s_ignoreSlot[GX_ROOM_SLOTS + 1];
-static char s_ignoreNick[GX_ROOM_SLOTS + 1][GX_LOBBY_NICK_MAX];
+static Bool s_ignoreSlot[GX_PEER_KEYS + 1];
+static char s_ignoreNick[GX_PEER_KEYS + 1][GX_LOBBY_NICK_MAX];
 
 // Slot -> durable id, learned this session from friend cards.
 // Session scope on purpose: the relay recycles room slots, so a longer-lived binding would attach a real
 // person's identity to the next occupant. s_slotIdNick is the name at bind time; a roster mismatch drops it.
-static char s_slotId[GX_ROOM_SLOTS + 1][GX_LOBBY_ID_MAX];
-static char s_slotIdNick[GX_ROOM_SLOTS + 1][GX_LOBBY_NICK_MAX];
+static char s_slotId[GX_PEER_KEYS + 1][GX_LOBBY_ID_MAX];
+static char s_slotIdNick[GX_PEER_KEYS + 1][GX_LOBBY_NICK_MAX];
 
 // The friend-card handshake, one pending state per slot; these flags make an unsolicited card droppable.
 // GXRelayCardAction is the single writer (buddy overlay): Add on a stranger arms s_cardWeAsked, Add on a request
 // row arms s_cardWeAccepted, Decline clears s_cardTheyAsked. Flags are armed only after the send succeeds.
-static Bool s_cardTheyAsked[GX_ROOM_SLOTS + 1];		///< they sent "fq"; an overlay row offers Add/Decline
-static Bool s_cardWeAsked[GX_ROOM_SLOTS + 1];		///< our "fq" is out; solicits exactly one "fa"
-static Bool s_cardWeAccepted[GX_ROOM_SLOTS + 1];	///< our "fa" is out; solicits exactly one "fi"
+static Bool s_cardTheyAsked[GX_PEER_KEYS + 1];		///< they sent "fq"; an overlay row offers Add/Decline
+static Bool s_cardWeAsked[GX_PEER_KEYS + 1];		///< our "fq" is out; solicits exactly one "fa"
+static Bool s_cardWeAccepted[GX_PEER_KEYS + 1];	///< our "fa" is out; solicits exactly one "fi"
 
 // The nonce is the continuity proof: slots are recycled and nicknames claimable, so neither authenticates the peer.
 // Each "fq" carries a fresh unguessable token unicast to the slot's occupant; every "fa"/"fi" must echo it.
-// s_cardOurNonce is the one we minted, s_cardTheirNonce arrived in their "fq". Wipe both wherever the flags are wiped.
-enum { GX_CARD_NONCE_LEN = 12 };
-static char s_cardOurNonce[GX_ROOM_SLOTS + 1][GX_CARD_NONCE_LEN + 1];
-static char s_cardTheirNonce[GX_ROOM_SLOTS + 1][GX_CARD_NONCE_LEN + 1];
+// s_cardOurs are the ones we minted, s_cardTheirNonce arrived in their "fq", s_cardAnswered are those of theirs we accepted. Wipe
+// them wherever the flags are wiped. The newest few, not one: a request said again has a new nonce, and the answer may be to the
+// one before - ours or theirs.
+enum { GX_CARD_NONCE_LEN = 12, GX_CARD_NONCES = 4 };
+typedef char RelayNonces[GX_CARD_NONCES][GX_CARD_NONCE_LEN + 1];		///< newest first, "" = none
+static RelayNonces s_cardOurs[GX_PEER_KEYS + 1];
+static RelayNonces s_cardAnswered[GX_PEER_KEYS + 1];
+static char s_cardTheirNonce[GX_PEER_KEYS + 1][GX_CARD_NONCE_LEN + 1];
 
 // The nonce stops a replacement occupant completing an exchange it did not start, but not us disclosing to one:
 // accepting unicasts our card to whoever holds the slot, and the cached roster may be stale.
 // A request may only be click-accepted while fresh, which bounds the window without removing it.
 enum { GX_CARD_REQUEST_TTL_MS = 20000 };
-static UnsignedInt s_cardTheyAskedMs[GX_ROOM_SLOTS + 1];
+static UnsignedInt s_cardTheyAskedMs[GX_PEER_KEYS + 1];
 // GeneralsX: The mirror of the above for the OUTGOING offer. Without
 // it s_cardWeAsked never expires: sendRelayPeerLine does not report whether the datagram left,
 // so one lost 'fq' made every later Add answer "you have already asked" for the rest of the
 // session, and only a restart cleared it. Same TTL as the incoming side.
-static UnsignedInt s_cardWeAskedMs[GX_ROOM_SLOTS + 1];
+static UnsignedInt s_cardWeAskedMs[GX_PEER_KEYS + 1];
 
 // The name the slot held when any of the three flags above was set. Without it, waiting defeats the consent
 // check: pending state is keyed on a recyclable slot, so a stranger could answer a question never asked.
 // Same latch-and-compare as the ignore bookkeeping, with its weakness: two nickname-less occupants compare equal.
-static char s_cardNick[GX_ROOM_SLOTS + 1][GX_LOBBY_NICK_MAX];
+static char s_cardNick[GX_PEER_KEYS + 1][GX_LOBBY_NICK_MAX];
 
 // Slot of the last private message we received, so /r has something to answer. 0 = none.
 //
@@ -625,6 +734,224 @@ static char s_cardNick[GX_ROOM_SLOTS + 1][GX_LOBBY_NICK_MAX];
 // pressing reply. The name is latched at receive time and re-checked before the reply goes out.
 static UnsignedInt s_lastDmFrom = 0;
 static char s_lastDmNick[GX_LOBBY_NICK_MAX] = { 0 };
+
+// GeneralsX @feature The remote peers - see GX_REMOTE_PEERS. Session state, like every table here; a sign-out or an account
+// switch empties it (relayClearRemotePeers), because a pending request belongs to the account that made it.
+struct RelayRemotePeer
+{
+	char        handle[GXLobbyPresence::GX_SOC_HANDLE_MAX];	///< "" = free
+	char        nick[GX_LOBBY_NICK_MAX];					///< the name the relay showed last
+	UnsignedInt usedMs;
+};
+static RelayRemotePeer s_remote[GX_REMOTE_PEERS];
+/// The remote peer a Whisper click named, until a /msg to that name uses it: two people can show one name.
+static UnsignedInt s_whisperPeer = 0;
+static const UnsignedInt GX_WHISPER_GONE = 0xFFFFFFFFu;		///< ...whose draft is still in the box but who is not: refused, never another of that name
+static char s_whisperNick[GX_LOBBY_NICK_MAX] = { 0 };
+static char s_whisperHandle[GXLobbyPresence::GX_SOC_HANDLE_MAX] = { 0 };		///< ...its account, "" for a room slot
+/// Remote peers only: the nonce of an exchange whose last card ("fi") the relay has not taken yet - the friend is on our list, and
+/// we are not on theirs until it does. Said again every GX_CARD_FI_RETRY_MS (relayPumpCards).
+enum { GX_CARD_FI_RETRY_MS = 10000 };
+static char s_cardFiNonce[GX_PEER_KEYS + 1][GX_CARD_NONCE_LEN + 1];
+static UnsignedInt s_cardFiMs[GX_PEER_KEYS + 1];
+/// The nonce of a request we have answered, so the same request said again is not a new one.
+static char s_cardDoneNonce[GX_PEER_KEYS + 1][GX_CARD_NONCE_LEN + 1];
+
+static Bool relayNonceIn( const RelayNonces &set, const char *nonce )
+{
+	for (Int i = 0; i < GX_CARD_NONCES; ++i)
+	{
+		if (nonce[0] != '\0' && strcmp(set[i], nonce) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void relayNonceDrop( RelayNonces &set, const char *nonce )
+{
+	for (Int i = 0; i < GX_CARD_NONCES; ++i)
+	{
+		if (strcmp(set[i], nonce) != 0)
+			continue;
+		memmove(set[i], set[i + 1], (GX_CARD_NONCES - 1 - i) * sizeof(set[0]));
+		set[GX_CARD_NONCES - 1][0] = '\0';
+		return;
+	}
+}
+
+static void relayNoncePush( RelayNonces &set, const char *nonce )
+{
+	relayNonceDrop(set, nonce);
+	memmove(set[1], set[0], (GX_CARD_NONCES - 1) * sizeof(set[0]));
+	strlcpy(set[0], nonce, sizeof(set[0]));
+}
+
+/// What we asked this peer, and what we answered them, is over.
+static void relayEndOurHalf( UnsignedInt peer )
+{
+	s_cardWeAsked[peer] = FALSE;
+	s_cardWeAskedMs[peer] = 0;
+	s_cardWeAccepted[peer] = FALSE;
+	memset(s_cardOurs[peer], 0, sizeof(s_cardOurs[peer]));
+	memset(s_cardAnswered[peer], 0, sizeof(s_cardAnswered[peer]));
+}
+
+static Int s_friendsLabelCount = -1;		///< what the FRIENDS button says, -1 = not labelled yet
+static void relayLabelFriendsButton();
+static void relayCloseInvite( Bool keep );
+static Bool relayRequestLive( Int peer );
+
+// Invites, both halves - see relayAskInvite and relayTakeInvite.
+static char s_inviteOwedHandle[GXLobbyPresence::GX_SOC_HANDLE_MAX] = { 0 };		///< who to invite once we are in a game, "" = nobody
+static UnsignedInt s_inviteOwedMs = 0;
+static Bool s_inviteOwedAsHost = FALSE;		///< ...in a game we create for it, not one we happen to join first
+static char s_inviteOwedRoom[GX_LOBBY_ROOM_MAX] = { 0 };		///< ...else the room the button was pressed in
+static Bool s_inviteHostAsk = FALSE;		///< open Create Game on the next update, outside the menu's own callback
+static char s_inviteRoom[GX_LOBBY_ROOM_MAX] = { 0 };		///< the room of the invite being shown or waited for, "" = none
+static UnicodeString s_inviteFrom;
+static UnsignedInt s_inviteAtMs = 0;
+static UnsignedInt s_inviteArrivedMs = 0;		///< when it came: it is kept GX_INVITE_KEEP_MS from then (relayInviteStale)
+static char s_inviteFromId[GX_LOBBY_ID_MAX] = { 0 };		///< the friend it is from, by account
+struct RelayWaitingInvite
+{
+	char          room[GX_LOBBY_ROOM_MAX];
+	UnicodeString from;
+	char          fromId[GX_LOBBY_ID_MAX];
+	UnsignedInt   arrivedMs;
+};
+// The next ones, asked when the one before is answered: GX_INVITES_HELD with it, oldest first. They outlive the lobby screen (see
+// relayCloseInvite), so joining one invited game, or leaving the lobby, loses none of the others.
+static std::vector<RelayWaitingInvite> s_invitesWaiting;
+static GameWindow *s_inviteBox = nullptr;		///< the question on screen
+static Bool s_inviteGo = FALSE;
+static UnsignedInt s_inviteShownMs[GX_PEER_KEYS + 1];		///< when each peer's last invite was shown: one per GX_INVITE_GAP_MS
+
+static Bool relayIsRemotePeer( UnsignedInt peer )
+{
+	return peer > (UnsignedInt)GX_REMOTE_BASE && peer <= (UnsignedInt)GX_PEER_KEYS && s_remote[peer - GX_REMOTE_BASE - 1].handle[0] != '\0';
+}
+
+static const char *relayRemoteHandle( UnsignedInt peer )
+{
+	return relayIsRemotePeer(peer) ? s_remote[peer - GX_REMOTE_BASE - 1].handle : "";
+}
+
+/// A key the tables can be asked about: a room slot, or a remote peer in use.
+static Bool relayPeerOk( UnsignedInt peer )
+{
+	return (peer >= 1 && peer <= (UnsignedInt)GX_ROOM_SLOTS) || relayIsRemotePeer(peer);
+}
+
+/// Who a menu or a pending row is about, for the payload: a remote peer's handle, "" for a room slot (which the roster
+/// revalidates by name). The key alone is not enough - a remote peer's key can be given to somebody else.
+const char *GXRelayPeerHandle( Int peer )
+{
+	return (peer > 0) ? relayRemoteHandle((UnsignedInt)peer) : "";
+}
+
+/// The peer already known by this handle, 0 when there is none.
+static UnsignedInt relayFindRemotePeer( const char *handle )
+{
+	if (handle == nullptr || handle[0] == '\0')
+		return 0;
+	for (Int i = 0; i < GX_REMOTE_PEERS; ++i)
+	{
+		if (strcmp(s_remote[i].handle, handle) == 0)
+			return (UnsignedInt)(GX_REMOTE_BASE + 1 + i);
+	}
+	return 0;
+}
+
+/// Drop everything keyed on one peer. The slot arrays and the remote ones share every table, so one place forgets.
+static void relayForgetPeer( UnsignedInt peer )
+{
+	s_slotId[peer][0] = '\0';
+	s_slotIdNick[peer][0] = '\0';
+	s_cardTheyAsked[peer] = FALSE;
+	relayEndOurHalf(peer);
+	s_cardNick[peer][0] = '\0';
+	s_cardTheirNonce[peer][0] = '\0';
+	s_cardTheyAskedMs[peer] = 0;
+	if (s_lastDmFrom == peer)
+	{
+		s_lastDmFrom = 0;
+		s_lastDmNick[0] = '\0';
+	}
+	if (s_whisperPeer == peer && s_whisperHandle[0] == '\0')
+		s_whisperPeer = GX_WHISPER_GONE;
+	s_inviteShownMs[peer] = 0;
+	s_cardFiNonce[peer][0] = '\0';
+	s_cardFiMs[peer] = 0;
+	s_cardDoneNonce[peer][0] = '\0';
+}
+
+/// The peer for this handle, made if it is new; 0 only for text that is not a handle. The least recently used one makes room: one
+/// with nothing pending first, then one that only asked us, one we were writing with, one whose exchange is open, and one ignored
+/// last. Nothing durable is lost by it - a friend's account is known by the stored handle (relayIdForHandle).
+static Int relayRemoteRank( Int i )
+{
+	const UnsignedInt k = (UnsignedInt)(GX_REMOTE_BASE + 1 + i);
+	if (s_remote[i].handle[0] == '\0')
+		return -1;
+	if (s_ignoreSlot[k])
+		return 4;
+	if (s_cardWeAsked[k] || s_cardWeAccepted[k] || s_cardFiNonce[k][0] != '\0')
+		return 3;
+	if (s_lastDmFrom == k)
+		return 2;
+	return s_cardTheyAsked[k] ? 1 : 0;
+}
+
+static UnsignedInt relayRemotePeer( const char *handle, const char *nick )
+{
+	if (!GXLobbyPresence::isSocialHandle(handle))
+		return 0;
+	UnsignedInt peer = relayFindRemotePeer(handle);
+	if (peer == 0)
+	{
+		const UnsignedInt now = timeGetTime();
+		Int best = 0;
+		for (Int i = 1; i < GX_REMOTE_PEERS; ++i)
+		{
+			const Int rank = relayRemoteRank(i), bestRank = relayRemoteRank(best);
+			if (rank < bestRank || (rank == bestRank && (now - s_remote[i].usedMs) > (now - s_remote[best].usedMs)))
+				best = i;
+		}
+		peer = (UnsignedInt)(GX_REMOTE_BASE + 1 + best);
+		relayForgetPeer(peer);
+		s_ignoreSlot[peer] = FALSE;
+		s_ignoreNick[peer][0] = '\0';
+		s_remote[best].nick[0] = '\0';
+		strlcpy(s_remote[best].handle, handle, sizeof(s_remote[best].handle));
+	}
+	RelayRemotePeer &r = s_remote[peer - GX_REMOTE_BASE - 1];
+	if (nick != nullptr && nick[0] != '\0')
+		strlcpy(r.nick, nick, sizeof(r.nick));
+	r.usedMs = timeGetTime();
+	return peer;
+}
+
+static void relayClearRemotePeers()
+{
+	for (Int i = 0; i < GX_REMOTE_PEERS; ++i)
+	{
+		const UnsignedInt peer = (UnsignedInt)(GX_REMOTE_BASE + 1 + i);
+		relayForgetPeer(peer);
+		s_ignoreSlot[peer] = FALSE;
+		s_ignoreNick[peer][0] = '\0';
+		s_remote[i].handle[0] = '\0';
+		s_remote[i].nick[0] = '\0';
+	}
+}
+
+/// The durable id we hold for the account behind a handle: swapped this session, or kept with the friend it belongs to.
+static const char *relayIdForHandle( const char *handle )
+{
+	const UnsignedInt peer = relayFindRemotePeer(handle);
+	if (peer != 0 && s_slotId[peer][0] != '\0')
+		return s_slotId[peer];
+	return GXPlayerIdentity::getIdOfHandle(handle);
+}
 
 // The outstanding presence question. GXHERE is a POSITIONAL bitmask with no request id, so the ids
 // have to be remembered in the order they were asked about or the answer is read against the wrong
@@ -638,6 +965,7 @@ static Int  s_presenceKnownCount = 0;			///< ids the last answer covered, 0 = ne
 static UnsignedInt s_presenceLastPollMs = 0;
 static UnsignedInt s_presenceAnsweredMs = 0;	///< when that answer arrived; GXPresenceAnswerCurrent ages it out
 
+// Room slots only: a remote peer is not renumbered when the room changes.
 static void relayClearIgnores()
 {
 	for (Int i = 0; i <= GX_ROOM_SLOTS; ++i)
@@ -651,21 +979,9 @@ static void relayClearIgnores()
 /// relaySyncSocialSessionToRoom for WHEN it is right to call it.
 static void relayClearSocialSession()
 {
-	for (Int i = 0; i <= GX_ROOM_SLOTS; ++i)
-	{
-		s_slotId[i][0] = '\0';
-		s_slotIdNick[i][0] = '\0';
-		s_cardTheyAsked[i] = FALSE;
-		s_cardWeAsked[i] = FALSE;
-		s_cardWeAskedMs[i] = 0;
-		s_cardWeAccepted[i] = FALSE;
-		s_cardNick[i][0] = '\0';
-		s_cardOurNonce[i][0] = '\0';
-		s_cardTheirNonce[i][0] = '\0';
-		s_cardTheyAskedMs[i] = 0;
-	}
-	s_lastDmFrom = 0;
-	s_lastDmNick[0] = '\0';
+	// Room slots only - see relayClearIgnores.
+	for (UnsignedInt i = 0; i <= (UnsignedInt)GX_ROOM_SLOTS; ++i)
+		relayForgetPeer(i);
 }
 
 // Pending social state is wiped on a room change, not on screen entry: re-entering must not destroy pending requests,
@@ -743,6 +1059,12 @@ static const char *relayRosterNickForSlot( UnsignedInt slot, Bool *outPresent = 
 {
 	if (outPresent != nullptr)
 		*outPresent = FALSE;
+	if (relayIsRemotePeer(slot))
+	{
+		if (outPresent != nullptr)
+			*outPresent = TRUE;
+		return s_remote[slot - GX_REMOTE_BASE - 1].nick;
+	}
 	if (TheLAN == nullptr)
 		return "";
 
@@ -783,33 +1105,42 @@ static const char *relayRosterRoleForSlot( UnsignedInt slot )
 	return "";
 }
 
+/// The handle of the account in a room slot, "" when the relay-wide list does not name the same player there now.
+static const char *relayHandleForSlot( UnsignedInt slot )
+{
+	if (!gxHaveLobbyPresence() || !TheGXLobbyPresence->hasPresenceList())
+		return "";
+	const Int n = TheGXLobbyPresence->getPresenceCount();
+	for (Int i = 0; i < n; ++i)
+	{
+		if (TheGXLobbyPresence->getPresenceSlot(i) != slot)
+			continue;
+		return strcmp(TheGXLobbyPresence->getPresenceNick(i), relayRosterNickForSlot(slot)) == 0
+			? TheGXLobbyPresence->getPresenceHandle(i) : "";
+	}
+	return "";
+}
+
 /// The durable id bound to a room slot, "" when we have not exchanged a friend card with whoever is in it.
 ///
 /// A binding expires here, lazily (no roster callback): a slot that changed hands or was renamed loses it.
 /// "Absent from the roster" is not "renamed": a roster request still in flight must not wipe every binding.
 static const char *relaySlotDurableId( UnsignedInt slot )
 {
+	if (relayIsRemotePeer(slot))
+		return relayIdForHandle(relayRemoteHandle(slot));
 	if (slot == 0 || slot > (UnsignedInt)GX_ROOM_SLOTS)
 		return "";
 	if (s_slotId[slot][0] == '\0')
-		return "";
+		return relayIdForHandle(relayHandleForSlot(slot));
 
 	Bool present = FALSE;
 	const char *now = relayRosterNickForSlot(slot, &present);
 	if (present && strcmp(now, s_slotIdNick[slot]) != 0)
 	{
-		s_slotId[slot][0] = '\0';
-		s_slotIdNick[slot][0] = '\0';
 		// The card handshake state belongs to the person who left with the slot, not to whoever
 		// arrived in it, or an inherited "they asked" would let a stranger be accepted by mistake.
-		s_cardTheyAsked[slot] = FALSE;
-		s_cardWeAsked[slot] = FALSE;
-		s_cardWeAskedMs[slot] = 0;
-		s_cardWeAccepted[slot] = FALSE;
-		s_cardNick[slot][0] = '\0';
-		s_cardOurNonce[slot][0] = '\0';
-		s_cardTheirNonce[slot][0] = '\0';
-		s_cardTheyAskedMs[slot] = 0;
+		relayForgetPeer(slot);
 		return "";
 	}
 	return s_slotId[slot];
@@ -818,7 +1149,7 @@ static const char *relaySlotDurableId( UnsignedInt slot )
 /// Latch the name a slot holds now, so pending card state can be expired when it changes hands.
 static void relayCardLatch( UnsignedInt slot )
 {
-	if (slot == 0 || slot > (UnsignedInt)GX_ROOM_SLOTS)
+	if (!relayPeerOk(slot))
 		return;
 	strlcpy(s_cardNick[slot], relayRosterNickForSlot(slot), sizeof(s_cardNick[slot]));
 }
@@ -828,6 +1159,8 @@ static void relayCardLatch( UnsignedInt slot )
 /// the next occupant. See s_cardNick for why this is a security check and not tidiness.
 static Bool relayCardPeerUnchanged( UnsignedInt slot )
 {
+	if (relayIsRemotePeer(slot))
+		return TRUE;		// a handle is one account, whatever name it shows
 	if (slot == 0 || slot > (UnsignedInt)GX_ROOM_SLOTS)
 		return FALSE;
 
@@ -838,11 +1171,8 @@ static Bool relayCardPeerUnchanged( UnsignedInt slot )
 	if (present && strcmp(now, s_cardNick[slot]) != 0)
 	{
 		s_cardTheyAsked[slot] = FALSE;
-		s_cardWeAsked[slot] = FALSE;
-		s_cardWeAskedMs[slot] = 0;
-		s_cardWeAccepted[slot] = FALSE;
+		relayEndOurHalf(slot);
 		s_cardNick[slot][0] = '\0';
-		s_cardOurNonce[slot][0] = '\0';
 		s_cardTheirNonce[slot][0] = '\0';
 		s_cardTheyAskedMs[slot] = 0;
 		return FALSE;
@@ -854,7 +1184,7 @@ static Bool relayCardPeerUnchanged( UnsignedInt slot )
 /// by itself when the slot changes hands.
 static void relayBindSlotId( UnsignedInt slot, const char *id )
 {
-	if (slot == 0 || slot > (UnsignedInt)GX_ROOM_SLOTS)
+	if (!relayPeerOk(slot))
 		return;
 	if (!GXPlayerIdentity::isValidPlayerId(id))
 		return;
@@ -862,19 +1192,33 @@ static void relayBindSlotId( UnsignedInt slot, const char *id )
 	strlcpy(s_slotIdNick[slot], relayRosterNickForSlot(slot), sizeof(s_slotIdNick[slot]));
 }
 
-/// TRUE if chat from this room slot should be dropped. A stale SESSION entry expires here, lazily.
-///
-/// Two scopes, in order: (1) the durable id-keyed list in GXPlayerIdentity, for a slot we exchanged a card with;
-/// (2) the session, slot-keyed entry. The durable list must not replace it: a claimable key mutes the wrong person.
-static Bool relaySlotIsIgnored( UnsignedInt slot )
+/// The room slot a remote peer's account is in now, 0 when it is in none.
+static UnsignedInt relaySeatOfRemote( UnsignedInt peer )
 {
-	if (slot == 0 || slot > (UnsignedInt)GX_ROOM_SLOTS)
-		return FALSE;
+	if (!relayIsRemotePeer(peer) || !gxHaveLobbyPresence() || !TheGXLobbyPresence->hasPresenceList())
+		return 0;
+	const Int n = TheGXLobbyPresence->getPresenceCount();
+	for (Int i = 0; i < n; ++i)
+	{
+		const UnsignedInt seat = TheGXLobbyPresence->getPresenceSlot(i);
+		if (seat >= 1 && seat <= (UnsignedInt)GX_ROOM_SLOTS && strcmp(TheGXLobbyPresence->getPresenceHandle(i), relayRemoteHandle(peer)) == 0
+				&& strcmp(TheGXLobbyPresence->getPresenceNick(i), relayRosterNickForSlot(seat)) == 0)
+			return seat;
+	}
+	return 0;
+}
 
-	const char *id = relaySlotDurableId(slot);
-	if (id[0] != '\0' && GXPlayerIdentity::isIgnored(id))
-		return TRUE;
+/// The durable id of the person behind a peer: for a remote one also the code swapped with the seat that account is in now.
+static const char *relayPersonId( UnsignedInt peer )
+{
+	const char *id = relaySlotDurableId(peer);
+	const UnsignedInt seat = (id[0] == '\0') ? relaySeatOfRemote(peer) : 0;
+	return (seat != 0) ? relaySlotDurableId(seat) : id;
+}
 
+/// The session entry of a room slot, which expires here when the slot is somebody else's.
+static Bool relaySeatIgnored( UnsignedInt slot )
+{
 	if (!s_ignoreSlot[slot])
 		return FALSE;
 
@@ -889,6 +1233,39 @@ static Bool relaySlotIsIgnored( UnsignedInt slot )
 		return FALSE;
 	}
 	return TRUE;
+}
+
+/// TRUE if chat from this room slot should be dropped. A stale SESSION entry expires here, lazily.
+///
+/// Two scopes, in order: (1) the durable id-keyed list in GXPlayerIdentity, for a slot we exchanged a card with;
+/// (2) the session, slot-keyed entry. The durable list must not replace it: a claimable key mutes the wrong person.
+static Bool relaySlotIsIgnored( UnsignedInt slot )
+{
+	if (!relayPeerOk(slot))
+		return FALSE;
+
+	const char *id = relayPersonId(slot);
+	if (id[0] != '\0' && GXPlayerIdentity::isIgnored(id))
+		return TRUE;
+
+	if (relayIsRemotePeer(slot))
+	{
+		// Ignored as a seat, before this account had a name to be known by: from here on it is the account's.
+		const UnsignedInt seat = s_ignoreSlot[slot] ? 0 : relaySeatOfRemote(slot);
+		if (seat != 0 && relaySeatIgnored(seat))
+		{
+			s_ignoreSlot[seat] = FALSE;
+			s_ignoreSlot[slot] = TRUE;
+		}
+		return s_ignoreSlot[slot];
+	}
+	// The same person ignored from another room, or while they were in a match: the handle carries it into this slot.
+	{
+		const UnsignedInt remote = relayFindRemotePeer(relayHandleForSlot(slot));
+		if (remote != 0 && s_ignoreSlot[remote])
+			return TRUE;
+	}
+	return relaySeatIgnored(slot);
 }
 
 /// Resolve a chat argument to a room slot: "P3", "3", or a nickname currently in the roster.
@@ -1016,6 +1393,36 @@ static AsciiString relayMyCardNick()
 	return out;
 }
 
+/// The word a slot answers to in a command: its name, or P<slot> when it has none.
+static AsciiString relayLobbyNameOf( UnsignedInt slot )
+{
+	AsciiString out(relayRosterNickForSlot(slot));
+	if (out.isEmpty())
+		out.format("P%u", slot);
+	return out;
+}
+
+/// The remote peer for the ONE person on the relay-wide list with this name who is not in our room. 0 when nobody has it, and
+/// when two people do: a private line must not go to whichever came first.
+static UnsignedInt relayRemotePeerByName( const char *name )
+{
+	if (!gxHaveLobbyPresence() || !TheGXLobbyPresence->relaySaidSoc1())
+		return 0;
+	Int found = -1;
+	const Int n = TheGXLobbyPresence->getPresenceCount();
+	for (Int i = 0; i < n; ++i)
+	{
+		if (TheGXLobbyPresence->getPresenceSlot(i) == relayMySlot() || !relayNamesMatch(TheGXLobbyPresence->getPresenceNick(i), name))
+			continue;
+		if (found >= 0)
+			return 0;
+		found = i;
+	}
+	if (found < 0)
+		return 0;
+	return relayRemotePeer(TheGXLobbyPresence->getPresenceHandle(found), TheGXLobbyPresence->getPresenceNick(found));
+}
+
 /// Resolve a command argument to a room slot, also accepting a friend's code or cached name via this session's
 /// slot bindings. Returns 0 on no match; `outWasFriendNotHere` tells "no such player" from "friend, not here".
 static UnsignedInt relayResolveTargetSlot( const AsciiString &arg, Bool *outWasFriendNotHere = nullptr )
@@ -1029,13 +1436,26 @@ static UnsignedInt relayResolveTargetSlot( const AsciiString &arg, Bool *outWasF
 
 	const Int idx = relayFriendIndexByToken(arg);
 	if (idx < 0)
-		return 0;
+		return relayRemotePeerByName(arg.str());
 
 	const char *id = GXPlayerIdentity::getFriendId(idx);
 	for (Int s = 1; s <= GX_ROOM_SLOTS; ++s)
 	{
 		if (strcmp(relaySlotDurableId((UnsignedInt)s), id) == 0)
 			return (UnsignedInt)s;
+	}
+
+	// Not in this room. A friend whose account we know is reachable by its handle wherever they are.
+	{
+		const char *handle = GXPlayerIdentity::getHandleOfId(id);
+		if (handle[0] != '\0' && gxHaveLobbyPresence() && TheGXLobbyPresence->relaySaidSoc1())
+			return relayRemotePeer(handle, GXPlayerIdentity::getFriendNick(idx));
+		// By name only when a name is what was typed: a friend code says WHO, and a stranger can show a friend's name.
+		AsciiString upper = arg;
+		upper.toUpper();
+		const UnsignedInt byName = GXPlayerIdentity::isValidPlayerId(upper.str()) ? 0 : relayRemotePeerByName(arg.str());
+		if (byName != 0)
+			return byName;
 	}
 
 	if (outWasFriendNotHere != nullptr)
@@ -1089,6 +1509,9 @@ static Bool relaySendPeerLine( UnsignedInt slot, const char *body )
 	if (body == nullptr)
 		return FALSE;
 
+	if (relayIsRemotePeer(slot))
+		return gxHaveLobbyPresence() && TheGXLobbyPresence->sendSocial(relayRemoteHandle(slot), body);
+
 	if (gxHaveLobbyPresence())
 		return TheGXLobbyPresence->sendPeerLine(slot, body);
 
@@ -1097,6 +1520,8 @@ static Bool relaySendPeerLine( UnsignedInt slot, const char *body )
 		return FALSE;
 	return transport->sendRelayPeerLine(slot, body);
 }
+
+static UnicodeString relayLabelFor( UnsignedInt slot );
 
 /// One line into the lobby chat box. Every message this feature produces is local - none of it is
 /// ever sent to the relay, which is the whole point of doing the filtering on the receive side.
@@ -1107,6 +1532,9 @@ static void relaySocialSay( const UnicodeString &line, Color color )
 	// so no caller can forget it; the headless branch stays bare.
 	if (TheGameSpyInfo == nullptr || listboxLobbyChat == nullptr)
 	{
+		// The answer to an invite sent from a game's setup room belongs in that room's chat.
+		if (GXLanGameNotice(line, color))
+			return;
 		AsciiString plain;
 		plain.translate(line);
 		fprintf(stderr, "[GXLOBBY] %s\n", plain.str());
@@ -1114,10 +1542,6 @@ static void relaySocialSay( const UnicodeString &line, Color color )
 		return;
 	}
 
-	// GeneralsX: Composed AFTER the headless bail, not before it. The
-	// prefix is only printed once per run of like lines, so GXLobbyChatRow has to be called exactly
-	// as often as a row is really inserted - composing above the early return would count a row that
-	// never existed and swallow the prefix off the next one that did.
 	GXChatBoxAdd(listboxLobbyChat, UnicodeString(L"[S]"), line, GXChatNoticeColor(color));
 }
 
@@ -1184,6 +1608,21 @@ static void relayRedeclareIdentityIfChanged()
 		return;
 
 	s_lastDeclared = fp;
+	// Another ACCOUNT, not a renewed sign-in: every exchange, draft and invite was the other one's.
+	{
+		static AsciiString s_lastSub;
+		const char *sub = GXPlayerIdentity::getVerifiedSub();
+		if (s_lastSub.compare(sub != nullptr ? sub : "") != 0)
+		{
+			s_lastSub = (sub != nullptr) ? sub : "";
+			relayClearRemotePeers();
+			relayClearSocialSession();
+			s_inviteOwedHandle[0] = '\0';
+			if (s_whisperPeer != 0)
+				s_whisperPeer = GX_WHISPER_GONE;
+			relayCloseInvite(FALSE);
+		}
+	}
 
 	// GeneralsX: The lobby presence socket follows every change too, and
 	// above the transport guard for the reason relayDeclareIdentity gives. A /login that completes
@@ -1730,10 +2169,18 @@ static void relayPrintFriends()
 
 	// GeneralsX: Anyone who has asked to swap codes, so a friend request
 	// is not something you have to have been looking at the chat box to notice.
-	for (Int s = 1; s <= GX_ROOM_SLOTS; ++s)
+	for (Int s = 1; s <= GX_PEER_KEYS; ++s)
 	{
-		if (!s_cardTheyAsked[s])
+		if (!relayRequestLive(s))
 			continue;
+		if (relayIsRemotePeer((UnsignedInt)s))
+		{
+			UnicodeString remoteRow;
+			remoteRow.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendPendingRemote",
+				L"  %ls would like to be friends   (FRIENDS, then right-click the name)"), relayLabelFor((UnsignedInt)s).str());
+			relaySocialSay(remoteRow, GameSpyColor[GSCOLOR_MOTD]);
+			continue;
+		}
 		UnicodeString wideNick;
 		wideNick.translate(AsciiString(relayRosterNickForSlot((UnsignedInt)s)));
 		UnicodeString row;
@@ -1788,6 +2235,70 @@ static void relayPrintFriends()
 			L"you have swapped friend codes with them."),
 			GameMakeColor( 160, 160, 160, 255 ));
 	}
+}
+
+/// Ignore, or stop ignoring, one peer. `wide` is the name the player used for them, for the line that says so.
+static void relayIgnorePeer( UnsignedInt slot, Bool wantIgnore, const UnicodeString &wide )
+{
+	// Durable only with a real identity to key it on: one keyed on a nickname would silence whoever claims that
+	// name next. A slot we swapped codes with is ignored permanently, anyone else for this lobby only.
+	// Copied before use: relaySlotDurableId returns a pointer into s_slotId, and the durable path drops the session entry.
+	char durableId[GX_LOBBY_ID_MAX];
+	strlcpy(durableId, relayPersonId(slot), sizeof(durableId));
+	// One person, one entry: a seat whose account we can name is ignored by account, or their handle messages would still arrive.
+	const UnsignedInt seat = relayIsRemotePeer(slot) ? relaySeatOfRemote(slot) : slot;
+	if (!relayIsRemotePeer(slot))
+	{
+		const UnsignedInt remote = relayRemotePeer(relayHandleForSlot(slot), relayRosterNickForSlot(slot));
+		if (remote != 0)
+			slot = remote;
+	}
+	if (seat != 0 && seat != slot)
+		s_ignoreSlot[seat] = FALSE;
+	const Bool haveId = (durableId[0] != '\0');
+
+	Bool wentDurable = FALSE;
+	if (haveId)
+	{
+		wentDurable = wantIgnore ? GXPlayerIdentity::addIgnore(durableId)
+		                         : GXPlayerIdentity::removeIgnore(durableId);
+	}
+
+	// The session entry is maintained either way. On the durable path it is cleared rather than
+	// set, so a player who was session-ignored and is now permanently ignored does not carry two
+	// entries that expire on different rules - unless the list does not know this handle for that id: then the id alone
+	// would let their handle messages through.
+	const Bool covered = wentDurable && strcmp(relaySlotDurableId(slot), durableId) == 0;
+	s_ignoreSlot[slot] = (wantIgnore && !covered) ? TRUE : FALSE;
+	if (s_ignoreSlot[slot])
+	{
+		// Latch the name they hold RIGHT NOW. relaySlotIsIgnored compares against it, so the
+		// entry expires by itself the moment the slot is somebody else.
+		strlcpy(s_ignoreNick[slot], relayRosterNickForSlot(slot), sizeof(s_ignoreNick[slot]));
+	}
+	else
+	{
+		s_ignoreNick[slot][0] = '\0';
+	}
+
+	UnicodeString note;
+	if (relayIsRemotePeer(slot))
+		note.format(wantIgnore
+			? TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreSetRemote", L"Ignoring %ls. You will not see their messages.")
+			: TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreClearedRemote", L"No longer ignoring %ls."), wide.str());
+	else if (wantIgnore && wentDurable)
+		note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreSetDurable",
+			L"Ignoring %ls (P%d) permanently - you have their friend code, so this survives a "
+			L"restart and follows them between lobbies."), wide.str(), (Int)slot);
+	else if (wantIgnore)
+		note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreSet",
+			L"Ignoring %ls (P%d) for this lobby. Their chat will not appear."),
+			wide.str(), (Int)slot);
+	else
+		note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreCleared",
+			L"No longer ignoring %ls (P%d)."), wide.str(), (Int)slot);
+	relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+	PopulateLobbyPlayerListbox();
 }
 
 /// Handle one of this feature's slash commands. TRUE when the line was consumed.
@@ -2039,50 +2550,9 @@ static Bool relayHandleSocialCommand( const AsciiString &verb, AsciiString rest 
 			return TRUE;
 		}
 
-		// Durable only with a real identity to key it on: one keyed on a nickname would silence whoever claims that
-		// name next. A slot we swapped codes with is ignored permanently, anyone else for this lobby only.
-		// Copied before use: relaySlotDurableId returns a pointer into s_slotId, and the durable path drops the session entry.
-		char durableId[GX_LOBBY_ID_MAX];
-		strlcpy(durableId, relaySlotDurableId(slot), sizeof(durableId));
-		const Bool haveId = (durableId[0] != '\0');
-
-		Bool wentDurable = FALSE;
-		if (haveId)
-		{
-			wentDurable = wantIgnore ? GXPlayerIdentity::addIgnore(durableId)
-			                         : GXPlayerIdentity::removeIgnore(durableId);
-		}
-
-		// The session entry is maintained either way. On the durable path it is cleared rather than
-		// set, so a player who was session-ignored and is now permanently ignored does not carry two
-		// entries that expire on different rules.
-		s_ignoreSlot[slot] = (wantIgnore && !wentDurable) ? TRUE : FALSE;
-		if (s_ignoreSlot[slot])
-		{
-			// Latch the name they hold RIGHT NOW. relaySlotIsIgnored compares against it, so the
-			// entry expires by itself the moment the slot is somebody else.
-			strlcpy(s_ignoreNick[slot], relayRosterNickForSlot(slot), sizeof(s_ignoreNick[slot]));
-		}
-		else
-		{
-			s_ignoreNick[slot][0] = '\0';
-		}
-
 		UnicodeString wide;
 		wide.translate(rest);
-		UnicodeString note;
-		if (wantIgnore && wentDurable)
-			note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreSetDurable",
-				L"Ignoring %ls (P%d) permanently - you have their friend code, so this survives a "
-				L"restart and follows them between lobbies."), wide.str(), (Int)slot);
-		else if (wantIgnore)
-			note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreSet",
-				L"Ignoring %ls (P%d) for this lobby. Their chat will not appear."),
-				wide.str(), (Int)slot);
-		else
-			note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreCleared",
-				L"No longer ignoring %ls (P%d)."), wide.str(), (Int)slot);
-		relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+		relayIgnorePeer(slot, wantIgnore, wide);
 		return TRUE;
 	}
 
@@ -2113,7 +2583,7 @@ static Bool relayHandleSocialCommand( const AsciiString &verb, AsciiString rest 
 			// went to the wrong person. Refusing loudly is the only acceptable behaviour here.
 			Bool stillPresent = FALSE;
 			const char *nowNick = relayRosterNickForSlot(slot, &stillPresent);
-			if (!stillPresent || strcmp(nowNick, s_lastDmNick) != 0)
+			if (!stillPresent || (!relayIsRemotePeer(slot) && strcmp(nowNick, s_lastDmNick) != 0))
 			{
 				s_lastDmFrom = 0;
 				s_lastDmNick[0] = '\0';
@@ -2137,7 +2607,17 @@ static Bool relayHandleSocialCommand( const AsciiString &verb, AsciiString rest 
 			}
 
 			Bool friendElsewhere = FALSE;
-			slot = relayResolveTargetSlot(target, &friendElsewhere);
+			if (s_whisperPeer != 0 && strcmp(target.str(), s_whisperNick) == 0)
+			{
+				// What the Whisper button just named, by the words it put in the chat box - for the one line it was pressed for
+				// (relaySubmitChat disarms it for any other). An account is that account whatever became of its peer; a room slot
+				// must still hold the name. 0 = they have left: refused, never given to somebody else of that name.
+				slot = (s_whisperPeer == GX_WHISPER_GONE) ? 0 : (s_whisperHandle[0] != '\0') ? relayRemotePeer(s_whisperHandle, s_whisperNick)
+					: (strcmp(relayLobbyNameOf(s_whisperPeer).str(), s_whisperNick) == 0 ? s_whisperPeer : 0);
+				s_whisperPeer = 0;
+			}
+			else
+				slot = relayResolveTargetSlot(target, &friendElsewhere);
 			if (slot == 0)
 			{
 				// "Your friend is not here" is a different answer from "no such player", and giving
@@ -2221,6 +2701,16 @@ Bool GXRelayRunSocialCommand( const AsciiString &line )
 	return relayHandleSocialCommand(verb, rest);
 }
 
+/// Are we in the relay room our own games are hosted in? TRUE without a relay.
+static Bool relayInOwnRoom()
+{
+	Transport *t = relayTransport();
+	if (t == nullptr || !t->isRelayEnabled())
+		return TRUE;
+	const AsciiString own(Transport::getLocalHostRoom());
+	return own.compare(t->getRelayRoom()) == 0;
+}
+
 /// Host a game on the relay. Same two calls the Direct Connect screen makes; the LAN callbacks push
 /// the game options screen from OnGameCreate.
 // GeneralsX: `hostName` and `password` come from PopupHostGame when the
@@ -2231,6 +2721,18 @@ static void relayHostGame( const UnicodeString *hostName = nullptr,
 {
 	if (TheLAN == nullptr)
 		return;
+
+	// A join that did not finish left us in that host's room (relayJoinGame). A game is hosted in our own.
+	if (s_relayLobby && !relayInOwnRoom())
+	{
+		if (!SetUpOnlineLobbyLAN())
+		{
+			GSMessageBoxOk(TheGameText->fetch("GUI:Error"),
+				TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayJoinNoRoom", L"The relay did not let us into that game's room. Try again."), nullptr);
+			return;
+		}
+		relayDeclareIdentity();
+	}
 
 	UnsignedInt localIP = TheLAN->GetLocalIP();
 	UnicodeString localIPString;
@@ -2321,6 +2823,8 @@ static void relayTraceGameList( const char *where )
 	fflush(stderr);
 }
 
+static void relayJoinGame( const RelayListedGame &listed );
+
 static void relayJoinSelectedGame()
 {
 	if (TheLAN == nullptr)
@@ -2336,11 +2840,16 @@ static void relayJoinSelectedGame()
 		return;
 	}
 
-	if (game->slots > 0 && game->players >= game->slots)
-	{
-		GSMessageBoxOk(TheGameText->fetch("GUI:JoinFailedDefault"), TheGameText->fetch("GUI:JoinFailedRoomFull"));
-		return;
-	}
+	relayJoinGame(*game);
+}
+
+/// Join a listed game, from the selection or from an invite.
+static void relayJoinGame( const RelayListedGame &listed )
+{
+	const RelayListedGame *game = &listed;
+	// GeneralsX: No refusal on the listing's count. It cannot tell a started game from a full one - the start
+	// closes every open slot, so a running match lists n/n and read "the room is full" - and it is not the host's answer
+	// anyway: the host says "already started" or "full" itself, and a relay-proven admin may still be seated in a full one.
 
 	const UnsignedInt hostIP = game->hostVirtualIP;
 	AsciiString targetRoom(game->room);
@@ -2382,8 +2891,10 @@ static void relayJoinSelectedGame()
 			// Dialling anyway would reach the relay but never the host: we are not a member of the
 			// room the packet has to be forwarded in. Say so rather than letting it time out as a
 			// generic unreachable peer.
-			DEBUG_LOG(("relayJoinSelectedGame - the relay would not give us an identity in room '%s'; the join will not reach the host",
-				targetRoom.str()));
+			DEBUG_LOG(("relayJoinSelectedGame - the relay would not give us an identity in room '%s'", targetRoom.str()));
+			GSMessageBoxOk(TheGameText->fetch("GUI:JoinFailedDefault"),
+				TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayJoinNoRoom", L"The relay did not let us into that game's room. Try again."), nullptr);
+			return;		// the address is that room's: dialled from any other it is another host's
 		}
 	}
 
@@ -2525,6 +3036,9 @@ static Bool s_reacquireRebindOwed = FALSE;
 void SetLobbyAttemptHostJoin(Bool start)
 {
 	s_tryingToHostOrJoin = start;
+	// Create Game was cancelled (PopupHostGame) or the lobby was entered: the invite that was waiting for that game is over.
+	if (!start)
+		s_inviteOwedHandle[0] = '\0';
 }
 
 // Tooltips -------------------------------------------------------------------------------
@@ -2842,9 +3356,19 @@ static GameWindow *s_presTabWin[GX_PRES_TAB_COUNT] = { nullptr, nullptr, nullptr
 static GameWinDrawFunc s_presStockDraw = nullptr;
 static Int s_presRowSection[GX_PRES_ROWS_MAX];			///< the section a header row heads, -1 for any other row
 static Int s_presRows = 0;
+/// Who a row is, stamped when it was drawn. The slot is revalidated against the roster at the click; the handle needs nothing.
+struct GXPresRow
+{
+	UnsignedInt slot;
+	char        handle[GXLobbyPresence::GX_SOC_HANDLE_MAX];
+	char        nick[GX_LOBBY_NICK_MAX];
+	Bool        me;
+};
+static GXPresRow s_presRowWho[GX_PRES_ROWS_MAX];
 static ICoord2D s_presListPos = { 0, 0 };				///< the list's authored place, restored on shutdown
 static ICoord2D s_presListSize = { 0, 0 };
 static GameWindow *s_presList = nullptr;				///< the list gxPresUiInit changed
+static Bool s_presWasMulti = FALSE;						///< ...and was authored multi-select, which shutdown puts back
 static Bool s_presFromTop = FALSE;						///< a new tab opens at its top; a refresh keeps the scroll
 static Bool s_presDirty = FALSE;							///< a header was clicked: refill on the next update, not inside its message
 static GameFont *s_presHdrFont = nullptr;
@@ -2888,7 +3412,8 @@ struct GXPresPerson
 	char        state;		///< 'l' 'g' 'p' 'a' - anything else is shown as IN LOBBY
 	char        role;		///< 'a' 'm' or 0
 	const char *os;
-	UnsignedInt slot;		///< in our shard, 0 = elsewhere (no card to open)
+	UnsignedInt slot;		///< in our shard, 0 = elsewhere
+	const char *handle;		///< the account's handle, "" = none: with neither there is nobody to act on
 	UnicodeString nick;
 	Bool        me;
 	Bool        isFriend;
@@ -3088,6 +3613,17 @@ static void gxPresUiInit( GameWindow *listbox )
 		s_presStockDraw = listbox->winGetDrawFunc();
 		listbox->winSetDrawFunc( gxPresListDraw );
 	}
+	// ONE ROW AT A TIME. Retail authors this list MULTISELECT (GameSpy messaged everyone selected); nothing on the relay reads the
+	// selection, so every left click only lit one more row until four were lit at once.
+	s_presWasMulti = FALSE;
+	{
+		ListboxData *ld = (ListboxData *)listbox->winGetUserData();
+		if (ld != nullptr && ld->multiSelect)
+		{
+			GadgetListBoxRemoveMultiSelect( listbox );
+			s_presWasMulti = TRUE;
+		}
+	}
 	s_presList = listbox;		// from here on, shutdown has something to undo
 
 	// The tabs take the list's top: the retail tab is 22 high where the list was authored 232 high (800x600).
@@ -3223,7 +3759,11 @@ static void gxPresUiShutdown( void )
 			s_presList->winSetPosition( s_presListPos.x, s_presListPos.y );
 			s_presList->winSetSize( s_presListSize.x, s_presListSize.y );
 		}
+		ListboxData *ld = (ListboxData *)s_presList->winGetUserData();
+		if (s_presWasMulti && ld != nullptr && !ld->multiSelect && ld->selections == nullptr)
+			GadgetListBoxAddMultiSelect( s_presList );
 	}
+	s_presWasMulti = FALSE;
 	s_presList = nullptr;
 	s_presListSize.x = s_presListSize.y = 0;
 	s_presDirty = FALSE;
@@ -3328,10 +3868,17 @@ static void gxPresFill( GameWindow *listbox, std::vector<GXPresPerson> &people, 
 			if (row < 0)
 				break;
 			GadgetListBoxAddEntryText( listbox, p.nick, nameColor, row, 1 );
-			// The slot rides the row, stamped at render (see the right-click handler); 0 for a player in another room.
-			GadgetListBoxSetItemData( listbox, reinterpret_cast<void *>( static_cast<intptr_t>( p.slot ) ), row, 0 );
+			// Who the row is, for the right-click handler; row + 1 rides it, so a notice row (no item data) is nobody.
 			if (row < GX_PRES_ROWS_MAX)
 			{
+				GXPresRow &who = s_presRowWho[row];
+				who.slot = p.slot;
+				who.me = p.me;
+				strlcpy( who.handle, p.handle, sizeof( who.handle ) );
+				AsciiString nickA;
+				nickA.translate( p.nick );
+				strlcpy( who.nick, nickA.str(), sizeof( who.nick ) );
+				GadgetListBoxSetItemData( listbox, reinterpret_cast<void *>( static_cast<intptr_t>( row + 1 ) ), row, 0 );
 				s_presRowSection[row] = -1;
 				s_presRows = row + 1;
 			}
@@ -3443,6 +3990,7 @@ void PopulateLobbyPlayerListbox()
 				p.role  = TheGXLobbyPresence->getPresenceRole(i);
 				p.os    = TheGXLobbyPresence->getPresenceOS(i);
 				p.slot  = TheGXLobbyPresence->getPresenceSlot(i);
+				p.handle = TheGXLobbyPresence->getPresenceHandle(i);
 				nick    = TheGXLobbyPresence->getPresenceNick(i);
 				if (nick.isEmpty())
 					nick.format("P%d", (Int)p.slot);	// unnamed, in our room: the roster's own fallback
@@ -3472,6 +4020,7 @@ void PopulateLobbyPlayerListbox()
 				p.role  = (role != NULL && (role[0] == 'a' || role[0] == 'm')) ? role[0] : '\0';
 				p.os    = gxLobbyRosterOS(i);
 				p.slot  = ips[i];
+				p.handle = "";
 				if (rn != NULL && rn[0] != '\0')
 					nick = rn;
 				else
@@ -3479,13 +4028,18 @@ void PopulateLobbyPlayerListbox()
 			}
 			p.nick.translate(nick);
 			p.me = (p.slot != 0 && p.slot == me);
-			p.ignored = (p.slot != 0) ? relaySlotIsIgnored(p.slot) : FALSE;
+			const UnsignedInt remote = relayFindRemotePeer(p.handle);
+			const char *handleId = relayIdForHandle(p.handle);
+			p.ignored = (p.slot != 0) ? relaySlotIsIgnored(p.slot)
+				: ((remote != 0 && s_ignoreSlot[remote]) || GXPlayerIdentity::isIgnored(handleId));
 			p.friendByName = FALSE;
 			if (p.slot != 0)
 				p.isFriend = relaySlotIsFriend(p.slot, &p.friendByName);
+			else if (handleId[0] != '\0')
+				p.isFriend = GXPlayerIdentity::isFriend(handleId);		// the account we swapped cards with, wherever it is
 			else
 			{
-				// Not in our room: no card was ever swapped through it, so the name is all there is - the rule the
+				// Not in our room and no account of theirs is known: the name is all there is - the rule the
 				// friends' games filter already uses (relayHostIsFriend).
 				p.isFriend = (relayFriendIndexByNick(nick.str()) >= 0) ? TRUE : FALSE;
 				p.friendByName = TRUE;
@@ -3702,6 +4256,7 @@ void WOLLobbyMenuInit( WindowLayout *layout, void *userData )
 
 	parentWOLLobbyID = TheNameKeyGenerator->nameToKey( "WOLCustomLobby.wnd:WOLLobbyMenuParent" );
 	parent = TheWindowManager->winGetWindowFromId(nullptr, parentWOLLobbyID);
+	gxDiscordLabelCreate(parent);
 
 	buttonBackID = TheNameKeyGenerator->nameToKey("WOLCustomLobby.wnd:ButtonBack");
 	buttonBack = TheWindowManager->winGetWindowFromId(parent, buttonBackID);
@@ -3748,12 +4303,6 @@ void WOLLobbyMenuInit( WindowLayout *layout, void *userData )
 	else
 		TheGameSpyInfo->registerTextWindow(listboxLobbyChat);
 
-	// GeneralsX: No block survives a visit to this screen. The window is
-	// freshly created, so a remembered row index would name a row in a box that no longer exists -
-	// and the pointer can legitimately be reused at the same address by the next visit, which is the
-	// one case identity alone cannot catch.
-	GXLobbyChatRowReset();
-
 	comboLobbyGroupRoomsID = TheNameKeyGenerator->nameToKey("WOLCustomLobby.wnd:ComboBoxGroupRooms");
 	comboLobbyGroupRooms = TheWindowManager->winGetWindowFromId(parent, comboLobbyGroupRoomsID);
 
@@ -3774,8 +4323,8 @@ void WOLLobbyMenuInit( WindowLayout *layout, void *userData )
 			buttonBuddy->winEnable(TRUE);
 			// FRIENDS, not "Friends": it sits in a row with CREATE GAME, JOIN GAME and BACK, and a
 			// single title-case label in that row reads as a control from a different screen.
-			GadgetButtonSetText(buttonBuddy,
-				TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendsButtonLabel", L"FRIENDS"));
+			s_friendsLabelCount = -1;
+			relayLabelFriendsButton();
 			buttonBuddy->winSetTooltip(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendsButton",
 				L"Friends - your list, who is here, and how to add somebody."));
 		}
@@ -3784,6 +4333,7 @@ void WOLLobbyMenuInit( WindowLayout *layout, void *userData )
 		// game's relay room and this screen re-initialises underneath it, so a slot-keyed ignore
 		// from the old room would land on a different person in the new one.
 		relayClearIgnores();
+		relayCloseInvite(TRUE);
 
 		// The group-room dropdown listed GameSpy chat lobbies. Ours is one relay, so there is no
 		// second room to switch to - but there IS a second VIEW of the one we have, so the control
@@ -3971,6 +4521,7 @@ static void shutdownComplete( WindowLayout *layout )
 //-------------------------------------------------------------------------------------------------
 void WOLLobbyMenuShutdown( WindowLayout *layout, void *userData )
 {
+	gxDiscordLabelDestroy();	// before the layout goes: a child the layout frees would leave this a dangling pointer
 	s_signOutAsk = FALSE;	// GeneralsX: nor out of this one
 	s_signOutGo = FALSE;
 	s_signOutResult = GX_SIGNOUT_NOT_SIGNED_IN;
@@ -3981,6 +4532,7 @@ void WOLLobbyMenuShutdown( WindowLayout *layout, void *userData )
 	// (The CodeGui panel that used to get the same treatment here is deleted.)
 	GXBuddyCloseRCMenu();
 	GXBuddyOverlayClose();
+	relayCloseInvite(TRUE);
 
 	// Runs twice per visit in relay mode: Shell::push shuts the screen down (TearDownGameSpy() nulls TheGameSpyInfo),
 	// then Shell::deconstruct popImmediate()s it, running shutdown again with TheGameSpyInfo == nullptr.
@@ -4023,7 +4575,6 @@ void WOLLobbyMenuShutdown( WindowLayout *layout, void *userData )
 		TheGXLobbyPresence->setPresenceListWanted(FALSE);	// the idle report goes on (game setup), the list does not
 	listboxLobbyChat = nullptr;
 	listboxLobbyPlayers = nullptr;
-	GXLobbyChatRowReset();		// the box is going away; nothing may be continued into the next one
 
 	// Matchmaking: give the presentation singletons back. They exist only for this screen; leaving them alive would
 	// change what the rest of the game sees (Shell, score screen, recorder and GameLogic branch on TheGameSpyInfo).
@@ -4145,6 +4696,514 @@ static UnicodeString relayLabelFor( UnsignedInt slot )
 	return out;
 }
 
+/// Who a whisper or an invite is from, by the name this player knows them by. A lobby name is anybody's to pick, so the lobby name -
+/// the one the player list shows and /msg finds - comes with what the sender is to this player: a friend known by account under
+/// another name than the one in the friends list says that one; anybody else whose lobby name is a friend's, from an account that is
+/// provably not that friend's (another handle, or another id swapped by card), says so. A friend known by name only cannot be told
+/// apart from somebody using that name, and is shown as before.
+static UnicodeString relayLabelForPrivate( UnsignedInt from )
+{
+	const char *id = relaySlotDurableId(from);
+	const char *saved = GXPlayerIdentity::isFriend(id) ? GXPlayerIdentity::getFriendNickById(id) : "";
+	UnicodeString out = relayLabelFor(from);
+	if (saved[0] != '\0')
+	{
+		if (relayNamesMatch(saved, relayRosterNickForSlot(from)))
+			return out;
+		UnicodeString known, named;
+		known.translate(AsciiString(saved));
+		named.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayYourFriend", L"%ls (your friend %ls)"), out.str(), known.str());
+		return named;
+	}
+	const Int f = relayFriendIndexByNick(relayRosterNickForSlot(from));
+	if (f < 0 || GXPlayerIdentity::isFriend(id))
+		return out;
+	const char *friendId = GXPlayerIdentity::getFriendId(f);
+	const char *friendHandle = GXPlayerIdentity::getHandleOfId(friendId);
+	const char *handle = relayIsRemotePeer(from) ? relayRemoteHandle(from) : relayHandleForSlot(from);
+	if ((id[0] != '\0' && strcmp(id, friendId) != 0) || (handle[0] != '\0' && friendHandle[0] != '\0' && strcmp(handle, friendHandle) != 0))
+	{
+		UnicodeString marked;
+		marked.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayNotYourFriend", L"%ls (not your friend)"), out.str());
+		return marked;
+	}
+	return out;
+}
+
+// GeneralsX @feature WHISPER, from the right-click menu: the chat box is filled with the command and takes the keyboard, so the
+// player types the message where they type every other one. The peer is remembered, because a name can be shown by two people.
+static void relayStartWhisper( UnsignedInt peer )
+{
+	if (textEntryChat == nullptr)
+		return;
+	const AsciiString name = relayLobbyNameOf(peer);
+	UnicodeString wide, line;
+	wide.translate(name);
+	line.format(L"/msg %ls ", wide.str());
+	s_whisperPeer = peer;
+	strlcpy(s_whisperNick, name.str(), sizeof(s_whisperNick));
+	strlcpy(s_whisperHandle, relayRemoteHandle(peer), sizeof(s_whisperHandle));
+	GadgetTextEntrySetText(textEntryChat, line);
+	TheWindowManager->winSetFocus(textEntryChat);
+}
+
+// GeneralsX @feature INVITES. From the lobby there is no game yet, so the button opens Create Game and the invite goes out from the
+// game it makes (relayPumpInvite, every frame, wherever we are); from a game's setup room or the F5 list it goes at once. The wire is
+// "inv <room> <name>" and nothing more: what the other side shows about the game is its own listing of that room, so an
+// invite cannot describe a game that is not there.
+enum { GX_INVITE_OWED_MS = 180000, GX_INVITE_LIST_WAIT_MS = 15000, GX_INVITE_GAP_MS = 10000, GX_INVITES_HELD = 5,
+	GX_INVITE_KEEP_MS = 300000 };		// KEEP: as long as the relay holds one (relay.js SOC_INVITE_TTL_MS)
+
+/// The relay was not there to take it. FALSE, for the caller to return.
+static Bool relayNotSent()
+{
+	relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocNotSent", L"That was not sent. Try again in a moment."),
+		GameSpyColor[GSCOLOR_MOTD]);
+	return FALSE;
+}
+
+/// The relay room of the game we are in, "" when we are in none.
+static const char *relayMyGameRoom()
+{
+	Transport *t = relayTransport();
+	if (t == nullptr || TheLAN->GetMyGame() == nullptr || t->getRelayRoom() == nullptr)
+		return "";
+	return t->getRelayRoom();
+}
+
+static void relayAskInvite( UnsignedInt peer )
+{
+	const char *handle = relayIsRemotePeer(peer) ? relayRemoteHandle(peer) : relayHandleForSlot(peer);
+	if (handle[0] == '\0')
+	{
+		relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInviteCannot",
+			L"Cannot invite them right now. They need to be signed in on the latest version."), GameSpyColor[GSCOLOR_MOTD]);
+		return;
+	}
+	strlcpy(s_inviteOwedHandle, handle, sizeof(s_inviteOwedHandle));
+	s_inviteOwedMs = timeGetTime();
+	s_inviteOwedAsHost = (relayMyGameRoom()[0] == '\0');
+	strlcpy(s_inviteOwedRoom, relayMyGameRoom(), sizeof(s_inviteOwedRoom));
+	if (!s_inviteOwedAsHost)
+		return;			// relayPumpInvite sends it this frame
+	UnicodeString note;
+	note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInviteHostFirst",
+		L"Create your game and %ls gets the invite."), relayLabelFor(peer).str());
+	relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+	s_inviteHostAsk = TRUE;
+}
+
+/// From the friends list (F5), which works in a game's setup room too: the friend's account is the one the cards bound.
+Bool GXRelayCanInviteFriend( const char *id )
+{
+	// In a setup room only: nobody joins a match that is running.
+	if (!gxHaveLobbyPresence() || !TheGXLobbyPresence->relaySaidSoc1() || relayMyGameRoom()[0] == '\0' || !GXLanGameHasChat())
+		return FALSE;
+	return GXPlayerIdentity::isFriend(id) && GXPlayerIdentity::getHandleOfId(id)[0] != '\0';
+}
+
+Bool GXRelayInviteFriend( const char *id )
+{
+	if (!GXRelayCanInviteFriend(id))
+		return FALSE;
+	strlcpy(s_inviteOwedHandle, GXPlayerIdentity::getHandleOfId(id), sizeof(s_inviteOwedHandle));
+	s_inviteOwedMs = timeGetTime();
+	s_inviteOwedAsHost = FALSE;
+	strlcpy(s_inviteOwedRoom, relayMyGameRoom(), sizeof(s_inviteOwedRoom));
+	return TRUE;
+}
+
+static void relayPumpInvite()
+{
+	if (s_inviteOwedHandle[0] == '\0')
+		return;
+	relayRedeclareIdentityIfChanged();		// another account's invite is not ours to send: this forgets it
+	if (s_inviteOwedHandle[0] == '\0')
+		return;
+	if ((timeGetTime() - s_inviteOwedMs) > (UnsignedInt)GX_INVITE_OWED_MS)
+	{
+		s_inviteOwedHandle[0] = '\0';
+		if (GXLanGameHasChat())
+			relayNotSent();
+		return;
+	}
+	// Once this lobby is gone: the answer is said in the chat of the room we are then in.
+	const char *room = relayMyGameRoom();
+	if (room[0] == '\0' || !gxHaveLobbyPresence() || listboxLobbyChat != nullptr || !GXLanGameHasChat())
+		return;
+	if (s_inviteOwedAsHost ? !(TheLAN->GetMyGame()->amIHost() && relayInOwnRoom()) : strcmp(room, s_inviteOwedRoom) != 0)
+	{
+		s_inviteOwedHandle[0] = '\0';		// another game than the one it was for: a join that was under way got there first
+		relayNotSent();
+		return;
+	}
+	if (TheLAN->GetMyGame()->amIHost() && TheLAN->isHostingPrivate())
+	{
+		s_inviteOwedHandle[0] = '\0';		// an invite is answered from the game list, and a private game is not in it
+		relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInvitePrivate",
+			L"Your game is Private, so nobody can answer an invite to it. Turn Private off and invite again."), GameSpyColor[GSCOLOR_MOTD]);
+		return;
+	}
+	AsciiString body;
+	body.format("inv %s", room);
+	if (TheGXLobbyPresence->sendSocial(s_inviteOwedHandle, body.str()))
+		s_inviteOwedHandle[0] = '\0';
+}
+
+// The receiving half. One invite at a time: a second one while the first is on screen is a chat line only.
+
+static const Transport::RelayGameListing *relayListingForRoom( const char *room )
+{
+	Transport *t = relayTransport();
+	if (t == nullptr || room[0] == '\0')
+		return nullptr;
+	for (Int i = 0; i < t->getGameListCount(); ++i)
+	{
+		const Transport::RelayGameListing *l = t->getGameListing(i);
+		if (l != nullptr && strcmp(l->room, room) == 0)
+			return l;
+	}
+	return nullptr;
+}
+
+/// That game is answered: another friend's invite to it is not asked as well.
+static void relayDropInvitesTo( const char *room )
+{
+	for (size_t i = s_invitesWaiting.size(); i-- > 0; )
+	{
+		if (strcmp(s_invitesWaiting[i].room, room) == 0)
+			s_invitesWaiting.erase(s_invitesWaiting.begin() + i);
+	}
+}
+
+static void relayInviteYes( void )
+{
+	s_inviteBox = nullptr;		// destroyed after this returns
+	// As gxSignOutYesCallback: the box can outlive the lobby it was opened over.
+	s_inviteGo = (s_relayLobby && s_inviteRoom[0] != '\0');
+}
+
+static void relayInviteNo( void )
+{
+	s_inviteBox = nullptr;
+	relayDropInvitesTo(s_inviteRoom);
+	s_inviteRoom[0] = '\0';
+}
+
+/// Not asked any more: older than the relay keeps an invite, or its friend has been removed or ignored since it came.
+static Bool relayInviteStale( UnsignedInt arrivedMs, const char *fromId )
+{
+	return (timeGetTime() - arrivedMs) > (UnsignedInt)GX_INVITE_KEEP_MS || !GXPlayerIdentity::isFriend(fromId)
+		|| GXPlayerIdentity::isIgnored(fromId);
+}
+
+/// At most `held` invites that can still be asked, the one being asked included: what is no longer asked goes first, then whichever
+/// came longest ago.
+static void relayTrimInvites( size_t held )
+{
+	for (size_t i = s_invitesWaiting.size(); i-- > 0; )
+	{
+		if (relayInviteStale(s_invitesWaiting[i].arrivedMs, s_invitesWaiting[i].fromId))
+			s_invitesWaiting.erase(s_invitesWaiting.begin() + i);
+	}
+	const size_t asking = (s_inviteRoom[0] != '\0' && !relayInviteStale(s_inviteArrivedMs, s_inviteFromId)) ? 1 : 0;
+	const UnsignedInt now = timeGetTime();
+	while (!s_invitesWaiting.empty() && s_invitesWaiting.size() + asking > held)
+	{
+		size_t oldest = 0;
+		for (size_t i = 1; i < s_invitesWaiting.size(); ++i)
+		{
+			if ((now - s_invitesWaiting[i].arrivedMs) > (now - s_invitesWaiting[oldest].arrivedMs))
+				oldest = i;
+		}
+		s_invitesWaiting.erase(s_invitesWaiting.begin() + oldest);
+	}
+}
+
+/// The lobby is going: the question goes with it. With `keep` what was not answered is asked again on the next visit, first;
+/// without it (another account) every invite is forgotten.
+static void relayCloseInvite( Bool keep )
+{
+	if (s_inviteBox != nullptr && TheWindowManager != nullptr)
+		TheWindowManager->winDestroy(s_inviteBox);
+	s_inviteBox = nullptr;
+	if (!keep)
+		s_invitesWaiting.clear();
+	else if (s_inviteRoom[0] != '\0' && !s_inviteGo)
+	{
+		// Not answered is not declined. Nothing waiting makes room for it: GX_INVITES_HELD counts it already.
+		RelayWaitingInvite again;
+		strlcpy(again.room, s_inviteRoom, sizeof(again.room));
+		again.from = s_inviteFrom;
+		strlcpy(again.fromId, s_inviteFromId, sizeof(again.fromId));
+		again.arrivedMs = s_inviteArrivedMs;
+		s_invitesWaiting.insert(s_invitesWaiting.begin(), again);
+	}
+	s_inviteRoom[0] = '\0';
+	s_inviteGo = FALSE;
+	s_inviteHostAsk = FALSE;
+}
+
+static void relayTakeInvite( UnsignedInt from, AsciiString rest )
+{
+	// FRIENDS ONLY, by account: a stranger cannot put a box on this screen.
+	Bool byName = FALSE;
+	if (!relaySlotIsFriend(from, &byName) || byName)
+		return;
+	const UnsignedInt now = timeGetTime();
+	AsciiString room;
+	rest.nextToken(&room);
+	if (room.isEmpty() || room.getLength() >= GX_LOBBY_ROOM_MAX)
+		return;
+	const UnicodeString who = relayLabelForPrivate(from);
+	char fromId[GX_LOBBY_ID_MAX];
+	strlcpy(fromId, relaySlotDurableId(from), sizeof(fromId));
+	// ONE INVITE PER FRIEND, their latest, as the relay holds one (relay.js SOC_REPLACES): it replaces whatever of theirs is not on
+	// screen yet. The same game again is the one held, kept from now under the name they use now. Another friend's invite to that
+	// game is their own, asked under their name.
+	for (size_t i = s_invitesWaiting.size(); i-- > 0; )
+	{
+		if (strcmp(s_invitesWaiting[i].fromId, fromId) == 0)
+			s_invitesWaiting.erase(s_invitesWaiting.begin() + i);
+	}
+	if (s_inviteRoom[0] != '\0' && strcmp(s_inviteFromId, fromId) == 0)
+	{
+		if (strcmp(s_inviteRoom, room.str()) == 0)
+		{
+			s_inviteArrivedMs = now;
+			s_inviteFrom = who;			// a question already on screen keeps its text
+			relayTrimInvites((size_t)GX_INVITES_HELD);
+			return;
+		}
+		if (s_inviteBox == nullptr && !s_inviteGo)
+			s_inviteRoom[0] = '\0';		// not on screen yet, nor answered: the newer one takes its place
+	}
+	// One line in the chat per friend per GX_INVITE_GAP_MS; the invite itself is kept either way.
+	const Bool quiet = (s_inviteShownMs[from] != 0 && (now - s_inviteShownMs[from]) < (UnsignedInt)GX_INVITE_GAP_MS);
+	if (!quiet)
+		s_inviteShownMs[from] = (now != 0) ? now : 1;
+	if (s_inviteBox == nullptr && s_inviteRoom[0] == '\0' && s_invitesWaiting.empty())
+	{
+		strlcpy(s_inviteRoom, room.str(), sizeof(s_inviteRoom));
+		s_inviteFrom = who;
+		strlcpy(s_inviteFromId, fromId, sizeof(s_inviteFromId));
+		s_inviteAtMs = now;
+		s_inviteArrivedMs = now;
+		return;
+	}
+	// Behind the one asked and any kept from an earlier visit.
+	relayTrimInvites((size_t)GX_INVITES_HELD - 1);
+	RelayWaitingInvite next;
+	strlcpy(next.room, room.str(), sizeof(next.room));
+	next.from = who;
+	strlcpy(next.fromId, fromId, sizeof(next.fromId));
+	next.arrivedMs = now;
+	s_invitesWaiting.push_back(next);
+	if (quiet)
+		return;
+	UnicodeString busy;
+	busy.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInviteBusy", L"%ls also invites you to a game."), who.str());
+	relaySocialSay(busy, GameMakeColor( 105, 190, 255, 255 ));
+}
+
+/// Every lobby update: show the invite once its game is in our list, act on the answer. Outside every window callback.
+static void relayDrainInvite()
+{
+	if (s_inviteHostAsk)
+	{
+		s_inviteHostAsk = FALSE;
+		if (!s_tryingToHostOrJoin && relayMyGameRoom()[0] == '\0')
+			GameSpyOpenOverlay(GSOVERLAY_GAMEOPTIONS);
+	}
+	while (s_inviteRoom[0] == '\0' && s_inviteBox == nullptr && !s_invitesWaiting.empty())
+	{
+		const RelayWaitingInvite next = s_invitesWaiting.front();
+		s_invitesWaiting.erase(s_invitesWaiting.begin());
+		if (relayInviteStale(next.arrivedMs, next.fromId))
+			continue;
+		strlcpy(s_inviteRoom, next.room, sizeof(s_inviteRoom));
+		s_inviteFrom = next.from;
+		strlcpy(s_inviteFromId, next.fromId, sizeof(s_inviteFromId));
+		s_inviteAtMs = timeGetTime();
+		s_inviteArrivedMs = next.arrivedMs;
+	}
+	if (s_inviteRoom[0] == '\0' || s_inviteBox != nullptr || (TheLAN != nullptr && TheLAN->hasPendingAction()))
+		return;			// a join that is under way is answered first
+
+	const Transport::RelayGameListing *l = relayListingForRoom(s_inviteRoom);
+	const Bool stale = relayInviteStale(s_inviteArrivedMs, s_inviteFromId);
+	if (s_inviteGo)
+	{
+		s_inviteGo = FALSE;
+		// The relay's own list, not the browser's: that one can be filtered to friends' games.
+		relayDropInvitesTo(s_inviteRoom);
+		s_inviteRoom[0] = '\0';
+		if (stale)
+			relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInviteOld",
+				L"That invite is too old now. If the game is still open, it is in the list."), GameSpyColor[GSCOLOR_MOTD]);
+		else if (l != nullptr && !s_tryingToHostOrJoin)
+		{
+			RelayListedGame game;
+			game.id = 0;
+			strlcpy(game.room, l->room, sizeof(game.room));
+			game.hostVirtualIP = l->hostVirtualIP;
+			game.players = l->players;
+			game.slots = l->slots;
+			relayJoinGame(game);
+		}
+		else
+			relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInviteGone", L"That game is no longer open."), GameSpyColor[GSCOLOR_MOTD]);
+		return;
+	}
+	if (stale)
+	{
+		s_inviteRoom[0] = '\0';
+		return;
+	}
+
+	if (l == nullptr)
+	{
+		if ((timeGetTime() - s_inviteAtMs) > (UnsignedInt)GX_INVITE_LIST_WAIT_MS)
+		{
+			UnicodeString gone;
+			gone.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInviteUnlisted",
+				L"%ls invited you, but their game is not in the list: it is private, or gone."), s_inviteFrom.str());
+			relaySocialSay(gone, GameSpyColor[GSCOLOR_MOTD]);
+			s_inviteRoom[0] = '\0';
+		}
+		return;
+	}
+	if (s_tryingToHostOrJoin || GameSpyIsOverlayOpen(GSOVERLAY_GAMEOPTIONS) || TheWindowManager->winGetModal() != nullptr)
+		return;			// wait: the popup on screen is the player's own
+
+	UnicodeString mapName, text;
+	const AsciiString mapFile = relayResolveAdvertisedMap(l->map);
+	const MapMetaData *md = (TheMapCache != nullptr) ? TheMapCache->findMap(mapFile) : nullptr;
+	if (md != nullptr)
+		mapName = md->m_displayName;
+	else
+		mapName.translate(AsciiString(l->map));
+	if (l->lobbyName[0] != '\0')
+	{
+		UnicodeString gameName;
+		gameName.translate(AsciiString(l->lobbyName));
+		text.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInvitePromptNamed", L"%ls invites you to %ls.\n%ls, %d of %d players. Join?"),
+			s_inviteFrom.str(), gameName.str(), mapName.str(), l->players, l->slots);
+	}
+	else
+		text.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInvitePrompt", L"%ls invites you to a game.\n%ls, %d of %d players. Join?"),
+			s_inviteFrom.str(), mapName.str(), l->players, l->slots);
+	if (TheLanguageFilter != nullptr)
+		TheLanguageFilter->filterLine(text);		// the lobby name is another player's text
+	s_inviteBox = MessageBoxYesNo(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayInviteTitle", L"Game invite"), text, relayInviteYes, relayInviteNo);
+}
+
+/// What the relay did with a message to a handle, in words. "sent" of a whisper needs none: its line is already in the box.
+static void relayDrainSocialResults()
+{
+	char handle[GXLobbyPresence::GX_SOC_HANDLE_MAX];
+	char text[GXLobbyPresence::GX_LOBBY_PEER_TEXT_MAX];
+	char code[GXLobbyPresence::GX_SOC_CODE_MAX];
+	while (TheGXLobbyPresence != nullptr && TheGXLobbyPresence->takeSocialResult(handle, text, code))
+	{
+		AsciiString rest(text), kindWord, nonce;
+		rest.nextToken(&kindWord);
+		rest.nextToken(&nonce);			// of a card: which exchange this is the answer to
+		const char *kind = kindWord.str();
+		const UnsignedInt peer = relayFindRemotePeer(handle);
+		UnicodeString who;
+		if (peer != 0)
+			who = relayLabelFor(peer);
+		else
+		{
+			const char *id = GXPlayerIdentity::getIdOfHandle(handle);
+			const char *nick = (id[0] != '\0') ? GXPlayerIdentity::getFriendNickById(id) : "";
+			who.translate(AsciiString(nick[0] != '\0' ? nick : "That player"));
+		}
+		const Bool isAsk    = strcmp(kind, "fq") == 0;
+		const Bool isInvite = strcmp(kind, "inv") == 0;
+		const Bool isWords  = strcmp(kind, "dm") == 0;
+		const Bool taken    = strcmp(code, "sent") == 0 || strcmp(code, "held") == 0;
+		UnicodeString note;
+		if (strcmp(kind, "fi") == 0 && peer != 0)
+		{
+			if (taken && strcmp(nonce.str(), s_cardFiNonce[peer]) == 0)
+				s_cardFiNonce[peer][0] = '\0';
+			continue;			// else it is said again (relayPumpCards); there is nothing for the player to do
+		}
+		if (strcmp(code, "sent") == 0)
+		{
+			if (isAsk)
+				note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocAsked", L"Friend request sent to %ls."), who.str());
+			else if (isInvite)
+				note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocInvited", L"Invite sent to %ls."), who.str());
+		}
+		else if (strcmp(code, "held") == 0)
+		{
+			if (isAsk)
+				note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocAskHeld",
+					L"%ls is not in the lobby. They get your friend request when they are back."), who.str());
+			else if (isInvite)
+				note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocInviteHeld",
+					L"%ls is not in the lobby. The invite waits five minutes for them."), who.str());
+			else if (isWords)
+				note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocWordsHeld",
+					L"%ls is not in the lobby. They get your message when they are back."), who.str());
+		}
+		else
+		{
+			// Refused or lost: an offer that never left must not answer the next click with "already asked", and an answer that
+			// never left leaves the request where it was, to be answered again.
+			// "lost" is not "refused": the card may have arrived, so the latches that let its answer in stay (the nonce decides).
+			if (strcmp(kind, "fa") == 0 && peer != 0 && s_cardWeAccepted[peer] && strcmp(nonce.str(), s_cardTheirNonce[peer]) == 0)
+			{
+				s_cardTheyAsked[peer] = TRUE;
+				s_cardTheyAskedMs[peer] = timeGetTime();
+			}
+			if (isAsk && peer != 0)
+			{
+				if (strcmp(nonce.str(), s_cardOurs[peer][0]) == 0)
+					s_cardWeAskedMs[peer] = 0;		// the next click may ask again
+				if (strcmp(code, "lost") != 0)
+					relayNonceDrop(s_cardOurs[peer], nonce.str());		// nobody will answer that one; the ones before it stand
+			}
+			if (strcmp(code, "gone") == 0)
+				note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocGone", L"%ls is not online any more."), who.str());
+			else if (strcmp(code, "slow") == 0)
+				note = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocSlow", L"Too many messages at once. Wait a few seconds and try again.");
+			else if (strcmp(code, "full") == 0)
+				note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocFull", L"%ls has unread messages from you. Wait until they are back."), who.str());
+			else if (strcmp(code, "muted") == 0)
+				note = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocMuted", L"You are muted here. You can still play.");
+			else if (strcmp(code, "auth") == 0)
+				note = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocAuth", L"Sign in first: /login.");
+			else if (strcmp(code, "self") == 0)
+				note = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocSelf", L"That is your own account.");
+			else
+				note = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocLost", L"The relay did not answer. Try again.");
+		}
+		if (!note.isEmpty())
+			relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+	}
+}
+
+/// FRIENDS, with how many are waiting for an answer: a request nobody saw arrive is a request nobody answers.
+static void relayLabelFriendsButton()
+{
+	const Int n = GXRelayPendingRequestCount();
+	if (buttonBuddy == nullptr || n == s_friendsLabelCount)
+		return;
+	s_friendsLabelCount = n;
+	UnicodeString text = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendsButtonLabel", L"FRIENDS");
+	if (n > 0)
+	{
+		UnicodeString count;
+		count.format(L" (%d)", n);
+		text.concat(count);
+	}
+	GadgetButtonSetText(buttonBuddy, text);
+}
+
 // Drain the unicast peer channel: private messages and friend cards (kinds in the design block above).
 // A peer line is composed by another client, so every field is hostile input; only the sender's slot comes
 // from the relay routing header. An unknown kind is dropped silently.
@@ -4152,15 +5211,37 @@ static UnicodeString relayLabelFor( UnsignedInt slot )
 // the roster nick must still equal the snapshot taken when the menu opened, else nothing happens (Decline included);
 // Offer and Accept need a non-empty local id and arm their latch only after the send succeeds;
 // Delete resolves the durable id at action time through the slot binding; Decline sends nothing.
-Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot )
+Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot, const char *handle )
 {
-	if (slot <= 0 || slot > GX_ROOM_SLOTS || (UnsignedInt)slot == relayMySlot())
+	const Bool remote = relayIsRemotePeer((UnsignedInt)slot);
+	if (slot <= 0 || !relayPeerOk((UnsignedInt)slot) || (UnsignedInt)slot == relayMySlot())
+		return FALSE;
+	// The menu named an account: the key must still be that account's.
+	if (strcmp(GXRelayPeerHandle(slot), handle) != 0)
 		return FALSE;
 
 	Bool present = FALSE;
 	const char *now = relayRosterNickForSlot((UnsignedInt)slot, &present);
-	if (!present || strcmp(now, nickSnapshot.str()) != 0)
+	if (!present || (!remote && strcmp(now, nickSnapshot.str()) != 0))		// an account is itself under any name
 		return FALSE;
+
+	if (action == GX_RC_ACT_WHISPER)
+	{
+		relayStartWhisper((UnsignedInt)slot);
+		return TRUE;
+	}
+
+	if (action == GX_RC_ACT_INVITE)
+	{
+		relayAskInvite((UnsignedInt)slot);
+		return TRUE;
+	}
+
+	if (action == GX_RC_ACT_IGNORE && remote)
+	{
+		relayIgnorePeer((UnsignedInt)slot, !relaySlotIsIgnored((UnsignedInt)slot), relayLabelFor((UnsignedInt)slot));
+		return TRUE;
+	}
 
 	if (action == GX_RC_ACT_IGNORE)
 	{
@@ -4169,11 +5250,17 @@ Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot )
 		return GXRelayRunSocialCommand(line);
 	}
 
-	if (action == GX_RC_ACT_DELETE)
+	// The request menu's own buttons act on a request and on nothing else: one that was answered while the menu was open is over.
+	if ((action == GX_RC_ACT_ACCEPT && !s_cardTheyAsked[slot]) || (action == GX_RC_ACT_DECLINE && !relayRequestLive(slot)))
+		return FALSE;
+	if (action == GX_RC_ACT_DECLINE || action == GX_RC_ACT_DELETE)
 	{
-		if (s_cardTheyAsked[slot])
+		if (action == GX_RC_ACT_DECLINE)
 		{
 			s_cardTheyAsked[slot] = FALSE;
+			s_cardWeAccepted[slot] = FALSE;		// an earlier answer is taken back with it
+			memset(s_cardAnswered[slot], 0, sizeof(s_cardAnswered[slot]));
+			strlcpy(s_cardDoneNonce[slot], s_cardTheirNonce[slot], sizeof(s_cardDoneNonce[slot]));
 			relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendDeclined",
 				L"Request dismissed. They were not told."), GameSpyColor[GSCOLOR_MOTD]);
 			return TRUE;
@@ -4187,8 +5274,13 @@ Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot )
 		return GXRelayRunSocialCommand(line);
 	}
 
-	if (action == GX_RC_ACT_ADD)
+	if (action == GX_RC_ACT_ADD || action == GX_RC_ACT_ACCEPT)
 	{
+		// A seat's request is its asker's: never answer whoever sits there now (relayCardPeerUnchanged clears it).
+		// And what we asked whoever sat there before is not this one's to answer.
+		const Bool asked = s_cardTheyAsked[slot];
+		if (!remote && !relayCardPeerUnchanged((UnsignedInt)slot) && asked)
+			return FALSE;
 		const char *myId = GXPlayerIdentity::getPlayerId();
 		if (myId == nullptr || myId[0] == '\0')
 			return FALSE;
@@ -4199,8 +5291,9 @@ Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot )
 			// side of the wire can prove the slot did not change hands while the request sat on
 			// screen - see the declaration block - so the honest bound is a time-to-live on the
 			// request itself. An old one is dropped rather than answered.
-			if (s_cardTheyAskedMs[slot] == 0
-					|| (timeGetTime() - s_cardTheyAskedMs[slot]) > (UnsignedInt)GX_CARD_REQUEST_TTL_MS)
+			// Not a remote peer: its handle is one account for good, so a request from it does not go stale.
+			if (!remote && (s_cardTheyAskedMs[slot] == 0
+					|| (timeGetTime() - s_cardTheyAskedMs[slot]) > (UnsignedInt)GX_CARD_REQUEST_TTL_MS))
 			{
 				s_cardTheyAsked[slot] = FALSE;
 				s_cardTheirNonce[slot][0] = '\0';
@@ -4229,10 +5322,12 @@ Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot )
 			body.concat(' ');
 			body.concat(relayMyCardNick());
 			if (!relaySendPeerLine((UnsignedInt)slot, body.str()))
-				return FALSE;
+				return relayNotSent();
 			relayCardLatch((UnsignedInt)slot);
 			s_cardWeAccepted[slot] = TRUE;
 			s_cardTheyAsked[slot] = FALSE;
+			relayNoncePush(s_cardAnswered[slot], s_cardTheirNonce[slot]);
+			strlcpy(s_cardDoneNonce[slot], s_cardTheirNonce[slot], sizeof(s_cardDoneNonce[slot]));
 			relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendAccepted",
 				L"Accepted - your code is on its way to them, theirs comes back the same way."),
 				GameSpyColor[GSCOLOR_MOTD]);
@@ -4272,21 +5367,26 @@ Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot )
 
 		// Offering mints the exchange's nonce. A CSPRNG failure refuses the offer - a guessable
 		// nonce is not a smaller version of this feature, it is the vulnerability again.
-		if (!GXPlayerIdentity::mintNonce(s_cardOurNonce[slot], GX_CARD_NONCE_LEN))
+		// A new offer is a new nonce - one they declined stays declined - and the ones before it still answer.
+		char minted[GX_CARD_NONCE_LEN + 1];
+		if (!GXPlayerIdentity::mintNonce(minted, GX_CARD_NONCE_LEN))
 			return FALSE;
 		AsciiString body("fq ");
-		body.concat(s_cardOurNonce[slot]);
+		body.concat(minted);
 		body.concat(' ');
 		body.concat(relayMyCardNick());
 		if (!relaySendPeerLine((UnsignedInt)slot, body.str()))
-		{
-			s_cardOurNonce[slot][0] = '\0';
-			return FALSE;
-		}
+			return relayNotSent();
+		if (!s_cardWeAsked[slot])
+			memset(s_cardOurs[slot], 0, sizeof(s_cardOurs[slot]));
+		relayNoncePush(s_cardOurs[slot], minted);
 		relayCardLatch((UnsignedInt)slot);
 		s_cardWeAsked[slot] = TRUE;
 		s_cardWeAskedMs[slot] = timeGetTime();
-		relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendAsked",
+		// A remote peer's request is confirmed by the relay's answer, which also says whether they are here to read it
+		// (relayDrainSocialResults).
+		if (!remote)
+			relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendAsked",
 			L"Friend request sent. Nothing of yours is shared unless they accept."),
 			GameSpyColor[GSCOLOR_MOTD]);
 		return TRUE;
@@ -4295,15 +5395,27 @@ Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot )
 	return FALSE;
 }
 
+/// Is there a request from this peer to answer now? A seat's is its asker's only while the seat is (relayCardPeerUnchanged), and
+/// only for GX_CARD_REQUEST_TTL_MS; a remote peer's stays.
+static Bool relayRequestLive( Int peer )
+{
+	if (!relayPeerOk((UnsignedInt)peer) || !s_cardTheyAsked[peer])
+		return FALSE;
+	if (relayIsRemotePeer((UnsignedInt)peer))
+		return TRUE;
+	return relayCardPeerUnchanged((UnsignedInt)peer) && s_cardTheyAskedMs[peer] != 0
+		&& (timeGetTime() - s_cardTheyAskedMs[peer]) <= (UnsignedInt)GX_CARD_REQUEST_TTL_MS;
+}
+
 // The overlay's window into the pending rows: slots whose occupant sent "fq", with the nick that
 // was latched when it arrived. Count-then-at iteration; both re-walk the array, which at eight
 // slots costs nothing and needs no cursor state to invalidate.
 Int GXRelayPendingRequestCount( void )
 {
 	Int n = 0;
-	for (Int s = 1; s <= GX_ROOM_SLOTS; ++s)
+	for (Int s = 1; s <= GX_PEER_KEYS; ++s)
 	{
-		if (s_cardTheyAsked[s])
+		if (relayRequestLive(s))
 			++n;
 	}
 	return n;
@@ -4312,21 +5424,299 @@ Int GXRelayPendingRequestCount( void )
 Bool GXRelayPendingRequestAt( Int index, Int *outSlot, AsciiString *outNick )
 {
 	Int n = 0;
-	for (Int s = 1; s <= GX_ROOM_SLOTS; ++s)
+	for (Int s = 1; s <= GX_PEER_KEYS; ++s)
 	{
-		if (!s_cardTheyAsked[s])
+		if (!relayRequestLive(s))
 			continue;
 		if (n == index)
 		{
 			if (outSlot != nullptr)
 				*outSlot = s;
 			if (outNick != nullptr)
-				*outNick = AsciiString(s_cardNick[s]);
+				*outNick = AsciiString(relayIsRemotePeer((UnsignedInt)s) ? relayRosterNickForSlot((UnsignedInt)s) : s_cardNick[s]);
 			return TRUE;
 		}
 		++n;
 	}
 	return FALSE;
+}
+
+/// The exchange's last card: its nonce, echoed, our id and our name.
+static AsciiString relayFiBody( const char *nonce, const char *myId )
+{
+	AsciiString body("fi ");
+	body.concat(nonce);
+	body.concat(' ');
+	body.concat(myId);
+	body.concat(' ');
+	body.concat(relayMyCardNick());
+	return body;
+}
+
+/// Say every owed "fi" again until the relay takes it (relayDrainSocialResults clears it).
+static void relayPumpCards()
+{
+	const char *myId = GXPlayerIdentity::getPlayerId();
+	if (myId == nullptr || myId[0] == '\0')
+		return;
+	const UnsignedInt now = timeGetTime();
+	for (UnsignedInt k = GX_REMOTE_BASE + 1; k <= (UnsignedInt)GX_PEER_KEYS; ++k)
+	{
+		if (s_cardFiNonce[k][0] == '\0' || (s_cardFiMs[k] != 0 && (now - s_cardFiMs[k]) < (UnsignedInt)GX_CARD_FI_RETRY_MS))
+			continue;
+		if (relaySendPeerLine(k, relayFiBody(s_cardFiNonce[k], myId).str()))
+			s_cardFiMs[k] = (now != 0) ? now : 1;
+	}
+}
+
+static Bool relayNonceOk( const AsciiString &nonce )
+{
+	if (nonce.getLength() != GX_CARD_NONCE_LEN)
+		return FALSE;
+	for (Int i = 0; i < GX_CARD_NONCE_LEN; ++i)
+	{
+		const char ch = nonce.getCharAt(i);
+		if (!((ch >= 'A' && ch <= 'Z') || (ch >= '2' && ch <= '7')))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/// Somebody asks to be friends: one row, one line of chat. `nonce` "" = a build that sends none, which cannot be accepted.
+static void relayNoteRequest( UnsignedInt from, const char *nonce, const AsciiString &carriedNick )
+{
+	// The same request said again: answered already, or on screen.
+	if (nonce[0] != '\0' && (strcmp(nonce, s_cardDoneNonce[from]) == 0 || relayNonceIn(s_cardAnswered[from], nonce)))
+		return;
+	if (nonce[0] != '\0' && s_cardTheyAsked[from] && strcmp(nonce, s_cardTheirNonce[from]) == 0)
+	{
+		s_cardTheyAskedMs[from] = timeGetTime();
+		return;
+	}
+	strlcpy(s_cardTheirNonce[from], nonce, sizeof(s_cardTheirNonce[from]));
+	// One person, one request: by account when there is one. A seat's request is only as good as the seat (GX_CARD_REQUEST_TTL_MS).
+	if (relayIsRemotePeer(from))
+	{
+		for (UnsignedInt seat = 1; seat <= (UnsignedInt)GX_ROOM_SLOTS; ++seat)
+		{
+			if (s_cardTheyAsked[seat] && strcmp(relayHandleForSlot(seat), relayRemoteHandle(from)) == 0)
+				s_cardTheyAsked[seat] = FALSE;
+		}
+	}
+	else
+	{
+		const UnsignedInt remote = relayFindRemotePeer(relayHandleForSlot(from));
+		if (remote != 0)
+			s_cardTheyAsked[remote] = FALSE;
+	}
+	s_cardTheyAsked[from] = TRUE;
+	s_cardTheyAskedMs[from] = timeGetTime();
+	// Ask the relay who is in the room now, so the row the player sees is as current as
+	// the client can make it before they decide.
+	gxLobbyRequestRoster();
+	// Latch the roster name, never the carried one: relayCardPeerUnchanged compares s_cardNick with the live
+	// roster, so latching the wire value would make Accept a dead button.
+	// The carried nick is attacker-controlled: display only, and only while the roster has nothing yet.
+	char before[GX_LOBBY_NICK_MAX];
+	strlcpy(before, s_cardNick[from], sizeof(before));
+	relayCardLatch(from);
+	if (s_cardNick[from][0] == '\0' && !carriedNick.isEmpty())
+		strlcpy(s_cardNick[from], carriedNick.str(), sizeof(s_cardNick[from]));
+	// The latch now names another occupant: what we had asked or answered the one before must not be finished with this one.
+	if (!relayIsRemotePeer(from) && before[0] != '\0' && strcmp(before, s_cardNick[from]) != 0)
+		relayEndOurHalf(from);
+	UnicodeString shown;
+	shown.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendRequestRecv",
+		L"%ls would like to be friends. Right-click their name to accept, here or in FRIENDS."), relayLabelFor(from).str());
+	relaySocialSay(shown, GameMakeColor( 105, 190, 255, 255 ));
+}
+
+/// One peer line from `from`: a room slot, or a remote peer (relayIsRemotePeer).
+static void relayHandlePeerLine( UnsignedInt from, const char *line )
+{
+	// An ignored player cannot reach us privately either. Checked BEFORE the kind is parsed, so
+	// a blocked peer cannot use a friend request as a way to keep putting text on screen.
+	if (relaySlotIsIgnored(from))
+		return;
+
+	AsciiString rest(line);
+	AsciiString kind;
+	rest.nextToken(&kind);
+	rest.trim();
+
+	if (kind == "dm")
+	{
+		if (rest.isEmpty())
+			return;
+
+		UnicodeString wideText;
+		wideText.translate(rest);
+		if (TheLanguageFilter != nullptr)
+			TheLanguageFilter->filterLine(wideText);	// GeneralsX @feature filtered on the way in
+		UnicodeString shown;
+		shown.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayMsgRecvRow",
+			L"[%ls, private to you] %ls"), relayLabelForPrivate(from).str(), wideText.str());
+		relaySocialSay(shown, GameMakeColor( 220, 160, 255, 255 ));
+
+		// /r answers the most recent sender. Set AFTER the line is shown so a reply always
+		// answers something the player has actually seen. The name is latched with it; see the
+		// declaration for why a bare slot number would eventually reply to a stranger.
+		s_lastDmFrom = from;
+		strlcpy(s_lastDmNick, relayRosterNickForSlot(from), sizeof(s_lastDmNick));
+		return;
+	}
+
+	if (kind == "fq")
+	{
+		// The asking half carries no id, so an unsolicited one costs the recipient only a line of text.
+		// "fq <nonce> <nick>": the nonce is the exchange's continuity proof (our "fa" echoes it, their "fi" must echo it back).
+		// Outstanding solicitations to this slot are not cleared: the nonce closes the nick-replay, and clearing would
+		// break two people clicking Add on each other at once. A bare "fq <nick>" shows its row but cannot be accepted.
+		AsciiString maybeNonce;
+		rest.nextToken(&maybeNonce);
+		rest.trim();
+		const Bool nonceOk = relayNonceOk(maybeNonce);
+		// A bare "fq <nick>": the whole remainder was the nick all along.
+		if (!nonceOk && !maybeNonce.isEmpty())
+		{
+			AsciiString whole = maybeNonce;
+			if (!rest.isEmpty())
+			{
+				whole.concat(' ');
+				whole.concat(rest);
+			}
+			rest = whole;
+		}
+		relayNoteRequest(from, nonceOk ? maybeNonce.str() : "", rest);
+		return;
+	}
+
+	if (kind == "inv")
+	{
+		relayTakeInvite(from, rest);
+		return;
+	}
+
+	if (kind == "fa" || kind == "fi")
+	{
+		// Unsolicited cards are dropped; this test is the security of the exchange, or any member could add themselves
+		// to this player's friends list with one unasked datagram. relayCardPeerUnchanged is the second half:
+		// pending state is keyed on a recyclable slot. The nonce check is the real solicitation test.
+		AsciiString echoedNonce;
+		rest.nextToken(&echoedNonce);
+		rest.trim();
+		// "fi" echoes a request we ANSWERED, whatever newer one arrived since. "fa" answers one of ours - or is their answer to the
+		// very exchange we answered too, when one side forgot it and was asked again (below): both halves are then said, and both end.
+		const Bool answered = s_cardWeAccepted[from] && relayNonceIn(s_cardAnswered[from], echoedNonce.str());
+		const Bool solicited = answered || (kind == "fa" && s_cardWeAsked[from] && relayNonceIn(s_cardOurs[from], echoedNonce.str()));
+		if (!solicited || !relayCardPeerUnchanged(from))
+		{
+			if (!relayIsRemotePeer(from) || !relayNonceOk(echoedNonce))
+				return;
+			// An account's own card, of an exchange this side has finished, or has forgotten: a restart or a sign-out in between.
+			const char *known = GXPlayerIdentity::getIdOfHandle(relayRemoteHandle(from));
+			if (known[0] != '\0' && GXPlayerIdentity::isFriend(known))
+			{
+				if (kind == "fa")		// they have not had our half
+				{
+					strlcpy(s_cardFiNonce[from], echoedNonce.str(), sizeof(s_cardFiNonce[from]));
+					s_cardFiMs[from] = 0;
+				}
+				return;
+			}
+			// They said yes to it and we no longer know what to: ask, rather than drop it and leave them with half a friendship.
+			AsciiString theirCode;
+			rest.nextToken(&theirCode);
+			rest.trim();
+			relayNoteRequest(from, echoedNonce.str(), rest);
+			return;
+		}
+
+		AsciiString theirId;
+		rest.nextToken(&theirId);
+		rest.trim();
+		theirId.toUpper();
+		if (!GXPlayerIdentity::isValidPlayerId(theirId.str()))
+			return;
+		// Their own id must not equal ours. addFriend refuses it anyway, but refusing here as
+		// well keeps the SLOT BINDING from being made - and a slot bound to our own id would
+		// make us our own friend for colouring and, worse, a valid /msg destination.
+		if (strcmp(theirId.str(), GXPlayerIdentity::getPlayerId()) == 0)
+			return;
+
+		// One code, one account: a friend's code that comes from ANOTHER account is not that friend's to give. Nothing is kept
+		// or sent, or whoever learnt a friend's code could take the friend's place on this list.
+		const AsciiString heldHandle(GXPlayerIdentity::isFriend(theirId.str()) ? GXPlayerIdentity::getHandleOfId(theirId.str()) : "");
+		if (relayIsRemotePeer(from) && !heldHandle.isEmpty() && heldHandle.compare(relayRemoteHandle(from)) != 0)
+		{
+			relayEndOurHalf(from);
+			s_cardTheyAsked[from] = FALSE;
+			UnicodeString friendName, taken;
+			friendName.translate(AsciiString(GXPlayerIdentity::getFriendNickById(theirId.str())));
+			taken.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendCodeTaken",
+				L"%ls has the friend code of your friend %ls, on another account. If it is the same person, remove %ls and add them again."),
+				relayLabelFor(from).str(), friendName.str(), friendName.str());
+			relaySocialSay(taken, GameSpyColor[GSCOLOR_MOTD]);
+			return;
+		}
+
+		// GeneralsX: On "fa" the REPLY GOES FIRST, and state only
+		// mutates when the send call succeeds. The old order added them, cleared the latch,
+		// then tried to send "fi" - a failed send left a one-sided exchange the peer could
+		// never learn about and nothing could restart. Now a failed send leaves the latch
+		// armed and nothing added, so clicking Add again replays the whole exchange cleanly.
+		// Loss beyond the send call is the peer-line protocol's documented best-effort limit,
+		// the same one "dm" lives with.
+		if (kind == "fa")
+		{
+			const char *myId = GXPlayerIdentity::getPlayerId();
+			if (myId == nullptr || myId[0] == '\0')
+				return;
+			if (relayIsRemotePeer(from))
+			{
+				// Their "fa" is here and the relay will not say it again, so our half is owed until the relay takes it.
+				strlcpy(s_cardFiNonce[from], echoedNonce.str(), sizeof(s_cardFiNonce[from]));
+				s_cardFiMs[from] = 0;
+			}
+			else if (!relaySendPeerLine(from, relayFiBody(echoedNonce.str(), myId).str()))
+				return;
+			relayEndOurHalf(from);
+			// If they had ALSO asked us (the crossing), this completion resolves that too -
+			// the pending row retires rather than inviting a second, redundant exchange.
+			s_cardTheyAsked[from] = FALSE;
+		}
+		else
+		{
+			s_cardWeAccepted[from] = FALSE;
+			memset(s_cardAnswered[from], 0, sizeof(s_cardAnswered[from]));
+			s_cardTheyAsked[from] = FALSE;		// shown again after an answer that seemed lost
+			s_cardTheirNonce[from][0] = '\0';
+		}
+
+		relayBindSlotId(from, theirId.str());
+		const Bool already = GXPlayerIdentity::isFriend(theirId.str()) && (!relayIsRemotePeer(from) || !heldHandle.isEmpty());
+		// The account goes beside the id only when the exchange itself named it: a room slot's handle is the list's, which can be a
+		// few seconds behind the seat.
+		// And a seat does not rename a friend whose account is known.
+		const Bool added = (!relayIsRemotePeer(from) && !heldHandle.isEmpty())
+			|| GXPlayerIdentity::addFriend(theirId.str(), rest.str(), relayRemoteHandle(from));
+		if (added && already)
+			return;			// both asked and both accepted: one friendship, said once
+
+		UnicodeString shown;
+		shown.format(added
+			? TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendCardDone",
+				L"%ls is now on your friends list - codes swapped, so it is really them next time.")
+			: TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendCardSaveFailed",
+				L"Swapped codes with %ls, but the friends list could not be written. Check that "
+				L"GXPlayer.ini in your user data folder is writable."),
+			relayLabelFor(from).str());
+		relaySocialSay(shown, GameSpyColor[GSCOLOR_MOTD]);
+		return;
+	}
+
+	// Anything else is from a newer build. Dropped in silence, deliberately - see the note at
+	// the top of this function.
 }
 
 // Read from the carrier that shares a room with the roster (counterpart to relaySendPeerLine). Everything parsed
@@ -4336,6 +5726,9 @@ static void relayDrainPeerLines()
 {
 	if (listboxLobbyChat == nullptr)
 		return;
+
+	// The account these lines are read as is the one signed in NOW: a sign-in that finished since the last frame comes first.
+	relayRedeclareIdentityIfChanged();
 
 	const Bool viaPresence = gxHaveLobbyPresence();
 	Transport *transport = viaPresence ? nullptr : relayTransport();
@@ -4356,170 +5749,22 @@ static void relayDrainPeerLines()
 	{
 		if (from == 0 || from > (UnsignedInt)GX_ROOM_SLOTS || from == meSlot)
 			continue;
+		relayHandlePeerLine(from, line);
+	}
 
-		// An ignored player cannot reach us privately either. Checked BEFORE the kind is parsed, so
-		// a blocked peer cannot use a friend request as a way to keep putting text on screen.
-		if (relaySlotIsIgnored(from))
-			continue;
-
-		AsciiString rest(line);
-		AsciiString kind;
-		rest.nextToken(&kind);
-		rest.trim();
-
-		if (kind == "dm")
+	// ...and what came by handle, from people who are not in our room (GXLobbyPresence::takeSocial). Same lines, same rules.
+	if (viaPresence)
+	{
+		relayPumpCards();
+		char handle[GXLobbyPresence::GX_SOC_HANDLE_MAX];
+		char nick[GXLobbyPresence::GX_LOBBY_NICK_MAX];
+		char text[GXLobbyPresence::GX_LOBBY_PEER_TEXT_MAX];
+		while (TheGXLobbyPresence->takeSocial(handle, nick, text))
 		{
-			if (rest.isEmpty())
-				continue;
-
-			UnicodeString wideText;
-			wideText.translate(rest);
-			if (TheLanguageFilter != nullptr)
-				TheLanguageFilter->filterLine(wideText);	// GeneralsX @feature filtered on the way in
-			UnicodeString shown;
-			shown.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayMsgRecvRow",
-				L"[%ls, private to you] %ls"), relayLabelFor(from).str(), wideText.str());
-			relaySocialSay(shown, GameMakeColor( 220, 160, 255, 255 ));
-
-			// /r answers the most recent sender. Set AFTER the line is shown so a reply always
-			// answers something the player has actually seen. The name is latched with it; see the
-			// declaration for why a bare slot number would eventually reply to a stranger.
-			s_lastDmFrom = from;
-			strlcpy(s_lastDmNick, relayRosterNickForSlot(from), sizeof(s_lastDmNick));
-			continue;
+			const UnsignedInt peer = relayRemotePeer(handle, nick);
+			if (peer != 0)
+				relayHandlePeerLine(peer, text);
 		}
-
-		if (kind == "fq")
-		{
-			// The asking half carries no id, so an unsolicited one costs the recipient only a line of text.
-			// "fq <nonce> <nick>": the nonce is the exchange's continuity proof (our "fa" echoes it, their "fi" must echo it back).
-			// Outstanding solicitations to this slot are not cleared: the nonce closes the nick-replay, and clearing would
-			// break two people clicking Add on each other at once. A bare "fq <nick>" shows its row but cannot be accepted.
-			AsciiString maybeNonce;
-			rest.nextToken(&maybeNonce);
-			rest.trim();
-			Bool nonceOk = (maybeNonce.getLength() == GX_CARD_NONCE_LEN);
-			for (Int nc = 0; nonceOk && nc < GX_CARD_NONCE_LEN; ++nc)
-			{
-				const char ch = maybeNonce.getCharAt(nc);
-				if (!((ch >= 'A' && ch <= 'Z') || (ch >= '2' && ch <= '7')))
-					nonceOk = FALSE;
-			}
-			if (nonceOk)
-			{
-				strlcpy(s_cardTheirNonce[from], maybeNonce.str(), sizeof(s_cardTheirNonce[from]));
-			}
-			else
-			{
-				// Not a nonce: the whole remainder was the nick all along.
-				s_cardTheirNonce[from][0] = '\0';
-				if (!maybeNonce.isEmpty())
-				{
-					AsciiString whole = maybeNonce;
-					if (!rest.isEmpty())
-					{
-						whole.concat(' ');
-						whole.concat(rest);
-					}
-					rest = whole;
-				}
-			}
-			s_cardTheyAsked[from] = TRUE;
-			s_cardTheyAskedMs[from] = timeGetTime();
-			// Ask the relay who is in the room now, so the row the player sees is as current as
-			// the client can make it before they decide.
-			gxLobbyRequestRoster();
-			// Latch the roster name, never the carried one: relayCardPeerUnchanged compares s_cardNick with the live
-			// roster, so latching the wire value would make Accept a dead button.
-			// The carried nick is attacker-controlled: display only, and only while the roster has nothing yet.
-			relayCardLatch(from);
-			if (s_cardNick[from][0] == '\0' && !rest.isEmpty())
-				strlcpy(s_cardNick[from], rest.str(), sizeof(s_cardNick[from]));
-			UnicodeString shown;
-			shown.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendRequestRecv",
-				L"%ls would like to be friends. Open FRIENDS and right-click their name to answer, "
-				L"or /add their code. Nothing of yours has been sent."), relayLabelFor(from).str());
-			relaySocialSay(shown, GameSpyColor[GSCOLOR_MOTD]);
-			continue;
-		}
-
-		if (kind == "fa" || kind == "fi")
-		{
-			// Unsolicited cards are dropped; this test is the security of the exchange, or any member could add themselves
-			// to this player's friends list with one unasked datagram. relayCardPeerUnchanged is the second half:
-			// pending state is keyed on a recyclable slot. The nonce check is the real solicitation test.
-			const Bool solicited = (kind == "fa") ? s_cardWeAsked[from] : s_cardWeAccepted[from];
-			if (!solicited || !relayCardPeerUnchanged(from))
-				continue;
-
-			AsciiString echoedNonce;
-			rest.nextToken(&echoedNonce);
-			rest.trim();
-			const char *expectedNonce = (kind == "fa") ? s_cardOurNonce[from] : s_cardTheirNonce[from];
-			if (expectedNonce[0] == '\0' || strcmp(echoedNonce.str(), expectedNonce) != 0)
-				continue;
-
-			AsciiString theirId;
-			rest.nextToken(&theirId);
-			rest.trim();
-			theirId.toUpper();
-			if (!GXPlayerIdentity::isValidPlayerId(theirId.str()))
-				continue;
-			// Their own id must not equal ours. addFriend refuses it anyway, but refusing here as
-			// well keeps the SLOT BINDING from being made - and a slot bound to our own id would
-			// make us our own friend for colouring and, worse, a valid /msg destination.
-			if (strcmp(theirId.str(), GXPlayerIdentity::getPlayerId()) == 0)
-				continue;
-
-			// GeneralsX: On "fa" the REPLY GOES FIRST, and state only
-			// mutates when the send call succeeds. The old order added them, cleared the latch,
-			// then tried to send "fi" - a failed send left a one-sided exchange the peer could
-			// never learn about and nothing could restart. Now a failed send leaves the latch
-			// armed and nothing added, so clicking Add again replays the whole exchange cleanly.
-			// Loss beyond the send call is the peer-line protocol's documented best-effort limit,
-			// the same one "dm" lives with.
-			if (kind == "fa")
-			{
-				const char *myId = GXPlayerIdentity::getPlayerId();
-				if (myId == nullptr || myId[0] == '\0')
-					continue;
-				AsciiString body("fi ");
-				body.concat(s_cardOurNonce[from]);	// the exchange's nonce, echoed back to them
-				body.concat(' ');
-				body.concat(myId);
-				body.concat(' ');
-				body.concat(relayMyCardNick());
-				if (!relaySendPeerLine(from, body.str()))
-					continue;
-				s_cardWeAsked[from] = FALSE;
-				s_cardOurNonce[from][0] = '\0';
-				// If they had ALSO asked us (the crossing), this completion resolves that too -
-				// the pending row retires rather than inviting a second, redundant exchange.
-				s_cardTheyAsked[from] = FALSE;
-			}
-			else
-			{
-				s_cardWeAccepted[from] = FALSE;
-				s_cardTheirNonce[from][0] = '\0';
-			}
-
-			relayBindSlotId(from, theirId.str());
-			const Bool added = GXPlayerIdentity::addFriend(theirId.str(), rest.str());
-
-			UnicodeString shown;
-			shown.format(added
-				? TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendCardDone",
-					L"%ls is now on your friends list - codes swapped, so it is really them next time.")
-				: TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayFriendCardSaveFailed",
-					L"Swapped codes with %ls, but the friends list could not be written. Check that "
-					L"GXPlayer.ini in your user data folder is writable."),
-				relayLabelFor(from).str());
-			relaySocialSay(shown, GameSpyColor[GSCOLOR_MOTD]);
-			continue;
-		}
-
-		// Anything else is from a newer build. Dropped in silence, deliberately - see the note at
-		// the top of this function.
 	}
 }
 
@@ -4726,6 +5971,17 @@ static void relaySubmitChat( void )
 
 	AsciiString ascii;
 	ascii.translate(txtInput);
+
+	// The Whisper target is for the line it began, and no other.
+	if (s_whisperPeer != 0)
+	{
+		AsciiString words(ascii.str()[0] == '/' ? ascii.str() + 1 : ""), verb, name;		// split as the command is, below
+		words.nextToken(&verb);
+		words.nextToken(&name);
+		verb.toLower();
+		if (verb.compare("msg") != 0 || strcmp(name.str(), s_whisperNick) != 0)
+			s_whisperPeer = 0;
+	}
 
 	// GeneralsX: /help, /clear, and the verbs this build has retired.
 	//
@@ -5057,6 +6313,10 @@ void GXBuddyOverlayToggle( void )
 
 void GXBuddyOverlayPump( void )
 {
+	// Every frame, wherever we are: an invite waits for the game it is to, and its answer for a chat box to say it in.
+	relayPumpInvite();
+	if (listboxLobbyChat != nullptr || GXLanGameHasChat())
+		relayDrainSocialResults();
 	if (s_gxOverlay == nullptr)
 		return;
 	// GeneralsX: Presence follows the overlay out of the lobby. The lobby
@@ -5202,6 +6462,9 @@ void WOLLobbyMenuUpdate( WindowLayout * layout, void *userData)
 	// (GXBuddyOverlayPump): F5 opens it in the game room and in a match, where this screen is gone.
 
 	gxDrainSignOut();	// GeneralsX: see above
+
+	if (s_whisperPeer != 0 && textEntryChat != nullptr && GadgetTextEntryGetText(textEntryChat).isEmpty())
+		s_whisperPeer = 0;		// the Whisper draft was cleared: a name typed later is a name again
 
 	if (s_presDirty && listboxLobbyPlayers != nullptr)
 	{
@@ -5352,6 +6615,8 @@ void WOLLobbyMenuUpdate( WindowLayout * layout, void *userData)
 		// and for the same reason: the listbox is a UI object and the socket is serviced elsewhere.
 		// Both queues are bounded in Transport, so a flood costs a fixed number of lines per frame.
 		relayDrainPeerLines();
+		relayDrainInvite();
+		relayLabelFriendsButton();
 		relayUpdatePresence();
 		relayReacquireIfStranded();
 	}
@@ -6335,16 +7600,19 @@ WindowMsgHandledType WOLLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 					RightClickStruct *rc = (RightClickStruct *)mData2;
 					if (rc == nullptr || rc->pos < 0)
 						break;
-					// The slot was stamped at render; info rows carry none.
+					// Who the row is was stamped when it was drawn; a header or a notice is nobody.
 					// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file
-					const Int slot = static_cast<Int>(reinterpret_cast<intptr_t>(
-						GadgetListBoxGetItemData(rControl, rc->pos, 0)));
+					const Int row = static_cast<Int>(reinterpret_cast<intptr_t>(
+						GadgetListBoxGetItemData(rControl, rc->pos, 0))) - 1;
+					if (row != rc->pos || row < 0 || row >= s_presRows || s_presRowSection[row] >= 0)
+						break;
+					const GXPresRow who = s_presRowWho[row];
 					// GeneralsX: THE PLAYER'S OWN NAME opens EA's "this is
 					// me" menu - RCLocalPlayerMenu.wnd, the one the GameSpy branch below opens for
 					// the local profile - carrying Sign Out. Only while signed in (there is nothing
 					// to remove otherwise) and not mid host/join (leaving would strand it). The
 					// retail GameSpy path is untouched; this is the relay branch's own row.
-					if (slot > 0 && slot <= GX_ROOM_SLOTS && (UnsignedInt)slot == relayMySlot())
+					if (who.me)
 					{
 						if (GXPlayerIdentity::hasVerifiedIdentity() && !s_tryingToHostOrJoin)
 						{
@@ -6353,45 +7621,66 @@ WindowMsgHandledType WOLLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 						}
 						break;
 					}
-					if (slot <= 0 || slot > GX_ROOM_SLOTS)
-						break;
 
-					// Revalidation point one of two: the rendered row must still name the current
-					// occupant. Roster nicks are GXNICK tokens (seven-bit), so the ascii round
-					// trip of the row text is lossless here. Mismatch means the roster moved under
-					// the click: redraw and refuse, and the next click acts on what it sees.
-					Bool present = FALSE;
-					const char *now = relayRosterNickForSlot((UnsignedInt)slot, &present);
-					if (!present)
-						break;
-					char expected[64];
-					if (now[0] != '\0')
-						strlcpy(expected, now, sizeof(expected));
-					else
-						snprintf(expected, sizeof(expected), "P%d", slot);
-					AsciiString rowAscii;
-					rowAscii.translate(GadgetListBoxGetText(rControl, rc->pos, 1));
-					if (strcmp(rowAscii.str(), expected) != 0)
+					// EVERY OTHER ROW OPENS A MENU. By handle when the relay gave one - a player in a match, in another lobby, or
+					// here on a client that reads them - else by room slot (an older client here), else with its buttons
+					// greyed and a line saying why: an unsigned player elsewhere, or a relay that cannot reach them.
+					// A request that came by slot is answered by slot, whatever the row could do now.
+					UnsignedInt peer = 0;
+					if (who.slot > 0 && who.slot <= (UnsignedInt)GX_ROOM_SLOTS && relayRequestLive((Int)who.slot)
+							&& strcmp(relayRosterNickForSlot(who.slot), who.nick) == 0)
+						peer = who.slot;
+					else if (who.handle[0] != '\0' && gxHaveLobbyPresence() && TheGXLobbyPresence->relaySaidSoc1()
+							&& GXPlayerIdentity::hasVerifiedIdentity())		// a guest can still use a room slot
+						peer = relayRemotePeer(who.handle, who.nick);
+					if (peer == 0 && who.slot > 0 && who.slot <= (UnsignedInt)GX_ROOM_SLOTS)
 					{
-						PopulateLobbyPlayerListbox();
-						break;
+						// Revalidation point one of two: the rendered row must still name the current
+						// occupant. Roster nicks are GXNICK tokens (seven-bit), so the ascii round
+						// trip of the row text is lossless here. Mismatch means the roster moved under
+						// the click: redraw and refuse, and the next click acts on what it sees.
+						Bool present = FALSE;
+						const char *now = relayRosterNickForSlot(who.slot, &present);
+						char expected[64];
+						if (now[0] != '\0')
+							strlcpy(expected, now, sizeof(expected));
+						else
+							snprintf(expected, sizeof(expected), "P%u", who.slot);
+						if (!present || strcmp(who.nick, expected) != 0)
+						{
+							PopulateLobbyPlayerListbox();
+							break;
+						}
+						peer = who.slot;
 					}
 
 					GadgetListBoxSetSelected(rControl, rc->pos);
 					Bool byName = FALSE;
 					const char *layoutName = "Menus/RCNonBuddiesMenu.wnd";
-					if (s_cardTheyAsked[slot])
+					if (peer != 0 && relayRequestLive((Int)peer))
 						layoutName = "Menus/RCBuddyRequestMenu.wnd";
-					else if (relaySlotIsFriend((UnsignedInt)slot, &byName) && !byName)
+					else if (peer != 0 && relaySlotIsFriend(peer, &byName) && !byName)
 						// A name-only match stays on the stranger menu: its Add offers the
 						// exchange that upgrades them to id-confirmed, and no id-keyed entry can
 						// fire off a name claim - the taxonomy above, applied to a menu.
 						layoutName = "Menus/RCBuddiesMenu.wnd";
 
+					if (peer == 0)
+					{
+						UnicodeString wideNick, why;
+						wideNick.translate(AsciiString(who.nick));
+						why.format((who.handle[0] != '\0' && !GXPlayerIdentity::hasVerifiedIdentity())
+							? TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayRowSignIn", L"Sign in to reach %ls: /login.")
+							: TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayRowUnreachable",
+							L"%ls cannot be reached from here right now. Try again when they are back in the lobby."), wideNick.str());
+						relaySocialSay(why, GameSpyColor[GSCOLOR_MOTD]);
+					}
+
 					// Snapshot the RAW roster nick - possibly empty; the P<n> spelling is
 					// presentation, not identity.
-					GXBuddyOpenRosterRCMenu(layoutName, slot, AsciiString(now),
-						rc->mouseX, rc->mouseY, relaySlotIsIgnored((UnsignedInt)slot));
+					GXBuddyOpenRosterRCMenu(layoutName, (Int)peer,
+						AsciiString(peer != 0 ? relayRosterNickForSlot(peer) : who.nick),
+						rc->mouseX, rc->mouseY, peer != 0 && relaySlotIsIgnored(peer));
 					break;
 				}
 

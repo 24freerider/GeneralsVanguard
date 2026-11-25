@@ -161,6 +161,16 @@ static void debugFloatPlaceHost( Int x, Int y )
 }
 
 //-------------------------------------------------------------------------------------------------
+Bool DebugFloatButtonRect( Int *x, Int *y, Int *width, Int *height )
+{
+	if( s_hostPanel == nullptr || s_shutdown || s_hostPanel->winIsHidden() )
+		return FALSE;
+	s_hostPanel->winGetScreenPosition( x, y );
+	s_hostPanel->winGetSize( width, height );
+	return *width > 0 && *height > 0;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Which screen edge a retract collapses toward. Recomputed only when the gesture ends, never
 	* mid-drag: swapping the tab across the widget while the finger is still down moves the thing
 	* the finger is holding. */

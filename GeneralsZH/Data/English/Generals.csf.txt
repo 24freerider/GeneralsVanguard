@@ -56,12 +56,23 @@ Color:Plum = Plum
 Color:Ash = Ash
 Color:Mauve = Mauve
 
-; --- teams 5, 6 and 7 --------------------------------------------------------------------------
-; PopulateTeamComboBox builds numTeams = MAX_SLOTS/2 team entries (GUIUtil.cpp:300,315-322).
-; MAX_SLOTS went 8 -> 12 -> 14 (MAX_PLAYER 13, NetworkDefs.h), so that is now 7, while retail's table
-; stops at Team:4 - hence MISSING:'Team:5'..'Team:7' in the lobby. Retail's values are the bare digits
+; --- teams 5 to 17 ----------------------------------------------------------------------------
+; PopulateTeamComboBox builds numTeams = MAX_SLOTS/2 team entries (GUIUtil.cpp, both game copies).
+; MAX_SLOTS went 8 -> 12 -> 14 -> 34 (scale32: MAX_PLAYER 33, NetworkDefs.h), so that is now 17, while
+; retail's table stops at Team:4 - hence MISSING:'Team:5'..'Team:7' in the lobby, and after scale32
+; MISSING:'Team:8'..'Team:17' (owner report 22/11/2026). Retail's values are the bare digits
 ; ("Team:1" = "1", Team:0 = "None", Team:AI = "CPU"), so these match that, not "Team 5".
 ; scripts/test/csf-teams-test.py fails when any Team:1..MAX_SLOTS/2 is missing here.
 Team:5 = 5
 Team:6 = 6
 Team:7 = 7
+Team:8 = 8
+Team:9 = 9
+Team:10 = 10
+Team:11 = 11
+Team:12 = 12
+Team:13 = 13
+Team:14 = 14
+Team:15 = 15
+Team:16 = 16
+Team:17 = 17

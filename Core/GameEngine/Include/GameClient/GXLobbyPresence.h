@@ -55,6 +55,7 @@ public:
 	enum { GX_LOBBY_OS_MAX      = 4  };		///< "iP" is the longest tag
 	enum { GX_LOBBY_ROLE_MAX    = 2  };		///< one character and a NUL
 	enum { GX_LOBBY_CHAT_MAX    = 256 };
+	enum { GX_LOBBY_PEER_TEXT_MAX = 200 };		///< a private line, whichever way it came (sendPeerLine, sendSocial)
 
 	// The relay refuses a room name outside [A-Za-z0-9._-]{1,31}, so every shard below is inside it.
 	// Four shards, tried in order. A private group can pin one with OnlineLobbyRoom in Options.ini.
@@ -170,6 +171,30 @@ public:
 	const char *getPresenceOS( Int i ) const;
 	UnsignedInt getPresenceSlot( Int i ) const;
 	const char *getPresenceNick( Int i ) const;
+	/// GeneralsX @feature The row's handle, "" when it has none: what sendSocial addresses. An opaque name for the person's
+	/// signed-in account (relay.js SOC_TAG), good for as long as the relay keeps its key. Not an id and not a secret.
+	const char *getPresenceHandle( Int i ) const;
+
+	/// GeneralsX @feature MESSAGES TO A PERSON WHO IS NOT IN OUR ROOM (relay.js SOC_TAG): the same "<kind> <args>" lines as
+	/// sendPeerLine, addressed by handle instead of slot. A player in a match holds no lobby seat, so a slot cannot reach
+	/// them; the relay holds the message for their account until their own lobby screen takes it. Repeated until the relay
+	/// answers; the answer comes back through takeSocialResult: "sent", "held" (they are not in the lobby now), or a refusal
+	/// ("gone" "self" "slow" "full" "muted" "auth"), or "lost" when no answer came. FALSE: nothing was queued.
+	enum { GX_SOC_HANDLE_MAX = 13 };		///< twelve characters and a NUL
+	enum { GX_SOC_ID_MAX     = 9  };
+	enum { GX_SOC_CODE_MAX   = 8  };
+	Bool relaySaidSoc1( void ) const
+	{
+		return m_relaySoc1 && m_relaySoc1Addr == m_relayAddr && m_relaySoc1Port == m_relayPort;
+	}
+	static Bool isSocialHandle( const char *s );
+	Bool sendSocial( const char *handle, const char *body );
+	/// One received message, oldest first, and the acknowledgement that stops the relay repeating it - so take one only to
+	/// show it. The buffers are GX_SOC_HANDLE_MAX, GX_LOBBY_NICK_MAX and GX_LOBBY_PEER_TEXT_MAX; outNick is "" for a sender
+	/// without a name.
+	Bool takeSocial( char *outHandle, char *outNick, char *outText );
+	/// What became of one sendSocial, oldest first, with the line it was: GX_SOC_HANDLE_MAX, GX_LOBBY_PEER_TEXT_MAX, GX_SOC_CODE_MAX.
+	Bool takeSocialResult( char *outHandle, char *outText, char *outCode );
 	Int  getRosterCount( void ) const { return m_rosterCount; }
 
 	/// Publish the name we want shown beside our address. Kept across a re-acquire.
@@ -277,6 +302,10 @@ private:
 	UnsignedInt   m_relayPres1Addr;		///< ...and came from this relay endpoint
 	UnsignedShort m_relayPres1Port;
 	void clearRelayPres1( void ) { m_relayPres1 = FALSE; m_relayPres1Addr = 0; m_relayPres1Port = 0; }
+	Bool          m_relaySoc1;			///< the latest GXCAPS said 'soc1' - see relaySaidSoc1
+	UnsignedInt   m_relaySoc1Addr;		///< ...and came from this relay endpoint
+	UnsignedShort m_relaySoc1Port;
+	void clearRelaySoc1( void ) { m_relaySoc1 = FALSE; m_relaySoc1Addr = 0; m_relaySoc1Port = 0; }
 	struct PresEntry
 	{
 		char        state;
@@ -285,6 +314,7 @@ private:
 		UnsignedInt slot;
 		Int         page;
 		char        nick[GX_LOBBY_NICK_MAX];
+		char        handle[GX_SOC_HANDLE_MAX];
 	};
 	Bool          m_presWanted;
 	UnsignedInt   m_nextPresMs;
@@ -337,7 +367,6 @@ private:
 	// larger than the capacity.
 	enum { GX_LOBBY_PEER_QUEUE    = 8 };			///< lines held, matching Transport's GX_PEER_QUEUE
 	enum { GX_LOBBY_PEER_SLOTS    = GX_LOBBY_PEER_QUEUE + 1 };	///< cells, including the sentinel
-	enum { GX_LOBBY_PEER_TEXT_MAX = 200 };
 	struct PeerLine
 	{
 		UnsignedInt from;					///< sender's slot in THIS room, never a game-room slot
@@ -346,6 +375,46 @@ private:
 	PeerLine      m_peer[GX_LOBBY_PEER_SLOTS];
 	Int           m_peerHead;
 	Int           m_peerTail;
+
+	// GeneralsX @feature The handle-addressed messages - see sendSocial. The inbox holds what the relay has sent and nobody has
+	// taken; it can be emptied at any time, because the relay repeats whatever was not acknowledged. All of it belongs to
+	// the signed-in account, so leaving an account empties every part (clearSocial).
+	enum { GX_SOC_QUEUE = 8, GX_SOC_OUT = 8, GX_SOC_TAKEN = 32, GX_SOC_TRIES = 5 };
+	struct SocialIn
+	{
+		char id[GX_SOC_ID_MAX];
+		char handle[GX_SOC_HANDLE_MAX];
+		char nick[GX_LOBBY_NICK_MAX];
+		char text[GX_LOBBY_PEER_TEXT_MAX];
+	};
+	struct SocialOut
+	{
+		UnsignedInt req;					///< 0 = free
+		Int         tries;
+		UnsignedInt nextMs;
+		char        handle[GX_SOC_HANDLE_MAX];
+		char        text[GX_LOBBY_PEER_TEXT_MAX];
+	};
+	struct SocialResult
+	{
+		char handle[GX_SOC_HANDLE_MAX];
+		char text[GX_LOBBY_PEER_TEXT_MAX];
+		char code[GX_SOC_CODE_MAX];
+	};
+	void  clearSocial( void );
+	void  pumpSocial( UnsignedInt now );
+	void  parseSocial( char *body );			///< "GXSOD", after "<room> ": <id> <to> <handle> <nick> <text>
+	void  parseSocialAnswer( char *body );		///< "GXSOK", after "<room> "
+	void  finishSocial( SocialOut &out, const char *code );
+	void  ackSocial( const char *id );
+	SocialIn      m_soc[GX_SOC_QUEUE];
+	Int           m_socCount;
+	SocialOut     m_socOut[GX_SOC_OUT];
+	UnsignedInt   m_socReq;				///< the last req used; starts anywhere, so two clients of one account use different ones
+	SocialResult  m_socResult[GX_SOC_OUT];
+	Int           m_socResultCount;
+	char          m_socTaken[GX_SOC_TAKEN][GX_SOC_ID_MAX];	///< shown already: a repeat is acknowledged again, not shown again
+	Int           m_socTakenNext;
 };
 
 extern GXLobbyPresence *TheGXLobbyPresence;

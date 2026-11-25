@@ -369,6 +369,8 @@ WindowMsgHandledType GadgetTextEntrySystem( GameWindow *window, UnsignedInt msg,
 			TheDisplayStringManager->freeDisplayString( e->text );
 			TheDisplayStringManager->freeDisplayString( e->sText );
 			TheDisplayStringManager->freeDisplayString( e->constructText );
+			if( e->placeholder )
+				TheDisplayStringManager->freeDisplayString( e->placeholder );
 
 			// delete construct list
 			if( e->constructList )
@@ -595,6 +597,30 @@ UnicodeString GadgetTextEntryGetText( GameWindow *textentry )
 }
 
 //=============================================================================
+// GadgetTextEntrySetPlaceholder ===============================================
+/** GeneralsX: Grey italic example text drawn while the entry is
+	* empty, like a web form's placeholder. An empty string removes it. */
+//=============================================================================
+void GadgetTextEntrySetPlaceholder( GameWindow *g, const UnicodeString &text )
+{
+	EntryData *e = (g != nullptr) ? (EntryData *)g->winGetUserData() : nullptr;
+	if( e == nullptr || TheDisplayStringManager == nullptr )
+		return;
+	if( text.isEmpty() )
+	{
+		if( e->placeholder )
+			TheDisplayStringManager->freeDisplayString( e->placeholder );
+		e->placeholder = nullptr;
+		return;
+	}
+	if( e->placeholder == nullptr )
+	{
+		e->placeholder = TheDisplayStringManager->newDisplayString();
+		e->placeholder->setItalic( TRUE );
+	}
+	e->placeholder->setText( text );
+}
+
 void GadgetTextEntrySetMaxLen( GameWindow *g, Short length )
 {
 	if( g == nullptr )

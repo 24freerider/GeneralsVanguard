@@ -54,6 +54,10 @@
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/networkutil.h"	// TheGxNetRetries, TheGxNetRecvDrops: read only
+#include "GameNetwork/GameInfo.h"	// TheGameInfo: the crash context's seats
+#include "GameNetwork/LANAPI.h"		// online (a LAN game through the relay) or LAN, for the crash context
+#include "GameNetwork/Transport.h"
+#include "GameClient/SaveLoadFeedback.h"	// TheGXCrashLogContext, TheGXCrashLogFrame
 #include "gitinfo.h"
 
 #include <ctype.h>
@@ -841,15 +845,26 @@ static void gxReplayDiagHwFacts( GXHwPutFn put )
 	put( "gx.version", GitTag[ 0 ] != '\0' ? GitTag : GitShortSHA1 );
 }
 
+static void gxCrashContextRefresh( int how );	// below, with the crash log's context
+
 void gxReplayDiagSetDeviceFacts( GXReplayDiagDeviceFn fn )
 {
 	s_deviceFacts = fn;
 	gxHwSetFactsProvider( fn != NULL ? gxReplayDiagHwFacts : NULL );
+	// W3DDisplay::init registers before WW3D::Init makes the device: a crash creating it still names the machine and the settings.
+	if( fn != NULL )
+		gxCrashContextRefresh( GX_CRASH_REFRESH_NOW );
 }
 
 void gxReplayDiagSetHwExtras( GXReplayDiagDeviceFn fn )
 {
 	s_hwExtras = fn;
+}
+
+void gxReplayDiagPutDeviceFacts( GXReplayDiagPutFn put )
+{
+	if( s_deviceFacts != NULL && put != NULL )
+		s_deviceFacts( put );
 }
 
 void gxReplayDiagRecordingStarted( void )
@@ -923,8 +938,228 @@ void gxReplayDiagRecordingEnding( void )
 		fprintf( stderr, "[GXTEL] end worst_write_us=%lld\n", s_slowIo.worstWriteNs / 1000 );
 }
 
+// ------------------------------------------------------------------------------------------------
+// WHERE AND ON WHAT A CRASH LOG NAMES (GeneralsX: wh1ter0se f419, 0.9.81). Every crash log carries a block of
+// header lines GXCrashLog keeps ready (GXCrashLog_SetContext), because the handler that writes the log may not format anything:
+// the match (kind, map, seats), the hardware report's facts (the same scrubbed facts the relay's admin console gets, GXHwReport.h)
+// and the Options.ini graphics keys (s_graphicsKeys, values through gxDiagOptionValue). Rebuilt here when the match, the map, the
+// seats or the device change - not every frame - and the logic frame stored every call. Independent of the telemetry level: this
+// is the crash log's, which the launcher asks the player about before anything is sent. Outside the SimID digest, like the rest
+// of this file; nothing here is read back by the simulation. tools/admin/ingest/crash.js CONTEXT is the grammar.
+// ------------------------------------------------------------------------------------------------
+extern LANAPI *TheLAN;	// LANAPICallbacks.cpp; not that header (GXKick.cpp does the same)
+
+namespace {
+GXHwFacts s_crashFacts;
+char s_crashNative[ 2 ] = "", s_crashBorderless[ 2 ] = "";
+/// The hardware report's facts, plus two the relay's line does not carry: whether the native renderer really started and whether the
+/// display is borderless - the renderer and the mode in force. "0" or "1" only.
+void crashHwPut( const char *key, const char *value )
+{
+	// gfx.borderless is the DX8 wrapper's own flag, which only the Windows window code sets: elsewhere SDL picks the fullscreen kind
+	// and "0" would read as exclusive fullscreen when it may not be, so it is carried on Windows alone.
+#ifdef _WIN32
+	char *flag = strcmp( key, "render.native_active" ) == 0 ? s_crashNative : strcmp( key, "gfx.borderless" ) == 0 ? s_crashBorderless : NULL;
+#else
+	char *flag = strcmp( key, "render.native_active" ) == 0 ? s_crashNative : NULL;
+#endif
+	if( flag != NULL )
+	{
+		flag[ 0 ] = ( value[ 0 ] == '0' || value[ 0 ] == '1' ) && value[ 1 ] == 0 ? value[ 0 ] : 0;
+		flag[ 1 ] = 0;
+	}
+	// The adapter's own driver version (D3D8 DriverVersion) stands in until, or unless, the Vulkan driver's comes (it does not through
+	// the D3D9 compatibility device); DXVK's fixed number reads "unknown" and is no version.
+	// Driver text is a name and a version; one that holds a path separator is refused before gxHwPut would strip the separators and
+	// leave the folder names standing.
+	if( ( strcmp( key, "gpu.driver" ) == 0 || strcmp( key, "gpu.driver_info" ) == 0 ) && strpbrk( value, "\\/:" ) != NULL )
+		return;
+	if( strcmp( key, "gpu.driver" ) == 0 )
+	{
+		if( strcmp( value, "unknown" ) != 0 )
+			gxHwPut( s_crashFacts, "gpu.driver_info", value );
+		return;
+	}
+	gxHwPut( s_crashFacts, key, value );
+}
+/// Seats in the match and the humans among them, observers in neither (isHuman() counts an observer, and
+/// getNumNonObserverPlayers can miss one whose template a started match rewrote).
+void crashSeats( int &seats, int &humans )
+{
+	seats = humans = 0;
+	for( Int i = 0; TheGameInfo != NULL && i < MAX_SLOTS; ++i )
+	{
+		const GameSlot *slot = TheGameInfo->getConstSlot( i );
+		if( slot == NULL || !slot->isOccupied() || slot->isObserver() )
+			continue;
+		++seats;
+		if( slot->isHuman() )
+			++humans;
+	}
+}
+/// One whole line onto `text`, or none when it would not fit: the block is cut at lines, never inside one.
+void crashLine( char *text, size_t cap, size_t &len, const char *a, const char *b = "", const char *c = "" )
+{
+	const size_t n = strlen( a ) + strlen( b ) + strlen( c ) + 1;
+	if( len + n >= cap )
+		return;
+	len += (size_t)snprintf( text + len, cap - len, "%s%s%s\n", a, b, c );
+}
+const char *crashMatchWord( GameMode mode )
+{
+	switch( mode )
+	{
+		case GAME_SINGLE_PLAYER:	return "campaign";
+		case GAME_SKIRMISH:			return "skirmish";
+		case GAME_LAN:				return TheLAN != NULL && TheLAN->getTransport() != NULL && TheLAN->getTransport()->isRelayEnabled() ? "online" : "lan";
+		case GAME_INTERNET:			return "online";
+		case GAME_REPLAY:			return "replay";
+		case GAME_SHELL:			return "shell";
+		default:					return "none";
+	}
+}
+/// The map's file name: no folder, no extension, ingest's alphabet; a run of spaces is one space, none at the ends, so a space and an
+/// underscore stay apart ("Twilight Flame" vs "GC_AirGeneral", lead).
+void crashMapName( const char *path, char *out, size_t cap )
+{
+	const char *base = path;
+	for( const char *p = path; *p != 0; ++p )
+		if( *p == '/' || *p == '\\' )
+			base = p + 1;
+	const char *dot = strrchr( base, '.' );
+	size_t n = 0;
+	for( const char *p = base; *p != 0 && p != dot && n + 1 < cap && n < 64; ++p )
+	{
+		const char ch = *p;
+		if( ( ch >= 'A' && ch <= 'Z' ) || ( ch >= 'a' && ch <= 'z' ) || ( ch >= '0' && ch <= '9' ) || strchr( "._()+,-", ch ) != NULL )
+			out[ n++ ] = ch;
+		else if( ch == ' ' && n > 0 && out[ n - 1 ] != ' ' )
+			out[ n++ ] = ' ';
+	}
+	while( n > 0 && out[ n - 1 ] == ' ' )
+		--n;
+	out[ n ] = 0;
+}
+}
+
+static void gxCrashContextBuild( const char *word, bool inMatch )
+{
+	static char text[ 4096 ];
+	size_t len = 0;
+	char buf[ 96 ];
+	// Most useful first: a block cut at the buffer keeps the match.
+	crashLine( text, sizeof( text ), len, "match: ", word );
+	if( inMatch && TheGlobalData != NULL )
+	{
+		crashMapName( TheGlobalData->m_mapName.str(), buf, sizeof( buf ) );
+		if( buf[ 0 ] != 0 )
+			crashLine( text, sizeof( text ), len, "map: ", buf );
+	}
+	if( inMatch && TheGameInfo != NULL )
+	{
+		int seats, humans;
+		crashSeats( seats, humans );
+		snprintf( buf, sizeof( buf ), "%d humans %d", seats, humans );
+		crashLine( text, sizeof( text ), len, "players: ", buf );
+	}
+	gxHwClear( s_crashFacts );
+	s_crashNative[ 0 ] = s_crashBorderless[ 0 ] = 0;
+	if( s_deviceFacts != NULL )
+		gxReplayDiagHwFacts( crashHwPut );
+	for( int i = 0; i < GX_HW_FIELDS; ++i )
+		if( s_crashFacts.v[ i ][ 0 ] != 0 )
+		{
+			snprintf( buf, sizeof( buf ), "%s=", kGxHwFields[ i ].to );
+			crashLine( text, sizeof( text ), len, "spec: ", buf, s_crashFacts.v[ i ] );
+		}
+	if( s_crashNative[ 0 ] != 0 )
+		crashLine( text, sizeof( text ), len, "spec: nat=", s_crashNative );
+	if( s_crashBorderless[ 0 ] != 0 )
+		crashLine( text, sizeof( text ), len, "spec: bdl=", s_crashBorderless );
+	OptionPreferences prefs;
+	for( size_t i = 0; i < sizeof( s_graphicsKeys ) / sizeof( s_graphicsKeys[0] ); ++i )
+	{
+		const OptionPreferences::const_iterator it = prefs.find( s_graphicsKeys[i] );
+		if( it != prefs.end() )
+		{
+			snprintf( buf, sizeof( buf ), "%s=", s_graphicsKeys[i] );
+			crashLine( text, sizeof( text ), len, "opt: ", buf, gxDiagOptionValue( it->second.str() ) );
+		}
+	}
+	text[ len ] = 0;
+	TheGXCrashLogContext( text );
+}
+
+static bool s_crashForce = false;
+static void gxCrashContextPoll( bool publishFrame );
+
+/// TheGXCrashContextRefresh (SaveLoadFeedback.h): outside a client frame. POLL from a load screen's progress (no client frame runs
+/// while a map loads), LOAD from the load screen's constructor (the match being loaded is at logic frame 0), NOW from an Options save
+/// and from the device's registration and creation (a startup crash names the machine, then the card).
+static void gxCrashContextRefresh( int how )
+{
+	s_crashForce = how != GX_CRASH_REFRESH_POLL;
+	gxCrashContextPoll( false );
+	if( how == GX_CRASH_REFRESH_LOAD && TheGXCrashLogFrame != NULL )
+		TheGXCrashLogFrame( 0, LOGICFRAMES_PER_SECOND );
+}
+static const bool s_crashRefreshSet = ( TheGXCrashContextRefresh = gxCrashContextRefresh, true );	// SaveLoadFeedback.cpp's is constant-initialized
+
+static void gxCrashContextPoll( bool publishFrame )
+{
+	if( TheGXCrashLogContext == NULL )
+		return;
+	const GameMode mode = TheGameLogic != NULL ? TheGameLogic->getGameMode() : GAME_NONE;
+	const bool inMatch = GameLogic::isInInteractiveGame( mode );
+	const char *word = crashMatchWord( mode );
+	const char *map = inMatch && TheGlobalData != NULL ? TheGlobalData->m_mapName.str() : "";
+	int seats = -1, humans = -1;
+	if( inMatch )
+		crashSeats( seats, humans );
+	const bool device = s_deviceFacts != NULL && TheDisplay != NULL;
+	// The display as it is now, so a resolution or window change from anywhere reaches the log.
+	const int dw = TheDisplay != NULL ? (int)TheDisplay->getWidth() : 0, dh = TheDisplay != NULL ? (int)TheDisplay->getHeight() : 0;
+	const bool dwin = TheDisplay != NULL && TheDisplay->getWindowed();
+	// and the monitor's rate: a window moved to another monitor keeps its size. Two SDL getters, as W3DDisplay's per frame.
+	const int dhz = TheGameEngine != NULL ? (int)TheGameEngine->getDisplayRefreshRate() : 0;
+	static const char *s_word = NULL;
+	static char s_map[ 256 ] = "";
+	static int s_seats = -2, s_humans = -2, s_dw = -1, s_dh = -1, s_dhz = -1;
+	static bool s_device = false, s_dwin = false;
+	if( s_crashForce || word != s_word || strncmp( map, s_map, sizeof( s_map ) - 1 ) != 0 || seats != s_seats || humans != s_humans
+		|| device != s_device || dw != s_dw || dh != s_dh || dwin != s_dwin || dhz != s_dhz )
+	{
+		s_dhz = dhz;
+		s_crashForce = false;
+		s_word = word;
+		strlcpy( s_map, map, sizeof( s_map ) );
+		s_seats = seats;
+		s_humans = humans;
+		s_device = device;
+		s_dw = dw;
+		s_dh = dh;
+		s_dwin = dwin;
+		gxCrashContextBuild( word, inMatch );
+	}
+	if( publishFrame && TheGXCrashLogFrame != NULL && TheGameLogic != NULL )
+		TheGXCrashLogFrame( TheGameLogic->getFrame(), LOGICFRAMES_PER_SECOND );
+#ifdef GX_TEST_INSTRUMENTS
+	// The end-to-end proof's crash (TI builds only; a shipping build also drops the variable, GXEnvAllowList.h): a real fault in a
+	// match, after the context above is set, so the log carries every field a player's would.
+	static const char *const s_crashAt = getenv( "GX_TEST_CRASH_AT_FRAME" );
+	if( s_crashAt != NULL && inMatch && TheGameLogic != NULL && atoi( s_crashAt ) > 0 && TheGameLogic->getFrame() >= (UnsignedInt)atoi( s_crashAt ) )
+	{
+		fprintf( stderr, "[GXCRASHTEST] forcing a crash at logic frame %u (GX_TEST_CRASH_AT_FRAME)\n", (unsigned)TheGameLogic->getFrame() );
+		fflush( stderr );
+		volatile int *volatile nowhere = NULL;
+		*nowhere = 1;
+	}
+#endif
+}
+
 void gxReplayDiagSample( void )
 {
+	gxCrashContextPoll( true );	// before the telemetry gate: the crash log's context does not depend on the telemetry level
 	// Off gates the sampler too, not only the two entry points: it primes and closes windows on its own.
 	if( TheRecorder == NULL || !TheRecorder->isWritingFile() || ( s_level == GX_TEL_OFF && !s_testRedGate ) )
 	{

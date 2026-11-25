@@ -65,6 +65,7 @@
 #include "W3DDevice/GameClient/GXRender/Scene/GxL2Dry.h"
 #include "W3DDevice/GameClient/GxInterop.h"	// hybrid renderer interop
 #include "W3DDevice/GameClient/GxDrawRun.h"	// WS-X2 DrawRun
+#include "W3DDevice/GameClient/GXOccludedColor.h"	// behind-building colour slots
 #include "WW3D2/hlod.h"
 #include "WW3D2/hcanim.h"
 #include "WW3D2/w3d_file.h"
@@ -3067,7 +3068,6 @@ void RTS3DScene::flushOccludedObjectsIntoStencil(RenderInfoClass & rinfo)
 	Int numObjects;
 	Vector3 hsv,rgb;
 
-	Int usedPlayerColorIndex=1;
 	Int numVisiblePlayerColors=0;
 
 	//Clear pointers into temporary arrays where each player's objects will be stored.
@@ -3142,9 +3142,7 @@ void RTS3DScene::flushOccludedObjectsIntoStencil(RenderInfoClass & rinfo)
 				//this player has some objects so draw them using his color index.
 				if (playerColorIndex[k]==-1)	//color index not assigned yet?
 				{
-					//assign a new color index to this player
-					playerColorIndex[k]=playerIndexToColorIndex(usedPlayerColorIndex++);
-					//assign a color to this index by copying it from the controlling player
+					//assign a color to this player by copying it from the controlling player
 					//of all objects in this list.
 					draw = ((DrawableInfo *)playerObjects[k][0]->Get_User_Data())->m_drawable;
 					Object *object=draw->getObject();
@@ -3153,7 +3151,8 @@ void RTS3DScene::flushOccludedObjectsIntoStencil(RenderInfoClass & rinfo)
 					RGB_To_HSV(hsv,Vector3(((color>>16)&0xff)/255.0f,((color>>8)&0xff)/255.0f,(color &0xff)/255.0f));
 					hsv.Z*=TheGlobalData->m_occludedLuminanceScale;
 					HSV_To_RGB(rgb,hsv);
-					visiblePlayerColors[numVisiblePlayerColors++]=DX8Wrapper::Convert_Color(rgb,0.5f);
+					// GeneralsX: a colour index per player COLOUR, at most 15; 0 = none, drawn without a silhouette (GXOccludedColor.h)
+					playerColorIndex[k]=playerIndexToColorIndex(gxOccludedColorSlot((Int)DX8Wrapper::Convert_Color(rgb,0.5f), visiblePlayerColors, numVisiblePlayerColors));
 				}
 
 				Int thisPlayerColorIndex=playerColorIndex[k];

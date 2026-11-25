@@ -162,6 +162,27 @@ Bool LookAtTranslator::canScrollAtScreenEdge() const
 }
 
 //-----------------------------------------------------------------------------
+// GeneralsX: How much a wheel notch zooms: GXWheelZoomPercent in Options.ini (the launcher's Mouse wheel
+// zoom row), a percentage of the camera height per notch, 2 to 30. No key is today's 10% (1.1 per notch).
+static Real gxWheelZoomStep()
+{
+	static Real s_step = 0.0f;
+	if( s_step == 0.0f )
+	{
+		OptionPreferences prefs;
+		Int percent = 10;
+		OptionPreferences::const_iterator it = prefs.find( "GXWheelZoomPercent" );
+		if( it != prefs.end() )
+			percent = atoi( it->second.str() );
+		if( percent < 2 )
+			percent = 2;
+		if( percent > 30 )
+			percent = 30;
+		s_step = 1.0f + (Real)percent / 100.0f;
+	}
+	return s_step;
+}
+
 LookAtTranslator::LookAtTranslator() :
 	m_isScrolling(false),
 	m_isRotating(false),
@@ -491,7 +512,7 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			// work". Now a notch is 10% of the height (in: /1.1, out: x1.1, so in-then-out returns exactly): at the
 			// lowest camera that is today's 10 units, and 100 to 448 takes 16 notches, 100 to 4333 takes 40. A
 			// fractional spin (trackpad, Magic Mouse) scales the same way, so smooth scrolling stays proportional.
-			const Real WheelZoomStep = 1.1f;	// Trade-off: the one feel knob; a player setting if it ever needs one
+			const Real WheelZoomStep = gxWheelZoomStep();
 			const Real spin = msg->getArgument( 1 )->real;
 			if (TheKeyboard != nullptr && TheKeyboard->isAlt())
 			{

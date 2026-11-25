@@ -31,6 +31,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/Player.h"
+#include "Common/SpecialPower.h"	// GeneralsX: Pro Rules (gxProRulesRefusePower)
 #include "Common/RandomValue.h"
 #include "Common/ThingFactory.h"
 #include "Common/Xfer.h"
@@ -148,7 +149,9 @@ OCLSpecialPower::~OCLSpecialPower()
 //-------------------------------------------------------------------------------------------------
 void OCLSpecialPower::doSpecialPowerAtLocation( const Coord3D *loc, Real angle, UnsignedInt commandOptions )
 {
-	if (getObject()->isDisabled())
+	// GeneralsX: PRO RULES - at the top: the base call below would refuse too, but the OCL further down would still be created.
+	if (getObject()->isDisabled()
+			|| gxProRulesRefusePower( getObject()->getControllingPlayer(), getSpecialPowerTemplate()->getSpecialPowerType() ))
 		return;
 
 	// sanity
@@ -227,7 +230,9 @@ void OCLSpecialPower::doSpecialPowerAtLocation( const Coord3D *loc, Real angle, 
 // ------------------------------------------------------------------------------------------------
 void OCLSpecialPower::doSpecialPowerAtObject( Object *obj, UnsignedInt commandOptions )
 {
-	if (getObject()->isDisabled())
+	// GeneralsX: PRO RULES - at the top: the base call below would refuse too, but the OCL further down would still be created.
+	if (getObject()->isDisabled()
+			|| gxProRulesRefusePower( getObject()->getControllingPlayer(), getSpecialPowerTemplate()->getSpecialPowerType() ))
 		return;
 
 	// convert to a location
@@ -239,7 +244,9 @@ void OCLSpecialPower::doSpecialPowerAtObject( Object *obj, UnsignedInt commandOp
 // ------------------------------------------------------------------------------------------------
 void OCLSpecialPower::doSpecialPower( UnsignedInt commandOptions )
 {
-	if (getObject()->isDisabled())
+	// GeneralsX: PRO RULES - at the top: the base call below would refuse too, but the OCL further down would still be created.
+	if (getObject()->isDisabled()
+			|| gxProRulesRefusePower( getObject()->getControllingPlayer(), getSpecialPowerTemplate()->getSpecialPowerType() ))
 		return;
 
 	Coord3D creationCoord;

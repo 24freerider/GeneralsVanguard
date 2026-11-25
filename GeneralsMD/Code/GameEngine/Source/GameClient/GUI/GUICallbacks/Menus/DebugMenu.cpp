@@ -29,6 +29,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/RandomValue.h"	// GeneralsX: GetGameLogicRandomSeed - the remembered cheat target is per match
 #include "Common/ArchiveFile.h"
 #include "Common/ArchiveFileSystem.h"
 #include "Common/Energy.h"
@@ -53,10 +54,14 @@
 #include "Common/ThingFactory.h"
 #include "Common/ThingSort.h"
 #include "Common/ThingTemplate.h"
+#include "Common/GXCheatPalette.h"	// GeneralsX: the Spawned list ledger (read only)
+#include "Common/SpecialPower.h"
 
 #include "GameClient/CodeGui.h"
 #include "GameClient/CodeGuiSearchField.h"
 #include "GameClient/CommandXlat.h"
+#include "GameClient/ControlBar.h"	// GeneralsX: the Powers tab shows the command bar's own buttons
+#include "GameClient/GameText.h"
 #include "GameClient/DebugMenu.h"
 #include "GameClient/GXDebugIntelGate.h"	// who may read other players' state off this menu
 #include "GameClient/GXSpectatorFeed.h"
@@ -74,6 +79,7 @@
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/KeyDefs.h"
+#include "GameClient/Mouse.h"
 #include "GameClient/SaveLoadFeedback.h"
 #include "GameClient/Shell.h"
 #include "GameClient/View.h"
@@ -82,6 +88,9 @@
 
 #include "GameNetwork/GameInfo.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/GXCheatPower.h"	// GeneralsX: which powers a player can fire from the Powers tab
+#include "GameClient/GadgetComboBox.h"	// GeneralsX: the Spawn / Powers target drop-downs
+#include "GameClient/Image.h"						// GeneralsX: the rank chevrons on the Spawn tab (TheMappedImageCollection)
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
@@ -122,6 +131,8 @@ enum
 	DBG_TAB_PLAYERS,
 	DBG_TAB_CHEATS,
 	DBG_TAB_SPAWN,
+	DBG_TAB_POWERS,		// GeneralsX: the general's powers and superweapons
+	DBG_TAB_SPAWNED,	// GeneralsX: what the cheats made this match, and what is still there
 	DBG_TAB_CAMERA,
 	DBG_TAB_CONFIG,
 	DBG_TAB_SAVES,
@@ -159,7 +170,7 @@ enum { DBG_MAX_SPAWN_COUNT = 50 };
 //-------------------------------------------------------------------------------------------------
 static const WideChar *s_tabLabels[ DBG_TAB_COUNT ] =
 {
-	L"Stats", L"Players", L"Cheats", L"Spawn", L"Camera", L"Config", L"Saves"
+	L"Stats", L"Players", L"Cheats", L"Spawn", L"Powers", L"Spawned", L"Camera", L"Config", L"Saves"
 };
 
 /// Count ladder for the spawn/delete stepper. A plain +1/-1 step would be forty taps to reach the
@@ -246,6 +257,29 @@ static GameWindow *s_buttonKillAll		= nullptr;
 /// void* and must not be handed anything with a lifetime.
 static std::vector<Int> s_cheatTargetIndex;
 
+/// GeneralsX: The target last picked, which SURVIVES closing the menu:
+/// nullifyControls throws the list away, and a fresh list used to pre-select the local player - for
+/// a spectator an observer, whose spawns became civilians. Kept by name key with the match's seed, so another match
+/// starts fresh. Never touched by nullifyControls.
+static NameKeyType s_cheatPickKey = NAMEKEY_INVALID;
+static UnsignedInt s_cheatPickSeed = 0;
+
+/// The remembered target, when it belongs to the match being played: GameClient::reset forgets it between matches
+/// (DebugMenuForgetTarget), the seed is a second guard.
+static Bool cheatPickRemembered( void )
+{
+	return s_cheatPickKey != NAMEKEY_INVALID && s_cheatPickSeed == GetGameLogicRandomSeed();
+}
+
+static void debugPowerForget( void );
+
+void DebugMenuForgetTarget( void )
+{
+	s_cheatPickKey = NAMEKEY_INVALID;
+	s_cheatPickSeed = 0;
+	debugPowerForget();		// GeneralsX: an armed power is this match's; the next one starts with none
+}
+
 /// Change detection for the target listbox. Rebuilding a listbox four times a second would reset the
 /// selection under the user's finger, so the list is only rebuilt when the roster actually changed.
 /// NameKeyType is an Int, so this caches integers - never Player pointers, which would dangle across
@@ -297,7 +331,8 @@ static GameWindow *s_listSpawnTemplate		= nullptr;
 static GameWindow *s_spawnTargetInfo			= nullptr;
 static GameWindow *s_spawnPickLabel				= nullptr;
 static GameWindow *s_spawnCountValue			= nullptr;
-static GameWindow *s_spawnVetValue				= nullptr;
+static GameWindow *s_spawnVetValue				= nullptr;	///< the rank chevrons (a plain window drawing SCVeter1..3), hidden for Regular
+static Int				 s_spawnVetSlotX = 0, s_spawnVetSlotY = 0, s_spawnVetSlotW = 0, s_spawnVetSlotH = 0;	///< the slot between the arrows
 static GameWindow *s_spawnResult					= nullptr;
 static GameWindow *s_buttonSpawnScope			= nullptr;
 static GameWindow *s_buttonSpawnCountDown	= nullptr;
@@ -309,10 +344,107 @@ static GameWindow *s_buttonSpawnDelete		= nullptr;
 static GameWindow *s_buttonSpawnDeleteType	= nullptr;
 static GameWindow *s_buttonSpawnDeleteAll		= nullptr;
 
+// Powers tab (GeneralsX, wh1ter0se 2ed5 + a8a5): every general's power and superweapon that has a map target, one general at a
+// time (all twelve: USA, Air Force, Laser, Superweapon, China, Tank, Nuke, Infantry, GLA, Toxin, Stealth, Demolition).
+// One ROW per power: the command bar's own icon, its name in plain words, and a button per level where it has levels
+// (Artillery Barrage 1/2/3: the sciences on its command button). A level the game names on its own (the MOAB, the fuel-air
+// bomb's) is a row of its own. Pointers into the ControlBar / SpecialPowerStore / ThingFactory data, which outlive this
+// screen; the catalog is rebuilt per screen lifetime like the spawn catalog.
+enum { DBG_POWER_LEVELS = 3 };
+struct DebugPowerEntry
+{
+	const SpecialPowerTemplate	*power;
+	const CommandButton					*button;
+	const ThingTemplate					*carrier;		///< the general's building whose module data the shot uses
+	Int													generalIndex;	///< into s_powerGenerals
+	Int													faction;		///< 0 USA, 1 China, 2 GLA, 3 other
+	AsciiString									side;
+	UnicodeString								label;			///< plain words, e.g. "A-10 Strike", "MOAB"
+	UnicodeString								general;		///< e.g. "Air Force General"
+	ScienceType									levels[ DBG_POWER_LEVELS ];	///< the level buttons' sciences, lowest first
+	Int													levelCount;	///< 0: no levels (fires with the player's own sciences)
+};
+struct DebugPowerGeneral
+{
+	AsciiString		side;		///< the PlayerTemplate's side, as the carriers' DefaultOwningSide
+	UnicodeString	name;		///< its display name ("Air Force General")
+	UnicodeString	chip;		///< the picker's word ("Air Force"; the faction's own general keeps the faction's name)
+	Int						faction;
+};
+enum { DBG_MAX_POWERS = 256, DBG_POWER_ROWS = 16, DBG_MAX_GENERALS = 16, DBG_POWER_FACTIONS = 3 };
+static std::vector<DebugPowerEntry>		s_powerCatalog;			///< every general's rows
+static std::vector<DebugPowerGeneral>	s_powerGenerals;
+static Bool													s_powerCatalogBuilt = FALSE;
+static Int					s_powerGeneral			= -1;	///< the general shown; -1 = the fire-as player's own at the next build
+static Int					s_powerRowEntry[ DBG_POWER_ROWS ];	///< the catalog row each visible row shows; -1 = empty
+static GameWindow *s_powerButton[ DBG_POWER_ROWS ] = { nullptr };	///< a row's icon: fires its top level (one of the two below)
+static GameWindow *s_powerIconButton[ DBG_POWER_ROWS ] = { nullptr };	///< the command bar's own button, with the power's image
+static GameWindow *s_powerTextButton[ DBG_POWER_ROWS ] = { nullptr };	///< the menu's button with the name: a power with no image
+static GameWindow *s_powerRowLabel[ DBG_POWER_ROWS ] = { nullptr };
+static GameWindow *s_powerLevelButton[ DBG_POWER_ROWS ][ DBG_POWER_LEVELS ] = { { nullptr } };
+static GameWindow *s_powerGeneralButton[ DBG_MAX_GENERALS ] = { nullptr };	///< parallel to s_powerGenerals, this faction's shown
+static GameWindow *s_powerFactionButton[ DBG_POWER_FACTIONS ] = { nullptr };
+static GameWindow *s_powerMoreLabel		= nullptr;
+static Int					s_powerButtonCount	= 0;
+static Int					s_powerShownAs			= -2;	///< who the greying was last computed for; -2 = never
+static GameWindow *s_powerAsLabel			= nullptr;
+static GameWindow *s_buttonPowerAs		= nullptr;
+
+// GeneralsX: ONE target for Cheats, Spawn and Powers. The Cheats tab's list stays the source
+// of truth (selectedCheatTarget); the Spawn and Powers tabs get a drop-down that sets that list's selection; every tab shows
+// the target BIG, in the player's own colour, with the reason on its own line beneath. Powers also says, per greyed icon,
+// why that player cannot fire it (tooltip, and the footer while the mouse is over it).
+enum { DBG_TARGET_POINT = 15 };												///< the big line's face; the notes stay at 12
+static GameWindow *s_cheatTargetBig		= nullptr;
+static GameWindow *s_spawnTargetBig		= nullptr;
+static GameWindow *s_powerTargetBig		= nullptr;
+static GameWindow *s_targetPick[ 2 ]	= { nullptr, nullptr };		///< the Spawn (0) and Powers (1) drop-downs
+static UnicodeString s_powerReasonText[ DBG_MAX_POWERS ];				///< per icon: why it is grey, naming the player; empty = it fires
+static Int				 s_powerReasonCode[ DBG_MAX_POWERS ]	= { 0 };	///< the fire-check code the tooltip was last written for
+static const Player *s_powerShownOwner	= nullptr;								///< ... and the owner it was written for
+static Int				 s_powerHoverIcon		= -1;											///< the icon whose reason the footer shows; -1 = none
+static UnicodeString s_powerHoverText;														///< ... and the text it shows for it
+static const WideChar *DBG_POWER_FOOTER = L"Greyed = that player cannot fire it here; hold the mouse over an icon for the reason.";
+static void debugTargetPickersFill( void );
+static GameWindow *s_powerResult			= nullptr;
+static Bool				 s_powerAsNeutral		= FALSE;	///< fire as the Neutral player (a "world strike") instead of the target
+
+// The armed power, which OUTLIVES the menu: picking an icon closes the menu and hands the cursor to the map. Cleared by a
+// shot (unless Shift is held), ESC, a right-click, another command taking the cursor, and GameClient::reset.
+static const SpecialPowerTemplate	*s_armedPower		= nullptr;
+static const CommandButton				*s_armedButton	= nullptr;
+static const ThingTemplate				*s_armedCarrier	= nullptr;	///< the general's version (MSG_GX_CHEAT_FIRE_POWER argument 3)
+static ScienceType								 s_armedLevel		= SCIENCE_INVALID;	///< the level's science (argument 4); INVALID = their own
+static Int												 s_armedAs			= -1;
+static UnicodeString							 s_armedLabel;
+static Bool												 s_eatLeft			= FALSE;	///< swallow the rest of the click the shot took
+static Bool												 s_eatRight			= FALSE;	///< swallow the release of the cancelling right-click
+
+// Spawned tab (GeneralsX, wh1ter0se ec4a): the match's cheat ledger (Common/GXCheatPalette.h), live.
+static GameWindow *s_listSpawned						= nullptr;
+static GameWindow *s_spawnedInfo						= nullptr;
+static GameWindow *s_spawnedResult					= nullptr;
+static GameWindow *s_buttonSpawnedRemove		= nullptr;
+static GameWindow *s_buttonSpawnedRemoveMine	= nullptr;
+static std::vector<Int>						s_spawnedRowSerial;	///< listbox row -> ledger serial
+static std::vector<UnicodeString>	s_spawnedRowText;		///< what the rows say now, so an unchanged list is not rebuilt
+
 // Players tab - a grid of labels, because CodeGuiListbox hard-codes one column.
 static GameWindow *s_plCell[ DBG_PL_COLS ][ DBG_PL_ROWS ] = { { nullptr } };
 static Int				 s_plRowsShown												= 0;
 static GameWindow *s_plRefusal													= nullptr;	///< over the first row, shown only while the table is withheld
+// Rows that fit, then scroll: s_plVisible is however many fit the pane (worked out when the tab is built); the rest scroll
+// by whole rows - the arrows, or the wheel over the tab.
+static Int				 s_plVisible													= DBG_PL_ROWS;
+static Int				 s_plTop															= 0;
+static GameWindow *s_plRange														= nullptr;
+static GameWindow *s_plNote															= nullptr;	///< the footer note; whole footer, or beside the scroll controls
+static Int				 s_plNoteWide													= 0;
+static Int				 s_plNoteNarrow												= 0;
+static Int				 s_plNotePoint												= 12;
+static Int				 s_plNoteScrolls											= -1;				///< the width the note has now: -1 unset, 0 wide, 1 narrow
+static GameWindow *s_buttonPlUp													= nullptr;
+static GameWindow *s_buttonPlDown												= nullptr;
 
 // Camera (the five ported Extras sliders)
 static GameWindow *s_slider[ DBG_NUM_SLIDERS ]			= { nullptr };
@@ -352,12 +484,164 @@ static UnsignedInt s_lastRefreshMs	= 0;
 static Bool				 s_configLoaded		= FALSE;		///< the resolved report is built lazily, it walks the archives
 
 //-------------------------------------------------------------------------------------------------
+// COLOUR ONLY WHERE IT MEANS SOMETHING. Every glyph here is already the one bold overlay face
+// (codeGuiOverlayFamily), so weight cannot rank anything; brightness and colour do it instead. Three tiers: labels and help
+// muted, values in the theme's white, the theme's gold for where you are (title, headings, the active tab, your own row).
+// Four state colours and nothing else: green = ally / it worked, amber = refused / warning, red = enemy / bad / dead,
+// muted = out of the game. Nothing animates: the overlay is opened and tabbed through all day, so every state is instant.
+//-------------------------------------------------------------------------------------------------
+static const Color DBG_MUTED				= GameMakeColor( 146, 160, 190, 255 );
+static const Color DBG_GOOD					= GameMakeColor( 118, 218, 128, 255 );
+static const Color DBG_WARN					= GameMakeColor( 255, 182,  72, 255 );
+static const Color DBG_BAD					= GameMakeColor( 255,  92,  80, 255 );
+static const Color DBG_ENEMY				= GameMakeColor( 190, 120, 116, 255 );	///< quiet: in a free-for-all every row is an enemy, so
+																																		///< the exceptions (you, ally, DEAD) carry the colour
+static const Color DBG_RULE					= GameMakeColor(  90, 110, 170, 200 );	///< the panel border's blue
+static const Color DBG_ZEBRA				= GameMakeColor( 255, 255, 255,  14 );
+static const Color DBG_HOVER				= GameMakeColor( 255, 255, 255,  34 );	///< clearly above the zebra; red text keeps ~4.5:1 on it
+static const Color DBG_SELF_BAND		= GameMakeColor( 255, 220,  60,  34 );	///< the theme's gold, faint
+static const Color DBG_TAB_ACTIVE		= GameMakeColor(  38,  50,  82, 255 );
+static const Color DBG_DANGER_BG		= GameMakeColor(  58,  22,  26, 255 );
+static const Color DBG_DANGER_EDGE	= GameMakeColor( 206,  86,  76, 255 );
+static const Color DBG_DANGER_HOT		= GameMakeColor(  92,  32,  34, 255 );
+static const Color DBG_DANGER_HOTEDGE	= GameMakeColor( 255, 132, 118, 255 );
+static const Color DBG_DANGER_DOWN	= GameMakeColor( 206,  64,  52, 255 );
+
+/// Stats lines are a muted label and a bright value now, not one string padded with spaces in a proportional face.
+static GameWindow *s_statValue[ DBG_NUM_STAT_LINES ] = { nullptr };
+
+/// What each shown Players row is, for the bands drawn under it (debugMenuDrawDecor). Written by refreshPlayersTab.
+enum DebugRowKind { DBG_ROW_OTHER = 0, DBG_ROW_SELF, DBG_ROW_OUT };
+static UnsignedByte s_plRowKind[ DBG_PL_ROWS ] = { 0 };
+static Int					s_plStep	 = 0;		///< row pitch in device pixels, set when the tab is built
+static Int					s_plTableW = 0;		///< from the first column's left edge to the last one's right edge
+
+/// A hairline under a heading, drawn while its pane is up. Up to DBG_MAX_RULES; filled at build, cleared by nullifyControls.
+enum { DBG_MAX_RULES = 8 };
+struct DebugRule { GameWindow *win; Int tab; };
+static DebugRule	s_rule[ DBG_MAX_RULES ];
+static Int				s_ruleCount = 0;
+
+//-------------------------------------------------------------------------------------------------
 // FORWARD DECLARATIONS ///////////////////////////////////////////////////////////////////////////
 //-------------------------------------------------------------------------------------------------
 static WindowMsgHandledType DebugMenuSystem( GameWindow *window, UnsignedInt msg,
 																						 WindowMsgData mData1, WindowMsgData mData2 );
 static WindowMsgHandledType DebugMenuInput( GameWindow *window, UnsignedInt msg,
 																						WindowMsgData mData1, WindowMsgData mData2 );
+
+//-------------------------------------------------------------------------------------------------
+// LOOK - the colour roles above, applied. Text colour is passed to DisplayString::draw each frame, so changing it re-lays out
+// nothing; these are two stores per call and safe at the 4 Hz refresh.
+//-------------------------------------------------------------------------------------------------
+static void debugTextColor( GameWindow *win, Color color )
+{
+	if( win != nullptr )
+		win->winSetEnabledTextColors( color, CodeGuiGetTheme().textShadow );
+}
+
+/// A label that explains rather than reports: help lines, field names, notes.
+static GameWindow *debugMuted( GameWindow *win )
+{
+	debugTextColor( win, DBG_MUTED );
+	return win;
+}
+
+/// A section heading on pane `tab`: gold, with a hairline under it while the pane is up.
+/// A one-line note: its face stepped down until the text fits the label's width on one line. W3DStaticText wraps a line
+/// that reaches width - 10, and a label one line tall shows only the first line - at 800x600 the Cheats, Spawn, Powers and
+/// Spawned notes all ended mid-sentence ("... a few", "... Spawn is", "The list starts").
+static GameWindow *debugFitLine( GameWindow *win )
+{
+	if( win != nullptr )
+	{
+		Int w = 0, h = 0;
+		win->winGetSize( &w, &h );
+		CodeGuiFitTextWidth( win, w - 11 );
+	}
+	return win;
+}
+
+/// Set a one-line note's text and refit it, from the pane's 12 points every time so a shorter text gets the face back.
+/// An unchanged text is left alone: most of these are rewritten every refresh.
+static void debugSetLine( GameWindow *win, const UnicodeString &text, Int fromPoint = 12 )
+{
+	if( win == nullptr || GadgetStaticTextGetText( win ).compare( text ) == 0 )
+		return;
+	GadgetStaticTextSetText( win, text );
+	Int w = 0, h = 0;
+	win->winGetSize( &w, &h );
+	CodeGuiFitTextWidth( win, w - 11, fromPoint );
+}
+
+/// The Players footer note: the whole footer while nothing scrolls, the room beside the range and arrows while something
+/// does, its face stepped down from the tab's own point size each time so it grows back when the controls go. Called
+/// from every path a refresh can take, the withheld-table one included, and once at build.
+static void debugPlayersNoteFit( Bool scrolls )
+{
+	if( s_plNote == nullptr || s_plNoteScrolls == ( scrolls ? 1 : 0 ) )
+		return;
+	const Int noteW = scrolls ? s_plNoteNarrow : s_plNoteWide;
+	Int w = 0, h = 0;
+	s_plNote->winGetSize( &w, &h );
+	s_plNote->winSetSize( noteW, h );
+	CodeGuiFitTextWidth( s_plNote, noteW - 11, s_plNotePoint );
+	s_plNoteScrolls = scrolls ? 1 : 0;
+}
+
+static GameWindow *debugHeading( GameWindow *win, Int tab )
+{
+	debugTextColor( win, CodeGuiGetTheme().accent );
+	if( win != nullptr && s_ruleCount < DBG_MAX_RULES )
+	{
+		s_rule[ s_ruleCount ].win = win;
+		s_rule[ s_ruleCount ].tab = tab;
+		++s_ruleCount;
+	}
+	return win;
+}
+
+/// An action that destroys or takes away, on every peer: red-edged, and red when pressed - not the theme's gold, which says "go".
+/// Disabled keeps the theme's grey, so a greyed danger button reads as unavailable, not as a warning.
+static void debugStyleDanger( GameWindow *btn )
+{
+	if( btn == nullptr )
+		return;
+	GadgetButtonSetEnabledColor								( btn, DBG_DANGER_BG );
+	GadgetButtonSetEnabledBorderColor					( btn, DBG_DANGER_EDGE );
+	GadgetButtonSetHiliteColor								( btn, DBG_DANGER_HOT );
+	GadgetButtonSetHiliteBorderColor					( btn, DBG_DANGER_HOTEDGE );
+	GadgetButtonSetEnabledSelectedColor				( btn, DBG_DANGER_DOWN );
+	GadgetButtonSetEnabledSelectedBorderColor	( btn, CodeGuiGetTheme().textNormal );
+	GadgetButtonSetHiliteSelectedColor				( btn, DBG_DANGER_DOWN );
+	GadgetButtonSetHiliteSelectedBorderColor	( btn, CodeGuiGetTheme().textNormal );
+}
+
+/// The active tab is DISABLED (selectTab: it must not take a press or keep a touch's hilite), and disabled used to draw it in
+/// the theme's grey - "you are here" read as "unavailable". A tab button is only ever disabled for being the active one, so its
+/// disabled look IS the active look: gold label, gold edge, a lifted fill, and a gold bar under it (debugMenuDrawDecor).
+static void debugStyleTab( GameWindow *btn )
+{
+	if( btn == nullptr )
+		return;
+	const CodeGuiTheme &theme = CodeGuiGetTheme();
+	GadgetButtonSetDisabledColor							( btn, DBG_TAB_ACTIVE );
+	GadgetButtonSetDisabledBorderColor				( btn, theme.accent );
+	GadgetButtonSetDisabledSelectedColor			( btn, DBG_TAB_ACTIVE );
+	GadgetButtonSetDisabledSelectedBorderColor( btn, theme.accent );
+	btn->winSetDisabledTextColors( theme.accent, theme.textShadow );
+}
+
+/// The result lines say what happened to the last press; the first word decides the colour.
+static Color debugResultColor( const UnicodeString &text )
+{
+	if( text.startsWith( L"Sent" ) || text.startsWith( L"Radar forced" ) )
+		return DBG_GOOD;
+	if( text.startsWith( L"Refused" ) || text.startsWith( L"Disabled" ) || text.startsWith( L"Pick" )
+			|| text.startsWith( L"Template" ) )
+		return DBG_WARN;
+	return CodeGuiGetTheme().textNormal;
+}
 
 //-------------------------------------------------------------------------------------------------
 /** May we issue a SYNCHRONISED cheat from here?
@@ -390,12 +674,13 @@ static const WideChar *debugSyncedCheatsRefusal( void )
 	// Uses the NETWORK slot orders are signed with (Network.cpp gxSealAdminOrder): observers share one Player.
 	const Int localSlot = ( TheNetwork != nullptr ) ? (Int)TheNetwork->getLocalPlayerID() : -1;
 	const Bool adminSlot = localSlot >= 0 && localSlot < MAX_SLOTS && ( TheGameLogic->getGxAdminSlotMask() & ( (UnsignedInt64)1 << localSlot ) ) != 0;
+	// GeneralsX: HOST CHEATS - the host of a match whose lobby turned Host Cheats on is in that mask too (startNewGame).
 	if( !GameLogic::gxCheatsAllowed() && !adminSlot )
-		return L"more than one human in this match, and the server does not list you as an admin";
+		return L"more than one human in this match - only the server's admins, and the host when the lobby turned Host Cheats on, may cheat";
 	// An admin slot signs its orders with this match's key (GameClient/GXAdminKey.h); without one, every peer would
 	// refuse them, so say so instead of sending.
 	if( !GameLogic::gxCheatsAllowed() && !gxAdminKeyState().matchOk )
-		return L"you are an admin of this match, but this client holds no key for it";
+		return L"you may cheat in this match, but this client holds no key for it";
 
 	return nullptr;
 }
@@ -452,10 +737,17 @@ static Bool debugMayShowPlayer( const Player *p )
 //-------------------------------------------------------------------------------------------------
 static void setCheatResult( const UnicodeString &text )
 {
+	const Color color = debugResultColor( text );
 	if( s_cheatResult )
-		GadgetStaticTextSetText( s_cheatResult, text );
+	{
+		debugSetLine( s_cheatResult, text );
+		debugTextColor( s_cheatResult, color );
+	}
 	if( s_spawnResult )
-		GadgetStaticTextSetText( s_spawnResult, text );
+	{
+		debugSetLine( s_spawnResult, text );
+		debugTextColor( s_spawnResult, color );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1157,11 +1449,20 @@ static void refreshCheatTargets( void )
 		s_cheatTargetIndex.push_back( i );
 	}
 
-	// Restore the previous target, or pre-select the local player on a fresh list. selectedCheatTarget()
-	// would fall back to the local player anyway, but an IMPLICIT target on a screen with a "Defeat
-	// player" button is a bad idea: this way the highlighted row always says who is about to be hit.
-	const Int want = ( keptIndex >= 0 ) ? keptIndex
-										 : ( ( local != nullptr ) ? (Int)local->getPlayerIndex() : -1 );
+	// Restore the previous target - this list's, or the one picked before the menu was last closed in this match -
+	// or pre-select the local player on a fresh list when it is still playing. A spectator or a defeated player gets NO
+	// row: selectedCheatTarget() then falls back to themselves, where Spawn and every other order are refused with a
+	// clear line, so nothing is aimed at a live player they did not pick. An IMPLICIT target on a
+	// screen with a "Defeat player" button is a bad idea: this way the highlighted row always says who is about to be hit.
+	Int want = keptIndex;
+	for( size_t r = 0; want < 0 && cheatPickRemembered() && r < s_cheatTargetIndex.size(); ++r )
+	{
+		const Player *p = ThePlayerList->getNthPlayer( s_cheatTargetIndex[r] );
+		if( p != nullptr && p->getPlayerNameKey() == s_cheatPickKey )
+			want = s_cheatTargetIndex[r];
+	}
+	if( want < 0 && local != nullptr && local->isPlayerActive() )
+		want = (Int)local->getPlayerIndex();
 
 	for( size_t r = 0; r < s_cheatTargetIndex.size(); ++r )
 	{
@@ -1171,6 +1472,7 @@ static void refreshCheatTargets( void )
 			break;
 		}
 	}
+	debugTargetPickersFill();		// the Spawn and Powers drop-downs show the same rows and the same pick
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1186,13 +1488,155 @@ static Int selectedCheatTarget( void )
 		GadgetListBoxGetSelected( s_listCheatTarget, &sel );
 
 	if( sel >= 0 && sel < (Int)s_cheatTargetIndex.size() )
+	{
+		// Remembered for the next time the menu opens in this match (s_cheatPickKey).
+		const Player *p = ( ThePlayerList != nullptr ) ? ThePlayerList->getNthPlayer( s_cheatTargetIndex[sel] ) : nullptr;
+		if( p != nullptr )
+		{
+			s_cheatPickKey = p->getPlayerNameKey();
+			s_cheatPickSeed = GetGameLogicRandomSeed();
+		}
 		return s_cheatTargetIndex[sel];
+	}
 
 	if( ThePlayerList == nullptr )
 		return -1;
 
 	Player *local = ThePlayerList->getLocalPlayer();
 	return ( local != nullptr ) ? (Int)local->getPlayerIndex() : -1;
+}
+
+//-------------------------------------------------------------------------------------------------
+// The shared target's presentation (see the s_targetPick note at the top).
+//-------------------------------------------------------------------------------------------------
+static void refreshCheatTargetInfo( void );
+static void refreshSpawnTarget( void );
+static void refreshPowersTab( void );
+
+/// The target as a Player, or null: nobody (index <= 0) or out of range.
+static Player *debugTargetPlayer( Int index )
+{
+	if( ThePlayerList == nullptr || index <= 0 || index >= ThePlayerList->getPlayerCount() )
+		return nullptr;
+	return ThePlayerList->getNthPlayer( index );
+}
+
+/// "<full name>  -  <faction or general>  (you)" at the big face in the player's OWN colour; `none` in the warning colour.
+static void debugTargetBig( GameWindow *big, Player *p, const WideChar *none )
+{
+	if( big == nullptr )
+		return;
+	if( p == nullptr )
+	{
+		debugSetLine( big, UnicodeString( none ), DBG_TARGET_POINT );
+		debugTextColor( big, DBG_WARN );
+		return;
+	}
+	UnicodeString name = p->getPlayerDisplayName();
+	if( name.isEmpty() )
+		name.translate( p->getPlayerName() );
+	const PlayerTemplate *pt = p->getPlayerTemplate();
+	const Player *local = ThePlayerList->getLocalPlayer();
+	UnicodeString text;
+	text.format( L"%s  -  %s%s", name.str(), ( pt != nullptr ) ? debugFactionName( p, pt ).str() : L"?",
+							 ( p == local ) ? L"  (you)" : L"" );
+	debugSetLine( big, text, DBG_TARGET_POINT );
+	debugTextColor( big, debugRowColor( p ) );
+}
+
+/// A tab's target drop-down: the Cheats list's rows in the players' colours (debugTargetPickersFill), one pick for all.
+static GameWindow *debugTargetPickerBuild( GameWindow *pane, Int x, Int y, Int w, const char *idName, Int slot )
+{
+	GameWindow *pick = CodeGuiComboBox( pane, x, y, w, CodeGuiAtLeast( CodeGuiScaleY( 22 ), 22 ), idName, 10, 64, FALSE );
+	s_targetPick[ slot ] = pick;
+	return pick;
+}
+
+/// Both drop-downs show the EFFECTIVE target (selectedCheatTarget: the list's row, or you when no row is picked - a second
+/// click on the picked row clears it, and the list's letter keys move it without GLM_SELECTED),
+/// so they are re-synced on every refresh, not only on a click. No row for it: the combo shows nothing.
+static Bool s_targetSyncing = FALSE;		///< a programmatic SetSelectedPos emits GCM_SELECTED: not a pick
+
+static void debugTargetPickersSync( void )
+{
+	const Int target = selectedCheatTarget();
+	Int sel = -1;
+	for( size_t r = 0; r < s_cheatTargetIndex.size(); ++r )
+		if( s_cheatTargetIndex[r] == target )
+		{
+			sel = (Int)r;
+			break;
+		}
+	s_targetSyncing = TRUE;
+	for( Int k = 0; k < 2; ++k )
+	{
+		if( s_targetPick[k] == nullptr )
+			continue;
+		Int shown = -1;
+		GadgetComboBoxGetSelectedPos( s_targetPick[k], &shown );
+		if( shown == sel )
+			continue;
+		GadgetComboBoxSetSelectedPos( s_targetPick[k], sel, TRUE );		// dontHide: a refresh never closes a list the user opened
+		if( sel < 0 )
+			GadgetComboBoxSetText( s_targetPick[k], UnicodeString::TheEmptyString );	// -1 clears the row but not the caption
+	}
+	s_targetSyncing = FALSE;
+}
+
+/// Rebuild both drop-downs from the Cheats list's rows (where that list is rebuilt), then show its pick.
+static void debugTargetPickersFill( void )
+{
+	for( Int k = 0; k < 2; ++k )
+	{
+		GameWindow *pick = s_targetPick[k];
+		if( pick == nullptr || ThePlayerList == nullptr )
+			continue;
+		// A list open across a roster rebuild would select a replacement row on release: drop a mouse grab held by the
+		// picker or its list, then close it, before the rows change.
+		for( GameWindow *g = TheWindowManager->winGetGrabWindow(); g != nullptr; g = g->winGetParent() )
+			if( g == pick )
+			{
+				TheWindowManager->winSetGrabWindow( nullptr );
+				break;
+			}
+		GadgetComboBoxHideList( pick );
+		GadgetComboBoxReset( pick );
+		for( size_t r = 0; r < s_cheatTargetIndex.size(); ++r )
+		{
+			Player *p = ThePlayerList->getNthPlayer( s_cheatTargetIndex[r] );
+			if( p == nullptr )
+			{
+				GadgetComboBoxAddEntry( pick, UnicodeString( L"?" ), DBG_MUTED );
+				continue;
+			}
+			const PlayerTemplate *pt = p->getPlayerTemplate();
+			UnicodeString name = p->getPlayerDisplayName();
+			if( name.isEmpty() )
+				name.translate( p->getPlayerName() );
+			UnicodeString line;
+			line.format( L"%s - %s%s", name.str(), ( pt != nullptr ) ? debugFactionName( p, pt ).str() : L"?",
+									 ( p == ThePlayerList->getLocalPlayer() ) ? L" (you)" : L"" );
+			GadgetComboBoxAddEntry( pick, line, debugRowColor( p ) );
+		}
+	}
+	debugTargetPickersSync();
+}
+
+/// A drop-down was used: the Cheats list says the same, then every tab's lines follow.
+static void debugTargetPicked( GameWindow *pick )
+{
+	if( s_targetSyncing )
+		return;			// our own SetSelectedPos echoing back: writing it to the list would turn a fallback into a pick
+	Int pos = -1;
+	GadgetComboBoxGetSelectedPos( pick, &pos );
+	if( s_listCheatTarget == nullptr || pos < 0 || pos >= (Int)s_cheatTargetIndex.size() )
+		return;
+	GadgetListBoxSetSelected( s_listCheatTarget, pos );
+	debugTargetPickersSync();
+	refreshCheatTargetInfo();
+	refreshSpawnTarget();
+	s_powerShownAs = -2;
+	refreshPowersTab();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1252,17 +1696,43 @@ static GameMessage *beginCheatOrder( GameMessage::Type type, Int &targetOut )
 		setCheatResult( L"Pick a target player first." );
 		return nullptr;
 	}
+	// GeneralsX: An observer or a defeated player aims at nobody by default (refreshCheatTargets): with no row picked,
+	// the fallback to themselves would make Spawn civilians they never asked for.
+	{
+		Int sel = -1;
+		if( s_listCheatTarget != nullptr )
+			GadgetListBoxGetSelected( s_listCheatTarget, &sel );
+		const Player *local = ( ThePlayerList != nullptr ) ? ThePlayerList->getLocalPlayer() : nullptr;
+		if( sel < 0 && local != nullptr && !local->isPlayerActive() )
+		{
+			setCheatResult( L"Pick a target player on the Cheats tab first." );
+			return nullptr;
+		}
+	}
 
 	// A DEFEATED OR OBSERVING TARGET TAKES NO ORDER BUT REVEAL. A status line reading "0 units, 0 buildings  DEAD" must not still accept "Give cash" (money into a player who can never spend it). isPlayerActive() is the engine's own "alive and not observing" (Player.h), the same test the status line prints DEAD from.
-	// Reveal / Re-shroud stay allowed: showing a defeated player the map is how they watch the rest. So does Spawn: the simulation makes its units civilians (the Neutral player's, vehicles unmanned) instead of refusing it (GameLogic::gxSpawnGoesNeutral). Delete and the rest stay refused.
+	// Reveal / Re-shroud stay allowed: showing a defeated player the map is how they watch the rest. So does Spawn at a DEFEATED player: the simulation makes its units civilians (the Neutral player's, vehicles unmanned) instead of refusing it (GameLogic::gxSpawnGoesNeutral). Spawn at an OBSERVER is refused, as the simulation refuses it. Delete and the rest stay refused.
+	if( type == GameMessage::MSG_GX_CHEAT_SPAWN_UNIT )
+	{
+		const Player *p = ( ThePlayerList != nullptr ) ? ThePlayerList->getNthPlayer( target ) : nullptr;
+		if( p != nullptr && p->isPlayerObserver() )
+		{
+			UnicodeString refused;
+			refused.format( L"Refused: %s is observing - observers share one player and cannot own units. Pick a player on the Cheats tab.",
+											cheatTargetName( target ).str() );
+			setCheatResult( refused );
+			return nullptr;
+		}
+	}
 	if( type != GameMessage::MSG_GX_CHEAT_REVEAL_MAP && type != GameMessage::MSG_GX_CHEAT_SPAWN_UNIT )
 	{
 		const Player *p = ( ThePlayerList != nullptr ) ? ThePlayerList->getNthPlayer( target ) : nullptr;
 		if( const WideChar *inactive = cheatTargetInactiveWord( p ) )
 		{
 			UnicodeString refused;
-			refused.format( L"Refused: %s is %s - only Reveal / Re-shroud and Spawn (as civilians) still apply.",
-											cheatTargetName( target ).str(), inactive );
+			refused.format( L"Refused: %s is %s - only Reveal / Re-shroud%s still apply.",
+											cheatTargetName( target ).str(), inactive,
+											( p != nullptr && !p->isPlayerObserver() ) ? L" and Spawn (as civilians)" : L"" );
 			setCheatResult( refused );
 			return nullptr;
 		}
@@ -1428,6 +1898,12 @@ static Bool debugTemplateLooksSpawnable( const ThingTemplate *tmpl )
 	if( tmpl->isKindOf( KINDOF_DRAWABLE_ONLY ) )
 		return FALSE;
 
+	// GeneralsX: nothing a player can play: a wreck (ChinaTankDragonDeadHull and the other HULK / DEBRIS
+	// objects), a cinematic-only copy (CINE_) or the Boss general's challenge-only set (Boss_). "Show: all" still lists them.
+	if( tmpl->isKindOf( KINDOF_HULK ) || tmpl->getEditorSorting() == ES_DEBRIS
+			|| tmpl->getName().startsWith( "CINE_" ) || tmpl->getName().startsWith( "Boss_" ) )
+		return FALSE;
+
 	if( tmpl->isKindOf( KINDOF_PROJECTILE ) ||
 			tmpl->isKindOf( KINDOF_SMALL_MISSILE ) ||
 			tmpl->isKindOf( KINDOF_BALLISTIC_MISSILE ) ||
@@ -1530,12 +2006,14 @@ static void refreshSpawnPickLabel( void )
 	{
 		GadgetStaticTextSetText( s_spawnPickLabel,
 			UnicodeString( L"Picked: nothing yet - tap a row above." ) );
+		debugTextColor( s_spawnPickLabel, DBG_MUTED );
 		return;
 	}
 
 	UnicodeString text;
 	text.format( L"Picked: %S", s_spawnPick.str() );
 	GadgetStaticTextSetText( s_spawnPickLabel, text );
+	debugTextColor( s_spawnPickLabel, CodeGuiGetTheme().accent );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1563,12 +2041,41 @@ static void refreshSpawnVetLabel( void )
 	// Labelled from the engine's own table rather than four hardcoded strings, so the pane cannot
 	// drift from the enum the wire argument carries. GameCommon.cpp asserts the array is LEVEL_COUNT
 	// long plus a null, and s_spawnVet is clamped to LEVEL_FIRST..LEVEL_LAST everywhere it is set.
-	const char *name = ( s_spawnVet >= (Int)LEVEL_FIRST && s_spawnVet <= (Int)LEVEL_LAST )
-											? TheVeterancyNames[ s_spawnVet ] : "?";
+	const Bool inRange = ( s_spawnVet >= (Int)LEVEL_FIRST && s_spawnVet <= (Int)LEVEL_LAST );
+	const char *name = inRange ? TheVeterancyNames[ s_spawnVet ] : "?";
 
-	UnicodeString text;
-	text.format( L"%S", name );
-	GadgetStaticTextSetText( s_spawnVetValue, text );
+	// The chevrons the game draws over a unit of that rank (Drawable::s_veterancyImage reads the same names): none for
+	// Regular (level 0), one to three for Veteran / Elite / Heroic. The name stays as the tooltip.
+	UnicodeString tip;
+	tip.format( L"%S - the rank the spawned units start with", name );
+	if( s_spawnVetValue->winGetInstanceData() != nullptr )
+		s_spawnVetValue->winGetInstanceData()->setTooltipText( tip );
+	const Image *image = nullptr;
+	if( inRange && s_spawnVet > 0 && TheMappedImageCollection != nullptr )
+	{
+		AsciiString imageName;
+		imageName.format( "SCVeter%d", s_spawnVet );
+		image = TheMappedImageCollection->findImageByName( imageName );
+	}
+	if( image == nullptr )
+	{
+		s_spawnVetValue->winHide( TRUE );
+		return;
+	}
+	// Its own aspect, as tall as the slot allows, centred between the arrows.
+	Int h = s_spawnVetSlotH, w = s_spawnVetSlotW;
+	if( image->getImageHeight() > 0 )
+		w = ( h * image->getImageWidth() ) / image->getImageHeight();
+	if( w > s_spawnVetSlotW )
+	{
+		w = s_spawnVetSlotW;
+		h = ( image->getImageWidth() > 0 ) ? ( w * image->getImageHeight() ) / image->getImageWidth() : h;
+	}
+	s_spawnVetValue->winSetSize( CodeGuiAtLeast( w, 1 ), CodeGuiAtLeast( h, 1 ) );
+	s_spawnVetValue->winSetPosition( s_spawnVetSlotX + ( s_spawnVetSlotW - w ) / 2, s_spawnVetSlotY + ( s_spawnVetSlotH - h ) / 2 );
+	s_spawnVetValue->winSetStatus( WIN_STATUS_IMAGE );
+	s_spawnVetValue->winSetEnabledImage( 0, image );
+	s_spawnVetValue->winHide( FALSE );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1812,6 +2319,939 @@ static void gxDeleteObjects( Bool anyType, Bool allOfThem )
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX: POWERS TAB.
+//
+// Every general's power and superweapon with a map target, shown with the command bar's own button. Pick one and the menu
+// closes; the cursor is the power's own (InGameUI::setGUICommand with the real CommandButton: its cursor and its radius
+// decal), and the next click on the map sends ONE MSG_GX_CHEAT_FIRE_POWER - the same gate as every cheat here, fired in the
+// simulation the way the power's own module would (GameLogic/GXCheatPower.h). ESC or a right-click cancels; Shift keeps it
+// armed for another shot.
+//-------------------------------------------------------------------------------------------------
+
+/// The button's own name without its hotkey marker ("&A-10 Strike" -> "A-10 Strike"), or the power's INI name.
+static UnicodeString debugPowerLabel( const CommandButton *button, const SpecialPowerTemplate *power )
+{
+	UnicodeString label;
+	if( button != nullptr && button->getTextLabel().isNotEmpty() && TheGameText != nullptr )
+		label = TheGameText->fetch( button->getTextLabel() );
+	if( label.isEmpty() || label.startsWithNoCase( L"MISSING:" ) )
+		label.translate( power->getName() );
+	UnicodeString clean;
+	for( const WideChar *c = label.str(); *c != 0; ++c )
+		if( *c != L'&' )
+			clean.concat( *c );
+	return clean;
+}
+
+static Int debugPowerFaction( const AsciiString &side )
+{
+	if( side.startsWith( "America" ) )	return 0;
+	if( side.startsWith( "China" ) )		return 1;
+	if( side.startsWith( "GLA" ) )			return 2;
+	return 3;
+}
+
+static bool debugPowerEntryLess( const DebugPowerEntry &a, const DebugPowerEntry &b )
+{
+	if( a.generalIndex != b.generalIndex )
+		return a.generalIndex < b.generalIndex;
+	const Int byName = wcscmp( a.label.str(), b.label.str() );
+	if( byName != 0 )
+		return byName < 0;
+	return a.levelCount > b.levelCount;
+}
+
+/// A level the game names on its own, shown as a row of its own: its plain name. Trade-off: one entry (the MOAB has no
+/// display name in the data); add a line when another named level turns up. Compared by the science's own name, never by
+/// looking the name up: a lookup mints a NameKey on this peer alone where the data lacks it (a desync hazard).
+static const WideChar *debugPowerNamedLevel( ScienceType science )
+{
+	if( TheScienceStore != nullptr && science != SCIENCE_INVALID
+			&& TheScienceStore->getInternalNameForScience( science ).compareNoCase( "SCIENCE_MOAB" ) == 0 )
+		return L"MOAB";
+	return nullptr;
+}
+
+/// The twelve generals (every playable PlayerTemplate), USA then China then GLA, each faction's own general first.
+static void buildPowerGenerals( void )
+{
+	s_powerGenerals.clear();
+	if( ThePlayerTemplateStore == nullptr )
+		return;
+	for( Int faction = 0; faction < DBG_POWER_FACTIONS; ++faction )
+	{
+		UnicodeString factionName;		///< the faction's own general's name ("USA"), cut from its generals' chips
+		for( Int pass = 0; pass < 2; ++pass )
+		{
+			for( Int i = 0; i < ThePlayerTemplateStore->getPlayerTemplateCount(); ++i )
+			{
+				const PlayerTemplate *pt = ThePlayerTemplateStore->getNthPlayerTemplate( i );
+				if( pt == nullptr || !pt->isPlayableSide() || debugPowerFaction( pt->getSide() ) != faction )
+					continue;
+				// The faction's own general: its side names no general ("America", "China", "GLA"). Not side == base side: the
+				// stock USA template is Side America, BaseSide USA, and was taken for a general.
+				const Bool factionsOwn = strstr( pt->getSide().str(), "General" ) == nullptr;
+				if( ( pass == 0 ) != ( factionsOwn != FALSE ) || (Int)s_powerGenerals.size() >= DBG_MAX_GENERALS )
+					continue;
+				DebugPowerGeneral g;
+				g.side = pt->getSide();
+				g.name = pt->getDisplayName();
+				g.faction = faction;
+				// "USA Air Force (General)" -> "Air Force": the chip sits beside its faction's own, and the row is narrow (at
+				// 800x600 "USA Super Weapon" shrank to an unreadable face). The faction's own general keeps its name ("USA").
+				const WideChar *full = g.name.str();
+				Int from = 0, to = (Int)wcslen( full );
+				const WideChar *suffix = L" General";
+				const Int k = (Int)wcslen( suffix );
+				if( to > k && wcscmp( full + to - k, suffix ) == 0 )
+					to -= k;
+				if( pass == 1 && !factionName.isEmpty() )
+				{
+					const Int f = (Int)wcslen( factionName.str() );
+					if( to > f + 1 && wcsncmp( full, factionName.str(), f ) == 0 && full[ f ] == L' ' )
+						from = f + 1;
+				}
+				for( Int c = from; c < to; ++c )
+					g.chip.concat( full[ c ] );
+				if( pass == 0 && factionName.isEmpty() )
+					factionName = g.name;
+				s_powerGenerals.push_back( g );
+			}
+		}
+	}
+}
+
+static void buildPowerCatalog( void )
+{
+	s_powerCatalog.clear();
+	s_powerCatalogBuilt = TRUE;
+	buildPowerGenerals();
+	if( TheControlBar == nullptr )
+		return;
+
+	// Which building carries which power for which general: the simulation's own walk (GameLogic/GXCheatPower.h).
+	std::vector<GXPowerCarrier> carriers;
+	gxPowerCarriers( carriers );
+
+	for( Int g = 0; g < (Int)s_powerGenerals.size(); ++g )
+	{
+		// This general's powers, one per power, each with the sciences of EVERY button that fires it (the Air Force's
+		// fuel-air bomb buttons list none; the regular ones list the MOAB).
+		std::vector<DebugPowerEntry> mine;
+		std::vector< std::vector<ScienceType> > sciences;
+		for( const CommandButton *b = TheControlBar->getCommandButtons(); b != nullptr; b = b->getNext() )
+		{
+			const SpecialPowerTemplate *sp = b->getSpecialPowerTemplate();
+			if( sp == nullptr || b->getButtonImage() == nullptr )
+				continue;
+			// A general's power or superweapon (the side bar's, or one bought with a science), aimed at the ground.
+			if( !sp->isShortcutPower() && sp->getRequiredScience() == SCIENCE_INVALID )
+				continue;
+			if( !BitIsSet( b->getOptions(), NEED_TARGET_POS ) || BitIsSet( b->getOptions(), COMMAND_OPTION_NEED_OBJECT_TARGET ) )
+				continue;
+			if( b->getCommandType() != GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT && b->getCommandType() != GUI_COMMAND_SPECIAL_POWER )
+				continue;
+			const ThingTemplate *carrier = nullptr;
+			for( size_t c = 0; c < carriers.size() && carrier == nullptr; ++c )
+				if( carriers[c].power == sp && carriers[c].side.compare( s_powerGenerals[g].side ) == 0 )
+					carrier = carriers[c].carrier;
+			if( carrier == nullptr )
+				continue;		// not this general's
+
+			size_t at = mine.size();
+			for( size_t i = 0; i < mine.size(); ++i )
+				if( mine[i].power == sp )
+					at = i;
+			if( at == mine.size() )
+			{
+				DebugPowerEntry e;
+				e.power = sp;
+				e.button = b;
+				e.carrier = carrier;
+				e.generalIndex = g;
+				e.side = s_powerGenerals[g].side;
+				e.faction = s_powerGenerals[g].faction;
+				e.general = s_powerGenerals[g].name;
+				e.levelCount = 0;
+				mine.push_back( e );
+				sciences.push_back( std::vector<ScienceType>() );
+			}
+			// The side bar's button wins over a building's own (its look and name).
+			else if( b->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT
+							 && mine[at].button->getCommandType() != GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT )
+				mine[at].button = b;
+			// The button's sciences are the power's levels, lowest first ("These will cause the buttons to change icons").
+			const ScienceVec &list = b->getScienceVec();
+			for( size_t k = 0; k < list.size(); ++k )
+				if( std::find( sciences[at].begin(), sciences[at].end(), list[k] ) == sciences[at].end() )
+					sciences[at].push_back( list[k] );
+		}
+
+		for( size_t i = 0; i < mine.size(); ++i )
+		{
+			// A level the module picks by that no button lists (mod data) still gets its button, after the listed ones.
+			std::vector<ScienceType> moduleLevels;
+			gxPowerLevels( mine[i].power, mine[i].carrier, moduleLevels );
+			for( size_t k = 0; k < moduleLevels.size(); ++k )
+				if( std::find( sciences[i].begin(), sciences[i].end(), moduleLevels[k] ) == sciences[i].end() )
+					sciences[i].push_back( moduleLevels[k] );
+
+			DebugPowerEntry e = mine[i];
+			e.label = debugPowerLabel( e.button, e.power );
+			// A named level (the MOAB) is a row of its own; the rest are this row's level buttons.
+			std::vector<ScienceType> named;
+			for( size_t k = 0; k < sciences[i].size(); ++k )
+			{
+				if( debugPowerNamedLevel( sciences[i][k] ) != nullptr )
+					named.push_back( sciences[i][k] );
+				else if( e.levelCount < DBG_POWER_LEVELS )
+					e.levels[ e.levelCount++ ] = sciences[i][k];
+			}
+			s_powerCatalog.push_back( e );
+			for( size_t k = 0; k < named.size(); ++k )
+			{
+				DebugPowerEntry n = e;
+				n.label = UnicodeString( debugPowerNamedLevel( named[k] ) );
+				n.levels[0] = named[k];
+				n.levelCount = 1;
+				s_powerCatalog.push_back( n );
+			}
+		}
+	}
+	std::sort( s_powerCatalog.begin(), s_powerCatalog.end(), debugPowerEntryLess );		// by general, then by name
+	if( s_powerCatalog.size() > (size_t)DBG_MAX_POWERS )
+		s_powerCatalog.resize( DBG_MAX_POWERS );
+}
+
+/// Who a shot from this tab fires as: Neutral when asked, else the player picked on the Cheats tab (or yourself).
+static Int debugPowerAsIndex( void )
+{
+	return s_powerAsNeutral ? 0 : selectedCheatTarget();
+}
+
+static void setPowerResult( const UnicodeString &text )
+{
+	if( s_powerResult )
+		debugSetLine( s_powerResult, text );
+}
+
+/// The general a fresh tab shows: the fire-as player's own (their side), else the first.
+static Int debugPowerDefaultGeneral( void )
+{
+	const Int as = debugPowerAsIndex();
+	const Player *p = ( ThePlayerList != nullptr && as > 0 && as < ThePlayerList->getPlayerCount() ) ? ThePlayerList->getNthPlayer( as ) : nullptr;
+	for( Int g = 0; p != nullptr && g < (Int)s_powerGenerals.size(); ++g )
+		if( s_powerGenerals[g].side.compare( p->getSide() ) == 0 )
+			return g;
+	return s_powerGenerals.empty() ? -1 : 0;
+}
+
+/// Fill the rows with the shown general's powers, and the picker with its faction's generals (the shown one disabled:
+/// "you are here", as the tab row does).
+static void fillPowerRows( void )
+{
+	if( s_powerGeneral < 0 || s_powerGeneral >= (Int)s_powerGenerals.size() )
+		s_powerGeneral = debugPowerDefaultGeneral();
+	const Int faction = ( s_powerGeneral >= 0 ) ? s_powerGenerals[ s_powerGeneral ].faction : -1;
+
+	for( Int f = 0; f < DBG_POWER_FACTIONS; ++f )
+		if( s_powerFactionButton[f] != nullptr )
+			s_powerFactionButton[f]->winEnable( f != faction );
+	for( Int g = 0; g < (Int)s_powerGenerals.size() && g < DBG_MAX_GENERALS; ++g )
+	{
+		if( s_powerGeneralButton[g] == nullptr )
+			continue;
+		const Bool mine = s_powerGenerals[g].faction == faction;
+		s_powerGeneralButton[g]->winHide( !mine );
+		s_powerGeneralButton[g]->winEnable( g != s_powerGeneral );
+	}
+
+	Int row = 0, notShown = 0;
+	for( size_t i = 0; i < s_powerCatalog.size(); ++i )
+	{
+		const DebugPowerEntry &e = s_powerCatalog[i];
+		if( e.generalIndex != s_powerGeneral )
+			continue;
+		if( row >= DBG_POWER_ROWS || s_powerButton[row] == nullptr )
+		{
+			++notShown;
+			continue;
+		}
+		s_powerRowEntry[row] = (Int)i;
+		// EA's placeholder art (the unused Crate Drop has it) draws a black tile: such a row shows its name instead.
+		// Trade-off: the one placeholder name in the retail data; add one if a mod ships another.
+		const Image *art = e.button->getButtonImage();
+		const Bool noArt = art == nullptr || art->getName().compareNoCase( "SCTempDefaultCommand" ) == 0 || s_powerIconButton[row] == nullptr;
+		if( s_powerIconButton[row] != nullptr )
+			s_powerIconButton[row]->winHide( TRUE );
+		if( s_powerTextButton[row] != nullptr )
+			s_powerTextButton[row]->winHide( TRUE );
+		s_powerButton[row] = noArt ? s_powerTextButton[row] : s_powerIconButton[row];
+		if( s_powerButton[row] == nullptr )
+			continue;
+		if( noArt )
+		{
+			Int w = 0, h = 0;
+			s_powerButton[row]->winGetSize( &w, &h );
+			GadgetButtonSetText( s_powerButton[row], e.label );
+			CodeGuiFitTextWidth( s_powerButton[row], w - CodeGuiScaleX( 6 ), 12 );
+		}
+		else
+			GadgetButtonSetEnabledImage( s_powerButton[row], art );
+		UnicodeString tip;
+		if( e.levelCount > 1 )
+			tip.format( L"%s - %s. Fires level %d; the buttons on the right pick a level.", e.label.str(), e.general.str(), e.levelCount );
+		else
+			tip.format( L"%s - %s", e.label.str(), e.general.str() );
+		s_powerButton[row]->winSetTooltip( tip );
+		s_powerButton[row]->winHide( FALSE );
+		if( s_powerRowLabel[row] != nullptr )
+		{
+			s_powerRowLabel[row]->winHide( FALSE );
+			debugSetLine( s_powerRowLabel[row], e.label );
+		}
+		for( Int k = 0; k < DBG_POWER_LEVELS; ++k )
+		{
+			GameWindow *lv = s_powerLevelButton[row][k];
+			if( lv == nullptr )
+				continue;
+			lv->winHide( !( e.levelCount > 1 && k < e.levelCount ) );
+			UnicodeString t;
+			t.format( L"%s level %d", e.label.str(), k + 1 );
+			lv->winSetTooltip( t );
+		}
+		++row;
+	}
+	const Int shown = row;
+	for( ; row < DBG_POWER_ROWS; ++row )
+	{
+		s_powerRowEntry[row] = -1;
+		if( s_powerIconButton[row] != nullptr )
+			s_powerIconButton[row]->winHide( TRUE );
+		if( s_powerTextButton[row] != nullptr )
+			s_powerTextButton[row]->winHide( TRUE );
+		if( s_powerRowLabel[row] != nullptr )
+			s_powerRowLabel[row]->winHide( TRUE );
+		for( Int k = 0; k < DBG_POWER_LEVELS; ++k )
+			if( s_powerLevelButton[row][k] != nullptr )
+				s_powerLevelButton[row][k]->winHide( TRUE );
+	}
+	if( s_powerMoreLabel != nullptr )
+	{
+		UnicodeString more;
+		if( notShown > 0 )
+			more.format( L"%d more powers do not fit on this tab.", notShown );
+		else if( shown == 0 && !s_powerCatalog.empty() )
+			more = UnicodeString( L"This general has no power aimed at the map in this game's data." );
+		s_powerMoreLabel->winHide( more.isEmpty() );
+		debugSetLine( s_powerMoreLabel, more );
+	}
+	s_powerShownAs = -2;	// the greying is for the rows now shown
+}
+
+/// Grey every row the chosen player cannot fire (gxPowerFireCheck is the simulation's own plan, run read-only, for the
+/// row's general and level), and say who the shot fires as. Cheap enough at the menu's 4 Hz: one walk of that player's
+/// objects per row.
+static void refreshPowersTab( void )
+{
+	if( ThePlayerList == nullptr )
+		return;
+	debugTargetPickersSync();
+	const Int as = debugPowerAsIndex();
+	Player *p = ( as >= 0 && as < ThePlayerList->getPlayerCount() ) ? ThePlayerList->getNthPlayer( as ) : nullptr;
+	const Int rule = gxPowerFireAs( as, ThePlayerList->getPlayerCount(), p != nullptr && p->isPlayerObserver(),
+		p != nullptr && p->isPlayerActive() );
+	const Player *owner = ( rule == GX_POWER_AS_NEUTRAL ) ? ThePlayerList->getNeutralPlayer() : ( rule == GX_POWER_AS_TARGET ? p : nullptr );
+	const Bool mayCheat = debugSyncedCheatsRefusal() == nullptr;
+
+	// The big line = who the shot fires as, in their colour; the note beneath = what to do or why nothing can fire
+	//
+	{
+		static const WideChar *hint = L"Pick a power, then click the map. Esc or right-click cancels. Hold Shift to keep firing.";
+		UnicodeString line;
+		if( !mayCheat )
+		{
+			debugTargetBig( s_powerTargetBig, nullptr, L"Powers are disabled" );
+			line.format( L"Refused: %s.", debugSyncedCheatsRefusal() );
+		}
+		else if( owner == nullptr )
+		{
+			debugTargetBig( s_powerTargetBig, nullptr, L"No target - pick a player below to fire as them" );
+			line = UnicodeString( L"Every icon is grey because an observer owns nothing to fire from. Or fire as Neutral (the As button)." );
+		}
+		else if( as == 0 )
+		{
+			if( s_powerTargetBig != nullptr )
+			{
+				debugSetLine( s_powerTargetBig, UnicodeString( L"Neutral  -  a world strike that belongs to no player" ), DBG_TARGET_POINT );
+				debugTextColor( s_powerTargetBig, CodeGuiGetTheme().accent );
+			}
+			line = UnicodeString( hint );
+		}
+		else if( rule == GX_POWER_AS_NEUTRAL )
+		{
+			debugTargetBig( s_powerTargetBig, p, L"" );
+			line.format( L"%s is defeated, so the shot fires as Neutral. %s", cheatTargetName( as ).str(), hint );
+		}
+		else
+		{
+			debugTargetBig( s_powerTargetBig, p, L"" );
+			line = UnicodeString( hint );
+		}
+		debugSetLine( s_powerAsLabel, line );
+		debugTextColor( s_powerAsLabel, ( !mayCheat || owner == nullptr ) ? DBG_WARN : DBG_MUTED );
+	}
+
+	// Per icon: grey it when that player cannot fire it, and say WHY in plain words naming the player (the tooltip now,
+	// the footer while the mouse is over it: GBM_MOUSE_ENTERING). Rewritten only when the owner or the code changed.
+	UnicodeString who;
+	if( owner != nullptr )
+		who = ( as == 0 || rule == GX_POWER_AS_NEUTRAL ) ? UnicodeString( L"Neutral" ) : cheatTargetName( as );
+	for( Int i = 0; i < DBG_POWER_ROWS; ++i )
+	{
+		if( s_powerButton[i] == nullptr || s_powerRowEntry[i] < 0 || s_powerRowEntry[i] >= (Int)s_powerCatalog.size() )
+			continue;
+		const DebugPowerEntry &e = s_powerCatalog[ s_powerRowEntry[i] ];
+		const ScienceType level = ( e.levelCount > 0 ) ? e.levels[ e.levelCount - 1 ] : GX_POWER_LEVEL_AUTO;
+		const Int code = ( !mayCheat ) ? -2 : ( owner == nullptr ) ? -1 : (Int)gxPowerFireCheck( owner, e.power, e.carrier, level );
+		const Bool can = ( code >= 0 && gxPowerFired( code ) );
+		if( ( ( s_powerButton[i]->winGetStatus() & WIN_STATUS_ENABLED ) != 0 ) != ( can != FALSE ) )
+			s_powerButton[i]->winEnable( can );
+		// The name says it too: a greyed white icon (the particle cannon's beam) looks like a live one.
+		debugTextColor( s_powerRowLabel[i], can ? CodeGuiGetTheme().textNormal : DBG_MUTED );
+		for( Int k = 0; k < DBG_POWER_LEVELS; ++k )
+			if( s_powerLevelButton[i][k] != nullptr && ( ( s_powerLevelButton[i][k]->winGetStatus() & WIN_STATUS_ENABLED ) != 0 ) != ( can != FALSE ) )
+				s_powerLevelButton[i][k]->winEnable( can );
+		if( as == s_powerShownAs && owner == s_powerShownOwner && code == s_powerReasonCode[i] )
+			continue;		// the owner too: a picked player who is defeated keeps `as` while the shot moves to Neutral
+		s_powerReasonCode[i] = code;
+		UnicodeString &why = s_powerReasonText[i];
+		switch( code )
+		{
+			case (Int)GX_POWER_FIRED:				why.clear(); break;
+			case (Int)GX_POWER_OFFMAP:			why.clear(); break;	// fires: from off the map (said by the footer's "ready" line)
+			case -2:											why.format( L"Refused: %s.", debugSyncedCheatsRefusal() ); break;
+			case -1:											why = UnicodeString( L"No target: an observer owns nothing to fire from - pick a player above" ); break;
+			case (Int)GX_POWER_NEEDS_OWN:		why.format( L"%s has no %s - the beam needs its own building", who.str(), e.label.str() ); break;
+			case (Int)GX_POWER_NO_SOURCE:		why.format( L"%s owns nothing to fire from", who.str() ); break;
+			case (Int)GX_POWER_OWN_DISABLED:	why.format( L"%s's %s building is disabled right now (unpowered, hacked or paused)", who.str(), e.label.str() ); break;
+			case (Int)GX_POWER_NO_CARRIER:	why.format( L"Nothing %s owns, or could own, fires %s this way", who.str(), e.label.str() ); break;
+			default:											why.format( L"%s cannot fire %s here", who.str(), e.label.str() ); break;
+		}
+		UnicodeString tip = e.label;
+		if( !e.general.isEmpty() )
+		{
+			tip.concat( L" - " );
+			tip.concat( e.general );
+		}
+		if( !why.isEmpty() )
+		{
+			tip.concat( L" : " );
+			tip.concat( why );
+		}
+		if( s_powerButton[i]->winGetInstanceData() != nullptr )
+			s_powerButton[i]->winGetInstanceData()->setTooltipText( tip );
+	}
+	s_powerShownAs = as;
+	s_powerShownOwner = owner;
+
+	// The footer while the mouse is over an icon: that icon's reason (or "ready"). A DISABLED icon takes no mouse messages
+	// (winEnable(FALSE) drops it from the hit test), so this tick asks the mouse where it is
+	// instead. Leaving every icon restores the default line, but only over a hover line of ours: a shot's own result
+	// (setPowerResult from armPower / firePowerAt) stays until the next hover.
+	// Not while the picker's list is open (its rows hang over the icons: the grab is the picker's) or the mouse is on the
+	// picker itself; and rewritten when the icon OR its text changed - the target can change under a still pointer
+	//
+	Int over = -1;
+	Bool pickerBusy = FALSE;
+	for( GameWindow *g = TheWindowManager->winGetGrabWindow(); g != nullptr && !pickerBusy; g = g->winGetParent() )
+		pickerBusy = ( g == s_targetPick[1] );
+	if( TheMouse != nullptr && !pickerBusy )
+	{
+		const ICoord2D &m = TheMouse->getMouseStatus()->pos;
+		if( s_targetPick[1] == nullptr || !s_targetPick[1]->winPointInWindow( m.x, m.y ) )
+			for( Int i = 0; i < s_powerButtonCount && over < 0; ++i )
+			{
+				// The row: its icon, its name and its level buttons.
+				Bool in = s_powerButton[i] != nullptr && !s_powerButton[i]->winIsHidden() && s_powerButton[i]->winPointInWindow( m.x, m.y );
+				in = in || ( s_powerRowLabel[i] != nullptr && !s_powerRowLabel[i]->winIsHidden() && s_powerRowLabel[i]->winPointInWindow( m.x, m.y ) );
+				for( Int k = 0; k < DBG_POWER_LEVELS && !in; ++k )
+					in = s_powerLevelButton[i][k] != nullptr && !s_powerLevelButton[i][k]->winIsHidden() && s_powerLevelButton[i][k]->winPointInWindow( m.x, m.y );
+				if( in )
+					over = i;
+			}
+	}
+	UnicodeString footer;
+	if( over >= 0 && s_powerRowEntry[over] >= 0 && s_powerRowEntry[over] < (Int)s_powerCatalog.size() )
+	{
+		const DebugPowerEntry &e = s_powerCatalog[ s_powerRowEntry[over] ];
+		if( !s_powerReasonText[over].isEmpty() )
+			footer = s_powerReasonText[over];
+		else if( s_powerReasonCode[over] == (Int)GX_POWER_OFFMAP )
+			footer.format( L"%s - %s: no building of theirs, so it comes in from off the map. Click the icon, then the map",
+										 e.label.str(), e.general.str() );
+		else
+			footer.format( L"%s%s%s - ready: click the icon, then the map", e.label.str(), e.general.isEmpty() ? L"" : L" - ", e.general.str() );
+	}
+	if( over != s_powerHoverIcon || ( over >= 0 && footer.compare( s_powerHoverText ) != 0 ) )
+	{
+		if( over >= 0 )
+			setPowerResult( footer );
+		else if( s_powerHoverIcon >= 0 )
+			setPowerResult( UnicodeString( DBG_POWER_FOOTER ) );
+		s_powerHoverIcon = over;
+		s_powerHoverText = footer;
+	}
+}
+
+static void disarmPower( Bool clearCursor )
+{
+	if( clearCursor && s_armedButton != nullptr && TheInGameUI != nullptr && TheInGameUI->getGUICommand() == s_armedButton )
+		TheInGameUI->setGUICommand( nullptr );
+	s_armedPower = nullptr;
+	s_armedButton = nullptr;
+	s_armedCarrier = nullptr;
+	s_armedLevel = SCIENCE_INVALID;
+	s_armedAs = -1;
+}
+
+static void debugPowerForget( void )
+{
+	disarmPower( FALSE );
+	s_eatLeft = FALSE;
+	s_eatRight = FALSE;
+}
+
+static void powerNotice( const UnicodeString &text )
+{
+	if( TheInGameUI != nullptr )
+		TheInGameUI->messageNoFormat( text );
+}
+
+/// A row's icon (level -1: its top level) or one of its level buttons was clicked: arm it and give the cursor to the map.
+static void armPower( Int row, Int level )
+{
+	if( row < 0 || row >= DBG_POWER_ROWS || s_powerRowEntry[row] < 0 || s_powerRowEntry[row] >= (Int)s_powerCatalog.size()
+			|| TheInGameUI == nullptr )
+		return;
+	if( const WideChar *refusal = debugSyncedCheatsRefusal() )
+	{
+		UnicodeString msg;
+		msg.format( L"Refused: %s.", refusal );
+		setPowerResult( msg );
+		return;
+	}
+	// A COPY: DebugMenuClose below runs nullifyControls, which empties s_powerCatalog.
+	const DebugPowerEntry e = s_powerCatalog[ s_powerRowEntry[row] ];
+	if( level < 0 || level >= e.levelCount )
+		level = e.levelCount - 1;
+	disarmPower( TRUE );
+	s_armedPower = e.power;
+	s_armedButton = e.button;
+	s_armedCarrier = e.carrier;
+	s_armedLevel = ( level >= 0 ) ? e.levels[ level ] : SCIENCE_INVALID;
+	s_armedAs = debugPowerAsIndex();
+	if( e.levelCount > 1 )
+		s_armedLabel.format( L"%s %d (%s)", e.label.str(), level + 1, e.general.str() );
+	else
+		s_armedLabel.format( L"%s (%s)", e.label.str(), e.general.str() );
+
+	DebugMenuClose();
+	TheInGameUI->setGUICommand( e.button );		// the power's own cursor and radius decal
+
+	UnicodeString line;
+	line.format( L"%s: click the map to fire as %s. Esc or right-click cancels, Shift keeps it armed.", s_armedLabel.str(),
+							 s_armedAs == 0 ? L"Neutral" : cheatTargetName( s_armedAs ).str() );
+	powerNotice( line );
+}
+
+static void firePowerAt( const Coord3D &where )
+{
+	if( const WideChar *refusal = debugSyncedCheatsRefusal() )
+	{
+		UnicodeString msg;
+		msg.format( L"Refused: %s.", refusal );
+		powerNotice( msg );
+		return;
+	}
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_GX_CHEAT_FIRE_POWER );
+	if( msg == nullptr )
+		return;
+	msg->appendIntegerArgument( s_armedAs );
+	msg->appendIntegerArgument( (Int)s_armedPower->getID() );
+	msg->appendLocationArgument( where );
+	msg->appendIntegerArgument( s_armedCarrier != nullptr ? (Int)s_armedCarrier->getTemplateID() : 0 );
+	// The level as its science's name id, not the ScienceType (this process's NameKey): 0 = the player's own.
+	msg->appendIntegerArgument( ( s_armedLevel != SCIENCE_INVALID && TheScienceStore != nullptr )
+		? (Int)TheScienceStore->getWireIdForScience( s_armedLevel ) : 0 );
+	DEBUG_LOG(( "DebugMenu: sent FIRE_POWER %s as player %d at %.1f,%.1f", s_armedPower->getName().str(), s_armedAs, where.x, where.y ));
+
+	UnicodeString line;
+	line.format( L"Sent: %s as %s. Lands in a few frames.", s_armedLabel.str(),
+							 s_armedAs == 0 ? L"Neutral" : cheatTargetName( s_armedAs ).str() );
+	powerNotice( line );
+}
+
+/// The map side of the Powers tab: after the windows (a click on the command bar or a menu is theirs), before the meta
+/// map (ESC is ours while armed, not the options menu). Passes everything through while nothing is armed.
+class GXPowerPaletteTranslator : public GameMessageTranslator
+{
+public:
+	virtual GameMessageDisposition translateGameMessage( const GameMessage *msg ) override
+	{
+		const GameMessage::Type t = msg->getType();
+		// A fresh press starts a fresh click: a release the windows took (over the command bar, say) never reached us, and
+		// a flag left set would swallow the NEXT click's release and leave a drag or a scroll stuck.
+		if( t == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN || t == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK )
+			s_eatLeft = FALSE;
+		if( t == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN || t == GameMessage::MSG_RAW_MOUSE_RIGHT_DOUBLE_CLICK )
+			s_eatRight = FALSE;
+		const Bool leftFamily = t == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP
+			|| ( s_armedPower == nullptr && t == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK )
+			|| t == GameMessage::MSG_RAW_MOUSE_LEFT_DRAG || t == GameMessage::MSG_MOUSE_LEFT_CLICK || t == GameMessage::MSG_MOUSE_LEFT_DOUBLE_CLICK;
+		if( s_eatLeft && leftFamily )
+		{
+			if( t == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP )
+				s_eatLeft = FALSE;
+			return DESTROY_MESSAGE;
+		}
+		if( s_eatRight && ( t == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP || t == GameMessage::MSG_MOUSE_RIGHT_CLICK ) )
+		{
+			if( t == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP )
+				s_eatRight = FALSE;
+			return DESTROY_MESSAGE;
+		}
+		if( s_armedPower == nullptr )
+			return KEEP_MESSAGE;
+
+		// Something else took the cursor (a command bar button, a selection hotkey): the shot is off, quietly.
+		if( TheInGameUI == nullptr || TheInGameUI->getGUICommand() != s_armedButton )
+		{
+			disarmPower( FALSE );
+			return KEEP_MESSAGE;
+		}
+
+		switch( t )
+		{
+			case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN:
+			case GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK:	// a quick second shot with Shift held arrives as this
+			{
+				Coord3D where;
+				const ICoord2D pixel = msg->getArgument( 0 )->pixel;
+				s_eatLeft = TRUE;
+				if( TheTacticalView == nullptr || !TheTacticalView->screenToTerrain( &pixel, &where ) )
+					return DESTROY_MESSAGE;
+				firePowerAt( where );
+				const Bool keep = msg->getArgumentCount() > 1 && ( msg->getArgument( 1 )->integer & KEY_STATE_SHIFT ) != 0;
+				if( !keep )
+					disarmPower( TRUE );
+				return DESTROY_MESSAGE;
+			}
+			case GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN:
+			case GameMessage::MSG_RAW_MOUSE_RIGHT_DOUBLE_CLICK:
+				s_eatRight = TRUE;
+				disarmPower( TRUE );
+				powerNotice( UnicodeString( L"Power cancelled." ) );
+				return DESTROY_MESSAGE;
+			case GameMessage::MSG_RAW_KEY_DOWN:
+				if( msg->getArgument( 0 )->integer == KEY_ESC )
+				{
+					disarmPower( TRUE );
+					powerNotice( UnicodeString( L"Power cancelled." ) );
+					return DESTROY_MESSAGE;
+				}
+				return KEEP_MESSAGE;
+			case GameMessage::MSG_MOUSEOVER_DRAWABLE_HINT:
+			case GameMessage::MSG_MOUSEOVER_LOCATION_HINT:
+				// Every point is a valid target: no selected unit carries this power, so the command translator would call
+				// the cursor invalid. Show the power's own cursor instead.
+				TheMessageStream->appendMessage( GameMessage::MSG_VALID_GUICOMMAND_HINT );
+				return DESTROY_MESSAGE;
+			default:
+				return KEEP_MESSAGE;
+		}
+	}
+	virtual ~GXPowerPaletteTranslator() override {}
+};
+
+GameMessageTranslator *gxNewPowerPaletteTranslator( void )
+{
+	return MSGNEW( "GameClientSubsystem" ) GXPowerPaletteTranslator;
+}
+
+#if defined(GX_TEST_INSTRUMENTS)
+static void selectTab( Int tab );
+
+// GeneralsX: GX_TEST_POWERPAL="<frame>:<step>,..." - a TEST INSTRUMENT for the picture run (scripts/test/powers-palette-shots.sh).
+// A tab's name (stats, players, ... saves, as on its button) opens the menu on that tab; close closes it; arm presses the A-10's
+// icon (armPower, the click handler's own call) and prints "[GXPOWERPAL] test ready: armed" so the driver's REAL mouse click
+// can fire it through the translator.
+void DebugMenuTestScript( void )
+{
+	static UnsignedInt s_frame[16];
+	static char s_step[16][64];
+	static Int s_count = -1, s_at = 0;
+	if( s_count < 0 )
+	{
+		s_count = 0;
+		const char *v = getenv( "GX_TEST_POWERPAL" );
+		unsigned f = 0; int n = 0;
+		// A step runs to the next comma: gen=<side> and arm=<power>[:<level>] carry '=', '_', ':' and digits.
+		while( v != nullptr && s_count < 16 && sscanf( v, "%u:%63[A-Za-z0-9=_:]%n", &f, s_step[s_count], &n ) == 2 )
+		{
+			s_frame[s_count++] = f;
+			v += n;
+			if( *v != ',' )
+				break;
+			++v;
+		}
+	}
+	if( s_at >= s_count || TheGameLogic == nullptr || !TheGameLogic->isInGame() || TheGameLogic->isLoadingMap()
+			|| TheGameLogic->getFrame() < s_frame[ s_at ] )
+		return;
+	const char *step = s_step[ s_at++ ];
+	Int tab = -1;
+	for( Int i = 0; i < DBG_TAB_COUNT && tab < 0; ++i )
+	{
+		AsciiString name;
+		name.translate( UnicodeString( s_tabLabels[i] ) );
+		if( name.compareNoCase( step ) == 0 )
+			tab = i;
+	}
+	if( tab >= 0 )
+	{
+		DebugMenuOpen();
+		selectTab( tab );
+	}
+	else if( strcmp( step, "close" ) == 0 )
+		DebugMenuClose();
+	else if( strcmp( step, "vet" ) == 0 )
+	{
+		// The picture run's rank step: Regular -> Veteran -> Elite -> Heroic -> Regular, what the > button does.
+		s_spawnVet = ( s_spawnVet >= (Int)LEVEL_LAST ) ? (Int)LEVEL_FIRST : s_spawnVet + 1;
+		refreshSpawnVetLabel();
+	}
+	else if( strcmp( step, "target" ) == 0 )
+	{
+		// The picture run's "a player as the target": the first row of the Cheats list that is a live, non-observer player
+		// other than you, picked the way the drop-downs pick (debugTargetPicked's path), so every tab shows it.
+		if( s_listCheatTarget != nullptr && ThePlayerList != nullptr )
+		{
+			if( s_cheatTargetIndex.empty() || cheatRosterChanged() )
+				refreshCheatTargets();		// a step before any target tab was opened, or a roster that moved since
+			for( size_t r = 0; r < s_cheatTargetIndex.size(); ++r )
+			{
+				Player *p = ThePlayerList->getNthPlayer( s_cheatTargetIndex[r] );
+				if( p == nullptr || p->isPlayerObserver() || !p->isPlayerActive() )
+					continue;
+				const PlayerTemplate *pt = p->getPlayerTemplate();
+				if( pt != nullptr && pt->getSide().compareNoCase( "Civilian" ) == 0 )
+					continue;		// the map's civilian player is not the picture's "a player"
+				GadgetListBoxSetSelected( s_listCheatTarget, (Int)r );
+				debugTargetPickersSync();
+				refreshCheatTargetInfo();
+				refreshSpawnTarget();
+				s_powerShownAs = -2;
+				refreshPowersTab();
+				break;
+			}
+		}
+	}
+	else if( strncmp( step, "gen=", 4 ) == 0 )
+	{
+		// GeneralsX: show a general's rows (gen=<PlayerTemplate side>, e.g. gen=AmericaAirForceGeneral) - the pictures.
+		for( Int g = 0; g < (Int)s_powerGenerals.size(); ++g )
+			if( s_powerGenerals[g].side.compare( step + 4 ) == 0 )
+			{
+				s_powerGeneral = g;
+				fillPowerRows();
+				refreshPowersTab();
+			}
+	}
+	else if( strcmp( step, "arm" ) == 0 || strncmp( step, "arm=", 4 ) == 0 )
+	{
+		// arm: the A-10; arm=<power>[:<level 1-3>] - a row of the general shown (gen= first), e.g. arm=SuperweaponScudStorm.
+		AsciiString want( strcmp( step, "arm" ) == 0 ? "SuperweaponA10ThunderboltMissileStrike" : step + 4 );
+		Int level = -1;
+		const char *colon = strchr( want.str(), ':' );
+		if( colon != nullptr )
+		{
+			level = atoi( colon + 1 ) - 1;
+			AsciiString name;
+			for( const char *c = want.str(); c != colon; ++c )
+				name.concat( *c );
+			want = name;
+		}
+		if( strcmp( step, "arm" ) == 0 )
+			for( Int g = 0; g < (Int)s_powerGenerals.size(); ++g )
+				if( s_powerGenerals[g].side.compare( "America" ) == 0 && s_powerGeneral != g )
+				{
+					s_powerGeneral = g;
+					fillPowerRows();
+				}
+		for( Int r = 0; r < DBG_POWER_ROWS; ++r )
+			if( s_powerRowEntry[r] >= 0 && s_powerCatalog[ s_powerRowEntry[r] ].power->getName().compare( want ) == 0 )
+			{
+				armPower( r, level );
+				break;
+			}
+	}
+	fprintf( stderr, "[GXPOWERPAL] frame %u step %s%s\n", (unsigned)TheGameLogic->getFrame(), step,
+		( strncmp( step, "arm", 3 ) == 0 && s_armedPower != nullptr ) ? " - test ready: armed" : "" );
+	fflush( stderr );
+}
+#endif
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: SPAWNED TAB.
+// The rows are the simulation's own ledger (Common/GXCheatPalette.h) - the same on every peer - read here; Remove
+// sends a DELETE_OBJECTS ledger order through the same gate as every cheat.
+//-------------------------------------------------------------------------------------------------
+
+static UnicodeString debugLedgerWhat( const GXCheatLedgerRow &row )
+{
+	UnicodeString what;
+	if( row.kind == GX_LEDGER_SPAWN )
+	{
+		const ThingTemplate *t = ( TheThingFactory != nullptr && row.what > 0 && row.what <= 0xFFFF )
+			? TheThingFactory->findByTemplateID( (UnsignedShort)row.what ) : nullptr;
+		if( t == nullptr )
+			what = UnicodeString( L"(unknown unit)" );
+		else
+		{
+			what = t->getDisplayName();
+			if( what.isEmpty() || what.startsWithNoCase( L"MISSING:" ) )
+				what.translate( t->getName() );
+		}
+		UnicodeString counted;
+		counted.format( L"%d x %s", row.count, what.str() );
+		return counted;
+	}
+	// The level it fired at (the ledger keeps its name id): a named row (the MOAB) by its name, a numbered one as "<name> <n>"
+	// else the power's first row.
+	for( size_t i = 0; row.level != 0 && TheScienceStore != nullptr && i < s_powerCatalog.size(); ++i )
+	{
+		const DebugPowerEntry &e = s_powerCatalog[i];
+		if( (Int)e.power->getID() != row.what )
+			continue;
+		for( Int k = 0; k < e.levelCount; ++k )
+		{
+			if( TheScienceStore->getWireIdForScience( e.levels[k] ) != row.level )
+				continue;
+			if( e.levelCount == 1 )
+				return e.label;
+			UnicodeString leveled;
+			leveled.format( L"%s %d", e.label.str(), k + 1 );
+			return leveled;
+		}
+	}
+	for( size_t i = 0; i < s_powerCatalog.size(); ++i )
+		if( (Int)s_powerCatalog[i].power->getID() == row.what )
+			return s_powerCatalog[i].label;
+	const SpecialPowerTemplate *sp = ( TheSpecialPowerStore != nullptr )
+		? TheSpecialPowerStore->findSpecialPowerTemplateByID( (UnsignedInt)row.what ) : nullptr;
+	what.translate( sp != nullptr ? sp->getName() : AsciiString( "(unknown power)" ) );
+	return what;
+}
+
+static void refreshSpawnedTab( void )
+{
+	if( s_listSpawned == nullptr || TheGameLogic == nullptr || ThePlayerList == nullptr )
+		return;
+	if( !s_powerCatalogBuilt )
+		buildPowerCatalog();		// for the powers' own names
+
+	const Bool visible = debugSyncedCheatsRefusal() == nullptr || debugOthersRefusal() == nullptr;
+	const GXCheatLedger &ledger = gxCheatLedger();
+
+	std::vector<Int> alive( ledger.rows.size(), 0 );
+	if( visible )
+	{
+		for( Object *obj = TheGameLogic->getFirstObject(); obj != nullptr; obj = obj->getNextObject() )
+		{
+			if( !gxLedgerCountable( obj->isEffectivelyDead(), obj->isDestroyed(),
+						obj->isKindOf( KINDOF_PROJECTILE ) || obj->isKindOf( KINDOF_SMALL_MISSILE ) || obj->isKindOf( KINDOF_BALLISTIC_MISSILE ),
+						obj->isKindOf( KINDOF_PARACHUTE ), obj->isKindOf( KINDOF_INERT ) ) )
+				continue;
+			for( size_t r = 0; r < ledger.rows.size(); ++r )
+				if( gxLedgerRowHas( ledger.rows[r], (unsigned int)obj->getID(), (unsigned int)obj->getProducerID() ) )
+				{
+					++alive[r];
+					break;
+				}
+		}
+	}
+
+	std::vector<UnicodeString> text;
+	std::vector<Int> serial;
+	if( !visible )
+		text.push_back( UnicodeString( L"Hidden: only someone who may cheat in this match, a spectator or a replay sees this list." ) );
+	else if( ledger.rows.empty() )
+		text.push_back( UnicodeString( L"Nothing spawned or fired yet this match. The Spawn and Powers tabs fill this list." ) );
+	for( size_t r = 0; visible && r < ledger.rows.size(); ++r )
+	{
+		const GXCheatLedgerRow &row = ledger.rows[ r ];
+		const UnsignedInt secs = row.frame / LOGICFRAMES_PER_SECOND;
+		Player *owner = ThePlayerList->getNthPlayer( row.owner );
+		UnicodeString who = ( owner != nullptr ) ? owner->getPlayerDisplayName() : UnicodeString( L"?" );
+		if( row.owner == 0 || who.isEmpty() )
+			who = UnicodeString( L"Neutral" );
+		UnicodeString line;
+		line.format( L"%2u:%02u   %s   for %s   %d still there", secs / 60, secs % 60, debugLedgerWhat( row ).str(), who.str(), alive[r] );
+		text.push_back( line );
+		serial.push_back( row.serial );
+	}
+
+	if( s_buttonSpawnedRemoveMine )
+		s_buttonSpawnedRemoveMine->winEnable( visible && debugSyncedCheatsRefusal() == nullptr && !ledger.rows.empty() );
+
+	Bool same = text.size() == s_spawnedRowText.size();
+	for( size_t i = 0; same && i < text.size(); ++i )
+		same = text[i].compare( s_spawnedRowText[i] ) == 0;
+	if( same )
+		return;
+
+	// Rebuild, keeping the picked row by its serial (rows above it may have dropped at the cap).
+	Int keep = -1, keepSerial = -1;
+	GadgetListBoxGetSelected( s_listSpawned, &keep );
+	if( keep >= 0 && keep < (Int)s_spawnedRowSerial.size() )
+		keepSerial = s_spawnedRowSerial[ keep ];
+	GadgetListBoxReset( s_listSpawned );
+	const CodeGuiTheme &theme = CodeGuiGetTheme();
+	for( size_t i = 0; i < text.size(); ++i )
+		GadgetListBoxAddEntryText( s_listSpawned, text[i], serial.empty() ? theme.textDisabled : theme.textNormal, -1 );
+	s_spawnedRowText = text;
+	s_spawnedRowSerial = serial;
+	for( size_t i = 0; i < serial.size(); ++i )
+		if( serial[i] == keepSerial )
+			GadgetListBoxSetSelected( s_listSpawned, (Int)i );
+}
+
+/// serial > 0: that row's survivors; 0: every row you made.
+static void removeSpawned( Int serial )
+{
+	if( const WideChar *refusal = debugSyncedCheatsRefusal() )
+	{
+		UnicodeString msg;
+		msg.format( L"Refused: %s.", refusal );
+		debugSetLine( s_spawnedResult, msg );
+		return;
+	}
+	const Player *local = ThePlayerList->getLocalPlayer();
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_GX_CHEAT_DELETE_OBJECTS );
+	if( msg == nullptr || local == nullptr )
+		return;
+	msg->appendIntegerArgument( local->getPlayerIndex() );	// a label only in this mode
+	msg->appendIntegerArgument( 0 );
+	msg->appendIntegerArgument( 0 );
+	msg->appendIntegerArgument( serial );
+	if( s_spawnedResult )
+		debugSetLine( s_spawnedResult, serial > 0
+			? UnicodeString( L"Sent: remove what is left of that row. Gone in a few frames." )
+			: UnicodeString( L"Sent: remove everything you spawned or fired. Gone in a few frames." ) );
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Force the LOCAL minimap on. Client-side, no message, cannot desync.
 	* Without a Command Center localPlayerHasRadar() is false and the minimap draws black.
 	* Not TheRadar->hide( idx, FALSE ): Radar::reset() keeps m_radarHidden, so it would stomp doRadarDisable(). */
@@ -1952,10 +3392,35 @@ static void refreshObjectTally( void )
 }
 
 //-------------------------------------------------------------------------------------------------
-static void setStatLine( Int i, const UnicodeString &text )
+static void setStatLine( Int i, const WideChar *label, const UnicodeString &value, Color valueColor )
 {
-	if( i >= 0 && i < DBG_NUM_STAT_LINES && s_statLine[i] )
-		GadgetStaticTextSetText( s_statLine[i], text );
+	if( i < 0 || i >= DBG_NUM_STAT_LINES )
+		return;
+	if( s_statLine[i] )
+		GadgetStaticTextSetText( s_statLine[i], UnicodeString( label ) );
+	if( s_statValue[i] )
+	{
+		GadgetStaticTextSetText( s_statValue[i], value );
+		debugTextColor( s_statValue[i], valueColor );
+	}
+}
+
+/// Measured render fps against the LOGIC rate, or a lower cap: white while it holds 90% of that, amber under 90%, red under
+/// half. Only a falling number gets a colour. Not against a cap above the logic rate: a
+/// frame below the logic rate is what slows the match, because the engine ticks at most once per rendered frame, while 70 fps
+/// under a 144 cap only means a 60-120 Hz screen or a busy GPU - painting that red would make every 60 Hz display a warning.
+static Color debugFpsColor( Real fps )
+{
+	Int target = (Int)LOGICFRAMES_PER_SECOND;
+	if( TheFramePacer != nullptr && TheFramePacer->isActualFramesPerSecondLimitEnabled() )
+	{
+		const Int cap = TheFramePacer->getFramesPerSecondLimit();
+		if( cap > 0 && cap < target )
+			target = cap;
+	}
+	if( fps >= target * 0.9f )
+		return CodeGuiGetTheme().textNormal;
+	return ( fps >= target * 0.5f ) ? DBG_WARN : DBG_BAD;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1963,6 +3428,24 @@ static void setPlayerCell( Int col, Int row, const UnicodeString &text )
 {
 	if( col >= 0 && col < DBG_PL_COLS && row >= 0 && row < DBG_PL_ROWS && s_plCell[col][row] )
 		GadgetStaticTextSetText( s_plCell[col][row], text );
+}
+
+//-------------------------------------------------------------------------------------------------
+/// How many rows the Players tab lists: every player but the neutral one and unused slots. 0 before a match.
+static Int countListedPlayers( void )
+{
+	if( ThePlayerList == nullptr )
+		return 0;
+	Player *neutral = ThePlayerList->getNeutralPlayer();
+	const Int count = ThePlayerList->getPlayerCount();
+	Int total = 0;
+	for( Int i = 0; i < count; ++i )
+	{
+		Player *p = ThePlayerList->getNthPlayer( i );
+		if( p != nullptr && p != neutral && p->getPlayerTemplate() != nullptr )
+			++total;
+	}
+	return total;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1990,6 +3473,14 @@ static void refreshPlayersTab( void )
 			for( Int c = 0; c < DBG_PL_COLS; ++c )
 				setPlayerCell( c, r, UnicodeString::TheEmptyString );
 		s_plRowsShown = 0;
+		s_plTop = 0;
+		if( s_plRange != nullptr )
+			GadgetStaticTextSetText( s_plRange, UnicodeString::TheEmptyString );
+		if( s_buttonPlUp != nullptr )
+			s_buttonPlUp->winHide( TRUE );
+		if( s_buttonPlDown != nullptr )
+			s_buttonPlDown->winHide( TRUE );
+		debugPlayersNoteFit( FALSE );
 		return;
 	}
 
@@ -2001,7 +3492,15 @@ static void refreshPlayersTab( void )
 	UnicodeString text;
 	Int row = 0;
 
-	for( Int i = 0; i < count && row < DBG_PL_ROWS; ++i )
+	// How many rows are there to show, so the scroll position can be clamped before anything is written.
+	const Int total = countListedPlayers();
+	if( s_plTop > total - s_plVisible )
+		s_plTop = total - s_plVisible;
+	if( s_plTop < 0 )
+		s_plTop = 0;
+
+	Int seen = 0;
+	for( Int i = 0; i < count && row < s_plVisible; ++i )
 	{
 		Player *p = ThePlayerList->getNthPlayer( i );
 		if( p == nullptr || p == neutral )
@@ -2011,7 +3510,19 @@ static void refreshPlayersTab( void )
 		if( pt == nullptr )
 			continue;											// unused slot
 
+		if( seen++ < s_plTop )
+			continue;											// scrolled past
+
 		const Int idx = p->getPlayerIndex();
+
+		// What the row IS decides its colours (see the palette note at the top): out of the
+		// game (observer or defeated) greys the whole row, your own row gets the gold band, and only the cells that carry a state
+		// are coloured - relation, a power deficit, a human among AIs. Everything else stays the theme's white.
+		const Color plain			= CodeGuiGetTheme().textNormal;
+		const Bool observer		= p->isPlayerObserver();
+		const Bool out				= observer || !p->isPlayerActive();
+		s_plRowKind[ row ]		= (UnsignedByte)( p == local ? DBG_ROW_SELF : ( out ? DBG_ROW_OUT : DBG_ROW_OTHER ) );
+		const Color body			= out ? DBG_MUTED : plain;
 
 		text = p->getPlayerDisplayName();
 		if( text.isEmpty() )
@@ -2020,48 +3531,66 @@ static void refreshPlayersTab( void )
 			text.concat( L"  (you)" );
 		setPlayerCell( 0, row, text );
 
-		// The player's own colour, so a row is identifiable at a glance the same way the minimap is.
-		// winSetEnabledTextColors wants a drop-shadow colour too; opaque black is what the theme uses.
-		if( s_plCell[0][row] )
-			s_plCell[0][row]->winSetEnabledTextColors( debugRowColor( p ), GameMakeColor( 0, 0, 0, 255 ) );
+		// The player's own colour, so a row is identifiable at a glance the same way the minimap is - unless they are out of
+		// the game, when the whole row greys.
+		debugTextColor( s_plCell[0][row], out ? DBG_MUTED : debugRowColor( p ) );
 
 		setPlayerCell( 1, row, pt->getDisplayName() );
+		debugTextColor( s_plCell[1][row], body );
 
 		if( p->getPlayerType() == PLAYER_HUMAN )
 			text = UnicodeString( L"human" );
 		else
 			text.format( L"AI %s", p->isSkirmishAIPlayer() ? L"skm" : L"scr" );
 		setPlayerCell( 2, row, text );
+		debugTextColor( s_plCell[2][row], p->getPlayerType() == PLAYER_HUMAN ? body : DBG_MUTED );	// the humans stand out
 
 		const Money *money = p->getMoney();
 		text.format( L"%u  (+%u/m)", money ? money->countMoney() : 0,
 								 money ? money->getCashPerMinute() : 0 );
 		setPlayerCell( 3, row, text );
+		debugTextColor( s_plCell[3][row], body );
 
 		const Energy *energy = p->getEnergy();
 		const Int prod = energy ? energy->getProduction()  : 0;
 		const Int cons = energy ? energy->getConsumption() : 0;
 		text.format( L"%d/%d %+d", prod, cons, prod - cons );
 		setPlayerCell( 4, row, text );
+		// Red only for a deficit (low power slows production and switches defences off); no grid at all is muted.
+		debugTextColor( s_plCell[4][row], ( !out && prod < cons ) ? DBG_BAD : ( ( out || ( prod == 0 && cons == 0 ) ) ? DBG_MUTED : plain ) );
 
 		text.format( L"%d", s_tally.units[ idx ] );
 		setPlayerCell( 5, row, text );
+		debugTextColor( s_plCell[5][row], ( out || s_tally.units[ idx ] == 0 ) ? DBG_MUTED : plain );
 		text.format( L"%d", s_tally.buildings[ idx ] );
 		setPlayerCell( 6, row, text );
+		debugTextColor( s_plCell[6][row], ( out || s_tally.buildings[ idx ] == 0 ) ? DBG_MUTED : plain );
 
-		const WideChar *rel = L"neut";
+		// STATE names the exception, not the rule: "alive" sat on every row and buried the one that said DEAD.
+		const WideChar *rel = L"neutral";
+		Color relColor = DBG_MUTED;
 		if( p == local )
-			rel = L"self";
+		{
+			rel = L"you";
+			relColor = CodeGuiGetTheme().accent;
+		}
 		else if( local != nullptr && local->getRelationship( p->getDefaultTeam() ) == ALLIES )
+		{
 			rel = L"ally";
+			relColor = DBG_GOOD;
+		}
 		else if( local != nullptr && local->getRelationship( p->getDefaultTeam() ) == ENEMIES )
+		{
 			rel = L"enemy";
+			relColor = DBG_ENEMY;
+		}
 
-		const WideChar *life = p->isPlayerObserver() ? L"obs"
-												 : ( p->isPlayerActive() ? L"alive" : L"DEAD" );
-
-		text.format( L"%s %s%s", life, rel, p->hasRadar() ? L" R" : L"" );
+		if( observer )
+			text = UnicodeString( L"observer" );
+		else
+			text.format( L"%s%s%s", out ? L"DEAD " : L"", rel, p->hasRadar() ? L"  R" : L"" );
 		setPlayerCell( 7, row, text );
+		debugTextColor( s_plCell[7][row], observer ? DBG_MUTED : ( out ? DBG_BAD : relColor ) );
 
 		++row;
 	}
@@ -2073,6 +3602,31 @@ static void refreshPlayersTab( void )
 			setPlayerCell( c, blank, UnicodeString::TheEmptyString );
 
 	s_plRowsShown = row;
+
+	// "1-16 of 33" and the arrows, only while there is something to scroll to.
+	const Bool scrolls = ( total > s_plVisible );
+	debugPlayersNoteFit( scrolls );		// the footer note gives them their room only then
+	if( s_plRange != nullptr )
+	{
+		if( scrolls )
+			text.format( L"%d-%d of %d", s_plTop + 1, s_plTop + row, total );
+		else
+			text = UnicodeString::TheEmptyString;
+		GadgetStaticTextSetText( s_plRange, text );
+	}
+	if( s_buttonPlUp != nullptr )
+		s_buttonPlUp->winHide( !scrolls );
+	if( s_buttonPlDown != nullptr )
+		s_buttonPlDown->winHide( !scrolls );
+}
+
+/// Scroll the Players tab by `by` rows; the next refresh clamps it and redraws.
+static void scrollPlayersTab( Int by )
+{
+	s_plTop += by;
+	if( s_plTop < 0 )
+		s_plTop = 0;
+	refreshPlayersTab();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2080,17 +3634,16 @@ static void refreshPlayersTab( void )
 //-------------------------------------------------------------------------------------------------
 static void refreshCheatTargetInfo( void )
 {
+	const Int target = selectedCheatTarget();
+	Player *p = debugTargetPlayer( target );
+	debugTargetBig( s_cheatTargetBig, p, L"No target - pick a player in the list above" );
 	if( s_cheatTargetInfo == nullptr )
 		return;
 
-	const Int target = selectedCheatTarget();
-	Player *p = ( ThePlayerList != nullptr && target > 0 &&
-								target < ThePlayerList->getPlayerCount() )
-								? ThePlayerList->getNthPlayer( target ) : nullptr;
-
 	if( p == nullptr )
 	{
-		GadgetStaticTextSetText( s_cheatTargetInfo, UnicodeString( L"Target: none" ) );
+		debugSetLine( s_cheatTargetInfo, UnicodeString( L"Every order below needs a target." ) );
+		debugTextColor( s_cheatTargetInfo, DBG_MUTED );
 		return;
 	}
 
@@ -2111,12 +3664,14 @@ static void refreshCheatTargetInfo( void )
 
 	UnicodeString text;
 	const WideChar *inactive = cheatTargetInactiveWord( p );
-	text.format( L"Target %d  %s   %s   %s%s",
-							 target, cheatTargetName( target ).str(), state.str(),
+	text.format( L"%s   %s%s",
+							 state.str(),
 							 inactive == nullptr ? L"alive" : ( p->isPlayerObserver() ? L"OBSERVER" : L"DEAD" ),
-							 inactive == nullptr ? L"" : L" - only Reveal / Re-shroud and Spawn (as civilians) apply" );
+							 inactive == nullptr ? L"" : ( p->isPlayerObserver() ? L" - only Reveal / Re-shroud apply (observers cannot own units)"
+								 : L" - only Reveal / Re-shroud and Spawn (as civilians) apply" ) );
 
-	GadgetStaticTextSetText( s_cheatTargetInfo, text );
+	debugSetLine( s_cheatTargetInfo, text );
+	debugTextColor( s_cheatTargetInfo, inactive == nullptr ? CodeGuiGetTheme().textNormal : DBG_WARN );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2130,30 +3685,40 @@ static void refreshCheatTargetInfo( void )
 //-------------------------------------------------------------------------------------------------
 static void refreshSpawnTarget( void )
 {
-	if( s_spawnTargetInfo == nullptr )
-		return;
-
 	// This pane has no equivalent of the Cheats pane's status line, so it carries the "why is
 	// everything greyed" answer here rather than leaving four dead buttons unexplained. Asked before
 	// the target, because a replay has a perfectly good target and still refuses every order.
+	const Int target = selectedCheatTarget();
+	Player *p = debugTargetPlayer( target );
+	debugTargetPickersSync();		// before any return: a refused match still shows who is picked
+	// The fallback target (no row picked: you) when you are defeated or observing is NOT a target the order handler will
+	// accept (beginCheatOrder wants an explicit pick then), so say "no target" rather than promise civilians (-B).
+	{
+		Int picked = -1;
+		if( s_listCheatTarget != nullptr )
+			GadgetListBoxGetSelected( s_listCheatTarget, &picked );
+		if( picked < 0 && p != nullptr && ( !p->isPlayerActive() || p->isPlayerObserver() ) )
+			p = nullptr;
+	}
 	const WideChar *spawnRefusal = debugSyncedCheatsRefusal();
 	if( spawnRefusal != nullptr )
 	{
+		debugTargetBig( s_spawnTargetBig, p, L"Spawn is disabled" );
 		UnicodeString msg;
 		msg.format( L"Disabled (%s). Spawn and Delete stay greyed.", spawnRefusal );
-		GadgetStaticTextSetText( s_spawnTargetInfo, msg );
+		debugSetLine( s_spawnTargetInfo, msg );
+		debugTextColor( s_spawnTargetInfo, DBG_WARN );
 		return;
 	}
 
-	const Int target = selectedCheatTarget();
-	Player *p = ( ThePlayerList != nullptr && target > 0 &&
-								target < ThePlayerList->getPlayerCount() )
-								? ThePlayerList->getNthPlayer( target ) : nullptr;
+	debugTargetBig( s_spawnTargetBig, p, L"No target - pick a player on the right" );
+	if( s_spawnTargetInfo == nullptr )
+		return;
 
 	if( p == nullptr )
 	{
-		GadgetStaticTextSetText( s_spawnTargetInfo,
-			UnicodeString( L"Target: none. Pick a player on the Cheats tab first." ) );
+		debugSetLine( s_spawnTargetInfo, UnicodeString( L"Spawn needs a target: the drop-down here, or the Cheats tab's list." ) );
+		debugTextColor( s_spawnTargetInfo, DBG_WARN );
 		return;
 	}
 
@@ -2162,21 +3727,21 @@ static void refreshSpawnTarget( void )
 	UnicodeString text;
 	const WideChar *inactive = cheatTargetInactiveWord( p );
 	// Spawn stays live and makes civilians - the Neutral player's, vehicles unmanned -
-	// when the target is out of the game (GameLogic::gxSpawnGoesNeutral); said here, before the click. Delete
-	// still refuses such a target. GeneralsX: Whether YOU are observing or defeated no longer
-	// matters: the target owns what you spawn.
-	if( inactive != nullptr )
-		text.format( L"Target %d  %s is %s - Spawn makes civilians (Neutral), Delete stays greyed   (change it on the Cheats tab)",
-								 target, cheatTargetName( target ).str(), inactive );
+	// when the target is DEFEATED (GameLogic::gxSpawnGoesNeutral); an OBSERVER target is refused. Both
+	// said here, before the click. Delete still refuses either. GeneralsX: Whether YOU are observing or defeated no
+	// longer matters: the target owns what you spawn.
+	if( p->isPlayerObserver() )
+		text = UnicodeString( L"Observing - observers cannot own units, so Spawn is refused. Pick a player instead." );
+	else if( inactive != nullptr )
+		text = UnicodeString( L"Defeated - what you spawn will be civilians (Neutral); Delete stays greyed." );
 	else if( debugMayShowPlayer( p ) )
-		text.format( L"Target %d  %s   -   owns %d units, %d buildings   (change it on the Cheats tab)",
-								 target, cheatTargetName( target ).str(),
+		text.format( L"Owns %d units, %d buildings. Pick a template, set how many and how veteran, then Spawn or Delete.",
 								 s_tally.units[ tally ], s_tally.buildings[ tally ] );
 	else		// debugOthersRefusal()
-		text.format( L"Target %d  %s   -   counts hidden in this match   (change it on the Cheats tab)",
-								 target, cheatTargetName( target ).str() );
+		text = UnicodeString( L"Counts hidden in this match. Pick a template, set how many and how veteran, then Spawn or Delete." );
 
-	GadgetStaticTextSetText( s_spawnTargetInfo, text );
+	debugSetLine( s_spawnTargetInfo, text );
+	debugTextColor( s_spawnTargetInfo, inactive == nullptr ? CodeGuiGetTheme().textNormal : DBG_WARN );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2238,9 +3803,12 @@ static void refreshFpsReadout( void )
 
 	if( s_fpsSpeedValue )
 	{
+		// The answer line: gold while fast forward runs on purpose, amber when the match is off normal speed by itself.
+		Color speedColor = CodeGuiGetTheme().textNormal;
 		if( TheFramePacer->isFastForwardActive() )
 		{
 			text.format( L"fast forward: logic paced at %d Hz", TheFramePacer->getFastForwardTickFps() );
+			speedColor = CodeGuiGetTheme().accent;
 		}
 		else if( TheNetwork != nullptr )
 		{
@@ -2249,17 +3817,22 @@ static void refreshFpsReadout( void )
 		else if( TheFramePacer->isTimeFrozen() || TheFramePacer->isGameHalted() )
 		{
 			text = UnicodeString( L"0.00x - time is frozen" );
+			speedColor = DBG_WARN;
 		}
 		else
 		{
 			// One logic tick always advances a fixed 1/30s of simulated time. What changes is how
 			// often a tick is allowed, so the speed multiple is simply tick rate over the base rate.
 			const Real tickFps = logicFollowsRender ? TheFramePacer->getUpdateFps() : (Real)logicFps;
+			const Real speed = tickFps / LOGICFRAMES_PER_SECONDS_REAL;
 			text.format( L"%.2fx normal   (logic ticks at %.0f Hz, base is %d)",
-									 tickFps / LOGICFRAMES_PER_SECONDS_REAL, tickFps, (Int)LOGICFRAMES_PER_SECOND );
+									 speed, tickFps, (Int)LOGICFRAMES_PER_SECOND );
+			if( speed > 1.05f || speed < 0.95f )
+				speedColor = DBG_WARN;
 		}
 
 		GadgetStaticTextSetText( s_fpsSpeedValue, text );
+		debugTextColor( s_fpsSpeedValue, speedColor );
 	}
 
 	if( s_ffValue )
@@ -2278,12 +3851,16 @@ static void refreshFpsReadout( void )
 		else
 			text.format( L"%dx", speed );
 		GadgetStaticTextSetText( s_ffValue, text );
+		debugTextColor( s_ffValue, refusal != nullptr ? DBG_MUTED
+																	: ( speed > 1 ? CodeGuiGetTheme().accent : CodeGuiGetTheme().textNormal ) );
 		if( s_buttonFastForwardDown )	s_buttonFastForwardDown->winEnable( refusal == nullptr );
 		if( s_buttonFastForwardUp )		s_buttonFastForwardUp->winEnable( refusal == nullptr );
 	}
 
 	if( s_fpsNote )
 	{
+		const Bool runningFast = ( TheNetwork == nullptr && logicFollowsRender && maxRenderFps > (Int)LOGICFRAMES_PER_SECOND );
+		debugTextColor( s_fpsNote, runningFast ? DBG_WARN : DBG_MUTED );
 		if( TheNetwork != nullptr )
 			text = UnicodeString( L"Logic time scale is refused in a network match: both peers must step the same way." );
 		else if( logicFollowsRender && maxRenderFps > (Int)LOGICFRAMES_PER_SECOND )
@@ -2293,7 +3870,7 @@ static void refreshFpsReadout( void )
 		else
 			text = UnicodeString( L"Logic time scale paces the simulation; the render cap only buys smoothness." );
 
-		GadgetStaticTextSetText( s_fpsNote, text );
+		debugSetLine( s_fpsNote, text );
 	}
 }
 
@@ -2325,7 +3902,8 @@ void DebugMenuUpdate( void )
 	{
 		UnicodeString msg;
 		msg.format( L"Disabled: %s.", refusal );
-		GadgetStaticTextSetText( s_cheatResult, msg );
+		debugSetLine( s_cheatResult, msg );		// one line at 800x600 too
+		debugTextColor( s_cheatResult, DBG_WARN );
 	}
 
 	// Grey what beginCheatOrder() would refuse for a defeated or
@@ -2355,9 +3933,10 @@ void DebugMenuUpdate( void )
 
 	if( s_cheatStatus )
 	{
-		GadgetStaticTextSetText( s_cheatStatus, cheats
+		debugSetLine( s_cheatStatus, cheats
 			? UnicodeString( L"Cheats are sent as network orders: they apply on EVERY peer, a few frames late." )
 			: UnicodeString( L"Disabled: no live match, or this is a replay (an injected order would diverge from the file)." ) );
+		debugTextColor( s_cheatStatus, cheats ? DBG_MUTED : DBG_WARN );
 	}
 
 	// Radar::newMap calls reset(), which clears m_radarForceOn, so the force dies on every map
@@ -2399,6 +3978,20 @@ void DebugMenuUpdate( void )
 	if( s_buttonLogicFpsDown )	s_buttonLogicFpsDown->winEnable( logicScaleAllowed );
 	if( s_buttonLogicFpsUp )		s_buttonLogicFpsUp->winEnable( logicScaleAllowed );
 
+	// GeneralsX: the Powers tab greys by the picked player, read off the Cheats pane's list (refreshed like the Spawn pane's).
+	if( s_activeTab == DBG_TAB_POWERS )
+	{
+		if( cheatRosterChanged() )
+			refreshCheatTargets();
+		refreshPowersTab();
+		return;
+	}
+	if( s_activeTab == DBG_TAB_SPAWNED )
+	{
+		refreshSpawnedTab();
+		return;
+	}
+
 	// The object walk is shared by four panes, so it happens once and only for a pane that wants it.
 	if( s_activeTab != DBG_TAB_STATS && s_activeTab != DBG_TAB_PLAYERS &&
 			s_activeTab != DBG_TAB_CHEATS && s_activeTab != DBG_TAB_SPAWN )
@@ -2434,25 +4027,27 @@ void DebugMenuUpdate( void )
 
 	UnicodeString line;
 	Int n = 0;
+	const Color plain = CodeGuiGetTheme().textNormal;
 
-	line.format( L"Render FPS            %.1f", TheDisplay ? TheDisplay->getAverageFPS() : 0.0f );
-	setStatLine( n++, line );
+	const Real fps = TheDisplay ? TheDisplay->getAverageFPS() : 0.0f;
+	line.format( L"%.1f", fps );
+	setStatLine( n++, L"Render FPS", line, debugFpsColor( fps ) );
 
-	line.format( L"Display               %d x %d", CodeGuiScreenW(), CodeGuiScreenH() );
-	setStatLine( n++, line );
+	line.format( L"%d x %d", CodeGuiScreenW(), CodeGuiScreenH() );
+	setStatLine( n++, L"Display", line, plain );
 
 	if( TheGameLogic == nullptr )
 	{
 		for( ; n < DBG_NUM_STAT_LINES; ++n )
-			setStatLine( n, UnicodeString::TheEmptyString );
+			setStatLine( n, L"", UnicodeString::TheEmptyString, plain );
 		return;
 	}
 
-	line.format( L"Game mode             %S", toString( TheGameLogic->getGameMode() ) );
-	setStatLine( n++, line );
+	line.format( L"%S", toString( TheGameLogic->getGameMode() ) );
+	setStatLine( n++, L"Game mode", line, plain );
 
-	line.format( L"Logic frame           %u", TheGameLogic->getFrame() );
-	setStatLine( n++, line );
+	line.format( L"%u", TheGameLogic->getFrame() );
+	setStatLine( n++, L"Logic frame", line, plain );
 
 	// refreshObjectTally() above did the walk these four lines used to do inline, and reproduces all
 	// four counters exactly - including the quirk that an object with no controlling player is
@@ -2460,27 +4055,25 @@ void DebugMenuUpdate( void )
 	// The world total less your own is the other players' army, so both totals ride
 	// debugOthersRefusal() like the Players tab does; your own two lines stay.
 	if( others )
-		line.format( L"Objects in world      %d  (%d effectively dead)",
-								 s_tally.totalObjects, s_tally.deadObjects );
+		line.format( L"%d  (%d effectively dead)", s_tally.totalObjects, s_tally.deadObjects );
 	else
-		line = UnicodeString( L"Objects in world      hidden in this match" );
-	setStatLine( n++, line );
-	line.format( L"Your units            %d", s_tally.localUnits );
-	setStatLine( n++, line );
-	line.format( L"Your structures       %d", s_tally.localStructures );
-	setStatLine( n++, line );
+		line = UnicodeString( L"hidden in this match" );
+	setStatLine( n++, L"Objects in world", line, others ? plain : DBG_MUTED );
+	line.format( L"%d", s_tally.localUnits );
+	setStatLine( n++, L"Your units", line, plain );
+	line.format( L"%d", s_tally.localStructures );
+	setStatLine( n++, L"Your structures", line, plain );
 	if( others )
-		line.format( L"Other players' units  %d", s_tally.otherUnits );
+		line.format( L"%d", s_tally.otherUnits );
 	else
-		line = UnicodeString( L"Other players' units  hidden in this match" );
-	setStatLine( n++, line );
+		line = UnicodeString( L"hidden in this match" );
+	setStatLine( n++, L"Other players' units", line, others ? plain : DBG_MUTED );
 
-	line.format( L"Players               %d", ( ThePlayerList != nullptr )
-																								? ThePlayerList->getPlayerCount() : 0 );
-	setStatLine( n++, line );
+	line.format( L"%d", ( ThePlayerList != nullptr ) ? ThePlayerList->getPlayerCount() : 0 );
+	setStatLine( n++, L"Players", line, plain );
 
 	for( ; n < DBG_NUM_STAT_LINES; ++n )
-		setStatLine( n, UnicodeString::TheEmptyString );
+		setStatLine( n, L"", UnicodeString::TheEmptyString, plain );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2509,10 +4102,78 @@ static GameWindow *debugMenuKeyboardHome( void )
 	* paints a window before its children, so refreshing the labels from here lands in the same frame
 	* they are drawn, and the original default draw is chained rather than replaced. */
 //-------------------------------------------------------------------------------------------------
+/** What colour alone cannot do: a gold bar under the active tab, a hairline under each
+	* heading, and on the Players tab the row bands - a faint zebra so a row can be followed across eight columns, the gold band
+	* and edge bar on your own row, and a brighter band under the pointer. Painted from the root's draw, which runs after the
+	* panel fill and before every child, so all of it sits under the text. A few fill rects per frame and no state: instant on
+	* every change, as a tool opened many times a day should be. */
+static void debugMenuDrawDecor( void )
+{
+	if( TheWindowManager == nullptr || s_activeTab < 0 || s_activeTab >= DBG_TAB_COUNT )
+		return;
+	const CodeGuiTheme &theme = CodeGuiGetTheme();
+	Int x = 0, y = 0, w = 0, h = 0;
+
+	GameWindow *tab = s_tabButton[ s_activeTab ];
+	if( tab != nullptr )
+	{
+		tab->winGetScreenPosition( &x, &y );
+		tab->winGetSize( &w, &h );
+		const Int bar = CodeGuiAtLeast( CodeGuiScaleY( 2 ), 2 );
+		TheWindowManager->winFillRect( theme.accent, 1.0f, x, y + h + 1, x + w, y + h + 1 + bar );
+	}
+
+	for( Int i = 0; i < s_ruleCount; ++i )
+	{
+		if( s_rule[i].tab != s_activeTab || s_rule[i].win == nullptr )
+			continue;
+		s_rule[i].win->winGetScreenPosition( &x, &y );
+		s_rule[i].win->winGetSize( &w, &h );
+		TheWindowManager->winFillRect( DBG_RULE, 1.0f, x, y + h, x + w, y + h + 1 );
+	}
+
+	if( s_activeTab != DBG_TAB_PLAYERS || s_plCell[0][0] == nullptr || s_plStep <= 0 )
+		return;
+
+	s_plCell[0][0]->winGetScreenPosition( &x, &y );
+	const Int left	= x - CodeGuiScaleX( 4 );
+	const Int right	= x + s_plTableW + CodeGuiScaleX( 2 );
+	TheWindowManager->winFillRect( DBG_RULE, 1.0f, left, y - 1, right, y );		// under the header
+
+	// The hovered row. Not on iOS: a touch leaves the pointer where it lifted, which would pin a band to the last tap.
+	Int hover = -1;
+#if !( defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE )
+	if( TheMouse != nullptr )
+	{
+		const ICoord2D &m = TheMouse->getMouseStatus()->pos;
+		if( m.x >= left && m.x < right && m.y >= y && m.y < y + s_plRowsShown * s_plStep )
+			hover = ( m.y - y ) / s_plStep;
+	}
+#endif
+
+	for( Int r = 0; r < s_plRowsShown && r < DBG_PL_ROWS; ++r )
+	{
+		const Int top = y + r * s_plStep;
+		if( s_plRowKind[r] == DBG_ROW_SELF )
+		{
+			TheWindowManager->winFillRect( DBG_SELF_BAND, 1.0f, left, top, right, top + s_plStep );
+			TheWindowManager->winFillRect( theme.accent, 1.0f, left - CodeGuiAtLeast( CodeGuiScaleX( 2 ), 3 ), top, left, top + s_plStep );
+		}
+		else if( ( r & 1 ) != 0 )
+		{
+			TheWindowManager->winFillRect( DBG_ZEBRA, 1.0f, left, top, right, top + s_plStep );
+		}
+		if( r == hover )
+			TheWindowManager->winFillRect( DBG_HOVER, 1.0f, left, top, right, top + s_plStep );
+	}
+}
+
 static void debugMenuRootDraw( GameWindow *window, WinInstanceData *instData )
 {
 	if( s_rootDraw )
 		s_rootDraw( window, instData );
+
+	debugMenuDrawDecor();
 
 	// The overlay keeps the keyboard while drawn: switchToContext drops focus on its root, which would send
 	// Escape and hotkeys to the game. Focus that went somewhere real (chat, message box) is left alone.
@@ -2585,6 +4246,12 @@ static void selectTab( Int tab )
 		s_lastRefreshMs = 0;
 		DebugMenuUpdate();
 	}
+	else if( tab == DBG_TAB_POWERS || tab == DBG_TAB_SPAWNED )
+	{
+		s_spawnedRowText.clear();		// repaint the list now
+		s_lastRefreshMs = 0;
+		DebugMenuUpdate();
+	}
 	else if( tab == DBG_TAB_PLAYERS || tab == DBG_TAB_CHEATS )
 	{
 		// Fill the pane now instead of showing an empty grid for up to a quarter of a second. Clearing
@@ -2617,7 +4284,65 @@ static void nullifyControls( void )
 		s_tabPanel[i]		= nullptr;
 	}
 	for( Int i = 0; i < DBG_NUM_STAT_LINES; ++i )
+	{
 		s_statLine[i] = nullptr;
+		s_statValue[i] = nullptr;
+	}
+	// The decor reads these every frame; a freed heading or a stale row count would draw at a dead window's position.
+	for( Int i = 0; i < DBG_MAX_RULES; ++i )
+	{
+		s_rule[i].win = nullptr;
+		s_rule[i].tab = -1;
+	}
+	s_ruleCount = 0;
+	s_plStep = 0;
+	s_plTableW = 0;
+	for( Int r = 0; r < DBG_PL_ROWS; ++r )
+		s_plRowKind[r] = DBG_ROW_OTHER;
+
+	// GeneralsX: the Powers and Spawned tabs. The armed power is NOT cleared here: it outlives the menu by design.
+	for( Int i = 0; i < DBG_POWER_ROWS; ++i )
+	{
+		s_powerButton[i] = nullptr;
+		s_powerIconButton[i] = nullptr;
+		s_powerTextButton[i] = nullptr;
+		s_powerRowLabel[i] = nullptr;
+		s_powerRowEntry[i] = -1;
+		for( Int k = 0; k < DBG_POWER_LEVELS; ++k )
+			s_powerLevelButton[i][k] = nullptr;
+	}
+	for( Int i = 0; i < DBG_MAX_GENERALS; ++i )
+		s_powerGeneralButton[i] = nullptr;
+	for( Int i = 0; i < DBG_POWER_FACTIONS; ++i )
+		s_powerFactionButton[i] = nullptr;
+	s_powerMoreLabel		= nullptr;
+	s_powerButtonCount	= 0;
+	s_powerCatalog.clear();
+	s_powerGenerals.clear();	// s_powerGeneral stays: the next opening shows the same general
+	s_powerCatalogBuilt	= FALSE;
+	s_powerAsLabel			= nullptr;
+	s_buttonPowerAs			= nullptr;
+	s_cheatTargetBig		= nullptr;
+	s_spawnTargetBig		= nullptr;
+	s_powerTargetBig		= nullptr;
+	s_targetPick[0]			= nullptr;
+	s_targetPick[1]			= nullptr;
+	for( Int i = 0; i < DBG_MAX_POWERS; ++i )
+	{
+		s_powerReasonText[i].clear();
+		s_powerReasonCode[i] = 0;
+	}
+	s_powerShownOwner = nullptr;
+	s_powerHoverIcon = -1;
+	s_powerHoverText.clear();
+	s_powerResult				= nullptr;
+	s_listSpawned				= nullptr;
+	s_spawnedInfo				= nullptr;
+	s_spawnedResult			= nullptr;
+	s_buttonSpawnedRemove			= nullptr;
+	s_buttonSpawnedRemoveMine	= nullptr;
+	s_spawnedRowSerial.clear();
+	s_spawnedRowText.clear();
 
 	s_fpsRenderValue			= nullptr;
 	s_fpsLogicValue				= nullptr;
@@ -2661,6 +4386,13 @@ static void nullifyControls( void )
 			s_plCell[c][r] = nullptr;
 	s_plRowsShown = 0;
 	s_plRefusal = nullptr;
+	s_plVisible = DBG_PL_ROWS;
+	s_plTop = 0;
+	s_plRange = nullptr;
+	s_plNote = nullptr;
+	s_plNoteScrolls = -1;
+	s_buttonPlUp = nullptr;
+	s_buttonPlDown = nullptr;
 
 	s_cheatTargetIndex.clear();
 	s_cheatRosterCount = -1;					// forces a rebuild of the target list on the next tick
@@ -2736,29 +4468,40 @@ static void buildStatsTab( GameWindow *pane, Int paneW )
 	const Int step	= CodeGuiAtLeast( CodeGuiScaleY( 22 ), 15 );
 	const Int innerW	= paneW - pad * 2;
 
+	// Name and value in two columns - the value column lines up with the pacing values
+	// below - instead of one string padded with spaces, which a proportional face never lined up. The name label keeps the
+	// full width it had: "Other players' units" is 159 px at 800x600 and would wrap in a 160-unit cell. The value column
+	// starts after that widest name MEASURED in the face the names wear, never before the 164 units the pacing rows use:
+	// at 800x600 the 164 came 5 px short of the name and "units32" read as one word.
 	for( Int i = 0; i < DBG_NUM_STAT_LINES; ++i )
+		s_statLine[i] = debugMuted( CodeGuiLabel( pane, pad, i * step, innerW, lineH, nullptr, L"", FALSE, 12 ) );
+	Int statValueX = pad + CodeGuiScaleX( 164 );
+	if( s_statLine[0] != nullptr )
 	{
-		s_statLine[i] = CodeGuiLabel( pane, pad, i * step, innerW, lineH,
-																	nullptr, L"", FALSE, 12 );
+		const Int afterWidest = pad + CodeGuiTextWidth( s_statLine[0], L"Other players' units" ) + CodeGuiAtLeast( CodeGuiScaleX( 8 ), 6 );
+		if( afterWidest > statValueX )
+			statValueX = afterWidest;
 	}
+	for( Int i = 0; i < DBG_NUM_STAT_LINES; ++i )
+		s_statValue[i] = CodeGuiLabel( pane, statValueX, i * step, pad + innerW - statValueX, lineH, nullptr, L"", FALSE, 12 );
 
 	// Frame pacing. This lives on Stats rather than Config because the two knobs are only
 	// meaningful next to the measured render FPS above them, and because the pair has to be read
 	// together: the render cap alone decides nothing about how fast the match plays.
 	const Int btnH			= CodeGuiAtLeast( CodeGuiScaleY( DBG_BTN_H ), 26 );
 	const Int labelW		= CodeGuiScaleX( 160 );
-	const Int valueW		= CodeGuiScaleX( 232 );
-	const Int valueX		= pad + CodeGuiScaleX( 164 );
+	const Int valueX		= statValueX;
 	const Int stepBtnW	= CodeGuiScaleX( 70 );
 	const Int minusX		= pad + CodeGuiScaleX( 404 );
 	const Int plusX			= pad + CodeGuiScaleX( 480 );
+	const Int valueW		= minusX - valueX - CodeGuiScaleX( 8 );
 
 	Int y = DBG_NUM_STAT_LINES * step + CodeGuiScaleY( 8 );
-	CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"FRAME PACING", FALSE, 12 );
+	debugHeading( CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"FRAME PACING", FALSE, 12 ), DBG_TAB_STATS );
 
 	y += CodeGuiScaleY( 24 );
-	CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 4 ), labelW, lineH,
-								nullptr, L"Max render FPS", FALSE, 12 );
+	debugMuted( CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 4 ), labelW, lineH,
+								nullptr, L"Max render FPS", FALSE, 12 ) );
 	s_fpsRenderValue = CodeGuiLabel( pane, valueX, y + CodeGuiScaleY( 4 ),
 																	 valueW, lineH, nullptr, L"", FALSE, 12 );
 	s_buttonRenderFpsDown = CodeGuiButton( pane, minusX, y, stepBtnW, btnH,
@@ -2769,8 +4512,8 @@ static void buildStatsTab( GameWindow *pane, Int paneW )
 																			 L"Step the render cap up one preset" );
 
 	y += CodeGuiScaleY( 34 );
-	CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 4 ), labelW, lineH,
-								nullptr, L"Logic time scale", FALSE, 12 );
+	debugMuted( CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 4 ), labelW, lineH,
+								nullptr, L"Logic time scale", FALSE, 12 ) );
 	s_fpsLogicValue = CodeGuiLabel( pane, valueX, y + CodeGuiScaleY( 4 ),
 																	valueW, lineH, nullptr, L"", FALSE, 12 );
 	s_buttonLogicFpsDown = CodeGuiButton( pane, minusX, y, stepBtnW, btnH,
@@ -2783,8 +4526,8 @@ static void buildStatsTab( GameWindow *pane, Int paneW )
 	// Fast forward: 1x 2x 3x 4x 5x 10x, only while this player is the match's only
 	// human (changeFastForward says why not otherwise, and the buttons grey on the same refusal).
 	y += CodeGuiScaleY( 34 );
-	CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 4 ), labelW, lineH,
-								nullptr, L"Fast forward", FALSE, 12 );
+	debugMuted( CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 4 ), labelW, lineH,
+								nullptr, L"Fast forward", FALSE, 12 ) );
 	s_ffValue = CodeGuiLabel( pane, valueX, y + CodeGuiScaleY( 4 ),
 														valueW, lineH, nullptr, L"", FALSE, 12 );
 	s_buttonFastForwardDown = CodeGuiButton( pane, minusX, y, stepBtnW, btnH,
@@ -2796,9 +4539,9 @@ static void buildStatsTab( GameWindow *pane, Int paneW )
 
 	// The line that answers the question the other two only pose.
 	y += CodeGuiScaleY( 36 );
-	CodeGuiLabel( pane, pad, y, labelW, lineH, nullptr, L"Game speed", FALSE, 12 );
+	debugMuted( CodeGuiLabel( pane, pad, y, labelW, lineH, nullptr, L"Game speed", FALSE, 12 ) );
 	s_fpsSpeedValue = CodeGuiLabel( pane, valueX, y,
-																	innerW - CodeGuiScaleX( 164 ), lineH, nullptr, L"", FALSE, 12 );
+																	pad + innerW - valueX, lineH, nullptr, L"", FALSE, 12 );
 
 	y += CodeGuiScaleY( 20 );
 	s_fpsNote = CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"", FALSE, 12 );
@@ -2815,39 +4558,114 @@ static void buildStatsTab( GameWindow *pane, Int paneW )
 static void buildPlayersTab( GameWindow *pane, Int paneW )
 {
 	const Int pad		= CodeGuiScaleX( DBG_PAD );
-	const Int lineH	= CodeGuiAtLeast( CodeGuiScaleY( DBG_LINE_H ), 14 );
-	const Int step	= CodeGuiAtLeast( CodeGuiScaleY( 20 ), 14 );
 	const Int innerW	= paneW - pad * 2;
 
-	static const Int colX[ DBG_PL_COLS ] = {   0, 112, 208, 258, 340, 428, 466, 504 };
-	static const Int colW[ DBG_PL_COLS ] = { 108,  92,  46,  78,  84,  34,  34, 128 };
+	// EVERY player at once. The tab is built
+	// each time the menu opens, so the match's player count is known here. Header line + footer line take two steps; if the
+	// players do not fit at the normal step, the step shrinks until they do - but not below a readable floor - and the face
+	// steps down to the largest that fits the row. Only a pane too short even at the floor scrolls (the arrows).
+	Int paneW2 = 0, paneH = 0;
+	pane->winGetSize( &paneW2, &paneH );
+	// Only a table that may be shown is fitted to the roster: a withheld one keeps the normal step, or its layout would tell
+	// the player how many sides there are. The tab is rebuilt at every open, so a later grant fits it then.
+	Int wanted = ( debugOthersRefusal() == nullptr ) ? countListedPlayers() : 0;
+	if( wanted > DBG_PL_ROWS )
+		wanted = DBG_PL_ROWS;
+	Int step			= CodeGuiAtLeast( CodeGuiScaleY( 20 ), 14 );
+	Int lineH			= CodeGuiAtLeast( CodeGuiScaleY( DBG_LINE_H ), 14 );
+	Int pointSize	= 12;
+	if( wanted > 0 && ( wanted + 2 ) * step > paneH )
+	{
+		step = CodeGuiAtLeast( paneH / ( wanted + 2 ), CodeGuiAtLeast( CodeGuiScaleY( 10 ), 14 ) );
+		if( lineH > step )
+			lineH = step;
+		// The largest face (12 down to 7) whose line fits the row, measured on a throwaway label: the overlay picks its own
+		// family, so only a label made the same way knows the height.
+		for( ; pointSize > 7; --pointSize )
+		{
+			GameWindow *probe = CodeGuiLabel( pane, 0, 0, 1, 1, nullptr, L"", FALSE, pointSize );
+			const Int fontH = ( probe != nullptr ) ? TheWindowManager->winFontHeight( probe->winGetFont() ) : 0;
+			if( probe != nullptr )
+				TheWindowManager->winDestroy( probe );
+			if( fontH > 0 && fontH <= step )
+				break;
+		}
+	}
+	s_plVisible = paneH / step - 2;
+	if( s_plVisible > DBG_PL_ROWS )
+		s_plVisible = DBG_PL_ROWS;
+	if( s_plVisible < 1 )
+		s_plVisible = 1;
+	s_plTop = 0;
+
+	// FACTION and CASH wrapped onto the next row at 1920x1080 ("USA Super Weapon General",
+	// "238800 (+104000/m)"): the columns scale with the screen's width, the face with its height, so a 4:3 screen has the least
+	// room. Widths are sized for 4:3 from the 1920x1080 text; STATE, POWER and the counts gave up what they did not use.
+	static const Int colX[ DBG_PL_COLS ] = {   0, 104, 240, 284, 400, 468, 502, 536 };
+	static const Int colW[ DBG_PL_COLS ] = { 100, 132,  40, 112,  64,  30,  30,  96 };
 	static const WideChar *hdr[ DBG_PL_COLS ] =
 		{ L"PLAYER", L"FACTION", L"TYPE", L"CASH", L"POWER", L"U", L"B", L"STATE" };
 
+	// Every cell is a whole row tall with its line pushed down to the middle, so the bands
+	// debugMenuDrawDecor paints under a row (zebra, your own, the hovered one) sit evenly round the text. A top margin, not
+	// centredVertically: a name too long for its column at 800x600 wraps, and centring the wrapped block would clip both lines
+	// where the margin keeps the first one whole.
+	s_plStep = step;
+	s_plTableW = CodeGuiScaleX( colX[ DBG_PL_COLS - 1 ] + colW[ DBG_PL_COLS - 1 ] );
+	Int rowMargin = 0;
 	for( Int c = 0; c < DBG_PL_COLS; ++c )
 	{
-		CodeGuiLabel( pane, pad + CodeGuiScaleX( colX[c] ), 0,
-									CodeGuiScaleX( colW[c] ), lineH, nullptr, hdr[c], FALSE, 12 );
+		GameWindow *head = CodeGuiLabel( pane, pad + CodeGuiScaleX( colX[c] ), 0,
+																		 CodeGuiScaleX( colW[c] ), step, nullptr, hdr[c], FALSE, pointSize );
+		if( head == nullptr )
+			continue;
+		debugTextColor( head, CodeGuiGetTheme().accent );
+		if( c == 0 )
+			rowMargin = CodeGuiAtLeast( ( step - TheWindowManager->winFontHeight( head->winGetFont() ) ) / 2, 0 );
+		( (TextData *)head->winGetUserData() )->topMargin = rowMargin;
 	}
 
-	for( Int r = 0; r < DBG_PL_ROWS; ++r )
+	for( Int r = 0; r < s_plVisible; ++r )
 	{
 		for( Int c = 0; c < DBG_PL_COLS; ++c )
 		{
 			s_plCell[c][r] = CodeGuiLabel( pane, pad + CodeGuiScaleX( colX[c] ), ( r + 1 ) * step,
-																		 CodeGuiScaleX( colW[c] ), lineH, nullptr, L"", FALSE, 12 );
+																		 CodeGuiScaleX( colW[c] ), step, nullptr, L"", FALSE, pointSize );
+			if( s_plCell[c][r] != nullptr )
+				( (TextData *)s_plCell[c][r]->winGetUserData() )->topMargin = rowMargin;
 		}
 	}
 
 	// Why the table is empty (refreshPlayersTab). One label across the first row,
 	// which is blank whenever this shows, so the two never overlap.
-	s_plRefusal = CodeGuiLabel( pane, pad, step, innerW, lineH, nullptr, L"", FALSE, 12 );
+	s_plRefusal = CodeGuiLabel( pane, pad, step, innerW, lineH, nullptr, L"", FALSE, pointSize );
 	if( s_plRefusal != nullptr )
 		s_plRefusal->winHide( TRUE );
 
-	CodeGuiLabel( pane, pad, ( DBG_PL_ROWS + 1 ) * step, innerW, lineH, nullptr,
-								L"Read-only, nothing is sent. POWER is produced/used. This shows information the "
-								L"fog of war hides, so a network match against another human withholds it.", FALSE, 12 );
+	// Footer line: the note on the left, the scroll controls on the right (the last column ends at 632). The note takes
+	// the whole footer until the range and arrows show (refreshPlayersTab gives them their room then): with the room always
+	// reserved it was cut at "Shows" at 800x600 with nothing to scroll.
+	const Int arrowW = CodeGuiScaleX( 30 );
+	const Int rangeW = CodeGuiScaleX( 92 );
+	const Int footY	 = ( s_plVisible + 1 ) * step;
+	s_plNoteWide		= innerW;
+	s_plNoteNarrow	= innerW - rangeW - arrowW * 2 - CodeGuiScaleX( 8 );
+	s_plNotePoint		= pointSize;
+	s_plNoteScrolls	= -1;
+	s_plNote = debugMuted( CodeGuiLabel( pane, pad, footY, s_plNoteWide, lineH, nullptr,
+								L"Read-only, nothing is sent. POWER = produced/used. R = radar. Shows what the fog hides.",
+								FALSE, pointSize ) );
+	debugPlayersNoteFit( FALSE );
+	s_plRange = debugMuted( CodeGuiLabel( pane, innerW + pad - rangeW - arrowW * 2 - CodeGuiScaleX( 4 ), footY, rangeW, lineH,
+														nullptr, L"", FALSE, pointSize ) );
+	s_buttonPlUp = CodeGuiButton( pane, innerW + pad - arrowW * 2 - CodeGuiScaleX( 2 ), footY, arrowW, lineH,
+																"DebugMenu:ButtonPlayersUp", L"^", L"Scroll the player list up (or use the mouse wheel)" );
+	s_buttonPlDown = CodeGuiButton( pane, innerW + pad - arrowW, footY, arrowW, lineH,
+																	"DebugMenu:ButtonPlayersDown", L"v", L"Scroll the player list down (or use the mouse wheel)" );
+	if( s_buttonPlUp != nullptr )
+		s_buttonPlUp->winHide( TRUE );
+	if( s_buttonPlDown != nullptr )
+		s_buttonPlDown->winHide( TRUE );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2863,21 +4681,24 @@ static void buildCheatsTab( GameWindow *pane, Int paneW )
 	s_cheatStatus = CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"", FALSE, 12 );
 
 	y += CodeGuiScaleY( 22 );
-	CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
+	debugFitLine( debugMuted( CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
 								L"Target player - every order below is aimed at this one, on every machine.",
-								FALSE, 12 );
+								FALSE, 12 ) ) );
 
 	y += CodeGuiScaleY( 22 );
 	s_listCheatTarget = CodeGuiListbox( pane, pad, y, innerW, CodeGuiScaleY( 104 ),
 																			"DebugMenu:ListCheatTarget", MAX_PLAYER_COUNT, FALSE, TRUE, 10 );
 
+	// The target, big and in their colour, then what applies to them.
 	y += CodeGuiScaleY( 110 );
+	s_cheatTargetBig = CodeGuiLabel( pane, pad, y, innerW, CodeGuiAtLeast( CodeGuiScaleY( 24 ), 22 ), nullptr, L"", FALSE, DBG_TARGET_POINT, TRUE );
+	y += CodeGuiScaleY( 26 );
 	s_cheatTargetInfo = CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"", FALSE, 12 );
 
 	// Money. One amount field feeds both buttons; a negative amount is a legal way to take cash away.
 	y += CodeGuiScaleY( 26 );
-	CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 2 ), CodeGuiScaleX( 70 ), lineH,
-								nullptr, L"Amount", FALSE, 12 );
+	debugMuted( CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 2 ), CodeGuiScaleX( 70 ), lineH,
+								nullptr, L"Amount", FALSE, 12 ) );
 	s_entryCashAmount = CodeGuiTextEntry( pane, pad + CodeGuiScaleX( 74 ), y, CodeGuiScaleX( 110 ), fieldH,
 																				"DebugMenu:EntryCashAmount", 12 );
 	s_buttonGiveCash = CodeGuiButton( pane, pad + CodeGuiScaleX( 192 ), y - CodeGuiScaleY( 3 ),
@@ -2916,12 +4737,17 @@ static void buildCheatsTab( GameWindow *pane, Int paneW )
 	// exactly is not a control on a touch device. The pointer line stays so the button does not just
 	// vanish for anyone who knew where it was.
 	y += CodeGuiScaleY( 34 );
-	CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
+	debugFitLine( debugMuted( CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
 								L"Spawning and deleting units moved to the Spawn tab - it has a searchable list.",
-								FALSE, 12 );
+								FALSE, 12 ) ) );
 
 	y += CodeGuiScaleY( 22 );
 	s_cheatResult = CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"", FALSE, 12 );
+
+	// The three orders that destroy are red; everything else on the pane is reversible.
+	debugStyleDanger( s_buttonKillPlayer );
+	debugStyleDanger( s_buttonKillUnits );
+	debugStyleDanger( s_buttonKillAll );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2937,18 +4763,22 @@ static void buildSpawnTab( GameWindow *pane, Int paneW )
 	const Int btnH		= CodeGuiAtLeast( CodeGuiScaleY( DBG_BTN_H ), 26 );
 	const Int innerW	= paneW - pad * 2;
 
+	// The target: big, in their colour, with the drop-down that picks it (the same pick as the Cheats tab) and, beneath,
+	// what applies to them. The old "Pick a template ..." hint lives in that note now.
 	Int y = 0;
-	CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
-								L"Pick a template, set how many and how veteran, then Spawn or Delete.", FALSE, 12 );
+	const Int pickW = CodeGuiScaleX( 250 );
+	s_spawnTargetBig = CodeGuiLabel( pane, pad, y, innerW - pickW - CodeGuiScaleX( 8 ), CodeGuiAtLeast( CodeGuiScaleY( 24 ), 22 ),
+																	 nullptr, L"", FALSE, DBG_TARGET_POINT, TRUE );
+	debugTargetPickerBuild( pane, pad + innerW - pickW, y, pickW, "DebugMenu:ComboSpawnTarget", 0 );
 
-	y += CodeGuiScaleY( 20 );
+	y += CodeGuiScaleY( 28 );
 	s_spawnTargetInfo = CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"", FALSE, 12 );
 
 	// listLength has to clear DBG_MAX_SPAWN_ROWS plus the trailing "... and N more" row, or the cap
 	// would be enforced by GadgetListBoxAddEntryText returning -1 instead of by us, and the footer
 	// row - the only thing that says the list was truncated - would be the entry that got dropped.
-	y = CodeGuiScaleY( 44 );
-	s_listSpawnTemplate = CodeGuiListbox( pane, pad, y, innerW, CodeGuiScaleY( 190 ),
+	y = CodeGuiScaleY( 52 );
+	s_listSpawnTemplate = CodeGuiListbox( pane, pad, y, innerW, CodeGuiScaleY( 182 ),
 																				"DebugMenu:ListSpawnTemplate",
 																				DBG_MAX_SPAWN_ROWS + 2, FALSE, TRUE, 10 );
 
@@ -2982,8 +4812,8 @@ static void buildSpawnTab( GameWindow *pane, Int paneW )
 
 	// Count and veterancy.
 	y = CodeGuiScaleY( 272 );
-	CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 4 ), CodeGuiScaleX( 52 ), lineH,
-								nullptr, L"Count", FALSE, 12 );
+	debugMuted( CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 4 ), CodeGuiScaleX( 52 ), lineH,
+								nullptr, L"Count", FALSE, 12 ) );
 	s_buttonSpawnCountDown = CodeGuiButton( pane, pad + CodeGuiScaleX( 56 ), y,
 																					CodeGuiScaleX( 34 ), btnH,
 																					"DebugMenu:ButtonSpawnCountDown", L"-",
@@ -2995,14 +4825,23 @@ static void buildSpawnTab( GameWindow *pane, Int paneW )
 																				"DebugMenu:ButtonSpawnCountUp", L"+",
 																				L"More, up to 50 - the ceiling the order handler enforces" );
 
-	CodeGuiLabel( pane, pad + CodeGuiScaleX( 200 ), y + CodeGuiScaleY( 4 ), CodeGuiScaleX( 76 ), lineH,
-								nullptr, L"Veterancy", FALSE, 12 );
+	// From 184, 92 wide: at 76 units "Veterancy" reached the `<` button at 800x600 (W3DStaticText wraps a line that
+	// reaches width - 10, and the second line is hidden). The + button ends at 176.
+	debugFitLine( debugMuted( CodeGuiLabel( pane, pad + CodeGuiScaleX( 184 ), y + CodeGuiScaleY( 4 ), CodeGuiScaleX( 92 ), lineH,
+								nullptr, L"Veterancy", FALSE, 12 ) ) );
 	s_buttonSpawnVetPrev = CodeGuiButton( pane, pad + CodeGuiScaleX( 280 ), y,
 																				CodeGuiScaleX( 34 ), btnH,
 																				"DebugMenu:ButtonSpawnVetPrev", L"<",
 																				L"Previous rank" );
-	s_spawnVetValue = CodeGuiLabel( pane, pad + CodeGuiScaleX( 318 ), y + CodeGuiScaleY( 4 ),
-																	CodeGuiScaleX( 96 ), lineH, nullptr, L"", TRUE, 12 );
+	// The rank as the game's own yellow chevrons (the SCVeter1..3 decals a veteran unit wears), none for Regular, the name
+	// as the tooltip. A plain window that draws its enabled image once refreshSpawnVetLabel sets one; its slot is
+	// remembered so the chevrons keep their own aspect, centred between the arrows.
+	s_spawnVetSlotX = pad + CodeGuiScaleX( 318 );
+	s_spawnVetSlotY = y + CodeGuiScaleY( 2 );
+	s_spawnVetSlotW = CodeGuiScaleX( 96 );
+	s_spawnVetSlotH = btnH - CodeGuiScaleY( 4 );
+	s_spawnVetValue = CodeGuiPanel( pane, s_spawnVetSlotX, s_spawnVetSlotY, s_spawnVetSlotW, s_spawnVetSlotH,
+																	nullptr, "DebugMenu:SpawnVetRank", 0 );
 	s_buttonSpawnVetNext = CodeGuiButton( pane, pad + CodeGuiScaleX( 418 ), y,
 																				CodeGuiScaleX( 34 ), btnH,
 																				"DebugMenu:ButtonSpawnVetNext", L">",
@@ -3035,12 +4874,16 @@ static void buildSpawnTab( GameWindow *pane, Int paneW )
 	// device pixels, so the rows close up faster than the buttons do; the extra couple of units buys
 	// back most of that. The last control still ends at 384 of the 390 available.
 	y = CodeGuiScaleY( 342 );
-	CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
+	debugFitLine( debugMuted( CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
 								L"Units appear at YOUR camera centre, spread into a ring - scroll the view to aim. "
-								L"Delete ignores it.", FALSE, 12 );
+								L"Delete ignores it.", FALSE, 12 ) ) );
 
 	y = CodeGuiScaleY( 364 );
 	s_spawnResult = CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"", FALSE, 12 );
+
+	debugStyleDanger( s_buttonSpawnDelete );
+	debugStyleDanger( s_buttonSpawnDeleteType );
+	debugStyleDanger( s_buttonSpawnDeleteAll );
 
 	// Initial label state. The scope button's text is only ever written here and in its own handler,
 	// so it needs no per-tick refresh and no "what does it currently say" shadow variable.
@@ -3050,6 +4893,156 @@ static void buildSpawnTab( GameWindow *pane, Int paneW )
 	refreshSpawnCountLabel();
 	refreshSpawnVetLabel();
 	refreshSpawnPickLabel();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX: the Powers tab. Icons are the command bar's own buttons: each copies the look of ControlBar.wnd's first
+	* command button (its frame and its hilite / pushed overlays) and shows the power's ButtonImage, so the palette reads as
+	* the side bar does. Grouped USA / China / GLA in rows; the name is the game's own tooltip on hover. */
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX: the Powers tab's list: the general picker - the three factions, then the picked faction's
+	* four generals - and the rows of the picked general's powers, two columns, each [icon] name [1][2][3]. Built once per
+	* screen with every slot; fillPowerRows puts a general in them. */
+//-------------------------------------------------------------------------------------------------
+static void buildPowerList( GameWindow *pane, Int pad, Int innerW, Int lineH, Int top, Int bottom )
+{
+	static const WideChar *s_factionName[ DBG_POWER_FACTIONS ] = { L"USA", L"China", L"GLA" };
+	const Int gap = CodeGuiScaleX( 4 );
+	const Int chipH = CodeGuiAtLeast( CodeGuiScaleY( 24 ), 20 );
+
+	// The picker: [USA][China][GLA]  [the faction's own][Air Force][Laser][Superweapon]
+	const Int factionW = CodeGuiScaleX( 64 );
+	Int x = pad;
+	for( Int f = 0; f < DBG_POWER_FACTIONS; ++f )
+	{
+		s_powerFactionButton[f] = CodeGuiButton( pane, x, top, factionW, chipH, nullptr, s_factionName[f],
+			L"Show this faction's generals" );
+		x += factionW + gap;
+	}
+	x += CodeGuiScaleX( 8 );
+	const Int generalsX = x;
+	const Int generalW = ( pad + innerW - generalsX - gap * 3 ) / 4;
+	Int slot[ DBG_POWER_FACTIONS ] = { 0, 0, 0 };
+	for( Int g = 0; g < (Int)s_powerGenerals.size() && g < DBG_MAX_GENERALS; ++g )
+	{
+		const Int f = s_powerGenerals[g].faction;
+		if( f < 0 || f >= DBG_POWER_FACTIONS )
+			continue;
+		UnicodeString tip;
+		tip.format( L"Show the %s's powers", s_powerGenerals[g].name.str() );
+		s_powerGeneralButton[g] = CodeGuiButton( pane, generalsX + slot[f] * ( generalW + gap ), top, generalW, chipH, nullptr,
+			s_powerGenerals[g].chip.str(), tip.str() );
+		CodeGuiFitTextWidth( s_powerGeneralButton[g], generalW - CodeGuiScaleX( 8 ) );
+		++slot[f];
+	}
+
+	// The command bar's own button, for its look. Present in a match; without it the icons keep the menu's button frame.
+	GameWindow *tmpl = ( TheWindowManager != nullptr )
+		? TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ButtonCommand01" ) ) : nullptr;
+
+	// The rows: two columns of DBG_POWER_ROWS / 2.
+	const Int rowsTop = top + chipH + CodeGuiScaleY( 8 );
+	const Int perColumn = DBG_POWER_ROWS / 2;
+	const Int rowH = ( bottom - rowsTop ) / perColumn;
+	const Int iconH = rowH - CodeGuiScaleY( 3 ), iconW = iconH * 44 / 34;	// the command bar's icon shape
+	const Int colGap = CodeGuiScaleX( 12 );
+	const Int colW = ( innerW - colGap ) / 2;
+	const Int levelW = CodeGuiScaleX( 24 );
+	for( Int r = 0; r < DBG_POWER_ROWS; ++r )
+	{
+		const Int cx = pad + ( r / perColumn ) * ( colW + colGap );
+		const Int y = rowsTop + ( r % perColumn ) * rowH;
+		AsciiString id;
+		id.format( "DebugMenu:ButtonPower%02d", r );
+		GameWindow *btn = ( tmpl != nullptr ) ? CodeGuiButtonLike( tmpl, pane, id.str(), cx, y, iconW, iconH, L"", L"" )
+			: CodeGuiButton( pane, cx, y, iconW, iconH, id.str(), L"", L"" );
+		if( btn != nullptr && tmpl != nullptr && BitIsSet( tmpl->winGetStatus(), WIN_STATUS_USE_OVERLAY_STATES ) )
+			btn->winSetStatus( WIN_STATUS_USE_OVERLAY_STATES );
+		s_powerIconButton[r] = btn;
+		s_powerButton[r] = btn;
+		s_powerTextButton[r] = CodeGuiButton( pane, cx, y, iconW, iconH, nullptr, L"", L"" );
+		const Int levelsX = cx + colW - DBG_POWER_LEVELS * levelW - ( DBG_POWER_LEVELS - 1 ) * gap;
+		const Int labelX = cx + iconW + CodeGuiScaleX( 6 );
+		s_powerRowLabel[r] = CodeGuiLabel( pane, labelX, y + ( iconH - lineH ) / 2, levelsX - labelX - gap, lineH, nullptr, L"", FALSE, 12 );
+		for( Int k = 0; k < DBG_POWER_LEVELS; ++k )
+		{
+			UnicodeString digit;
+			digit.format( L"%d", k + 1 );
+			// nullptr ids: clicks are matched by pointer, and a name would mint a NameKey on the host alone.
+			s_powerLevelButton[r][k] = CodeGuiButton( pane, levelsX + k * ( levelW + gap ), y + ( iconH - chipH ) / 2, levelW, chipH,
+				nullptr, digit.str(), L"" );
+		}
+		s_powerRowEntry[r] = -1;
+	}
+	s_powerButtonCount = DBG_POWER_ROWS;
+	s_powerMoreLabel = CodeGuiLabel( pane, pad, bottom - lineH, innerW, lineH, nullptr, L"", FALSE, 12 );
+
+	if( s_powerCatalog.empty() )
+		debugFitLine( CodeGuiLabel( pane, pad, rowsTop, innerW, lineH, nullptr,
+									L"No powers loaded - the game data or the command bar is not up yet. Reopen the menu in a match.", FALSE, 12 ) );
+	fillPowerRows();
+}
+
+//-------------------------------------------------------------------------------------------------
+static void buildPowersTab( GameWindow *pane, Int paneW )
+{
+	const Int pad			= CodeGuiScaleX( DBG_PAD );
+	const Int lineH		= CodeGuiAtLeast( CodeGuiScaleY( DBG_LINE_H ), 14 );
+	const Int btnH		= CodeGuiAtLeast( CodeGuiScaleY( DBG_BTN_H ), 26 );
+	const Int innerW	= paneW - pad * 2;
+
+	if( !s_powerCatalogBuilt )
+		buildPowerCatalog();
+
+	// The top band (y 0..62 authoring units; the grouped icon list is from y 64): the target big
+	// in their colour; the drop-down that picks it (the same pick as Cheats and Spawn) with the As button beside it; the
+	// note beneath = the hint, or why nothing fires.
+	const Int asW = CodeGuiScaleX( 168 ), pickW = CodeGuiScaleX( 250 );
+	s_powerTargetBig = CodeGuiLabel( pane, pad, 0, innerW, CodeGuiAtLeast( CodeGuiScaleY( 24 ), 22 ), nullptr, L"", FALSE, DBG_TARGET_POINT, TRUE );
+	debugTargetPickerBuild( pane, pad, CodeGuiScaleY( 26 ), pickW, "DebugMenu:ComboPowerTarget", 1 );
+	s_buttonPowerAs = CodeGuiButton( pane, pad + innerW - asW, CodeGuiScaleY( 24 ), asW, btnH,
+																	 "DebugMenu:ButtonPowerAs", s_powerAsNeutral ? L"As: Neutral" : L"As: picked player",
+																	 L"Fire as the picked player, or as Neutral: a strike that belongs to no player" );
+	// The note starts under the As button (24 + its 28 = 52) - at y 50 it took the button's bottom clicks.
+	const Int noteY = CodeGuiScaleY( 24 ) + btnH + CodeGuiScaleY( 2 );
+	s_powerAsLabel = CodeGuiLabel( pane, pad, noteY, innerW, lineH, nullptr, L"", FALSE, 12 );
+
+	buildPowerList( pane, pad, innerW, lineH, noteY + lineH + CodeGuiScaleY( 4 ), CodeGuiScaleY( 356 ) );
+
+	s_powerResult = debugFitLine( CodeGuiLabel( pane, pad, CodeGuiScaleY( 364 ), innerW, lineH, nullptr, DBG_POWER_FOOTER, FALSE, 12 ) );
+	s_powerShownAs = -2;
+	s_powerHoverIcon = -1;
+	// LAST in the pane's child list = first in the hit test: the drop-down's open list hangs over the headings and icons
+	// below it, which would otherwise take its clicks. Keep this after every control of the tab.
+	if( s_targetPick[1] != nullptr )
+		s_targetPick[1]->winBringToTop();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX: the Spawned tab - one row per spawn and power this match, with what is still there. */
+//-------------------------------------------------------------------------------------------------
+static void buildSpawnedTab( GameWindow *pane, Int paneW )
+{
+	const Int pad			= CodeGuiScaleX( DBG_PAD );
+	const Int lineH		= CodeGuiAtLeast( CodeGuiScaleY( DBG_LINE_H ), 14 );
+	const Int btnH		= CodeGuiAtLeast( CodeGuiScaleY( DBG_BTN_H ), 26 );
+	const Int innerW	= paneW - pad * 2;
+
+	s_spawnedInfo = debugFitLine( CodeGuiLabel( pane, pad, 0, innerW, lineH, nullptr,
+																L"Every spawn and power this match: when, what, for whom, and how many are still there.", FALSE, 12 ) );
+	s_listSpawned = CodeGuiListbox( pane, pad, CodeGuiScaleY( 24 ), innerW, CodeGuiScaleY( 258 ), "DebugMenu:ListSpawned",
+																	GX_CHEAT_LEDGER_MAX_ROWS + 4, FALSE, TRUE, 10 );
+	s_buttonSpawnedRemove = CodeGuiButton( pane, pad, CodeGuiScaleY( 292 ), CodeGuiScaleX( 200 ), btnH,
+																				 "DebugMenu:ButtonSpawnedRemove", L"Remove survivors",
+																				 L"Remove what is still there from the picked row. No explosion, no wreckage, no score" );
+	s_buttonSpawnedRemoveMine = CodeGuiButton( pane, pad + CodeGuiScaleX( 208 ), CodeGuiScaleY( 292 ), CodeGuiScaleX( 200 ), btnH,
+																						 "DebugMenu:ButtonSpawnedRemoveMine", L"Remove all I spawned",
+																						 L"Remove what is still there from every row you made" );
+	debugFitLine( CodeGuiLabel( pane, pad, CodeGuiScaleY( 328 ), innerW, lineH, nullptr,
+								L"Counts are live: a removed or destroyed unit drops out. The list starts empty after a saved game is loaded.", FALSE, 12 ) );
+	s_spawnedResult = CodeGuiLabel( pane, pad, CodeGuiScaleY( 364 ), innerW, lineH, nullptr, L"", FALSE, 12 );
+	s_spawnedRowText.clear();
+	s_spawnedRowSerial.clear();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3066,7 +5059,7 @@ static void buildCameraTab( GameWindow *pane, Int paneW )
 	Int y = 0;
 	for( Int i = 0; i < DBG_NUM_SLIDERS; ++i )
 	{
-		CodeGuiLabel( pane, pad, y, labelW, lineH, nullptr, s_sliderSpecs[i].label, FALSE, 12 );
+		debugMuted( CodeGuiLabel( pane, pad, y, labelW, lineH, nullptr, s_sliderSpecs[i].label, FALSE, 12 ) );
 
 		s_slider[i] = CodeGuiHSlider( pane, pad + labelW, y, sliderW, lineH,
 																	s_sliderSpecs[i].idName,
@@ -3089,8 +5082,8 @@ static void buildCameraTab( GameWindow *pane, Int paneW )
 																			L"Camera pitch 5-90 instead of 20-60 (not with another human in the match)" );
 
 	y += CodeGuiScaleY( 36 );
-	s_cameraNote = CodeGuiLabel( pane, pad, y, paneW - pad * 2, lineH, nullptr,
-															 L"Scroll speed and draw distance are percentages.", FALSE, 12 );
+	s_cameraNote = debugMuted( CodeGuiLabel( pane, pad, y, paneW - pad * 2, lineH, nullptr,
+															 L"Scroll speed and draw distance are percentages.", FALSE, 12 ) );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3107,6 +5100,7 @@ static void refreshCameraNote( void )
 	{
 		GadgetStaticTextSetText( s_cameraNote,
 			UnicodeString( L"With another human: 100-1000 / 50-300 or host's; pitch 20-60." ) );	// one line at 800x600
+		debugTextColor( s_cameraNote, DBG_WARN );	// a cap that overrides Apply is worth seeing
 		return;
 	}
 	const Real whole = ( TheTacticalView != nullptr && TheGameLogic != nullptr && TheGameLogic->isInGame()
@@ -3117,6 +5111,7 @@ static void refreshCameraNote( void )
 	else
 		txt = L"Scroll speed and draw distance are percentages.";
 	GadgetStaticTextSetText( s_cameraNote, txt );
+	debugTextColor( s_cameraNote, DBG_MUTED );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3129,8 +5124,8 @@ static void buildConfigTab( GameWindow *pane, Int paneW )
 	const Int innerW	= paneW - pad * 2;
 
 	Int y = 0;
-	CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
-								L"Resolved (read-only): loaded archives and what shadows what", FALSE, 12 );
+	debugHeading( CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
+								L"Resolved (read-only): loaded archives and what shadows what", FALSE, 12 ), DBG_TAB_CONFIG );
 
 	y += CodeGuiScaleY( 22 );
 	s_listResolved = CodeGuiListbox( pane, pad, y, innerW, CodeGuiScaleY( 140 ),
@@ -3142,8 +5137,8 @@ static void buildConfigTab( GameWindow *pane, Int paneW )
 																			L"Walk the archives again" );
 
 	y += CodeGuiScaleY( 34 );
-	CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
-								L"User preferences (editable): pick a row, edit, Set, then Save", FALSE, 12 );
+	debugHeading( CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
+								L"User preferences (editable): pick a row, edit, Set, then Save", FALSE, 12 ), DBG_TAB_CONFIG );
 
 	y += CodeGuiScaleY( 22 );
 	s_listPrefs = CodeGuiListbox( pane, pad, y, innerW, CodeGuiScaleY( 100 ),
@@ -3172,15 +5167,15 @@ static void buildSavesTab( GameWindow *pane, Int paneW )
 	const Int innerW	= paneW - pad * 2;
 
 	Int y = 0;
-	CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"Save games", FALSE, 12 );
+	debugHeading( CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr, L"Save games", FALSE, 12 ), DBG_TAB_SAVES );
 
 	y += CodeGuiScaleY( 22 );
 	s_listSaves = CodeGuiListbox( pane, pad, y, innerW, CodeGuiScaleY( 230 ),
 																"DebugMenu:ListSaves", 128, FALSE, TRUE, 10 );
 
 	y += CodeGuiScaleY( 238 );
-	CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 2 ), CodeGuiScaleX( 100 ), lineH,
-								nullptr, L"Description", FALSE, 12 );
+	debugMuted( CodeGuiLabel( pane, pad, y + CodeGuiScaleY( 2 ), CodeGuiScaleX( 100 ), lineH,
+								nullptr, L"Description", FALSE, 12 ) );
 	s_entrySaveDesc = CodeGuiTextEntry( pane, pad + CodeGuiScaleX( 110 ), y, CodeGuiScaleX( 320 ), fieldH,
 																			"DebugMenu:EntrySaveDesc", 64 );
 
@@ -3206,6 +5201,7 @@ static Bool buildDebugScreen( void )
 
 	// WIN_STATUS_ABOVE: last draw pass and first hit-test pass, so the overlay sits over the Options
 	// sheet in the shell AND over the control bar in a running match.
+	s_ruleCount = 0;		// the headings below register their hairlines afresh
 	s_root = CodeGuiPanel( nullptr, px, py, pw, ph,
 												 DebugMenuSystem, "DebugMenu:Root", WIN_STATUS_ABOVE );
 	if( s_root == nullptr )
@@ -3227,7 +5223,8 @@ static Bool buildDebugScreen( void )
 	const Int innerW	= pw - pad * 2;
 
 	// All child coordinates are PARENT-relative; winCreate stores m_region relative to the parent.
-	CodeGuiLabel( s_root, pad, padY, innerW, titleH, "DebugMenu:Title", L"DEBUG", TRUE, 16 );
+	debugTextColor( CodeGuiLabel( s_root, pad, padY, innerW, titleH, "DebugMenu:Title", L"DEBUG", TRUE, 16 ),
+									CodeGuiGetTheme().accent );
 
 	const Int tabY = CodeGuiScaleY( DBG_TAB_Y );
 	const Int tabW = ( innerW - tabGap * ( DBG_TAB_COUNT - 1 ) ) / DBG_TAB_COUNT;
@@ -3237,6 +5234,25 @@ static Bool buildDebugScreen( void )
 		id.format( "DebugMenu:Tab%d", i );
 		s_tabButton[i] = CodeGuiButton( s_root, pad + i * ( tabW + tabGap ), tabY, tabW, tabH,
 																		id.str(), s_tabLabels[i] );
+		debugStyleTab( s_tabButton[i] );
+	}
+	// One face for the whole row: each label fitted to its button (nine tabs at 800x600 clipped "Spawned" to "$pawned"),
+	// then every tab takes the smallest face any of them needed, so the row reads as one row.
+	{
+		const Int tabRoom = tabW - CodeGuiAtLeast( CodeGuiScaleX( 8 ), 6 );
+		GameFont *rowFont = nullptr;
+		for( Int i = 0; i < DBG_TAB_COUNT; ++i )
+		{
+			if( s_tabButton[i] == nullptr )
+				continue;
+			CodeGuiFitTextWidth( s_tabButton[i], tabRoom );
+			GameFont *font = s_tabButton[i]->winGetFont();
+			if( font != nullptr && ( rowFont == nullptr || font->pointSize < rowFont->pointSize ) )
+				rowFont = font;
+		}
+		for( Int i = 0; rowFont != nullptr && i < DBG_TAB_COUNT; ++i )
+			if( s_tabButton[i] != nullptr && s_tabButton[i]->winGetFont() != rowFont )
+				s_tabButton[i]->winSetFont( rowFont );
 	}
 
 	const Int contentY = CodeGuiScaleY( DBG_CONTENT_Y );
@@ -3260,6 +5276,10 @@ static Bool buildDebugScreen( void )
 	buildPlayersTab( s_tabPanel[ DBG_TAB_PLAYERS ], innerW );
 	buildCheatsTab ( s_tabPanel[ DBG_TAB_CHEATS  ], innerW );
 	buildSpawnTab  ( s_tabPanel[ DBG_TAB_SPAWN   ], innerW );
+	if( s_targetPick[0] != nullptr )
+		s_targetPick[0]->winBringToTop();		// its open list hangs over the search field and the template list
+	buildPowersTab ( s_tabPanel[ DBG_TAB_POWERS  ], innerW );
+	buildSpawnedTab( s_tabPanel[ DBG_TAB_SPAWNED ], innerW );
 	buildCameraTab ( s_tabPanel[ DBG_TAB_CAMERA  ], innerW );
 	buildConfigTab ( s_tabPanel[ DBG_TAB_CONFIG  ], innerW );
 	buildSavesTab  ( s_tabPanel[ DBG_TAB_SAVES   ], innerW );
@@ -3430,6 +5450,17 @@ static WindowMsgHandledType DebugMenuSystem( GameWindow *window, UnsignedInt msg
 			if( s_spawnSearch.handleSystemMsg( msg, control ) )
 				return MSG_HANDLED;
 
+			if( control != nullptr && control == s_buttonPlUp )
+			{
+				scrollPlayersTab( -1 );
+				return MSG_HANDLED;
+			}
+			if( control != nullptr && control == s_buttonPlDown )
+			{
+				scrollPlayersTab( 1 );
+				return MSG_HANDLED;
+			}
+
 			for( Int i = 0; i < DBG_TAB_COUNT; ++i )
 			{
 				if( control == s_tabButton[i] )
@@ -3442,6 +5473,63 @@ static WindowMsgHandledType DebugMenuSystem( GameWindow *window, UnsignedInt msg
 			if( control == s_buttonBack )
 			{
 				DebugMenuClose();
+				return MSG_HANDLED;
+			}
+			// GeneralsX: the Powers tab's rows, level buttons, general picker and switch; the Spawned tab's two buttons.
+			for( Int i = 0; control != nullptr && i < s_powerButtonCount; ++i )
+			{
+				for( Int k = -1; k < DBG_POWER_LEVELS; ++k )
+				{
+					if( control == ( k < 0 ? s_powerButton[i] : s_powerLevelButton[i][k] ) )
+					{
+						armPower( i, k );		// closes the menu: return before touching anything of it
+						return MSG_HANDLED;
+					}
+				}
+			}
+			for( Int f = 0; control != nullptr && f < DBG_POWER_FACTIONS; ++f )
+			{
+				if( control != s_powerFactionButton[f] )
+					continue;
+				for( Int g = 0; g < (Int)s_powerGenerals.size(); ++g )
+					if( s_powerGenerals[g].faction == f )
+					{
+						s_powerGeneral = g;		// the faction's own general: listed first
+						break;
+					}
+				fillPowerRows();
+				refreshPowersTab();
+				return MSG_HANDLED;
+			}
+			for( Int g = 0; control != nullptr && g < (Int)s_powerGenerals.size() && g < DBG_MAX_GENERALS; ++g )
+			{
+				if( control != s_powerGeneralButton[g] )
+					continue;
+				s_powerGeneral = g;
+				fillPowerRows();
+				refreshPowersTab();
+				return MSG_HANDLED;
+			}
+			if( control == s_buttonPowerAs )
+			{
+				s_powerAsNeutral = !s_powerAsNeutral;
+				GadgetButtonSetText( s_buttonPowerAs, s_powerAsNeutral ? UnicodeString( L"As: Neutral" ) : UnicodeString( L"As: picked player" ) );
+				refreshPowersTab();
+				return MSG_HANDLED;
+			}
+			if( control == s_buttonSpawnedRemove )
+			{
+				Int sel = -1;
+				GadgetListBoxGetSelected( s_listSpawned, &sel );
+				if( sel >= 0 && sel < (Int)s_spawnedRowSerial.size() )
+					removeSpawned( s_spawnedRowSerial[ sel ] );
+				else if( s_spawnedResult )
+					GadgetStaticTextSetText( s_spawnedResult, UnicodeString( L"Pick a row first." ) );
+				return MSG_HANDLED;
+			}
+			if( control == s_buttonSpawnedRemoveMine )
+			{
+				removeSpawned( 0 );
 				return MSG_HANDLED;
 			}
 			// All of these append to TheMessageStream and return. None of them touch logic state directly, which is why none of them is gated to single-player. The one exception is the radar force, which is pure presentation on this machine and is therefore gated on debugClientToolsAllowed() and on debugOthersRefusal() (toggleForceRadar).
@@ -3659,6 +5747,20 @@ static WindowMsgHandledType DebugMenuSystem( GameWindow *window, UnsignedInt msg
 		}
 
 		// ------------------------------------------------------------------------------------------
+		// ------------------------------------------------------------------------------------------
+		// The Spawn / Powers target drop-downs: one pick for every tab (debugTargetPicked).
+		case GCM_SELECTED:
+		{
+			GameWindow *control = (GameWindow *)mData1;
+			if( control != nullptr && ( control == s_targetPick[0] || control == s_targetPick[1] ) )
+			{
+				debugTargetPicked( control );
+				return MSG_HANDLED;
+			}
+			break;
+		}
+
+		// ------------------------------------------------------------------------------------------
 		case GLM_SELECTED:
 		case GLM_DOUBLE_CLICKED:
 		{
@@ -3672,8 +5774,9 @@ static WindowMsgHandledType DebugMenuSystem( GameWindow *window, UnsignedInt msg
 			{
 				// Update the readout on the tap rather than up to 250ms later, so picking a row reads as
 				// having done something. The tally is whatever the last tick measured, which is exactly
-				// what the row would have shown anyway.
+				// what the row would have shown anyway. The drop-downs on Spawn and Powers follow.
 				refreshCheatTargetInfo();
+				debugTargetPickersSync();
 				return MSG_HANDLED;
 			}
 			if( control == s_listSpawnTemplate )
@@ -3731,6 +5834,18 @@ static WindowMsgHandledType DebugMenuInput( GameWindow *window, UnsignedInt msg,
 		return MSG_HANDLED;
 	}
 
+	// A target drop-down's list is open: let GWM_MOUSE_POS through. The window manager closes its "lone window" (the open
+	// list) whenever a mouse message is HANDLED by a window outside it, and neither the arrow button nor the list handles
+	// mouse motion, so our claim below would close the list on the first move (-A). The cursor
+	// concern below does not apply while a list is dropped over the panel.
+	if( msg == GWM_MOUSE_POS )
+		for( Int k = 0; k < 2; ++k )
+		{
+			GameWindow *list = ( s_targetPick[k] != nullptr ) ? GadgetComboBoxGetListBox( s_targetPick[k] ) : nullptr;
+			if( list != nullptr && !list->winIsHidden() )
+				return MSG_IGNORED;
+		}
+
 	// Consume mouse input: WIN_STATUS_ABOVE only wins the hit-test, so MSG_IGNORED let taps reach the world.
 	// GWM_MOUSE_POS must be claimed too, or the cursor changes shape over units hidden behind the panel.
 	switch( msg )
@@ -3752,6 +5867,8 @@ static WindowMsgHandledType DebugMenuInput( GameWindow *window, UnsignedInt msg,
 		case GWM_MOUSE_LEAVING:
 		case GWM_WHEEL_UP:
 		case GWM_WHEEL_DOWN:
+			if( s_activeTab == DBG_TAB_PLAYERS && ( msg == GWM_WHEEL_UP || msg == GWM_WHEEL_DOWN ) )
+				scrollPlayersTab( msg == GWM_WHEEL_UP ? -1 : 1 );
 			return MSG_HANDLED;
 
 		default:

@@ -73,6 +73,18 @@ inline bool gxAdminKeyCurrentB64( char out[44], bool matchRunning )
 	return true;
 }
 
+/// HOST CHEATS (Common/GXHostCheats.h): the key a host announces for its own slot in the lobby ("HX=<key>") and stamps
+/// on the start - the one it offers right now, minted or replaced as gxAdminKeyCurrentB64 does. FALSE when this client
+/// has none (the CSPRNG failed): it then cannot turn Host Cheats on.
+inline bool gxAdminKeyHostPub( unsigned char out[32], bool matchRunning )
+{
+	char b64[44];
+	if( !gxAdminKeyCurrentB64( b64, matchRunning ) )
+		return false;
+	memcpy( out, gxAdminKeyState().curPub, 32 );
+	return true;
+}
+
 /// Is `stamped` - the key a start stamped for OUR slot - the key we are offering right now? The start-time check an
 /// admin makes on itself at a real start (LANAPI::OnGameStart): a key it no longer offers is one it cannot sign with.
 inline bool gxAdminKeyIsCurrent( const unsigned char stamped[32] )

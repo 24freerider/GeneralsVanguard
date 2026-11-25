@@ -42,6 +42,7 @@ XferLoad::XferLoad()
 
 	m_xferMode = XFER_LOAD;
 	m_fileFP = nullptr;
+	m_unicodeUnitSize = 2;
 
 }
 
@@ -89,6 +90,30 @@ void XferLoad::open( AsciiString identifier )
 		throw XFER_FILE_NOT_FOUND;
 
 	}
+
+	// GeneralsX: which width the file's unicode strings have. They are 2-byte UTF-16 (xferUnicodeString), as every
+	// Windows and retail save always was - but a GeneralsX build on macOS, Linux or iPad wrote its 4-byte wchar_t
+	// until TheSuperHackers #3720. Such a save ends in a build trailer (SaveLoadFeedback.cpp: identity, u16 LE
+	// length, "GXBUILD1") whose identity has no "/w2": every 2-byte writer adds that mark, every 4-byte one never
+	// did. A file without a trailer is read as 2-byte; the load gate refuses those unless it is a mission save.
+	m_unicodeUnitSize = 2;
+	unsigned char tail[ 10 ];
+	char id[ 256 ];
+	if( fseek( m_fileFP, -10, SEEK_END ) == 0 && fread( tail, 1, 10, m_fileFP ) == 10 && memcmp( tail + 2, "GXBUILD1", 8 ) == 0 )
+	{
+		const long len = (long)tail[ 0 ] | ( (long)tail[ 1 ] << 8 );
+		if( len > 0 && len < 256 && fseek( m_fileFP, -10 - len, SEEK_END ) == 0 && fread( id, 1, len, m_fileFP ) == (size_t)len )
+		{
+			id[ len ] = '\0';
+			if( strstr( id, "/w2" ) == nullptr )
+			{
+				m_unicodeUnitSize = 4;
+				fprintf( stderr, "[SAVELOAD] '%s' was written with 4-byte characters (build %.12s); reading it that way\n",
+					identifier.str(), id );
+			}
+		}
+	}
+	rewind( m_fileFP );	// also clears the EOF/error flags a short file set above
 
 }
 
@@ -243,9 +268,44 @@ void XferLoad::xferUnicodeString( UnicodeString *unicodeStringData )
 	const Int MAX_XFER_LOAD_STRING_BUFFER = 1024;
 	static WideChar buffer[ MAX_XFER_LOAD_STRING_BUFFER ];
 
+	// TheSuperHackers @bugfix alviss7 22/11/2026 Reads unicode strings as 2 byte UTF-16 code units
+	// instead of the native WideChar. wchar_t is 2 bytes on Windows but 4 bytes on the Unix targets,
+	// so reading sizeof( WideChar ) consumed twice the bytes the string occupies, which truncated
+	// the text to every second character and desynchronized every following read in the file.
+	// GeneralsX: m_unicodeUnitSize is 4 for an older macOS/Linux/iPad save (see open); units are little-endian. A
+	// 4-byte WideChar takes a surrogate pair back as the one character XferSave split; a 2-byte one keeps the pair, and
+	// splits an older save's character past U+FFFF the same way. At most 2 x 255 WideChars, inside the buffer.
+	Int count = 0;
 	if( len > 0 )
-		xferUser( buffer, sizeof( WideChar ) * len );
-	buffer[ len ] = 0;  // terminate
+	{
+
+		UnsignedByte fileBuffer[ 4 * MAX_XFER_UNICODE_STRING_LEN ];
+		xferUser( fileBuffer, m_unicodeUnitSize * len );
+		for( Int i = 0; i < len; ++i )
+		{
+			const UnsignedByte *unit = fileBuffer + i * m_unicodeUnitSize;
+			UnsignedInt code = unit[ 0 ] | ( unit[ 1 ] << 8 );
+			if( m_unicodeUnitSize == 4 )
+				code |= ( (UnsignedInt)unit[ 2 ] << 16 ) | ( (UnsignedInt)unit[ 3 ] << 24 );
+			else if( sizeof( WideChar ) == 4 && code >= 0xD800 && code <= 0xDBFF && i + 1 < len )
+			{
+				const UnsignedInt low = unit[ 2 ] | ( unit[ 3 ] << 8 );
+				if( low >= 0xDC00 && low <= 0xDFFF )
+				{
+					code = 0x10000 + ( ( code - 0xD800 ) << 10 ) + ( low - 0xDC00 );
+					++i;
+				}
+			}
+			if( sizeof( WideChar ) == 2 && code > 0xFFFF && code <= 0x10FFFF )
+			{
+				buffer[ count++ ] = (WideChar)( 0xD800 + ( ( code - 0x10000 ) >> 10 ) );
+				code = 0xDC00 + ( ( code - 0x10000 ) & 0x3FF );
+			}
+			buffer[ count++ ] = (WideChar)code;
+		}
+
+	}
+	buffer[ count ] = 0;  // terminate
 
 	// save into unicode string
 	unicodeStringData->set( buffer );

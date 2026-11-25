@@ -232,8 +232,10 @@ enum CodeGuiRowFit
 /// `parent` is only the search root; each new row goes under its template row's own parent.
 /// BAND re-pitches the column to stay in the .wnd's band; FREE is for controls placed elsewhere (map start markers).
 /// `leadRow` stands in for an index the column does not author; it is adopted here, before the authored rects change.
+/// `bandExtra` (BAND only) lengthens the band by that many pixels below its authored end; pass the same value to every
+/// column of a screen so they keep one pitch. Rows never grow past their authored pitch and size.
 Int CodeGuiRowsEnsure( GameWindow *parent, const char *idFormat, Int rowCount, CodeGuiRowFit fit,
-											 GameWindow *leadRow = nullptr, Int leadIndex = 0 );
+											 GameWindow *leadRow = nullptr, Int leadIndex = 0, Int bandExtra = 0 );
 
 // Scrolling seat rows for game-setup screens (replaces BAND): CodeGuiRowsVisibleCap() rows show, with a scroll bar; the wheel
 // over the rows or the bar scrolls them (an open drop-down keeps it for its own list).
@@ -266,6 +268,23 @@ void CodeGuiRowsScrollReveal( GameWindow *row );
 /// `width` wide. The same adopt-the-template's-look mechanism CodeGuiRowsEnsure uses for slot rows,
 /// so a new game option sits beside the retail ones with no .wnd change. Call before the screen's
 /// setGroup, as for CodeGuiRowsEnsure. Returns nullptr (and builds nothing) if tmpl is null.
+/// A text entry wearing tmpl's retail art (tmpl is a text entry on the same screen), at its own size and face.
+GameWindow *CodeGuiTextEntryLike( GameWindow *tmpl, const char *tmplName, const char *idName,
+																	Int x, Int y, Int width, Int height, Short maxTextLen, Int pointSize );
+
+/// Step `win`'s face down until its glyphs fit a `height`-pixel box, as the row columns do (the gadget's own top inset
+/// counted); nothing fits = the face is kept.
+void CodeGuiFitFontToHeight( GameWindow *win, Int height );
+
+/// Step `win`'s face down (static text, button or checkbox: the text it shows) until that text is at most `maxWidth` px
+/// on one line; nothing fits = the smallest face, and FALSE. `fromPointSize` > 0 starts the walk at that size rather than
+/// the face worn now, so a label that is refitted after its text changed can grow back. A static text wraps a line that
+/// reaches its width - 10, so pass width - 11 for one. TRUE = the text fits (an empty text always does).
+Bool CodeGuiFitTextWidth( GameWindow *win, Int maxWidth, Int fromPointSize = 0 );
+
+/// The width of `text` in `win`'s face, in device pixels (0 without a font).
+Int CodeGuiTextWidth( GameWindow *win, const WideChar *text );
+
 GameWindow *CodeGuiCheckboxLike( GameWindow *tmpl, const char *tmplName, const char *idName,
 																 Int x, Int y, Int width,
 																 const WideChar *label, const WideChar *tooltip );
@@ -280,6 +299,12 @@ GameWindow *CodeGuiTextEntryLike( GameWindow *tmpl, GameWindow *parent, const ch
 																	Int x, Int y, Int width, Int height, Short maxTextLen );
 GameWindow *CodeGuiButtonLike( GameWindow *tmpl, GameWindow *parent, const char *idName,
 															 Int x, Int y, Int width, Int height, const WideChar *label, const WideChar *tooltip );
+/// GeneralsX: a container wearing an authored window's frame and fill (a screen's own panel art), under `parent`.
+GameWindow *CodeGuiPanelLike( GameWindow *tmpl, GameWindow *parent, const char *idName,
+															Int x, Int y, Int width, Int height );
+/// GeneralsX: CodeGuiCheckboxLike under a parent of the caller's choosing (a popup), `height` tall, no transition mirror.
+GameWindow *CodeGuiCheckboxLikeUnder( GameWindow *tmpl, GameWindow *parent, const char *idName,
+																			Int x, Int y, Int width, Int height, const WideChar *label, const WideChar *tooltip );
 /// A pick-only drop-down wearing an authored combo box's art (box, arrow, edit field, list); the list holds
 /// `listLength` rows, not the parser's 10. nullptr if tmpl is null or is not a combo box.
 GameWindow *CodeGuiComboBoxLike( GameWindow *tmpl, GameWindow *parent, const char *idName,

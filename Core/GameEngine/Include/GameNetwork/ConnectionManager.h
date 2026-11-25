@@ -95,6 +95,7 @@ public:
 	UnsignedShort sendFileAnnounce(AsciiString path, RelayMaskType playerMask);
 	Int getFileTransferProgress(Int playerID, AsciiString path);
 	Bool areAllQueuesEmpty();
+	Bool hasEveryoneLeft();																						///< GeneralsX: no other player of this match is still in the lockstep
 
 	UnsignedInt getLocalPlayerID();
 	UnicodeString getPlayerName(Int playerNum);
@@ -290,10 +291,10 @@ private:
 	// value for the rest of the match. Same reasoning, and the same failure mode, as
 	// FrameMetrics::m_peerLastSampleTime.
 	time_t m_peerPingTime[MAX_SLOTS];
-	// GeneralsX: Every slot's average render fps as the ROUTER last published it (the latency
-	// report's fps row), for getSlotAverageFPS on a client. -1 = no figure. Display only: the pacing inputs stay
-	// m_fpsAverages, which only processRunAheadMetrics and the router itself write; nothing here writes them.
-	Short m_peerFps[MAX_SLOTS];
+	// GeneralsX: Every slot's FPS cell on the Tab boards for getSlotAverageFPS, uncapped. -1 = no figure. The router
+	// fills it from each peer's own board figure (NetRunAheadMetricsCommandMsg::getBoardFps); a client from the router's
+	// latency report. Display only: the pacing inputs stay m_fpsAverages, and nothing reads this into them.
+	Int m_peerFps[MAX_SLOTS];
 	time_t m_peerFpsTime[MAX_SLOTS];
 	Int  m_minFpsPlayer;
 	Int  m_minFps;

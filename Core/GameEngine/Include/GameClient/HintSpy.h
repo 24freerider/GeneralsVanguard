@@ -36,3 +36,15 @@ public:
 	virtual GameMessageDisposition translateGameMessage(const GameMessage *msg) override;
 	virtual ~HintSpyTranslator() override { }
 };
+
+// GeneralsX: a rally point this machine has sent and logic has not run yet. In a network match logic runs it a run-ahead
+// later, and until then the flag and the line stayed where they were; they go where the player clicked at once (Reforged
+// 44d69189, Olcay Seygan). nullptr unless one is waiting on logic for this building. Client only: logic reads none of it.
+const Coord3D *gxPendingRallyPoint( ObjectID building );
+// What a building's rally flag and line show: the one waiting on logic, else the building's own.
+inline const Coord3D *gxRallyPointToShow( ObjectID building, const Coord3D *own )
+{
+	const Coord3D *pending = gxPendingRallyPoint( building );
+	return pending != nullptr ? pending : own;
+}
+void gxPendingRallyReset();	///< InGameUI::reset: a new match or a load starts with none

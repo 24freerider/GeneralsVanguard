@@ -37,11 +37,13 @@ const Matrix3D *missileVisualTransform( const MissileVisual *state );
 
 
 void missileVisualFree( MissileVisual **state );
+/// `draw` is being destroyed, its object still bound: a SCUD Storm warhead that detonated gets its shockwave.
+void missileVisualDrawableDestroyed( Drawable *draw, const MissileVisual *state );
 
 /// GX_MISSILEVIS=1 (drawn) or 0 (computed, not drawn: the before arm): [GXMVIS] trace of every tracked missile.
 Bool missileVisualTraceOn();
 void missileVisualShockReset();	///< a game ends or a save loads: forget the shockwaves in flight (their particle systems go with the particle manager)
-void missileVisualShockTick();	///< every client update: the nuke detonation shockwaves' radii follow the simulation's blast schedule
+void missileVisualShockTick();	///< every client update: the nuke and SCUD Storm detonation shockwaves' radii (the nuke's on the simulation's blast schedule)
 
 /// GX_TEST_FIRESW=1: the local player fires its ready nuke / SCUD Storm (test input, recorded like a click). No-op unless set.
 void missileVisualTestFire();

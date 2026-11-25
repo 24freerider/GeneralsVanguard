@@ -276,6 +276,7 @@ typedef struct _EntryData
 
 	DisplayString *text;						///< the entry text
 	DisplayString *sText;						///< for displaying 'secret' text
+	DisplayString *placeholder;			///< GeneralsX: grey italic example drawn while the entry is empty, nullptr if none
 	DisplayString *constructText;		///< for foreign text construction
 	Bool secretText;								///< If TRUE text appears as asterisks
 	Bool numericalOnly;							///< If TRUE only numbers are allowed as input

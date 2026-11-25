@@ -52,6 +52,9 @@ typedef void (*GXReplayDiagDeviceFn)( GXReplayDiagPutFn put );
 void gxReplayDiagSetDeviceFacts( GXReplayDiagDeviceFn fn );
 /// What only the hardware report (GameClient/GXHwReport.h) carries: never written to a replay.
 void gxReplayDiagSetHwExtras( GXReplayDiagDeviceFn fn );
+/// GeneralsX: the same screened facts for another reader (the benchmark result, GXBenchmark.inl).
+/// Nothing when the device layer never registered.
+void gxReplayDiagPutDeviceFacts( GXReplayDiagPutFn put );
 
 // ------------------------------------------------------------------------------------------------
 // TELEMETRY: a per-second PERF row (fps, frame-time

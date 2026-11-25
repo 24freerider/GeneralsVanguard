@@ -1,4 +1,4 @@
-; GeneralsX-Setup.exe - a ~1 MB downloader, not a 68 MB offline installer.
+; GeneralsVanguard-Setup.exe - a ~1 MB downloader, not a 68 MB offline installer.
 ;
 ; GeneralsX:
 ;
@@ -50,7 +50,9 @@ DefaultGroupName=Generals Vanguard
 UsePreviousGroup=no
 DisableProgramGroupPage=yes
 DisableDirPage=no
-OutputBaseFilename=GeneralsX-Setup
+; The file people download says the product's name (rename, wh1ter0se e77b). Nothing reads it back: it is not a manifest row,
+; and the installed files keep their GeneralsX* names, which every shipped updater looks up.
+OutputBaseFilename=GeneralsVanguard-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

@@ -67,6 +67,7 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/HintSpy.h"
 
 #include "GameLogic/Object.h"
 
@@ -257,7 +258,8 @@ void W3DWaypointBuffer::drawWaypoints(RenderInfoClass &rinfo)
 					else
 						continue; //next drawable
 
-					const Coord3D *rallyPoint = exitInterface->getRallyPoint();
+					// GeneralsX: one this machine sent and logic has not run yet is drawn at once (HintSpy.h)
+					const Coord3D *rallyPoint = gxRallyPointToShow( obj->getID(), exitInterface->getRallyPoint() );
 					if( rallyPoint )
 					{
 						if( boxWrap )

@@ -51,6 +51,7 @@
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/Water.h"
 #include "W3DDevice/Common/W3DRadar.h"
+#include "W3DDevice/Common/GXViewBoxClip.h"
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
 #include "WW3D2/texture.h"
@@ -197,45 +198,28 @@ void W3DRadar::reconstructViewBox()
 {
 	m_reconstructViewBox = FALSE;
 
-	Coord3D world[ 4 ];
-	ICoord2D radar[ 4 ];
-	Int i;
-
-	// Get the 4 points of the view corners in the 3D world at the average Z height in the map
+	// Get the 4 points of the view corners in the 3D world on the ground plane the camera looks at
 	//
 	//  1-------2
 	//   \     /
 	//    4---3
-	if( TheTacticalView->getScreenCornerWorldPointsAtZ(&world[0], &world[1], &world[2], &world[3], getTerrainAverageZ()) == PlaneClass::NO_INTERSECTION )
+	//
+	// GeneralsX: on the ground plane under the camera pivot (View::getTerrainHeightAtPivot: the ground averaged around it, the
+	// height W3DView::resetPivotToGround gives the pivot at rest), not at the map's average height (getTerrainAverageZ). The
+	// screen centre's ray passes through the pivot, so at rest the box's diagonals cross exactly where the screen centre looks;
+	// on the average plane a view over ground above it was drawn too far and too large, below it too near and too small. Not
+	// the pivot's own z: a camera lock on an aircraft holds the pivot at its altitude (W3DView::update). Kept in world units;
+	// drawViewBox converts each corner to pixels.
+	Coord3D world[ 4 ];
+	m_viewBoxValid = FALSE;
+	if( TheTacticalView->getScreenCornerWorldPointsAtZ( &world[0], &world[1], &world[2], &world[3],
+			TheTacticalView->getTerrainHeightAtPivot() ) == PlaneClass::NO_INTERSECTION )
 		return;
-
-	// convert each of the 4 points in the world to radar cell positions
-	for( i = 0; i < 4; i++ )
+	m_viewBoxValid = TRUE;
+	for( Int i = 0; i < 4; i++ )
 	{
-
-		// first convert to radar cells
- 		radar[ i ].x = world[ i ].x / (m_mapExtent.width() / static_cast<float>(RADAR_CELL_WIDTH));
- 		radar[ i ].y = world[ i ].y / (m_mapExtent.height() / static_cast<float>(RADAR_CELL_HEIGHT));
-
-		//
-		// store these points in the view box array which contains a first position
-		// of (0,0) and then offsets for each additional entry point
-		//
-		if( i == 0 )
-		{
-
-			m_viewBox[ i ].x = 0;
-			m_viewBox[ i ].y = 0;
-
-		}
-		else
-		{
-
-			m_viewBox[ i ].x = radar[ i ].x - radar[ i - 1 ].x;
-			m_viewBox[ i ].y = radar[ i ].y - radar[ i - 1 ].y;
-
-		}
-
+		m_viewBox[ i ].x = world[ i ].x;
+		m_viewBox[ i ].y = world[ i ].y;
 	}
 
 }
@@ -305,11 +289,6 @@ Bool gxRadarRetailMargins = FALSE;
 
 void W3DRadar::drawViewBox( Int pixelX, Int pixelY, Int width, Int height )
 {
-	ICoord2D ulScreen;
-	ICoord2D ulRadar;
-	Coord3D ulWorld;
-	ICoord2D ulPixel;
-	ICoord2D pixelStart, pixelEnd;
 	ICoord2D clipStart, clipEnd;
 	Real lineWidth = 1.0f;
 	Color topColor = GameMakeColor( 225, 225, 0, 255 );
@@ -330,62 +309,55 @@ void W3DRadar::drawViewBox( Int pixelX, Int pixelY, Int width, Int height )
 	if( gxRadarViewBoxClip )
 		clipRegion = *gxRadarViewBoxClip;
 
-	// convert top left of screen into world position
-	TheTacticalView->getOrigin( &ulScreen.x, &ulScreen.y );
-	if( TheTacticalView->screenToWorldAtZ( &ulScreen, &ulWorld, getTerrainAverageZ() ) == PlaneClass::NO_INTERSECTION )
+	if( !m_viewBoxValid )
 		return;
 
-	// convert world to radar coords
- 	ulRadar.x = ulWorld.x / (m_mapExtent.width() / static_cast<float>(RADAR_CELL_WIDTH));
- 	ulRadar.y = ulWorld.y / (m_mapExtent.height() / static_cast<float>(RADAR_CELL_HEIGHT));
+	//
+	// GeneralsX: each corner straight from world to pixels, the same mapping the terrain and object textures are drawn with
+	// (world x 0..width = the image's left..right, world y 0..height = its bottom..top); retail went through whole radar cells,
+	// so on a 128-cell radar the box sat up to a cell off and moved in cell-sized steps
+	//
+	Real px[ 4 ], py[ 4 ];
+	for( Int i = 0; i < 4; i++ )
+	{
+		px[ i ] = pixelX + m_viewBox[ i ].x * width / m_mapExtent.width();
+		py[ i ] = pixelY + (1.0f - m_viewBox[ i ].y / m_mapExtent.height()) * height;
+	}
 
-	//
-	// convert radar point to actual pixel coords on the screen, shifted
-	// into position on the radar for where the radar is drawn and the size of the
-	// area that the radar is drawn in
-	//
-	radarToPixel( &ulRadar, &ulPixel, pixelX, pixelY, width, height );
-
-	//
-	// using our view box offset array, convert each of those radar cell offset points
-	// into screen pixels and draw the box.  The view box array is setup with the
-	// first index containing (0,0) (the point we just converted in theory), with cell
-	// offsets to each of the other corners in the following order
-	// (upper left, upper right, lower right, lower left)
-	//
-	ICoord2D radar;
+	// GeneralsX: each edge is cut to a guard band around the clip region before it meets ClipLine2D's 32-bit products
+	// (GXViewBoxClip.h): at a near-grazing pitch a far corner projects tens of thousands of pixels off the radar. An edge
+	// inside the band keeps the exact pixels it had; one that misses the band entirely is not drawn.
+	ICoord2D pixel[ 2 ];
+	auto edge = [ & ]( Int a, Int b ) -> Bool
+	{
+		double ax = px[ a ], ay = py[ a ], bx = px[ b ], by = py[ b ];
+		if( !gxClipSegment( ax, ay, bx, by, clipRegion.lo.x - GX_VIEWBOX_GUARD, clipRegion.lo.y - GX_VIEWBOX_GUARD,
+				clipRegion.hi.x + GX_VIEWBOX_GUARD, clipRegion.hi.y + GX_VIEWBOX_GUARD ) )
+			return FALSE;
+		pixel[ 0 ].x = REAL_TO_INT_FLOOR( (Real)ax + 0.5f );
+		pixel[ 0 ].y = REAL_TO_INT_FLOOR( (Real)ay + 0.5f );
+		pixel[ 1 ].x = REAL_TO_INT_FLOOR( (Real)bx + 0.5f );
+		pixel[ 1 ].y = REAL_TO_INT_FLOOR( (Real)by + 0.5f );
+		return TRUE;
+	};
 
 	// top line
-	pixelStart = ulPixel;
-	radar.x = ulRadar.x + m_viewBox[ 1 ].x;
-	radar.y = ulRadar.y + m_viewBox[ 1 ].y;
-	radarToPixel( &radar, &pixelEnd, pixelX, pixelY, width, height );
-	if( ClipLine2D( &pixelStart, &pixelEnd, &clipStart, &clipEnd, &clipRegion ) )
+	if( edge( 0, 1 ) && ClipLine2D( &pixel[ 0 ], &pixel[ 1 ], &clipStart, &clipEnd, &clipRegion ) )
 		TheDisplay->drawLine( clipStart.x, clipStart.y, clipEnd.x, clipEnd.y,
 													lineWidth, topColor );
 
   // right line
-	pixelStart = pixelEnd;
-	radar.x += m_viewBox[ 2 ].x;
-	radar.y += m_viewBox[ 2 ].y;
-	radarToPixel( &radar, &pixelEnd, pixelX, pixelY, width, height );
-	if( ClipLine2D( &pixelStart, &pixelEnd, &clipStart, &clipEnd, &clipRegion ) )
+	if( edge( 1, 2 ) && ClipLine2D( &pixel[ 0 ], &pixel[ 1 ], &clipStart, &clipEnd, &clipRegion ) )
 		TheDisplay->drawLine( clipStart.x, clipStart.y, clipEnd.x, clipEnd.y,
 													lineWidth, topColor, bottomColor );
 
   // bottom line
-	pixelStart = pixelEnd;
-	radar.x += m_viewBox[ 3 ].x;
-	radar.y += m_viewBox[ 3 ].y;
-	radarToPixel( &radar, &pixelEnd, pixelX, pixelY, width, height );
-	if( ClipLine2D( &pixelStart, &pixelEnd, &clipStart, &clipEnd, &clipRegion ) )
+	if( edge( 2, 3 ) && ClipLine2D( &pixel[ 0 ], &pixel[ 1 ], &clipStart, &clipEnd, &clipRegion ) )
 		TheDisplay->drawLine( clipStart.x, clipStart.y, clipEnd.x, clipEnd.y,
 													lineWidth, bottomColor );
 
   // left line
-	pixelStart = pixelEnd;
-	pixelEnd = ulPixel;
-	if( ClipLine2D( &pixelStart, &pixelEnd, &clipStart, &clipEnd, &clipRegion ) )
+	if( edge( 3, 0 ) && ClipLine2D( &pixel[ 0 ], &pixel[ 1 ], &clipStart, &clipEnd, &clipRegion ) )
 		TheDisplay->drawLine( clipStart.x, clipStart.y, clipEnd.x, clipEnd.y,
 													lineWidth, bottomColor, topColor );
 
@@ -901,10 +873,12 @@ W3DRadar::W3DRadar()
 	m_textureHeight = RADAR_CELL_HEIGHT;
 
 	m_reconstructViewBox = TRUE;
+	m_viewBoxValid = FALSE;
 
 	for( Int i = 0; i < 4; i++ )
 	{
-		m_viewBox[ i ].zero();
+		m_viewBox[ i ].x = 0.0f;
+		m_viewBox[ i ].y = 0.0f;
 	}
 
 }

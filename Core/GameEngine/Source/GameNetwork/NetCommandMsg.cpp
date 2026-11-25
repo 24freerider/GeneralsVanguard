@@ -428,6 +428,7 @@ NetCommandMsg::Select NetPlayerLeaveCommandMsg::getSmallNetPacketSelect() const 
 NetRunAheadMetricsCommandMsg::NetRunAheadMetricsCommandMsg() {
 	m_averageLatency = 0.0;
 	m_averageFps = 0;
+	m_boardFps = -1;
 	m_commandType = NETCOMMANDTYPE_RUNAHEADMETRICS;
 }
 
@@ -607,7 +608,7 @@ void NetLatencyReportCommandMsg::setAverageFps(Int slot, Int fps) {
 	if ((slot < 0) || (slot >= MAX_SLOTS)) {
 		return;
 	}
-	m_fps[slot] = (Short)((fps < 0) ? -1 : min(fps, 254));
+	m_fps[slot] = (fps < 0) ? -1 : min(fps, 65534);	// the wire's range (NetPacketLatencyReportCommandData)
 }
 
 NetCommandMsg::Select NetLatencyReportCommandMsg::getSmallNetPacketSelect() const {

@@ -31,6 +31,8 @@
 #include "Common/Registry.h"
 #include "GameNetwork/IPEnumeration.h"
 #include "GameNetwork/LANAPI.h"
+#include "GameClient/GXAdminKey.h"	// GeneralsX: host cheats - the host stamps its own current key
+#include "Common/GXHostCheats.h"
 #include "GameNetwork/LANAPICallbacks.h"	// lanUpdateSlotList - the local echo in RequestAccept
 #include "Common/Diagnostic/SimulationId.h"
 #include "GameNetwork/networkutil.h"
@@ -166,6 +168,8 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	m_testLateState = 0;
 	m_testFirstAnswer = 0;
 	m_testFirstAnswerIP = 0;
+	memset(&m_testLastAccept, 0, sizeof(m_testLastAccept));
+	m_testHaveLastAccept = FALSE;
 #endif
 	m_lastJoinRequestDest = 0;
 	m_lastJoinRequestValid = FALSE;
@@ -176,7 +180,16 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	m_lastStartValid = FALSE;
 	m_startNonceCounter = 0;
 	m_lastStartNonceProcessed = 0;
+	memset(m_seatSetupIP, 0, sizeof(m_seatSetupIP));
+	memset(m_seatSetupHash, 0, sizeof(m_seatSetupHash));
+	memset(m_seatSetupRound, 0, sizeof(m_seatSetupRound));
+	m_roomId = 0;
+	m_joinAttempt = 0;
 	m_gxStartAdminUnconfirmed = FALSE;
+	m_gxStartHostCheatsUnshown = FALSE;
+	m_gxStartHeardUntil = 0;
+	m_gxForceEnd = 0;
+	m_gxStartSetupStale = FALSE;
 	m_startResendNext = 0;
 
 	m_transport = new Transport;
@@ -221,6 +234,9 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	{
 		m_hostSeatProof[i].clear();
 		m_hostSeatByAdmin[i] = FALSE;
+		m_hostSeatObserverOnly[i] = FALSE;
+		m_hostAdminKickToldIp[i] = 0;
+		m_hostAdminKickToldMs[i] = 0;
 		m_hostSeat[i].ip = 0;
 	}
 	m_hostKickHolds.reset();
@@ -235,6 +251,7 @@ LANAPI::LANAPI() : m_transport(nullptr)
 	m_joinClaimAdmin = FALSE;
 	m_joinTally.reset();
 	m_pendingLobbyNotice = FALSE;
+	m_pendingObserverNotice = FALSE;
 
 	// GeneralsX: Headless and scripted peers have no chat box, so the
 	// password arrives through the environment instead - the same channel and the same precedence
@@ -304,7 +321,13 @@ void LANAPI::init()
 	m_gameStartBurstNext = 0;
 	m_lastStartValid = FALSE;
 	m_lastStartNonceProcessed = 0;
+	memset(m_seatSetupIP, 0, sizeof(m_seatSetupIP));
+	m_roomId = 0;
 	m_gxStartAdminUnconfirmed = FALSE;
+	m_gxStartHostCheatsUnshown = FALSE;
+	m_gxStartHeardUntil = 0;
+	m_gxForceEnd = 0;
+	m_gxStartSetupStale = FALSE;
 	m_startResendNext = 0;
 
 	m_lastGameopt = "";
@@ -604,6 +627,8 @@ void LANAPI::update()
 	// on flushPendingLobbyNotice. Must be above the early returns for the same reason as above.
 	if (m_pendingLobbyNotice)
 		flushPendingLobbyNotice();
+	if (m_pendingObserverNotice)
+		flushPendingObserverNotice();
 
 	// GeneralsX: And the host-camera notice, third user of the same
 	// deferral. Above the early returns for the same reason: the window in which the LAN game
@@ -1117,6 +1142,10 @@ void LANAPI::update()
 		}
 	}
 
+	// GeneralsX: a start notice that ran out is forgotten, so a long-lived room never sees it come round again on a clock wrap
+	if (m_gxStartHeardUntil != 0 && !isStartUnderWay())
+		m_gxStartHeardUntil = m_gxForceEnd = 0;
+
 	// send out "game starting" messages
 	if ( m_gameStartTime && m_gameStartSeconds && m_gameStartTime <= now )
 	{
@@ -1191,6 +1220,10 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
 	// exhausted budget from the first and never get past the "needs a password" refusal.
 	m_joinClaimAdmin = FALSE;
 	m_joinTally.reset();
+	// GeneralsX: A fresh join-attempt id (LANAPI.h GameToJoin.joinAttempt) per user join, NOT per request: the password
+	// and admin retries in handleJoinDeny re-enter sendJoinRequest inside this same join, and an accept answering an
+	// earlier retry is this join's own accept.
+	m_joinAttempt = LobbyPasswordRandom();
 
 	sendJoinRequest( game->getSlot(0)->getIP(), ip );
 
@@ -1264,6 +1297,7 @@ void LANAPI::sendJoinRequest( UnsignedInt gameIP, UnsignedInt destIP )
 		msg.GameToJoin.pwTag = LOBBYPW_ADMIN_TAG;
 		m_joinClaimAdmin = FALSE;
 		m_joinTally.claiming();
+		msg.GameToJoin.claimSeq = (UnsignedInt)m_joinTally.claims;	// GeneralsX: this claim's number, echoed on its verdict
 	}
 	else if (m_joinPwOffered && m_joinPwHost == gameIP && !m_joinPassword.isEmpty())
 	{
@@ -1286,6 +1320,7 @@ void LANAPI::sendJoinRequest( UnsignedInt gameIP, UnsignedInt destIP )
 	// two builds of the same request that disagree would present as a version-mismatch refusal
 	// on the retry only. The password auto-retry in handleJoinDeny re-enters here and re-stamps,
 	// so the reassert always carries the newest request.
+	msg.GameToJoin.joinAttempt = m_joinAttempt;	// GeneralsX: this join's id (RequestGameJoin); retries and the reassert keep it
 	m_lastJoinRequest = msg;
 	m_lastJoinRequestDest = destIP;
 	m_lastJoinRequestValid = TRUE;
@@ -1348,6 +1383,14 @@ Bool LANAPI::testReleaseLateAnswer()
 	handleRequestJoin( &m_testLate, m_testLateIP, m_testLateVia );
 	return TRUE;
 }
+
+Bool LANAPI::testResendLastAccept()
+{
+	if (!m_testHaveLastAccept || m_inLobby || !m_currentGame)
+		return FALSE;
+	sendMessage(&m_testLastAccept);
+	return TRUE;
+}
 #endif
 
 // GeneralsX: Host: mint a single-use challenge.
@@ -1406,6 +1449,57 @@ LobbyAdminAnswer LANAPI::relayProvesAdmin( UnsignedInt vip, Bool viaRelay )
 	unsigned char key[32];
 	return (m_transport->refreshRelayAdminKeysNow(LOBBYPW_ADMIN_WAIT_MS) && m_transport->getRelayAdminKeyForIP(vip, key))
 		? LOBBYPW_ADMIN_YES : LOBBYPW_ADMIN_NO;
+}
+
+// GeneralsX: Host: take `slot` from its human, as the lobby's player box does (Open, Closed or an AI). A relay-proven admin is
+// not removed: asked NOW - the same fresh, nonce-tied GXAKQ/GXAKR answer the password
+// bypass and the start's admin stamp trust, never the roster's letter - and on a yes nothing changes and the room is told in
+// one system line, so the admin hears that the host tried and the host hears why it did not work. The line starts with fixed
+// text, never a nickname: RequestChat reads a leading '/' as a lobby command (jfs r3). The same holder kicked
+// again inside LOBBYPW_ADMIN_KICK_TOLD_MS is refused on that answer, untold. No answer from the relay in time: the kick goes
+// ahead (a held answer is never used, either way), logged. Honest hosts only: the admin's own client still obeys a slot list
+// without it - a modified host cannot be stopped from a client, and the room line is the guard there.
+Bool LANAPI::hostRemoveSeat( Int slot, SlotState to )
+{
+	if (m_currentGame == nullptr || !AmIHost() || slot <= 0 || slot >= MAX_SLOTS)
+		return FALSE;
+	LANGameSlot *seat = m_currentGame->getLANSlot(slot);
+	if (seat->isHuman() && m_transport != nullptr && m_transport->isRelayEnabled())
+	{
+		const UnsignedInt ip = m_currentGame->getIP(slot);
+		const UnsignedInt now = timeGetTime();
+		Bool admin = LobbyAdminKickToldRecently( m_hostAdminKickToldIp[slot], m_hostAdminKickToldMs[slot], ip, now );
+		if (!admin)
+		{
+			unsigned char key[32];
+			if (!m_transport->refreshRelayAdminKeysNow( LOBBYPW_ADMIN_WAIT_MS ))
+			{
+				fprintf(stderr, "[LAN] kick of slot %d: no answer from the relay in time - it goes ahead\n", slot);
+				fflush(stderr);
+			}
+			else if (m_transport->getRelayAdminKeyForIP( ip, key ))
+			{
+				admin = TRUE;
+				m_hostAdminKickToldIp[slot] = ip;
+				m_hostAdminKickToldMs[slot] = now;
+				RequestChat(TheGameText->FETCH_OR_SUBSTITUTE_FORMAT("LAN:AdminKickRefused", L"Kick refused: %ls tried to kick admin %ls. Admins cannot be kicked.",
+					m_currentGame->getPlayerName(0).str(), m_currentGame->getPlayerName(slot).str()), LANAPIInterface::LANCHAT_SYSTEM);
+			}
+		}
+		if (admin)
+		{
+			fprintf(stderr, "[LAN] kick refused: slot %d (%d.%d.%d.%d) is an admin, the relay says\n", slot, PRINTF_IP_AS_4_INTS(ip));
+			fflush(stderr);
+			return FALSE;
+		}
+	}
+	const UnicodeString name = m_currentGame->getPlayerName(slot);
+	const Bool wasHuman = seat->isHuman();
+	seat->setState(to);
+	m_currentGame->resetAccepted();
+	if (wasHuman)
+		OnPlayerLeave(name);
+	return TRUE;
 }
 
 // GeneralsX: Host: bind (or clear) the lobby password.
@@ -1642,6 +1736,16 @@ void LANAPI::RequestGameAnnounce()
 	}
 }
 
+// GeneralsX: (lobby-start-0981f) This peer's map availability for an ack (LANAPI.h Accept.hasMap): the same
+// map-cache recheck sendHasMapNow forces before it announces, so the ack never carries a fresh seat's unexamined default.
+static Bool localMapCheckedForAck( LANGameInfo *game )
+{
+	game->setMapCRC( game->getMapCRC() );
+	game->setMapSize( game->getMapSize() );
+	const GameSlot *mine = game->getConstSlot( game->getLocalSlotNum() );
+	return mine != nullptr && mine->hasMap();
+}
+
 void LANAPI::RequestAccept()
 {
 	if (m_inLobby || !m_currentGame)
@@ -1651,9 +1755,21 @@ void LANAPI::RequestAccept()
 	fillInLANMessage( &msg );
 	msg.messageType = LANMessage::MSG_SET_ACCEPT;
 	msg.Accept.isAccepted = true;
+	// GeneralsX: (desync-commander-1123 H2) the setup this accept is for (LANAPI.h Accept.setupHash)
+	msg.Accept.setupTag = STARTSETUP_WIRE_TAG;
+	msg.Accept.setupHash = gxStartRosterHashOf(*m_currentGame);	// GeneralsX lobby-start-0981f: setup AND roster (GameInfo.h)
+	// GeneralsX: (lobby-start-0981f) and the start round it is for (LANAPI.h Accept.round)
+	msg.Accept.roundTag = STARTROUND_WIRE_TAG;
+	msg.Accept.round = m_lastStartNonceProcessed;
+	msg.Accept.confirmOnly = 0;
+	msg.Accept.hasMap = localMapCheckedForAck(m_currentGame) ? 1u : 0u;
 	// GeneralsX: Use CopyWcharToWindowsWideChar (fighter19 pattern)
 	CopyWcharToWindowsWideChar(msg.Accept.gameName, m_currentGame->getName().str(), ARRAY_SIZE(msg.Accept.gameName) - 1);
 	sendMessage(&msg);
+#if defined(GX_TEST_INSTRUMENTS)
+	m_testLastAccept = msg;	// testResendLastAccept
+	m_testHaveLastAccept = TRUE;
+#endif
 
 	// Show the accept on the machine that pressed it. The tick is drawn from slot->isAccepted() (UpdateSlotList)
 	// and nothing set it locally. Safe because the host cannot refuse an accept (handleSetAccept -> OnAccept has no
@@ -1711,6 +1827,56 @@ void LANAPI::sendHasMapNow()
 	fflush(stderr);
 
 	sendMessage(&msg);
+}
+
+// GeneralsX: (lobby-start-0981f) An observer's client confirms the setup by itself (LANAPI.h
+// Accept.confirmOnly): the host then knows the observer holds the setup it starts, and nobody has to press Accept for it.
+void LANAPI::RequestSetupConfirm()
+{
+	if (m_inLobby || !m_currentGame || AmIHost())
+		return;
+#if defined(GX_TEST_INSTRUMENTS)
+	// GX_TEST_NO_SETUP_CONFIRM=1 - a TEST INSTRUMENT (net-kill-gates.sh admin-lanwait-deaf-observer): an observer client that
+	// never confirms - hung, or modified - so the host's grace is what starts the match.
+	if (getenv("GX_TEST_NO_SETUP_CONFIRM") != NULL)
+		return;
+#endif
+	LANMessage msg;
+	fillInLANMessage( &msg );
+	msg.messageType = LANMessage::MSG_SET_ACCEPT;
+	msg.Accept.isAccepted = false;	// ignored: a confirmation never touches the ready flag (handleSetAccept)
+	msg.Accept.setupTag = STARTSETUP_WIRE_TAG;
+	msg.Accept.setupHash = gxStartRosterHashOf(*m_currentGame);
+	msg.Accept.roundTag = STARTROUND_WIRE_TAG;
+	msg.Accept.round = m_lastStartNonceProcessed;
+	msg.Accept.confirmOnly = 1;
+	msg.Accept.hasMap = localMapCheckedForAck(m_currentGame) ? 1u : 0u;
+	CopyWcharToWindowsWideChar(msg.Accept.gameName, m_currentGame->getName().str(), ARRAY_SIZE(msg.Accept.gameName) - 1);
+	sendMessage(&msg, m_currentGame->getIP(0));
+}
+
+Bool LANAPI::hostSeatHoldsCurrentSetup( Int slot ) const
+{
+	if (!m_currentGame || slot < 0 || slot >= MAX_SLOTS || m_seatSetupIP[slot] == 0)
+		return FALSE;
+	return m_seatSetupIP[slot] == m_currentGame->getIP(slot) && m_seatSetupRound[slot] == m_startNonceCounter
+		&& m_seatSetupHash[slot] == gxStartRosterHashOf(*m_currentGame);
+}
+
+void LANAPI::hostDropSeat( Int slot )
+{
+	if (!AmIHost() || !m_currentGame || m_currentGame->isGameInProgress() || slot < 1 || slot >= MAX_SLOTS
+			|| m_currentGame->getIP(slot) == 0)
+		return;
+	// Exactly the seat timeout in LANAPI::update.
+	LANMessage msg;
+	fillInLANMessage( &msg );
+	UnicodeString theStr;
+	theStr.format(TheGameText->fetchGameOnly("LAN:PlayerDropped"), m_currentGame->getPlayerName(slot).str());
+	msg.messageType = LANMessage::MSG_REQUEST_GAME_LEAVE;
+	CopyWcharToWindowsWideChar(msg.name, m_currentGame->getPlayerName(slot).str(), ARRAY_SIZE(msg.name) - 1);
+	handleRequestGameLeave(&msg, m_currentGame->getIP(slot));
+	OnChat(UnicodeString::TheEmptyString, m_localIP, theStr, LANCHAT_SYSTEM);
 }
 
 void LANAPI::RequestHasMap()
@@ -1815,6 +1981,19 @@ void LANAPI::RequestGameStart()
 		++m_startNonceCounter;	// 0 means "none yet" on the receive side; never issue it
 	msg.GameStart.nonceTag = STARTNONCE_WIRE_TAG;
 	msg.GameStart.nonce = m_startNonceCounter;
+	msg.GameStart.roomId = m_roomId;	// GeneralsX: which room this start is for (LANAPI.h GameStart.roomId)
+	// GeneralsX: (desync-commander-1123 H2) the setup this start is for (LANAPI.h GameStart.setupHash)
+	msg.GameStart.setupTag = STARTSETUP_WIRE_TAG;
+	msg.GameStart.setupHash = gxStartSetupHashOf(*m_currentGame);
+	// GeneralsX: (lobby-start-0981f) who still lacks the map, as this host sees it (LANAPI.h GameStart.transferMask)
+	msg.GameStart.transferTag = STARTXFER_WIRE_TAG;
+	msg.GameStart.transferMask = 0;
+	for (Int i = 1; i < MAX_SLOTS; ++i)
+	{
+		const GameSlot *slot = m_currentGame->getConstSlot(i);
+		if (slot != nullptr && slot->isHuman() && !slot->hasMap())
+			msg.GameStart.transferMask |= gxSlotBit(i);
+	}
 
 	// Host camera height limits, stamped on the authoritative message; every peer resolves its view from this pair.
 	// Written unconditionally, including the clear: msg is an unzeroed stack LANMessage, so skipping the else would
@@ -1890,6 +2069,59 @@ void LANAPI::RequestGameStart()
 		fflush(stderr);
 	}
 
+	// GeneralsX: HOST CHEATS (Common/GXHostCheats.h). Stamp the lobby's setting and the key it announced ("HX=<key>"),
+	// which gxAdminKeyBeginMatch makes this host's signing key when the match begins (LANAPICallbacks.cpp). Nothing is
+	// fetched here: a start must carry exactly what every joiner was shown, or they refuse it.
+	{
+#if defined(GX_TEST_INSTRUMENTS)
+		// GX_TEST_HOST_CHEATS_HIDDEN=1 - a TEST INSTRUMENT: a host that turns host cheats on only at the start, never in
+		// the lobby - what a modified client can send. Every joiner must refuse to start. net-kill-gates.sh host-cheat-hidden.
+		unsigned char hiddenKey[32];
+		if (getenv("GX_TEST_HOST_CHEATS_HIDDEN") != NULL && !m_currentGame->getGxHostCheats()
+				&& gxAdminKeyHostPub(hiddenKey, TheNetwork != NULL))
+		{
+			m_currentGame->setGxHostCheats(TRUE);
+			m_currentGame->setGxHostKey(hiddenKey);
+			fprintf(stderr, "[GXFORGE] host cheats turned on at the start only\n");
+		}
+#endif
+		GXHostCheatWireWrite(msg.GameStart.hostCheat, *m_currentGame);
+		GXProRulesWireWrite(msg.GameStart.proRules, *m_currentGame);	// GeneralsX: PRO RULES, adopted by every joiner
+		if (m_currentGame->getGxHostCheats())
+		{
+			fprintf(stderr, "[GXHOSTCHEAT] start: stamped host cheats ON with the key the lobby announced\n");
+			fflush(stderr);
+		}
+	}
+
+#if defined(GX_TEST_INSTRUMENTS)
+	// GX_TEST_STALE_START=1 - a TEST INSTRUMENT: a delayed copy of an EARLIER start (nonce = the counter before this one)
+	// reaches every joiner first, with this start's own contents - so only the stale-start guard can refuse it.
+	if (getenv("GX_TEST_STALE_START") != NULL && m_startNonceCounter > 1)
+	{
+		LANMessage stale = msg;
+		stale.GameStart.nonce = m_startNonceCounter - 1;
+		sendMessage(&stale);
+		m_transport->update();
+		fprintf(stderr, "[GXFORGE] replayed an older start, nonce %u, before start %u\n",
+			(unsigned)stale.GameStart.nonce, (unsigned)m_startNonceCounter);
+		fflush(stderr);
+	}
+	// GX_TEST_PREV_ROOM_START=1 - a TEST INSTRUMENT: a delayed start from the PREVIOUS room this address hosted reaches
+	// every joiner first. A host that recreated its LANAPI counts nonces from 1 again, so that room's start can carry a
+	// higher nonce than anything this room issued. net-kill-gates.sh stale-room-start.
+	if (getenv("GX_TEST_PREV_ROOM_START") != NULL)
+	{
+		LANMessage prev = msg;
+		prev.GameStart.nonce = m_startNonceCounter + 7;
+		prev.GameStart.roomId = m_roomId + 1;	// any other room
+		sendMessage(&prev);
+		m_transport->update();
+		fprintf(stderr, "[GXFORGE] sent a previous room's start, nonce %u, before start %u\n",
+			(unsigned)prev.GameStart.nonce, (unsigned)m_startNonceCounter);
+		fflush(stderr);
+	}
+#endif
 	m_lastStartMsg = msg;
 	m_lastStartValid = TRUE;
 	m_startResendNext = 0;
@@ -1961,6 +2193,7 @@ void LANAPI::RequestGameStartTimer( Int seconds )
 	m_gameStartSeconds = (seconds) ? seconds - 1 : 0;
 
 	LANMessage msg;
+	memset(&msg, 0, sizeof(msg));	// GeneralsX: the union's tail goes on the wire too
 	msg.messageType = LANMessage::MSG_GAME_START_TIMER;
 	msg.StartTimer.seconds = seconds;
 	fillInLANMessage( &msg );
@@ -1968,6 +2201,39 @@ void LANAPI::RequestGameStartTimer( Int seconds )
 	m_transport->update(); // force a send
 
 	OnGameStartTimer(seconds);
+}
+
+void LANAPI::RequestGameStartNotice( Int seconds )
+{
+	if (seconds > 0 || m_inLobby || !m_currentGame || m_currentGame->getIP(0) != m_localIP)
+		return;
+
+	LANMessage msg;
+	memset(&msg, 0, sizeof(msg));	// the union's tail goes on the wire too
+	msg.messageType = LANMessage::MSG_GAME_START_TIMER;
+	msg.StartTimer.seconds = seconds;
+	fillInLANMessage( &msg );
+	sendMessage(&msg);
+	m_transport->update(); // force a send
+}
+
+Bool LANAPI::isStartUnderWay() const
+{
+	if (m_inLobby || m_currentGame == nullptr || m_currentGame->isGameInProgress())
+		return FALSE;
+	if (m_gameStartTime != 0)
+		return TRUE;	// this peer's own countdown (only the host arms one)
+	// wrap-safe for any uptime: a live hold is 1..GX_START_HEARD_MS ahead of now; an expired one wraps far past that
+	const UnsignedInt ahead = m_gxStartHeardUntil - timeGetTime();
+	return m_gxStartHeardUntil != 0 && ahead >= 1 && ahead <= GX_START_HEARD_MS;
+}
+
+Int LANAPI::gxForceSecondsLeft() const
+{
+	if (m_gxForceEnd == 0 || !isStartUnderWay())
+		return 0;
+	const UnsignedInt ahead = m_gxForceEnd - timeGetTime();
+	return (ahead >= 1 && ahead <= 60000u) ? (Int)((ahead + 999u) / 1000u) : 0;
 }
 
 void LANAPI::RequestGameOptions( AsciiString gameOptions, Bool isPublic, UnsignedInt ip /* = 0 */ )
@@ -2036,6 +2302,10 @@ void LANAPI::RequestGameOptions( AsciiString gameOptions, Bool isPublic, Unsigne
 			gameName.translate(hostSlot->getName());
 		else
 			gameName.translate(m_currentGame->getName());
+		// GeneralsX: HOST CHEATS - the Online browser's row says so before anybody joins. The row is this free-text name
+		// (the relay keeps it as text), so no relay change: "<host> (cheats)" for as long as the lobby has them on.
+		if (m_currentGame->getGxHostCheats())
+			gameName.concat(" (cheats)");
 
 		// Advertise the map's DISPLAY name, not its path. getMap() returns what the slot list
 		// carries - "maps\twilight flame\twilight flame.map" - and putting that in a browser row
@@ -2122,6 +2392,16 @@ void LANAPI::RequestGameOptions( AsciiString gameOptions, Bool isPublic, Unsigne
 
 void LANAPI::RequestGameCreate( UnicodeString gameName, Bool isDirectConnect )
 {
+#if defined(GX_TEST_INSTRUMENTS)
+	// GX_TEST_START_NONCE_BUMP=K - a TEST INSTRUMENT: this host has already issued K starts (a map-transfer round, a
+	// previous match), so a joiner's accept must carry K (net-kill-gates.sh host-cheat-reclaim).
+	if (const char *bump = getenv("GX_TEST_START_NONCE_BUMP"))
+	{
+		m_startNonceCounter += (UnsignedInt)atoi(bump);
+		fprintf(stderr, "[GXFORGE] start nonce counter bumped to %u\n", (unsigned)m_startNonceCounter);
+		fflush(stderr);
+	}
+#endif
 	// No games of the same name should exist...  Ignore that for now.
 	/// @todo: make sure LAN games with identical names don't crash things like in RA2.
 
@@ -2169,6 +2449,7 @@ void LANAPI::RequestGameCreate( UnicodeString gameName, Bool isDirectConnect )
 
 	// Create the local game object
 	m_inLobby = false;
+	m_roomId = LobbyPasswordRandom();	// GeneralsX: this room's id, never a counter (LANAPI.h GameStart.roomId)
 	LANGameInfo *myGame = NEW LANGameInfo;
 
 	myGame->setSeed(GetTickCount());
@@ -2201,7 +2482,11 @@ void LANAPI::RequestGameCreate( UnicodeString gameName, Bool isDirectConnect )
 	m_hostWrongAnswers.reset();	// GeneralsX: a new game, a new password: no count of the last one's guesses
 	// GeneralsX: A new game owes nothing to the last one's seats: an occupant of that one is not kicked from this one.
 	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
 		m_hostSeat[i].ip = 0;
+		m_hostSeatObserverOnly[i] = FALSE;	// nor is the last one's overflow seat pinned in this one: slot i is anybody's
+		m_hostAdminKickToldIp[i] = 0;
+	}
 	m_hostKickHolds.reset();
 	LANPreferences pref;
 
@@ -2212,6 +2497,8 @@ void LANAPI::RequestGameCreate( UnicodeString gameName, Bool isDirectConnect )
 
 	myGame->setLastHeard(timeGetTime());
 	m_currentGame = myGame;
+	m_gxStartHeardUntil = 0;	// GeneralsX: a new room has heard no start
+	m_gxForceEnd = 0;
 
 /// @todo: Need to initialize the players elsewere.
 /*	for (int player = 1; player < MAX_SLOTS; ++player)

@@ -18,8 +18,9 @@
 //     (each prints or changes state a player must not reach). Their harnesses build with GX_TEST_INSTRUMENTS.
 //   * Render and look knobs (GX_WATER_*, GX_SHADOWMAP*, GX_RENDER_*...) are off: same treatment as GX_NOSHROUD since 0.9.72, an arm that needs
 //     one is a TI build.
-//   * The AI gym and trainer channels (GX_OBS*, GX_ACT*, GX_GYM_*, GX_SKIRMISH, GX_STARTS) are off: an outside process driving or watching a
+//   * The AI gym and trainer channels (GX_OBS*, GX_ACT*, GX_GYM_*, GX_SKIRMISH) are off: an outside process driving or watching a
 //     shipped game is a bot surface. Those runs build with GX_TEST_INSTRUMENTS, and their launchers refuse an engine that drops one.
+//     GX_STARTS is listed: the launcher's Benchmark pins its seats with it, and it is match setup like GX_TEAMS, not a bot channel.
 #pragma once
 
 #include <cstdio>
@@ -51,7 +52,7 @@ inline const char *const *gxEnvAllowListTable(size_t &count)
 		// replay playback
 		"GX_REPLAY_XPLAT", "GX_REPLAY_ANY_COMMIT", "GX_REPLAY_SEEK", "GX_REPLAY_SEEK_EXIT", "GX_REPLAY_SEEK_HOLD",
 		// match setup and scripted play; GX_CAM and GX_NOSHROUD stay listed so their refusals (the [GXCAMLOCK] / [GXSHROUDLOCK] lines) still fire
-		"GX_TEAMS", "GX_HOST_FACTION", "GX_LIMIT_ARMIES", "GX_ORDERS", "GX_ORDERS_MIX", "GX_ORDERS_SEED", "GX_ORDERS_FROM", "GX_CAM", "GX_NOSHROUD",
+		"GX_TEAMS", "GX_HOST_FACTION", "GX_LIMIT_ARMIES", "GX_PRO_RULES", "GX_ORDERS", "GX_ORDERS_MIX", "GX_ORDERS_SEED", "GX_ORDERS_FROM", "GX_CAM", "GX_NOSHROUD",
 		"GX_PIPS_ALL", "GX_SHOT", "GX_LOBBY_TEST", "GX_HP_TEMPLATE", "GX_AI_COLOURS", "GX_GROUPING_DIV", "GX_SEAT_MUTANT", "GX_L2_MUTANT", "GX_ALLOC_FOREIGN",
 		"GX_CONTACT_SKIP_AB", "GX_CATCHUP", "GX_FAST_FORWARD", "GX_PARALLEL_WORKERS", "GX_POSEPUB",
 		// the battlefield stress harness
@@ -64,6 +65,8 @@ inline const char *const *gxEnvAllowListTable(size_t &count)
 		"GX_SHIM_BIND_SHIFT", "GX_SHIM_RELAY_BASE", "GX_SHIM_DELAY_MS", "GX_BOT_TAG",
 		// settings the harness picture and input runs set, and the Windows DXVK seed
 		"GX_GFX", "GX_GFX_LOAD", "GX_GROUND", "GX_RENDERER", "GX_RSPLIT", "GX_FONT", "GX_UI", "GX_UI_SCALE", "GX_KEYS_TRACE", "GX_KEYTRACE", "GX_MAPDBG", "GX_DXVK_SEED_DIR",
+		// the launcher's Benchmark (scripts/launcher-rs/gxio/src/bench.rs sets these with GX_STRESS* and GX_TEAMS on a shipped engine)
+		"GX_BENCH_OUT", "GX_BENCH_FROM", "GX_BENCH_FRAMES", "GX_BENCH_LABEL", "GX_BENCH_MAXMS", "GX_STARTS",
 	};
 	count = sizeof(kAllowed) / sizeof(kAllowed[0]);
 	return kAllowed;

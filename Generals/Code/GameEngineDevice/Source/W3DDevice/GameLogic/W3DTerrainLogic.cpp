@@ -46,7 +46,8 @@
 //-------------------------------------------------------------------------------------------------
 W3DTerrainLogic::W3DTerrainLogic():
 m_mapMinZ(0),
-m_mapMaxZ(1)
+m_mapMaxZ(1),
+m_mapBorderSize(0)
 {
 	m_mapData = nullptr;
 }
@@ -72,6 +73,7 @@ void W3DTerrainLogic::init()
 	m_mapDY = 0;
 	m_mapMinZ = 0;
 	m_mapMaxZ = 1;
+	m_mapBorderSize = 0;
 
 }
 
@@ -85,6 +87,7 @@ void W3DTerrainLogic::reset()
 	m_mapDY = 0;
 	m_mapMinZ = 0;
 	m_mapMaxZ = 1;
+	m_mapBorderSize = 0;
 	WorldHeightMap::freeListOfMapObjects();
 }
 
@@ -141,6 +144,7 @@ Bool W3DTerrainLogic::loadMap( AsciiString filename , Bool query )
 		// Get the whole map, because we don't know which boundary is active yet
 		m_mapDX=terrainHeightMap->getXExtent();
 		m_mapDY=terrainHeightMap->getYExtent();
+		m_mapBorderSize=terrainHeightMap->getBorderSize();
 
 		// now, get all the boundaries, and set the current active boundary to boundary 0.
 		m_boundaries = terrainHeightMap->getAllBoundaries();
@@ -242,7 +246,10 @@ void W3DTerrainLogic::getExtentIncludingBorder( Region3D *extent ) const
 	extent->lo.x = 0.0f;
 	extent->lo.y = 0.0f;
 
-	Real border = TheTerrainRenderObject->getMap()->getBorderSize() * MAP_XY_FACTOR;
+	// GeneralsX: logic's own copy of the border, read from the same map file the render object's map is: the value is
+	// the same, but the simulation no longer reads TheTerrainRenderObject here. Its map is the client's to release or
+	// swap, and a tick that ran while it was null crashed (Reforged 9899e910, Olcay Seygan; their report 4139).
+	Real border = m_mapBorderSize * MAP_XY_FACTOR;
 	extent->lo.x -= border;
 	extent->lo.y -= border;
 	extent->hi.x = (m_mapDX * MAP_XY_FACTOR)-border;

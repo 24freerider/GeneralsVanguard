@@ -35,6 +35,9 @@
 #include "Common/Player.h"
 #include "Common/Xfer.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/GameText.h"	// GeneralsX: Pro Rules refusal text
+#include "GameLogic/GameLogic.h"	// GeneralsX: Pro Rules
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules
 #include "GameClient/Image.h"
 
 
@@ -519,6 +522,16 @@ Bool UpgradeCenter::canAffordUpgrade( Player *player, const UpgradeTemplate *upg
 	// sanity
 	if( player == nullptr || upgradeTemplate == nullptr )
 		return FALSE;
+
+	// GeneralsX: PRO RULES (Common/GXProRules.h) - Tactical Nuke MiGs, the Suicide Bomb, Neutron Shells and the Stealth Comanche.
+	// Every door asks this: the command bar, the production queue (ProductionUpdate::queueUpgrade, on every peer) and the computer
+	// players (AIPlayer::buildUpgrade, AIGroup).
+	if( TheGameLogic != nullptr && GXProRules::bansUpgrade( TheGameLogic->getGxProRules(), upgradeTemplate->getUpgradeName().str() ) )
+	{
+		if( displayReason )
+			TheInGameUI->message( TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXProRulesBannedUpgrade", L"Banned under Pro Rules." ) );
+		return FALSE;
+	}
 
 	// money check
 	Money *money = player->getMoney();

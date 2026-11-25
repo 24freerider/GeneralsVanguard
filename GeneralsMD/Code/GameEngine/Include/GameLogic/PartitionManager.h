@@ -597,6 +597,8 @@ public:
 	/// are: report how far it now is from where they were filled (PartitionManager::m_maxDrift)
 	void friend_noteSubThresholdMove(const Coord3D *pos);
 
+	PartitionData *gxNextDirty() const { return m_nextDirty; }	///< GeneralsX: Pro Rules - walk the not-yet-updated objects
+
 	Bool isInListDirtyModules(PartitionData* const* pListHead) const
 	{
 		Bool result = (*pListHead == this || m_prevDirty || m_nextDirty);
@@ -1641,6 +1643,10 @@ public:
 	/// GeneralsX: intended only for CellAndObjectIntersection - a missile's COI joined / left the cell (m_cellMissileCount)
 	void friend_addCellMissile(const PartitionCell *cell);
 	void friend_removeCellMissile(const PartitionCell *cell);
+
+	/// GeneralsX: PRO RULES - the first object whose cells are not updated yet (created or moved since the last update); walk on
+	/// with PartitionData::gxNextDirty. A placement rule that must see this frame's newcomers reads them here.
+	PartitionData *gxFirstDirty() const { return m_dirtyModules; }
 
 	Bool isInListDirtyModules(PartitionData* o) const
 	{

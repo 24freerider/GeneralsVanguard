@@ -4088,7 +4088,8 @@ void AIFollowWaypointPathState::computeGoal(Bool useGroupOffsets)
 
 	if (!extent.isInRegionNoZ(m_goalPosition)) {
 		setAdjustsDestination(false); // moving off the map.
-		ai->getCurLocomotor()->setAllowInvalidPosition(true); // allow it to move off the map.
+		if (ai->getCurLocomotor())	// GeneralsX: a unit with no locomotor, see AIFollowWaypointPathExactState::onEnter
+			ai->getCurLocomotor()->setAllowInvalidPosition(true); // allow it to move off the map.
 		m_appendGoalPosition = true; // Moving off the map.
 	}
 }
@@ -4463,7 +4464,11 @@ StateReturnType AIFollowWaypointPathExactState::onEnter()
 	StateReturnType ret = AIInternalMoveToState::onEnter();
 	ai->setPathFromWaypoint(currentWaypoint, &groupOffset);
 	m_lastWaypoint = currentWaypoint;
-	ai->getCurLocomotor()->setAllowInvalidPosition(true); // allow it to move off the map.
+	// GeneralsX: a mobile unit with an AI and no locomotor - a train (TrainEngine, TrainCab...) - that a map script sends
+	// along a path (TEAM_FOLLOW_WAYPOINTS_EXACT) crashed here. Its move goes nowhere, as in every other state that guards
+	// this call. Reforged a2a58274 (Olcay Seygan).
+	if (ai->getCurLocomotor())
+		ai->getCurLocomotor()->setAllowInvalidPosition(true); // allow it to move off the map.
 
 	//Kris: October 4, 2002 -- Commented out by guidance of John A.
 	//			Artist couldn't load his map, and turned out that it was because
@@ -4487,7 +4492,8 @@ void AIFollowWaypointPathExactState::onExit( StateExitType status )
 	if (ai) {
 		ai->setCompletedWaypoint(m_lastWaypoint);
 		ai->setCanPathThroughUnits(false);
-		ai->getCurLocomotor()->setAllowInvalidPosition(false); // turn off allow it to move off the map.
+		if (ai->getCurLocomotor())
+			ai->getCurLocomotor()->setAllowInvalidPosition(false); // turn off allow it to move off the map.
 	}
 }
 

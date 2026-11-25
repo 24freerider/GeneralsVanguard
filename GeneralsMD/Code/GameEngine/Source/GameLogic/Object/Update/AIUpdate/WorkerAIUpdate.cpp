@@ -653,7 +653,10 @@ void WorkerAIUpdate::newTask( DozerTask task, Object* target )
 		// multiple dozers/workers to double up on construction efforts
 		//
 		if( task == DOZER_TASK_BUILD )
+		{
 			target->setBuilder( me );
+			m_buildStall.reset();	// GeneralsX: a new BUILD order starts the stall count again
+		}
 
 		m_dockPoint[ task ][ DOZER_DOCK_POINT_START ].valid			= TRUE;
 		m_dockPoint[ task ][ DOZER_DOCK_POINT_START ].location	= position;
@@ -692,6 +695,51 @@ void WorkerAIUpdate::newTask( DozerTask task, Object* target )
 		// I'm not busy.  Both states are being polite, so I must force the switch.
 	}
 
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: The worker's copy of DozerAIUpdate::onBuildMoveEndedShort (see
+// DozerBuildStallTracker): the same verdicts, and on a re-pick this class's own newTask dock points (all three at the
+// spot, no end offset). Returns TRUE when the task was given up.
+//-------------------------------------------------------------------------------------------------
+Bool WorkerAIUpdate::onBuildMoveEndedShort()
+{
+	Object *me = getObject();
+	const Coord3D *dock = getDockPoint( DOZER_TASK_BUILD, DOZER_DOCK_POINT_START );
+	if( dock == nullptr || !DozerAIUpdate::isUnusableDockPoint( me, *dock ) )
+		return FALSE;	// short of a point it can stand on: not the endless loop, retail retries
+	const DozerBuildStallTracker::Verdict verdict = m_buildStall.onShortArrival( *me->getPosition(), TheGameLogic->getFrame() );
+	if( verdict == DozerBuildStallTracker::RETRY )
+		return FALSE;
+
+	Object *target = TheGameLogic->findObjectByID( m_task[ DOZER_TASK_BUILD ].m_targetObjectID );
+	if( target == nullptr || target->isKindOf( KINDOF_BRIDGE ) )
+		return FALSE;	// update() drops a BUILD task whose target is gone; a bridge is never a BUILD target
+
+	if( verdict == DozerBuildStallTracker::GIVE_UP )
+	{
+		fprintf( stderr, "[GXDZFIX] giveup f=%u dozer=%u target=%u repicks=%d at=%.1f,%.1f\n", TheGameLogic->getFrame(),
+			(unsigned)me->getID(), (unsigned)target->getID(), m_buildStall.m_repicks, me->getPosition()->x, me->getPosition()->y );
+		cancelTask( DOZER_TASK_BUILD );
+		return TRUE;
+	}
+
+	Coord3D position;
+	const Bool found = DozerAIUpdate::findGoodBuildOrRepairPosition( me, target, position );
+	fprintf( stderr, "[GXDZFIX] repick f=%u dozer=%u target=%u n=%d found=%d old=%.1f,%.1f new=%.1f,%.1f at=%.1f,%.1f\n",
+		TheGameLogic->getFrame(), (unsigned)me->getID(), (unsigned)target->getID(), m_buildStall.m_repicks, found ? 1 : 0,
+		m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_START ].location.x, m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_START ].location.y,
+		position.x, position.y, me->getPosition()->x, me->getPosition()->y );
+	if( !found )
+		return FALSE;	// no reachable point from here: keep the old one; this still counts toward giving up
+
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_START ].valid			= TRUE;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_START ].location	= position;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_ACTION ].valid		= TRUE;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_ACTION ].location = position;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_END ].valid				= TRUE;
+	m_dockPoint[ DOZER_TASK_BUILD ][ DOZER_DOCK_POINT_END ].location		= position;
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1525,6 +1573,7 @@ void WorkerAIUpdate::crc( Xfer *xfer )
 	* Version Info:
 	* 1: Initial version
 	* 2: TheSuperHackers @tweak Stubbjax 17/11/2025 Save the worker's previous task
+	* 3: GeneralsX: Save the BUILD stall tracker (DozerBuildStallTracker); an older save loads it reset
 	*/
 // ------------------------------------------------------------------------------------------------
 void WorkerAIUpdate::xfer( Xfer *xfer )
@@ -1532,7 +1581,7 @@ void WorkerAIUpdate::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -1586,6 +1635,9 @@ void WorkerAIUpdate::xfer( Xfer *xfer )
 
 	//-------------------------- xfer Worker info
 	xfer->xferSnapshot(m_workerMachine);
+
+	if (version >= 3)
+		m_buildStall.xfer(xfer);
 
 }
 

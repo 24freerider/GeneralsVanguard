@@ -149,6 +149,8 @@ static const GXLobbyCommandDef s_commands[] =
 	// /nick that left it alone was silently reverted on leaving the screen.
 	{ "nick",     L"<name>",         "GUI:GXHelpNick",     L"change the name everyone sees",                   GX_ON_ALL,         GX_LOBBY_GROUP_GAME    },
 #endif
+	// GeneralsX: Handled by the game room's own screen (lanQuickSetup): it edits the room's seats.
+	{ "setup",    L"1v31 hard autopos", "GUI:GXHelpSetup",    L"host: fill the room - 1v1|ffa|1v31, easy|medium|hard|mixed, autopos", GX_SCREEN_BIT(GX_LOBBY_SCREEN_GAME), GX_LOBBY_GROUP_GAME },
 	{ "password", L"[text]",         "GUI:GXHelpPassword", L"require a password to join; no text clears it",   GX_ON_ALL,         GX_LOBBY_GROUP_GAME    },
 	{ "private",  nullptr,           "GUI:GXHelpPrivate",  L"stop listing this game in the browser",           GX_ON_ALL,         GX_LOBBY_GROUP_GAME    },
 	{ "public",   nullptr,           "GUI:GXHelpPublic",   L"list it again",                                   GX_ON_ALL,         GX_LOBBY_GROUP_GAME    },
@@ -535,15 +537,8 @@ Bool GXLobbyChatCommand( const AsciiString &line, GXLobbyScreen screen,
 		if (chatListbox != nullptr)
 			GadgetListBoxReset(chatListbox);
 
-		// The block above no longer exists - say so explicitly.
-		// The entry-count guard inside GXLobbyChatRow catches this in every case but one: a box
-		// holding a single row is emptied to zero, and zero is also the count it recorded before
-		// that row went in, so "undisturbed" reads true and the hint below would print indented
-		// under a header that is gone. Cheaper to be told than to reason about.
-		GXLobbyChatRowReset();
-
-		// Reprinted deliberately. The entry banner is now once per run, so without this a cleared
-		// box would be a blank screen with nothing on it pointing at /help.
+		// Reprinted deliberately: without this a cleared box would be a blank screen with nothing on
+		// it pointing at /help.
 		GXLobbyPrintHelpHint(screen, say);
 		return TRUE;
 	}
@@ -902,8 +897,8 @@ UnicodeString GXLobbyTimestamp( void )
 	// would be correct and useless. No timezone suffix - it would cost width in a pane that wraps,
 	// to say something the reader already knows.
 	//
-	// The reader's own clock format: "21:16 " on a 24-hour system, "9:16PM " on a 12-hour one
-	// (GXChatLine.h gxChatClockText).
+	// The reader's own clock format, with seconds: "21:16:05 " on a 24-hour system, "9:16:05PM " on a
+	// 12-hour one (GXChatLine.h gxChatClockText).
 	const time_t nowT = time(NULL);
 	const struct tm *lt = localtime(&nowT);
 	UnicodeString out;
@@ -915,104 +910,8 @@ UnicodeString GXLobbyTimestamp( void )
 		return out;
 	}
 	char stamp[GX_CHAT_CLOCK_MAX];
-	gxChatClockText((Int)lt->tm_hour, (Int)lt->tm_min, gxChatClockTwelveHour() != FALSE, stamp);
+	gxChatClockText((Int)lt->tm_hour, (Int)lt->tm_min, (Int)lt->tm_sec, gxChatClockTwelveHour() != FALSE, stamp);
 	out.translate(AsciiString(stamp));
-	return out;
-}
-
-UnicodeString GXLobbySystemPrefix( void )
-{
-	// The TAG goes first and the stamp follows it with no separator - "[S]04:44 ". See the design note on the header.
-	UnicodeString out(L"[S]");
-	out.concat(GXLobbyTimestamp());
-	return out;
-}
-
-UnicodeString GXLobbyRoomPrefix( void )
-{
-	// "[L]" does NOT collide with the OS column on the same screen: that column stores the wire tag
-	// "L" but RENDERS "Linux" (WOLLobbyMenu.cpp). Checked, because it looked like a clash.
-	UnicodeString out(L"[L]");
-	out.concat(GXLobbyTimestamp());
-	return out;
-}
-
-// One prefix per run of like lines. Design note on the header.
-
-/// What a continuation line carries instead of the prefix.
-///
-/// AN INDENT AND NOTHING ELSE - no repeated glyph, no ditto mark. A per-line marker is the same
-/// spam in a cheaper font, and the reader already has two stronger signals: the row is indented
-/// where a stamped row is not, and it is the colour of the block it belongs to. Three spaces rather
-/// than an attempt to align under the header's text, because the font is proportional (Arial 10) so
-/// any space count that lines up at one resolution is wrong at the next, and a hanging indent that
-/// is honestly approximate reads better than one that is nearly-but-not-quite a column.
-static const WideChar *const GX_LOBBY_ROW_INDENT = L"   ";
-
-/// Longest run that may share one prefix, header included.
-///
-/// The stamp is not allowed to disappear for an unbounded stretch: scrolling into the middle of a
-/// long block should still land near something that says when. 32 is above the 20 rows /help prints
-/// on the relay lobby (title, three headings, sixteen commands) so the listing is one block with
-/// room to grow, and it is about three panes tall, so a stamp is never more than that far above.
-#define GX_LOBBY_ROW_MAX_RUN	32
-
-static GameWindow *s_rowBox = nullptr;		///< the listbox the open block lives in
-static UnicodeString s_rowPrefix;			///< the prefix printed at the head of that block
-static Int s_rowEntries = 0;				///< entries in s_rowBox as of the last call, pre-insert
-static Int s_rowRun = 0;					///< rows in the open block; 0 means no block is open
-
-void GXLobbyChatRowReset( void )
-{
-	s_rowBox = nullptr;
-	s_rowPrefix.clear();
-	s_rowEntries = 0;
-	s_rowRun = 0;
-}
-
-UnicodeString GXLobbyChatRow( GameWindow *listbox, const UnicodeString &prefix,
-							  const UnicodeString &body )
-{
-	// Read BEFORE the caller inserts, and compare against what we read before the previous insert.
-	// Our own caller adds exactly one entry, so a healthy sequence steps by one; anything else means
-	// somebody wrote to this box behind us, or it was emptied (/clear zeroes endPos,
-	// GadgetListBox.cpp:1405), and either way the row above is no longer ours to continue.
-	//
-	// The one case this cannot see is a SATURATED box: at LENGTH 1000 with AUTOPURGE the count stops
-	// growing, so an insert and an interleaved insert both leave it unchanged. Accepting "unchanged"
-	// keeps grouping alive past the thousandth line at the cost of that detection; the alternative
-	// is grouping switching itself off forever mid-session, which is worse and much harder to
-	// explain. Nothing calls this out of range - the count is only ever compared, never indexed.
-	const Int entries = GadgetListBoxGetNumEntries(listbox);
-	const Bool undisturbed = (entries == s_rowEntries + 1) || (entries == s_rowEntries);
-
-	const Bool folds = (listbox != nullptr)
-					&& (listbox == s_rowBox)
-					&& !prefix.isEmpty()
-					&& (prefix == s_rowPrefix)
-					&& (s_rowRun > 0)
-					&& (s_rowRun < GX_LOBBY_ROW_MAX_RUN)
-					&& undisturbed;
-
-	UnicodeString out;
-	if (folds)
-	{
-		out = UnicodeString(GX_LOBBY_ROW_INDENT);
-		out.concat(body);
-		++s_rowRun;
-	}
-	else
-	{
-		out = prefix;
-		out.concat(body);
-		s_rowBox = listbox;
-		s_rowPrefix = prefix;
-		// An empty prefix opens NO block. That is what makes player chat a hard boundary: it prints
-		// bare, and the next tagged line cannot fold onto it.
-		s_rowRun = prefix.isEmpty() ? 0 : 1;
-	}
-
-	s_rowEntries = entries;
 	return out;
 }
 
@@ -1021,7 +920,12 @@ UnicodeString GXLobbyChatRow( GameWindow *listbox, const UnicodeString &prefix,
 //
 // A listbox row draws each CELL in one colour (DisplayString::draw takes one Color, and there is no
 // colour markup), so a gray time beside white or crimson words needs two cells: the chat boxes are
-// one column in their .wnd and are given a second here, when the screen creates them. Rows allocate
+// one column in their .wnd and are given a second here, when the screen creates them. EVERY LINE IS
+// ITS OWN ROW with its own stamp, and a notice's tag ("[S]", "[L]") sits in the time column after the
+// stamp: the text column then starts at the words, so a line that wraps lands under its own first word.
+// Retail did the same - one listbox entry per message, no state between them (LANAPI::OnChat); the run
+// folding this replaced (a shared prefix and a three-space indent on the rows after it) could not
+// align in a proportional font and read as one note with stray spaces. Rows allocate
 // their cells lazily with the box's column count, so the switch happens on an empty box (reset first)
 // and every row after it has two cells. A box this cannot change stays one column and gets the time
 // inline, in the line's colour.
@@ -1051,7 +955,6 @@ Color GXChatNoticeColor( Color requested )
 
 Bool GXChatBoxUseTimeColumn( GameWindow *listbox )
 {
-	GXLobbyChatRowReset();		// a new box: its first notice never continues the last box's run
 	if (listbox == nullptr)
 		return FALSE;
 	ListboxData *list = (ListboxData *)listbox->winGetUserData();
@@ -1067,7 +970,8 @@ Bool GXChatBoxUseTimeColumn( GameWindow *listbox )
 		totalWidth -= sliderSize.x;
 	}
 
-	// The widest stamp this clock prints, in the box's own font.
+	// The widest cell this column holds, in the box's own font: the widest stamp this clock prints and a
+	// notice's tag after it ("[S]" is the wider of the two tags in Arial; 'L' is narrower than 'S').
 	Int stampWidth = 0;
 	if (TheDisplayStringManager != nullptr)
 	{
@@ -1075,7 +979,7 @@ Bool GXChatBoxUseTimeColumn( GameWindow *listbox )
 		if (probe != nullptr)
 		{
 			probe->setFont(listbox->winGetFont());
-			probe->setText(gxChatClockTwelveHour() ? UnicodeString(L"12:00PM") : UnicodeString(L"00:00"));
+			probe->setText(gxChatClockTwelveHour() ? UnicodeString(L"12:00:00PM [S]") : UnicodeString(L"00:00:00 [S]"));
 			stampWidth = probe->getWidth();
 			TheDisplayStringManager->freeDisplayString(probe);
 		}
@@ -1130,52 +1034,27 @@ Int GXChatBoxAdd( GameWindow *listbox, const UnicodeString &tag, const UnicodeSt
 	Int index = -1;
 	if (!gxChatBoxHasTimeColumn(listbox))
 	{
-		UnicodeString text;
-		if (tag.isEmpty())
-		{
-			UnicodeString spoken = stamp;
-			spoken.concat(body);
-			text = GXLobbyChatRow(listbox, UnicodeString::TheEmptyString, spoken);
-		}
-		else
-		{
-			UnicodeString prefix = tag;
-			prefix.concat(stamp);
-			text = GXLobbyChatRow(listbox, prefix, body);
-		}
+		// One column: the tag, the stamp, the words, in the line's one colour.
+		UnicodeString text = tag;
+		text.concat(stamp);
+		text.concat(body);
 		index = GadgetListBoxAddEntryText(listbox, text, color, -1, -1);
 	}
 	else
 	{
+		// The tag goes in the TIME column, after the stamp, so the text column holds the words alone and a
+		// wrapped line lands under the words, never under a tag.
+		// The column is sized for it (GXChatBoxUseTimeColumn).
 		UnicodeString time = stamp;
 		time.trim();
-		UnicodeString text;
-		if (tag.isEmpty())
+		if (!tag.isEmpty())
 		{
-			GXLobbyChatRow(listbox, UnicodeString::TheEmptyString, body);	// somebody talking closes a notice run
-			text = body;
-		}
-		else
-		{
-			// A run of notices in the same minute prints its tag and time once, as in a one-column box.
-			UnicodeString prefix = tag;
-			prefix.concat(stamp);
-			const UnicodeString row = GXLobbyChatRow(listbox, prefix, body);
-			if (row.startsWith(prefix))
-			{
-				text = tag;
-				text.concat(L' ');
-				text.concat(body);
-			}
-			else
-			{
-				time.clear();
-				text = row;
-			}
+			time.concat(L' ');
+			time.concat(tag);
 		}
 		index = GadgetListBoxAddEntryText(listbox, time, GX_CHAT_MUTED_COLOR, -1, 0);
 		if (index >= 0)
-			GadgetListBoxAddEntryText(listbox, text, color, index, 1);
+			GadgetListBoxAddEntryText(listbox, body, color, index, 1);
 	}
 	if (index >= 0)
 		GadgetListBoxSetItemData(listbox, (void *)-1, index);
@@ -1200,10 +1079,9 @@ void GXChatBoxAdopt( GameWindow *listbox )
 			continue;
 		UnicodeString time = GXLobbyTimestamp();
 		time.trim();
-		UnicodeString notice(L"[S] ");
-		notice.concat(text);
+		time.concat(L" [S]");
 		GadgetListBoxAddEntryText(listbox, time, GX_CHAT_MUTED_COLOR, row, 0);
-		GadgetListBoxAddEntryText(listbox, notice, GXChatNoticeColor(written), row, 1);
+		GadgetListBoxAddEntryText(listbox, text, GXChatNoticeColor(written), row, 1);
 		adopted = TRUE;
 	}
 	if (!adopted)

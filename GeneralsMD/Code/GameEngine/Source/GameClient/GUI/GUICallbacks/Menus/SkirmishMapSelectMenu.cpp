@@ -171,6 +171,7 @@ static const char *skirmishGadgetsToHide[] =
 	"ButtonSelectMap",
 	"ButtonStart",
 	"StaticTextMapPreview",
+	"CheckboxGXProRules",	// GeneralsX: the Pro Rules box sits in the action row beside PLAY GAME (SkirmishGameOptionsMenu.cpp)
 	nullptr
 };
 static const char *skirmishPerPlayerGadgetsToHide[] =

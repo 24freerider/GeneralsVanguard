@@ -43,7 +43,14 @@ void DebugMenuOpen  ( void );		///< build (if needed) and show the overlay
 void DebugMenuClose ( void );		///< destroy it; safe to call from inside its own button handler
 void DebugMenuToggle( void );		///< open if closed, close if open — for the floating button
 Bool DebugMenuIsOpen( void );
+void DebugMenuForgetTarget( void );	///< GeneralsX: a new match starts with no remembered cheat target (GameClient::reset)
 
 /// Refresh the live readouts. Driven by the overlay's own draw func so the screen is self-contained,
 /// but exposed so a per-frame owner (GameClient::update) can drive it too. Idempotent and throttled.
 void DebugMenuUpdate( void );
+
+#if defined(GX_TEST_INSTRUMENTS)
+/// GeneralsX: GX_TEST_POWERPAL="<frame>:<step>,..." (powers, spawned, close, arm) - drives the Powers / Spawned tabs for
+/// a rendered picture run, a TEST INSTRUMENT. Called every client frame by GameClient::update.
+void DebugMenuTestScript( void );
+#endif

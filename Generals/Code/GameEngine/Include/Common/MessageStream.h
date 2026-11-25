@@ -631,7 +631,7 @@ public:
 		// (Int targetPlayerIndex, Int templateID, Location groupCentre, [Int count], [Int veterancyLevel])
 		// count and veterancyLevel are optional trailing arguments; a three-argument message means one LEVEL_REGULAR unit.
 		// count clamps to 1..GX_CHEAT_MAX_SPAWN_COUNT, veterancyLevel to LEVEL_FIRST..LEVEL_LAST; groupCentre is the centre.
-		// The units are owned by the target, or by Neutral (vehicles unmanned) if it is defeated or observing.
+		// The units are owned by the target, or by Neutral (vehicles unmanned) if it is defeated; an observer target is refused.
 		MSG_GX_CHEAT_SPAWN_UNIT,										///< see the argument contract above
 
 		// (Int targetPlayerIndex, Int templateID, Int count)

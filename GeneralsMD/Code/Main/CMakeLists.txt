@@ -104,6 +104,10 @@ if(APPLE)
     endif()
 elseif(MSVC)
     target_link_options(z_generals PRIVATE "$<$<CONFIG:RelWithDebInfo>:/OPT:REF>" "$<$<CONFIG:RelWithDebInfo>:/OPT:NOICF>")
+    # GeneralsX: Profile-guided optimisation, OFF unless GX_MSVC_PGO is set
+    # (cmake/msvc-pgo.cmake): the libraries the simulation is made of, never the renderer's.
+    include(${CMAKE_SOURCE_DIR}/cmake/msvc-pgo.cmake)
+    gx_msvc_pgo(z_generals z_gameengine core_wwlib core_wwmath core_wwsaveload core_compression)
 endif()
 
 target_include_directories(z_generals PRIVATE

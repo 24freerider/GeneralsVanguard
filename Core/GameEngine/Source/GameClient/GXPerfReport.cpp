@@ -31,6 +31,7 @@
 #include "Common/GameCommon.h"			// LOGICFRAMES_PER_SECOND - our compiled tick target
 #include "Common/GlobalData.h"			// TheGlobalData->m_headless - a peer that renders nothing
 #include "Common/OptionPreferences.h"
+#include "Common/GXCheatPalette.h"		// READ ONLY: an admin's battle cheat marks the match end
 #include "GameLogic/GameLogic.h"		// READ ONLY. Including a digested header moves no digest.
 #include "GameNetwork/LANAPI.h"			// LANAPI::getTransport(), getRelayRttMs()
 // TheLAN itself is declared HERE and not in LANAPI.h - a fact worth a line, because the obvious
@@ -229,6 +230,12 @@ void buildVerdict( const GXPerfSample &s )
 }
 
 } // namespace
+
+//-------------------------------------------------------------------------------------------------
+Transport *gxRelayMatchTransport( void )
+{
+	return relayMatchTransport();
+}
 
 //-------------------------------------------------------------------------------------------------
 /** Open the reporting socket, once, from GameClient::init() before the main loop. UDP::Bind fprintf()s and
@@ -761,7 +768,16 @@ void gxStatMatchEnd( void )
 
 			// sb=1 - the start rule's own verdict, from the lobby slot list every
 			// peer shares, so every reporter marks the same matches (GXStatFactionWire.h).
-			const bool sandbox = ( TheGameInfo != NULL && TheGameInfo->getStartVerdict() == GameInfo::START_SANDBOX );
+			// GeneralsX: ...and a HOST CHEATS match (the start's "HX", the same on every peer) is counted for nobody
+			// too: sb=1 is the relay's existing "exclude from stats" mark, so a ladder leaves it out with no relay change.
+			// GeneralsX: ...and so is a match where an admin's cheat changed the battle (a spawn, a power, cash, defeating
+			// a player): gxCheatNotice set the ledger's flag on the same frame on every peer.
+			const bool sandbox = ( TheGameInfo != NULL && ( TheGameInfo->getStartVerdict() == GameInfo::START_SANDBOX
+				|| TheGameInfo->getGxHostCheats() ) )
+#if RTS_ZEROHOUR
+				|| gxCheatLedger().battleCheatApplied
+#endif
+				;
 			const GXRelayWireCeilings wire = relayCeilings();	// as `cap`: refused whole at the relay's ceiling
 			char line[ GX_END_LINE_MAX + 1 ];
 			int len = gxComposeRelayEnd( line, wire.end, room, memberIp, ++s_statSeq,

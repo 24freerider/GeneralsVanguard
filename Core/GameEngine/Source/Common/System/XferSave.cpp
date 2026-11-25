@@ -385,13 +385,41 @@ void XferSave::xferUnicodeString( UnicodeString *unicodeStringData )
 
 	}
 
+	// TheSuperHackers @bugfix alviss7 22/11/2026 Writes unicode strings as 2 byte UTF-16 code units
+	// instead of the native WideChar. wchar_t is 2 bytes on Windows but 4 bytes on the Unix targets,
+	// so writing sizeof( WideChar ) made the save file layout platform dependent.
+	// GeneralsX: a 4-byte WideChar past U+FFFF (a machine name through UnicodeString::translate can hold one) is
+	// written as its surrogate pair, as a Windows string already holds it, so the length byte counts UTF-16 units on
+	// every platform. XferLoad::open still reads an older macOS/Linux/iPad save's 4-byte characters.
+	UnsignedShort buffer[ 2 * MAX_XFER_UNICODE_STRING_LEN ];
+	const WideChar *source = unicodeStringData->str();
+	Int units = 0;
+	for( Int i = 0; i < unicodeStringData->getLength(); ++i )
+	{
+		const UnsignedInt code = (UnsignedInt)source[ i ];
+		if( code > 0xFFFF && code <= 0x10FFFF )
+		{
+			buffer[ units++ ] = (UnsignedShort)( 0xD800 + ( ( code - 0x10000 ) >> 10 ) );
+			buffer[ units++ ] = (UnsignedShort)( 0xDC00 + ( ( code - 0x10000 ) & 0x3FF ) );
+		}
+		else
+			buffer[ units++ ] = (UnsignedShort)code;
+	}
+	if( units > 255 )
+	{
+
+		DEBUG_CRASH(( "XferSave cannot save this unicode string because it's too long.  Change the size of the length header (but be sure to preserve save file compatability" ));
+		throw XFER_STRING_ERROR;
+
+	}
+
 	// save length of string to follow
-	UnsignedByte len = unicodeStringData->getLength();
+	UnsignedByte len = (UnsignedByte)units;
 	xferUnsignedByte( &len );
 
 	// save string data
 	if( len > 0 )
-		xferUser( (void *)unicodeStringData->str(), sizeof( WideChar ) * len );
+		xferUser( buffer, sizeof( UnsignedShort ) * len );
 
 }
 

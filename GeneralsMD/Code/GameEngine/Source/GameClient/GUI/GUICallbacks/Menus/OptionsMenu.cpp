@@ -77,6 +77,7 @@
 #include "GameLogic/ScriptEngine.h"
 #include "WWDownload/Registry.h"
 #include "GameClient/MessageBox.h"
+#include "GameClient/SaveLoadFeedback.h"	// TheGXCrashContextRefresh
 
 #include "WW3D2/ww3d.h"
 #include "WW3D2/texturefilter.h"
@@ -1693,6 +1694,9 @@ WindowMsgHandledType OptionsMenuSystem( GameWindow *window, UnsignedInt msg,
 					delete pref;
 					pref = nullptr;
 				}
+				// GeneralsX: The crash log's graphics settings and display are the ones just saved.
+				if (TheGXCrashContextRefresh != nullptr)
+					TheGXCrashContextRefresh(GX_CRASH_REFRESH_NOW);	// the match's frame stays
 
 				comboBoxLANIP = nullptr;
 				comboBoxOnlineIP = nullptr;

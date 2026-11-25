@@ -87,7 +87,7 @@ static Color team1()				{ return GameMakeColor( 111, 168, 240, 255 ); }
 static Color team2()				{ return GameMakeColor( 224, 162, 74, 255 ); }
 
 enum HitKind { H_TAB, H_BODY, H_CARD, H_ROW, H_STARS, H_MAP, H_CHECK, H_PRESET, H_RESET, H_SLIDER, H_HIDEP, H_HIDEDEAD, H_CLOSE,
-	H_BLOCK, H_MUTE, H_KICK, H_TOAST, H_CHIP, H_FOLLOWCAM, H_BARPAGE, H_SCROLL };	///< H_BLOCK: a panel that only keeps clicks off the battlefield under it (panel -1: no dock action);
+	H_BLOCK, H_MUTE, H_KICK, H_TOAST, H_CHIP, H_FOLLOWCAM, H_BARPAGE, H_SCROLL, H_MAPSIZE, H_SWMODE, H_SWSTEP };	///< H_BLOCK: a panel that only keeps clicks off the battlefield under it (panel -1: no dock action);
 								///< H_MUTE / H_KICK: the player board's row buttons (panel -1; id = game slot / player index)
 enum Capture { CAP_NONE, CAP_DOCK, CAP_MAP, CAP_SLIDER, CAP_WORLD, CAP_SCROLL };	///< CAP_WORLD: a spectator's press on the battlefield (a click there inspects)
 enum Action { A_BOARD, A_PLAYERS, A_MAP, A_FOCUS, A_TOAST, A_DISPLAY, A_HIDEDEAD, A_DOCKALL, A_OPDOWN, A_OPUP, A_NEXT, A_PREV, A_DIPLOMACY, A_COUNT };
@@ -186,6 +186,12 @@ static UnicodeString s_general[MAX_SLOTS];
 // ---- per-frame ----------------------------------------------------------------------------------------------------
 static Row s_rows[MAX_SLOTS];
 static Int s_rowCount = 0;
+/// The match's observers, for both Tab boards: lobby slots taken as an observer, in slot order. The name is the lobby's:
+/// every observer slot maps onto the one ReplayObserver Player (PlayerList::assignSlotIndices), whose name is nobody's.
+/// Public - the lobby lists them. Never a follow target: an observer owns nothing to follow.
+struct ObsRow { Int slot; Bool own, left; UnicodeString name; };
+static ObsRow s_obs[MAX_SLOTS];
+static Int s_obsCount = 0;
 static Bool s_twoTeams = FALSE;
 static Int s_blocks[MAX_SLOTS + 1];		///< team blocks in display order (teamBlocks), -1 = the teamless
 static Int s_blockCount = 0;
@@ -209,6 +215,8 @@ static ICoord2D s_worldPress = { 0, 0 };	///< where that battlefield press began
 static Bool s_leftOwned = FALSE;		///< a left-button DOWN we took (a capture): its drag and up are ours even if the HUD hides before it
 static Bool s_rightOwned = FALSE;		///< a right-button DOWN over a player-mode panel was ours: so are its drag and up
 static Rect s_boardRect = { 0, 0, 0, 0 };	///< the player Tab board as drawn this frame (drawPlayerBoard); w 0 = not up (BoardGate)
+static Rect s_boardShown = { 0, 0, 0, 0 };	///< either Tab board as drawn this frame (drawBoard / drawPlayerBoard); w 0 = none. Read by the
+											///< net stats panel next frame (gxSpectatorHudBoardRect), which keeps off it.
 static Int s_boardPress = 0;				///< mouse buttons (1 left, 2 right, 4 middle) pressed on that board and not yet released
 static Hit s_boardPressHit = { { 0, 0, 0, 0 }, -1, 0, -1 };	///< the board hit under the left press BoardGate took (kind -1: none)
 
@@ -386,6 +394,18 @@ static Bool sandboxMatch()
 	if (TheGameLogic != nullptr && (TheGameLogic->isInSkirmishGame() || TheGameLogic->isInSinglePlayerGame()))
 		return TRUE;
 	return TheGameInfo != nullptr && TheGameInfo->getStartVerdict() == GameInfo::START_SANDBOX;
+}
+
+/// HOST CHEATS (Common/GXHostCheats.h): a chip on a board's top edge, its right end at `right`, in every match the lobby
+/// turned them on - so nobody reads the board of a cheat match as an ordinary one. Display only.
+static void drawHostCheatsChip( Int right, Int y )
+{
+	if (TheGameInfo == nullptr || !TheGameInfo->getGxHostCheats())
+		return;
+	DisplayString *t = fixed( "chip.hostcheats", 10, TRUE, L"HOST CHEATS ON" );
+	const Rect r = { right - tw( t ) - S( 24 ), y, tw( t ) + S( 24 ), S( 20 ) };
+	plate( r, TRUE, TRUE );
+	putC( t, r.x + r.w / 2, r.y + (r.h - th( 10 )) / 2, amber() );
 }
 
 static Bool mouseIn( const Rect &r )
@@ -722,6 +742,12 @@ static void applyStage( const std::string &list )
 		else if (item.compare( 0, 6, "hover=" ) == 0) s_forceHover = atoi( item.c_str() + 6 );
 		else if (item.compare( 0, 7, "follow=" ) == 0) s_forceFollow = atoi( item.c_str() + 7 );
 		else if (item.compare( 0, 5, "view=" ) == 0) s_forceView = atoi( item.c_str() + 5 );
+		else if (item.compare( 0, 8, "mapsize=" ) == 0) s_set.minimapSize = clampMinimapSize( atoi( item.c_str() + 8 ) );	// not saved
+		else if (item.compare( 0, 7, "swmode=" ) == 0)		// not saved: the timers' choice in memory only
+		{
+			s_gxSwMode = (GxSwTimersMode)clamp( (Int)GX_SW_TIMERS_ALL, atoi( item.c_str() + 7 ), (Int)GX_SW_TIMERS_OFF );
+			s_gxSwSettingsRead = TRUE;
+		}
 		else if (item.compare( 0, 6, "click=" ) == 0)
 		{
 			std::string xy = item.substr( 6 );		// <x>x<y>: ';' already separates stages (spectator-click)
@@ -875,16 +901,17 @@ static void sampleStatuses()
 		// first frame, with no time. While he is looking at this
 		// screen he has not left.
 		const Bool connected = (hasNetwork && p != ThePlayerList->getLocalPlayer()) ? TheNetwork->isPlayerConnected( slot ) : TRUE;
-		Status st = decideStatus( hasNetwork, connected, gs != nullptr && gs->isHuman(), p->isPlayerActive() );
-		// The first word sticks: a destroyed player who then leaves the game stays "Dead" with his death time.
-		if (s_lastStatus[slot] != STATUS_ALIVE)
-			st = s_lastStatus[slot];
+		// The word sticks once it is not Alive, except Dead -> Left within kQuitGraceFrames (latchStatus): a quitter's
+		// self-destruct lands before his leave is seen, and he reads Left with the time his leave was seen; a player eliminated
+		// long before he leaves keeps Dead and his defeat time. A death with no known time (0) is never promoted.
+		const Int since = (s_lastStatus[slot] == STATUS_DEAD && s_statusFrame[slot] != 0) ? (Int)(frame - s_statusFrame[slot]) : -1;
+		Status st = latchStatus( s_lastStatus[slot], decideStatus( hasNetwork, connected, gs != nullptr && gs->isHuman(), p->isPlayerActive() ), since );
 		for (Int k = 0; k < s_fakeCount; ++k)
 			if (s_fake[k].slot == slot && frame >= s_fake[k].frame)
 				st = s_fake[k].status;
 		// A status already in place at the first look (a replay opened part-way) has no time we saw: 0 = unknown, and no
 		// time stamp is drawn rather than a wrong one.
-		if (st != STATUS_ALIVE && s_lastStatus[slot] == STATUS_ALIVE)
+		if (st != STATUS_ALIVE && st != s_lastStatus[slot])
 			s_statusFrame[slot] = s_seeded ? frame : 0;
 		s_lastStatus[slot] = st;
 	}
@@ -999,6 +1026,23 @@ static void gatherRows()
 			s_rows[i] = sorted[i];
 	}
 
+	// The observers. A live one who is no longer connected has LEFT; a replay cannot say, and the viewer is never gone.
+	s_obsCount = 0;
+	const Bool replay = TheRecorder != nullptr && TheRecorder->isPlaybackMode();
+	const Bool hasNetwork = TheNetwork != nullptr && !replay;
+	const Int localSlot = (TheGameInfo && !replay) ? TheGameInfo->getLocalSlotNum() : -1;
+	for (Int slot = 0; TheGameInfo != nullptr && slot < MAX_SLOTS; ++slot)
+	{
+		const GameSlot *gs = TheGameInfo->getConstSlot( slot );
+		if (gs == nullptr || !gs->isOccupied() || !gs->isObserver())		// both forms: the lobby's sentinel, a started match's template
+			continue;
+		ObsRow &o = s_obs[s_obsCount++];
+		o.slot = slot;
+		o.own = slot == localSlot;
+		o.left = hasNetwork && !o.own && !TheNetwork->isPlayerConnected( slot );
+		o.name = gs->getName();
+	}
+
 	if (recountNow && spectator)
 		if (Player *f = followedPlayer())
 		{
@@ -1009,6 +1053,19 @@ static void gatherRows()
 }
 
 static Bool visible( const Row &r ) { return rowVisible( s_hidden[r.slot], r.status, s_set.hideDead ); }
+static Bool obsVisible( const ObsRow &o ) { return rowVisible( FALSE, o.left ? STATUS_LEFT : STATUS_ALIVE, s_set.hideDead ); }
+static Int obsVisibleRows( Int *watching = nullptr )
+{
+	Int n = 0, w = 0;
+	for (Int i = 0; i < s_obsCount; ++i)
+	{
+		n += obsVisible( s_obs[i] ) ? 1 : 0;
+		w += s_obs[i].left ? 0 : 1;
+	}
+	if (watching)
+		*watching = w;
+	return n;
+}
 
 static Bool inBlock( const Row &r, Int block ) { return (r.team < 0 ? -1 : r.team) == s_blocks[block]; }
 static Int blockVisibleRows( Int block )
@@ -1180,6 +1237,8 @@ static Bool retailClicks()
 
 /// A modal window (a scripted popup) is up: the battlefield behind it inspects nothing (spectator-click).
 static Bool modalUp() { return TheWindowManager != nullptr && TheWindowManager->winGetModal() != nullptr; }
+/// The outcome of a network match is on screen: Esc opens the quit menu (QuitMenu.cpp canOpenQuitMenu), nothing else is live.
+static Bool gameOver() { return TheGameLogic->isInMultiplayerGame() && TheScriptEngine != nullptr && TheScriptEngine->isGameEnding(); }
 
 /// What a spectator's click shows of an object, by retail's observer-portrait rules (ControlBar::setPortraitByObject): a
 /// disguised enemy is its disguise and the player it pretends to be. *tt = the template to show; returns the owner to show.
@@ -1953,7 +2012,9 @@ static void mapHome()
 		mh = (Int)ext.height();
 	}
 	const Int pad = S( 6 );
-	const Rect fit = fitMinimap( mw, mh, S( 560 ) - 2 * pad, S( 430 ) - 2 * pad );
+	Int boxW = 0, boxH = 0;
+	minimapBox( s_set.minimapSize, boxW, boxH );		// the customise panel's SMALL / MEDIUM / LARGE
+	const Rect fit = fitMinimap( mw, mh, S( (Real)boxW ) - 2 * pad, S( (Real)boxH ) - 2 * pad );
 	s_mapHome.w = fit.w + 2 * pad;
 	s_mapHome.h = fit.h + 2 * pad;
 	s_mapHome.x = 0;
@@ -2261,7 +2322,9 @@ static void drawObjectBand( const Rect &b, Object *o )
 		return ownerRow != nullptr ? hudName( op ) : UnicodeString( L"NEUTRAL" ); } ), tx, oy, ownerRow != nullptr ? ownerRow->textColor : dim() );
 	const BodyModuleInterface *body = o->getBodyModule();
 	const Int hp = body != nullptr ? (Int)(body->getHealth() + 0.5f) : 0, hpMax = body != nullptr ? (Int)(body->getMaxHealth() + 0.5f) : 0;
-	const Bool building = o->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION );
+	// A negative percent is CONSTRUCTION_COMPLETE left under the bit (BuildAssistant::buildObjectNow): no build to show, the
+	// panel reads as a finished structure (as Drawable::drawConstructPercent), never "BUILDING -1%" over a negative bar.
+	const Bool building = o->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) && o->getConstructionPercent() >= 0.0f;
 	const Int pct = building ? (Int)o->getConstructionPercent() : 0;
 	const Int by = oy + th( 12 ) + S( 12 ), bw = S( 240 ), bh = S( 8 );
 	fill( tx, by, bw, bh, navyDeep( 255 ) );
@@ -2569,33 +2632,57 @@ static void drawFocus( const Rect &mapRect )
 // ---------------------------------------------------------------------------------------------------------------------
 // B3: the Tab scoreboard
 // ---------------------------------------------------------------------------------------------------------------------
-enum Col { C_STRIPE, C_PORTRAIT, C_PLAYER, C_GENERAL, C_CASH, C_INCOME, C_UNITS, C_BLDGS, C_KD, C_RANK, C_XP, C_POWER, C_STATUS, C_COUNT };
-static const Int kColW[C_COUNT] = { 6, 36, 170, 120, 84, 96, 56, 56, 50, 84, 124, 84, 118 };
+// PING and FPS exist in a network match only (a replay or a skirmish has no peers to measure).
+enum Col { C_STRIPE, C_PORTRAIT, C_PLAYER, C_GENERAL, C_CASH, C_INCOME, C_UNITS, C_BLDGS, C_KD, C_RANK, C_XP, C_POWER, C_STATUS,
+	C_PING, C_FPS, C_COUNT };
+static const Int kColW[C_COUNT] = { 6, 36, 170, 120, 84, 96, 56, 56, 50, 84, 124, 84, 118, 60, 50 };
 static const wchar_t *const kColHead[C_COUNT] = { L"", L"", L"PLAYER", L"GENERAL", L"CASH", L"INCOME/MIN", L"UNITS", L"BLDGS",
-	L"K/D", L"RANK", L"XP", L"POWER USED", L"STATUS" };
-static const Bool kColRight[C_COUNT] = { FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE };
+	L"K/D", L"RANK", L"XP", L"POWER USED", L"STATUS", L"PING", L"FPS" };
+/// A head wider than its column runs into the one before it (800x600: the 7 px floor of font() keeps the heads from shrinking
+/// with the 0.56x columns, so "POWER USED" met "XP" as "XPPOWER USED"; 24/11). Then this shorter head.
+static const wchar_t *const kColHeadShort[C_COUNT] = { L"", L"", L"PLAYER", L"GEN.", L"CASH", L"INCOME", L"UNITS", L"BLDGS",
+	L"K/D", L"RANK", L"XP", L"POWER", L"STATUS", L"PING", L"FPS" };
+static const Bool kColRight[C_COUNT] = { FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE, TRUE, TRUE };
+
+/// The PING / FPS cells and the column heads' tips, shared with the player board (defined beside it, below).
+struct NetCells { Bool net, iRoute, refresh; Int localSlot, routerSlot, localPing; };
+static NetCells netCellsFrame();
+static void drawNetCells( const NetCells &nc, Int slot, Bool own, Int pingRight, Int fpsRight, Int y );
+static void drawNetDashes( Int pingRight, Int fpsRight, Int y );
+static void netHeadTips( DisplayString *ping, Int pingRight, DisplayString *fps, Int fpsRight, Int y, Int h );
+static void drawBoardTip();
+static Bool slotHuman( Int slot );
 
 static Int s_hoverSlot = -1;
 static Rect s_hoverAnchor = { 0, 0, 0, 0 };
 
 static void drawBoard()
 {
-	Int colX[C_COUNT], x = S( 22 );
-	for (Int c = 0; c < C_COUNT; ++c)
+	const Bool netCols = TheNetwork != nullptr;
+	Int colX[C_COUNT], x = 0;
+	// Every column is ~1380 1080p px wide, more than a 5:4 screen (1280x1024) holds: there the optional XP column goes first.
+	for (Bool xp = s_set.show[SHOW_XP], again = TRUE; again; xp = FALSE)
 	{
-		if (c == C_XP && !s_set.show[SHOW_XP])
+		x = S( 22 );
+		for (Int c = 0; c < C_COUNT; ++c)
 		{
-			colX[c] = -1;
-			continue;
+			if ((c == C_XP && !xp) || ((c == C_PING || c == C_FPS) && !netCols))
+			{
+				colX[c] = -1;
+				continue;
+			}
+			colX[c] = x;
+			x += S( (Real)kColW[c] ) + S( 10 );
 		}
-		colX[c] = x;
-		x += S( (Real)kColW[c] ) + S( 10 );
+		again = xp && x + S( 30 ) > s_W;		// + the right edge and a scroll bar
 	}
-	Int shown = 0;
+	Int shown = 0, watching = 0;
 	for (Int i = 0; i < s_rowCount; ++i)
 		shown += visible( s_rows[i] ) ? 1 : 0;
+	const Int obsShown = obsVisibleRows( &watching );
+	shown += obsShown;
 	const Int rh = S( shown > 12 ? 38 : 44 ), headH = S( 28 ), teamH = S( 32 ), footH = S( 30 );
-	const Int chrome = headH + max( 1, s_blockCount ) * teamH + footH;
+	const Int chrome = headH + (max( 1, s_blockCount ) + (obsShown > 0 ? 1 : 0)) * teamH + footH;
 	listPrepare( shown, rh, s_H - S( 48 ) - chrome, 0 );
 	const Int sbW = s_listShown < shown ? S( 18 ) : 0;
 	const Int W = x + S( 12 ) + sbW, H = chrome + s_listShown * rh;
@@ -2603,20 +2690,31 @@ static void drawBoard()
 	const Rect b = placed( home, PANEL_BOARD );
 	plate( b, FALSE, TRUE );
 	addHit( b, H_BODY, 0, PANEL_BOARD );
+	// With the strip above the plate: the SCOREBOARD tab, CLOSE and the HOST CHEATS chip draw there (b.y - S(21), S(20) high) after
+	// the net stats panel, which steps aside while this rect reaches it.
+	s_boardShown = Rect{ b.x, b.y - S( 21 ), b.w, b.h + S( 21 ) };
 	if (sbW > 0)
 		s_listBox = b;
 
 	Int y = b.y + S( 8 );
+	DisplayString *heads[C_COUNT] = {};
 	for (Int c = 0; c < C_COUNT; ++c)
 		if (colX[c] >= 0 && kColHead[c][0])
 		{
 			DisplayString *h = txt( "b.head", c, 10, TRUE, 0, [c]() { return UnicodeString( kColHead[c] ); } );
+			if (h && h->getWidth() > S( (Real)kColW[c] ))		// measured on the full head's own string, so it never flips back
+				h = txt( "b.heads", c, 10, TRUE, 0, [c]() { return UnicodeString( kColHeadShort[c] ); } );
+			heads[c] = h;
 			const Int cx = b.x + colX[c];
 			if (kColRight[c])
 				putR( h, cx + S( (Real)kColW[c] ), y, label() );
 			else
 				put( h, cx, y, label() );
 		}
+	auto colRight = [&]( Int c ) { return b.x + colX[c] + S( (Real)kColW[c] ); };
+	if (netCols)
+		netHeadTips( heads[C_PING], colRight( C_PING ), heads[C_FPS], colRight( C_FPS ), b.y, headH );
+	const NetCells nc = netCellsFrame();
 	y = b.y + headH;
 	fill( b.x + S( 12 ), y - S( 2 ), b.w - S( 24 ), 1, steelDim() );
 
@@ -2760,6 +2858,63 @@ static void drawBoard()
 				box( t, left ? amber() : red() );
 				put( tag, t.x + S( 6 ), t.y + S( 1 ), left ? amber() : red() );
 			}
+			else
+			{
+				// A STATUS column that is empty for every living player read as broken to wh1ter0se (23/11, a 6-player
+				// board, all alive, "STATUS is EMPTY"). A plain dim word fills it; DEAD and LEFT keep their boxed tags, so they still
+				// stand out from a column of ALIVE.
+				putR( fixed( "tag.alive", 13, FALSE, L"ALIVE" ), b.x + colX[C_STATUS] + S( (Real)kColW[C_STATUS] ), cy + S( 1 ), dim() );
+			}
+			if (netCols)
+			{
+				if (slotHuman( r.slot ))
+					drawNetCells( nc, r.slot, r.own, colRight( C_PING ), colRight( C_FPS ), y + (rh - th( 14 )) / 2 );
+				else
+					drawNetDashes( colRight( C_PING ), colRight( C_FPS ), y + (rh - th( 14 )) / 2 );		// an AI has no ping and no fps
+			}
+			y += rh;
+		}
+	}
+
+	// The observers: a name, its PING and FPS, LEFT once gone. No economy columns, and no row hit - nothing to follow.
+	if (obsShown > 0 && !(sbW > 0 && (obsShown <= skip || room == 0)))
+	{
+		fill( b.x + S( 6 ), y, b.w - S( 12 ) - sbW, teamH - S( 4 ), GameMakeColor( 111, 168, 240, 28 ) );
+		const Int ty = y + (teamH - S( 4 ) - th( 12 )) / 2;
+		put( fixed( "blk.obs", 12, TRUE, L"OBSERVERS" ), b.x + S( 18 ), ty, accent() );
+		putR( txt( "b.obsn", 0, 12, TRUE, watching, [watching]() { UnicodeString u; u.format( L"%d WATCHING", watching ); return u; } ),
+			b.x + b.w - S( 20 ) - sbW, ty, white() );
+		y += teamH;
+		for (Int i = 0; i < s_obsCount; ++i)
+		{
+			const ObsRow &o = s_obs[i];
+			if (!obsVisible( o ))
+				continue;
+			if (skip > 0)
+			{
+				--skip;
+				continue;
+			}
+			if (room == 0)
+				continue;
+			--room;
+			const Int cy = y + (rh - th( 15 )) / 2;
+			const Int nameW = colX[C_CASH] - colX[C_PLAYER] - S( o.own ? 56 : 20 ), slot = o.slot;
+			const UnicodeString nm = o.name;
+			DisplayString *n = txt( "b.oname", slot, 15, TRUE, nameW, [nm, nameW]() { return ellipsize( nm, 15, TRUE, nameW, nullptr ); } );
+			put( n, b.x + colX[C_PLAYER], cy, o.left ? dim() : label() );
+			if (o.own)
+				put( fixed( "pb.you", 10, TRUE, L"YOU" ), b.x + colX[C_PLAYER] + tw( n ) + S( 8 ), cy + S( 3 ), accent() );
+			if (o.left)
+			{
+				DisplayString *tag = fixed( "tag.left", 13, TRUE, L"LEFT" );
+				const Rect t = { colRight( C_STATUS ) - tw( tag ) - S( 10 ), cy + S( 1 ), tw( tag ) + S( 12 ), th( 13 ) + S( 3 ) };
+				fill( t, GameMakeColor( 120, 86, 16, 230 ) );
+				box( t, amber() );
+				put( tag, t.x + S( 6 ), t.y + S( 1 ), amber() );
+			}
+			if (netCols)
+				drawNetCells( nc, slot, o.own, colRight( C_PING ), colRight( C_FPS ), y + (rh - th( 14 )) / 2 );
 			y += rh;
 		}
 	}
@@ -2786,6 +2941,8 @@ static void drawBoard()
 	arrow( cr.x + S( 12 ), cr.y + cr.h / 2, S( 4 ), TRUE, white() );
 	arrow( cr.x + cr.w - S( 12 ), cr.y + cr.h / 2, S( 4 ), TRUE, white() );
 	addHit( cr, H_CLOSE, 0, PANEL_BOARD );
+	drawHostCheatsChip( cr.x - S( 8 ), cr.y );
+	drawBoardTip();
 }
 
 static void drawHoverCard()
@@ -2870,6 +3027,24 @@ static Bool presetMatches( Preset p )
 	return TRUE;
 }
 
+/// The launcher's superweapon timers (its General page: Options.ini SuperweaponTimers / SuperweaponTimerSoonSeconds), set from this
+/// panel: InGameUI's countdowns read the two values below, so the change shows at once; written as the launcher writes them, so
+/// either shows the other's choice. A player sets them in the launcher; the choice is the same for both.
+static void setSwTimers( Int mode, Int soonSeconds )
+{
+	static const char *const kWords[3] = { "all", "soon", "off" };		// gxSwTimersModeParse's words
+	s_gxSwMode = (GxSwTimersMode)clamp( (Int)GX_SW_TIMERS_ALL, mode, (Int)GX_SW_TIMERS_OFF );
+	s_gxSwSoonSeconds = clamp( (Int)kGxSwTimerSoonMin, soonSeconds, (Int)kGxSwTimerSoonMax );
+	s_gxSwSettingsRead = TRUE;
+	OptionPreferences pref;		// as setFollowCamera, and OptionsMenu's Accept (saveOptions)
+	pref["SuperweaponTimers"] = kWords[s_gxSwMode];
+	AsciiString n;
+	n.format( "%d", s_gxSwSoonSeconds );
+	pref["SuperweaponTimerSoonSeconds"] = n;
+	pref.write();
+	fprintf( stderr, "[GXSPEC] swtimers=%s soon=%d f=%u\n", kWords[s_gxSwMode], s_gxSwSoonSeconds, TheGameLogic ? TheGameLogic->getFrame() : 0u );
+}
+
 static void drawDisplayPanel()
 {
 	const Int playerRows = (s_rowCount + 1) / 2;
@@ -2919,6 +3094,27 @@ static void drawDisplayPanel()
 	for (Int i = 0; i < (Int)ARRAY_SIZE( panels ); ++i)
 		checkbox( c1, y + i * S( 22 ), s_set.show[panels[i]], txt( "d.panel", i, 13, FALSE, 0, [i]() { return UnicodeString( panelText[i] ); } ),
 			H_CHECK, panels[i], colW );
+	// The minimap's size, on its own row's right: the presets' look, the chosen one lit. Added after the row's checkbox, so
+	// these win the click (hitAt takes the newest).
+	{
+		static const wchar_t *const sizeText[MINIMAP_SIZE_COUNT] = { L"SMALL", L"MEDIUM", L"LARGE" };
+		Int mapRow = 0;
+		while (panels[mapRow] != SHOW_MINIMAP)
+			++mapRow;
+		const Int ch = S( 18 ), cy = y + mapRow * S( 22 ) + (S( 22 ) - ch) / 2;
+		Int cx = r.x + r.w - S( 22 );		// the panel's right margin, as RESET and the opacity figure
+		for (Int k = MINIMAP_SIZE_COUNT - 1; k >= 0; --k)
+		{
+			DisplayString *t = txt( "d.mapsz", k, 10, TRUE, 0, [k]() { return UnicodeString( sizeText[k] ); } );
+			const Rect b = { cx - tw( t ) - S( 16 ), cy, tw( t ) + S( 16 ), ch };
+			const Bool on = s_set.minimapSize == k;
+			fill( b, on ? GameMakeColor( 50, 96, 170, 255 ) : (mouseIn( b ) ? GameMakeColor( 34, 62, 108, 255 ) : navyDeep( 255 )) );
+			box( b, on ? accent() : steelDim() );
+			putC( t, b.x + b.w / 2, b.y + (b.h - th( 10 )) / 2, on || s_set.show[SHOW_MINIMAP] ? white() : dim() );
+			addHit( b, H_MAPSIZE, k, PANEL_DISPLAY );
+			cx = b.x - S( 4 );
+		}
+	}
 	y += (Int)ARRAY_SIZE( panels ) * S( 22 ) + S( 10 );
 
 	// Players: hide all dead ones, or specific ones. Specific hides last for this match only:
@@ -2940,6 +3136,53 @@ static void drawDisplayPanel()
 		fill( cx + S( 14 ) + S( 8 ) + tw( nm ) + S( 6 ), cy + S( 7 ), S( 8 ), S( 8 ), pr.color );
 	}
 	y += playerRows * S( 22 ) + S( 10 );
+
+	// Superweapon timers, the launcher's two settings: which countdowns show (top right), and what "about to fire" means. The
+	// seconds are live only for ABOUT TO FIRE, as in the launcher.
+	if (!s_gxSwSettingsRead)
+		gxSwTimersReadSettings();
+	put( fixed( "d.sw", 10, TRUE, L"SUPERWEAPON TIMERS" ), c0, y, label() );
+	const Bool soonLive = s_gxSwMode == GX_SW_TIMERS_SOON;
+	put( fixed( "d.swsoon", 10, TRUE, L"ABOUT TO FIRE MEANS" ), c1, y, soonLive ? label() : dim() );
+	y += th( 10 ) + S( 4 );
+	{
+		static const wchar_t *const modeText[3] = { L"ALL", L"ABOUT TO FIRE", L"OFF" };
+		Int sx = c0;
+		for (Int m = 0; m < 3; ++m)
+		{
+			DisplayString *t = txt( "d.swm", m, 11, TRUE, 0, [m]() { return UnicodeString( modeText[m] ); } );
+			const Rect b = { sx, y, tw( t ) + S( 28 ), S( 24 ) };
+			const Bool on = (Int)s_gxSwMode == m;
+			fill( b, on ? GameMakeColor( 50, 96, 170, 255 ) : (mouseIn( b ) ? GameMakeColor( 34, 62, 108, 255 ) : navyDeep( 255 )) );
+			box( b, on ? accent() : steelDim() );
+			putC( t, b.x + b.w / 2, b.y + (b.h - th( 11 )) / 2, white() );
+			addHit( b, H_SWMODE, m, PANEL_DISPLAY );
+			sx = b.x + b.w + S( 8 );
+		}
+		// - 60 s +: ten seconds a click, 10..600 (GXSuperweaponTimers.h)
+		const Int bw = S( 24 ), vw = S( 64 );
+		const Int sec = s_gxSwSoonSeconds;
+		const Rect minus = { c1, y, bw, S( 24 ) }, value = { c1 + bw, y, vw, S( 24 ) }, plus = { c1 + bw + vw, y, bw, S( 24 ) };
+		fill( value, navyDeep( 255 ) );
+		box( value, steelDim() );
+		putC( txt( "d.swsec", 0, 13, TRUE, sec, [sec]() { UnicodeString u; u.format( L"%d s", sec ); return u; } ),
+			value.x + value.w / 2, value.y + (value.h - th( 13 )) / 2, soonLive ? white() : dim() );
+		const Rect steps[2] = { minus, plus };
+		for (Int k = 0; k < 2; ++k)
+		{
+			const Rect &b = steps[k];
+			const Bool can = soonLive && (k == 0 ? sec > kGxSwTimerSoonMin : sec < kGxSwTimerSoonMax);
+			fill( b, can && mouseIn( b ) ? GameMakeColor( 34, 62, 108, 255 ) : navyDeep( 255 ) );
+			box( b, can ? steelDim() : faded( steelDim() ) );
+			const Color gc = can ? white() : dim();
+			fill( b.x + S( 7 ), b.y + b.h / 2 - S( 1 ), b.w - S( 14 ), S( 2 ), gc );		// the minus, and the plus's bar
+			if (k == 1)
+				fill( b.x + b.w / 2 - S( 1 ), b.y + S( 7 ), S( 2 ), b.h - S( 14 ), gc );
+			if (can)
+				addHit( b, H_SWSTEP, k == 0 ? -1 : 1, PANEL_DISPLAY );
+		}
+	}
+	y += S( 24 ) + S( 14 );
 
 	// Opacity slider, 25..100.
 	put( fixed( "d.op", 10, TRUE, L"PANEL OPACITY" ), c0, y, label() );
@@ -3891,6 +4134,13 @@ static Bool slotConnected( Int slot )
 	return TheNetwork != nullptr && TheNetwork->isPlayerConnected( slot );
 }
 
+/// A human's row (or one GX_PLAYERUI_SHOW human= draws as one): the rows that have a PING and an FPS.
+static Bool slotHuman( Int slot )
+{
+	const GameSlot *gs = TheGameInfo ? TheGameInfo->getConstSlot( slot ) : nullptr;
+	return gs != nullptr && (gs->isHuman() || (slot >= 0 && slot < MAX_SLOTS && s_fakeHuman[slot]));
+}
+
 // ---- VOTE-KICK. The vote itself is B . vote-kick's (GameClient/GXVoteKick.h, GXVoteKickHud.inl): the board's KICK button
 // asks gxVoteKickCanStart (every rule - live multiplayer match, living voters, cooldown, running vote, at least three players -
 // and the tooltip's reason) and starts the vote with gxVoteKickStart. The column exists in a network match only (never in
@@ -3899,13 +4149,79 @@ static Bool kickAvailable() { return TheNetwork != nullptr && TheGameLogic != nu
 static Bool kickCanStart( Int playerIndex, UnicodeString *whyNot ) { return gxVoteKickCanStart( playerIndex, whyNot ); }
 static void kickStart( Int playerIndex ) { gxVoteKickStart( playerIndex ); }
 
+/// PING and FPS for one human row, on either Tab board. Shown once a second: the last value is held between refreshes, so
+/// the colour follows the shown value, and a board not drawn for 1.5 s (Tab was up) refreshes at once. "--" = no figure
+/// here; a figure that stopped arriving has already expired (getPeerPingMs, getSlotAverageFPS), so none is shown frozen.
+static Int s_heldPing[MAX_SLOTS], s_heldFps[MAX_SLOTS];
+static NetCells netCellsFrame()
+{
+	static UnsignedInt s_heldAt = 0, s_heldDrawn = 0;
+	static Bool s_heldInit = FALSE;
+	if (!s_heldInit)
+	{
+		s_heldInit = TRUE;
+		for (Int i = 0; i < MAX_SLOTS; ++i)
+			s_heldPing[i] = s_heldFps[i] = -2;		// -2 = never taken: a row that turns human mid-second is read at once
+	}
+	NetCells nc;
+	nc.net = TheNetwork != nullptr;
+	nc.localSlot = nc.net ? (Int)TheNetwork->getLocalPlayerID() : -1;
+	nc.routerSlot = nc.net ? TheNetwork->getPacketRouterSlot() : -1;
+	nc.iRoute = nc.net && nc.routerSlot >= 0 && nc.routerSlot == nc.localSlot;
+	nc.localPing = nc.net && nc.localSlot >= 0 ? TheNetwork->getPeerPingMs( nc.localSlot ) : -1;
+	const UnsignedInt nowMs = timeGetTime();
+	nc.refresh = s_heldAt == 0 || nowMs - s_heldDrawn > 1500 || nowMs - s_heldAt >= 1000;
+	if (nc.refresh)
+		s_heldAt = nowMs;
+	s_heldDrawn = nowMs;
+	return nc;
+}
+
+static void drawNetCells( const NetCells &nc, Int slot, Bool own, Int pingRight, Int fpsRight, Int y )
+{
+	if (nc.refresh || s_heldPing[slot] == -2)
+		s_heldPing[slot] = pingShown( nc.net ? TheNetwork->getPeerPingMs( slot ) : -1, slot == nc.routerSlot, nc.iRoute, nc.localPing );
+	const Int ping = s_heldPing[slot];
+	putR( ping >= 0 ? txt( "pb.ping", slot, 14, TRUE, ping, [ping]() { UnicodeString u; u.format( L"%d ms", ping ); return u; } ) : fixed( "pb.nping", 14, TRUE, L"--" ),
+		pingRight, y, qualityColor( pingClass( ping ) ) );
+	// A player who has gone keeps his last average in the router's table: not shown once he is no longer connected.
+	if (nc.refresh || s_heldFps[slot] == -2 || own)		// your own row: the top-left readout's number, as it changes
+		s_heldFps[slot] = fpsShown( own, gxOwnFps(),
+			(nc.net && slotConnected( slot )) ? TheNetwork->getSlotAverageFPS( slot ) : -1 );
+	const Int fps = s_heldFps[slot];
+	DisplayString *f = fps < 0 ? fixed( "pb.nfps", 14, TRUE, L"--" )
+		: fpsAtCap( own, fps ) ? txt( "pb.fpsup", slot, 14, TRUE, fps, [fps]() { UnicodeString u; u.format( L"%d+", fps ); return u; } )
+		: number( "pb.fps", slot, 14, TRUE, fps );
+	putR( f, fpsRight, y, qualityColor( fpsClass( fps ) ) );
+}
+
+/// An AI's PING and FPS cells on either board: a dash each, so the column never reads as a figure that failed to arrive
+/// ("--" is a human whose figure is not known here). wh1ter0se asked for the dash.
+static void drawNetDashes( Int pingRight, Int fpsRight, Int y )
+{
+	putR( fixed( "pb.aidash", 14, TRUE, L"-" ), pingRight, y, dim() );
+	putR( fixed( "pb.aidash", 14, TRUE, L"-" ), fpsRight, y, dim() );
+}
+
+/// The two column heads' hover tips, the same words on both boards.
+static void netHeadTips( DisplayString *ping, Int pingRight, DisplayString *fps, Int fpsRight, Int y, Int h )
+{
+	const Rect pr = { pingRight - tw( ping ), y, tw( ping ), h }, fr = { fpsRight - tw( fps ), y, tw( fps ), h };
+	if (mouseIn( pr ))
+		boardTip( L"Round trip to the host, in ms", pr, 0 );
+	else if (mouseIn( fr ))
+		boardTip( L"Frames drawn per second. Your row: this PC, as top left. Others: their own row's figure, every 5 s through the host.", fr, 0 );
+}
+
 /// The player Tab board: ME in full at the top (all of it my own), then every player as retail's Diplomacy screen shows
 /// him - name, general, team, Dead/Left with the time. The rows never draw a number: gatherRows gave them none.
 static void drawPlayerBoard( const Row *me )
 {
-	Int shown = 0;
+	Int shown = 0, watching = 0;
 	for (Int i = 0; i < s_rowCount; ++i)
 		shown += visible( s_rows[i] ) ? 1 : 0;
+	const Int obsShown = obsVisibleRows( &watching );
+	shown += obsShown;
 	const Bool kick = kickAvailable();
 	const Int rh = S( s_blockCount > 2 ? 30 : (shown > 12 ? 32 : 36) ), heroH = S( 132 ), teamH = S( 30 ), footH = S( 30 );
 	const Int colH = S( 24 );
@@ -3930,7 +4246,7 @@ static void drawPlayerBoard( const Row *me )
 					ownAt = seen;
 				++seen;
 			}
-	const Int chrome = S( 10 ) + heroH + S( 6 ) + colH + max( 1, s_blockCount ) * teamH + footH;
+	const Int chrome = S( 10 ) + heroH + S( 6 ) + colH + (max( 1, s_blockCount ) + (obsShown > 0 ? 1 : 0)) * teamH + footH;
 	// A list that has to scroll anyway counts its rows from under the band and its PLAYERS tab, so it is never placed over them.
 	const Int underBand = s_barHome.y + s_barHome.h + S( 26 );
 	Int roomPx = limit - S( 40 ) - chrome;
@@ -3950,6 +4266,7 @@ static void drawPlayerBoard( const Row *me )
 		s_listBox = b;
 	addHit( b, H_BLOCK, 0, -1 );		// a click on the board is not a click on the ground under it
 	s_boardRect = b;					// ...nor on a retail window under it: BoardGate
+	s_boardShown = Rect{ b.x, b.y - S( 21 ), b.w, b.h + S( 21 ) };	// with the HOST CHEATS chip's strip above the plate
 
 	Int y = b.y + S( 10 );
 	if (me)
@@ -4045,36 +4362,15 @@ static void drawPlayerBoard( const Row *me )
 		put( fixed( "pb.c.name", 10, TRUE, L"PLAYER" ), b.x + S( X_NAME ), hy, label() );
 		put( fixed( "pb.c.gen", 10, TRUE, L"GENERAL" ), b.x + S( X_GEN ), hy, label() );
 		put( fixed( "pb.c.st", 10, TRUE, L"STATUS" ), b.x + S( X_STATUS ), hy, label() );
-		DisplayString *ph = fixed( "pb.c.ping", 10, TRUE, L"PING" );
+		DisplayString *ph = fixed( "pb.c.ping", 10, TRUE, L"PING" ), *fh = fixed( "pb.c.fps", 10, TRUE, L"FPS" );
 		putR( ph, b.x + S( R_PING ), hy, label() );
-		putR( fixed( "pb.c.fps", 10, TRUE, L"FPS" ), b.x + S( R_FPS ), hy, label() );
-		const Rect pr = { b.x + S( R_PING ) - tw( ph ), y, tw( ph ), colH };
-		if (mouseIn( pr ))
-			boardTip( L"Round trip to the host, in ms", pr );
+		putR( fh, b.x + S( R_FPS ), hy, label() );
+		netHeadTips( ph, b.x + S( R_PING ), fh, b.x + S( R_FPS ), y, colH );
 	}
 	y += colH;
 	const Int listTop = y;
 	const Int myTeam = me ? me->team : -1;
-	const Bool net = TheNetwork != nullptr;
-	const Int localSlot = net ? (Int)TheNetwork->getLocalPlayerID() : -1, routerSlot = net ? TheNetwork->getPacketRouterSlot() : -1;
-	const Bool iRoute = net && routerSlot >= 0 && routerSlot == localSlot;
-	// PING and FPS are shown once a second: the last value is held between
-	// refreshes, so the colour follows the shown value. A board not drawn for 1.5 s (Tab was up) refreshes at once.
-	static Int s_heldPing[MAX_SLOTS], s_heldFps[MAX_SLOTS];
-	static UnsignedInt s_heldAt = 0, s_heldDrawn = 0;
-	static Bool s_heldInit = FALSE;
-	if (!s_heldInit)
-	{
-		s_heldInit = TRUE;
-		for (Int i = 0; i < MAX_SLOTS; ++i)
-			s_heldPing[i] = s_heldFps[i] = -2;		// -2 = never taken: a row that turns human mid-second is read at once
-	}
-	const UnsignedInt nowMs = timeGetTime();
-	const Bool refreshFigures = s_heldAt == 0 || nowMs - s_heldDrawn > 1500 || nowMs - s_heldAt >= 1000;
-	if (refreshFigures)
-		s_heldAt = nowMs;
-	s_heldDrawn = nowMs;
-	const Int localPing = net && localSlot >= 0 ? TheNetwork->getPeerPingMs( localSlot ) : -1;
+	const NetCells nc = netCellsFrame();
 	Int band = 0;
 	Int skip = s_listFirst, room = s_listShown;		// rows scrolled away above, rows still to draw
 	for (Int block = 0; block < s_blockCount; ++block)
@@ -4153,6 +4449,8 @@ static void drawPlayerBoard( const Row *me )
 					put( txt( "pb.time", r.slot, 13, FALSE, (Int)fr, [fr]() { return clockText( fr ); } ), t.x + t.w + S( 8 ), sy, dim() );
 				}
 			}
+			else
+				put( fixed( "tag.alive", 13, FALSE, L"ALIVE" ), b.x + S( X_STATUS ), sy, dim() );		// see drawBoard: an empty column reads as broken
 			// An ally's row: hovering it shows what he bought (the hover card, same view as my own stars). Allies only.
 			if (r.ally && (mouseIn( Rect{ b.x, y, b.w, rh } ) || r.slot == s_pAllyHover))
 			{
@@ -4160,24 +4458,15 @@ static void drawPlayerBoard( const Row *me )
 				s_hoverAnchor = Rect{ b.x + S( X_GEN ), y, S( 120 ), rh };
 				box( Rect{ b.x + S( 4 ), y + 1, b.w - S( 8 ), rh - 2 }, accent() );
 			}
-			// PING to the host for every human (public, as retail Diplomacy shows it); FPS mine, everyone's only on the host.
-			// "--" = not known here. AI rows have neither and leave the cells empty.
+			// PING to the host for every human (public, as retail Diplomacy shows it); FPS mine and, as the host last published
+			// them, everyone else's. "--" = not known here. AI rows have neither: a dash each.
 			const GameSlot *gs = TheGameInfo ? TheGameInfo->getConstSlot( r.slot ) : nullptr;
 			const Bool human = gs != nullptr && (gs->isHuman() || s_fakeHuman[r.slot]);
+			if (!human)
+				drawNetDashes( b.x + S( R_PING ), b.x + S( R_FPS ), sy );
 			if (human)
 			{
-				if (refreshFigures || s_heldPing[r.slot] == -2)
-					s_heldPing[r.slot] = pingShown( net ? TheNetwork->getPeerPingMs( r.slot ) : -1, r.slot == routerSlot, iRoute, localPing );
-				const Int ping = s_heldPing[r.slot];
-				putR( ping >= 0 ? txt( "pb.ping", r.slot, 14, TRUE, ping, [ping]() { UnicodeString u; u.format( L"%d ms", ping ); return u; } ) : fixed( "pb.nping", 14, TRUE, L"--" ),
-					b.x + S( R_PING ), sy, qualityColor( pingClass( ping ) ) );
-				// A player who has gone keeps his last average in the router's table: not shown once he is no longer
-				// connected.
-				if (refreshFigures || s_heldFps[r.slot] == -2)
-					s_heldFps[r.slot] = fpsShown( r.own, (Int)(TheDisplay->getAverageFPS() + 0.5f),
-						(net && slotConnected( r.slot )) ? TheNetwork->getSlotAverageFPS( r.slot ) : -1 );
-				const Int fps = s_heldFps[r.slot];
-				putR( fps >= 0 ? number( "pb.fps", r.slot, 14, TRUE, fps ) : fixed( "pb.nfps", 14, TRUE, L"--" ), b.x + S( R_FPS ), sy, qualityColor( fpsClass( fps ) ) );
+				drawNetCells( nc, r.slot, r.own, b.x + S( R_PING ), b.x + S( R_FPS ), sy );
 				if (mayMute( human, r.own, r.status != STATUS_LEFT && slotConnected( r.slot ) ))
 				{
 					const Rect mb = { b.x + S( X_MUTE ), y + S( 6 ), S( W_MUTE ), rh - S( 12 ) };
@@ -4206,11 +4495,54 @@ static void drawPlayerBoard( const Row *me )
 			y += rh;
 		}
 	}
+
+	// The observers, as on the spectator's board: a name, PING and FPS, LEFT once gone; no mute, no kick.
+	if (obsShown > 0 && !(sbW > 0 && (obsShown <= skip || room == 0)))
+	{
+		const Int ty = y + (teamH - th( 12 )) / 2;
+		put( fixed( "blk.obs", 12, TRUE, L"OBSERVERS" ), b.x + S( X_NAME ), ty, accent() );
+		putR( txt( "pb.obsn", 0, 12, TRUE, watching, [watching]() { UnicodeString u; u.format( L"%d WATCHING", watching ); return u; } ),
+			b.x + b.w - S( 10 ) - sbW, ty, label() );
+		y += teamH;
+		for (Int i = 0; i < s_obsCount; ++i)
+		{
+			const ObsRow &o = s_obs[i];
+			if (!obsVisible( o ))
+				continue;
+			if (skip > 0)
+			{
+				--skip;
+				continue;
+			}
+			if (room == 0)
+				continue;
+			--room;
+			const Rect rr = { b.x + S( 6 ), y, b.w - S( 12 ) - sbW, rh };
+			fill( rr, o.own ? GameMakeColor( 111, 168, 240, 52 ) : navyDeep( (band++ & 1) ? 132 : 100 ) );
+			const Int cy = y + (rh - th( 15 )) / 2, sy = y + (rh - th( 14 )) / 2;
+			const Int nameW = S( (Real)(X_STATUS - X_NAME - (o.own ? 46 : 14)) ), slot = o.slot;
+			const UnicodeString nm = o.name;
+			DisplayString *n = txt( "pb.oname", slot, 15, TRUE, nameW, [nm, nameW]() { return ellipsize( nm, 15, TRUE, nameW, nullptr ); } );
+			put( n, b.x + S( X_NAME ), cy, o.left ? dim() : label() );
+			if (o.own)
+				put( fixed( "pb.you", 10, TRUE, L"YOU" ), b.x + S( X_NAME ) + tw( n ) + S( 8 ), cy + S( 3 ), accent() );
+			if (o.left)
+			{
+				DisplayString *tag = fixed( "tag.left", 13, TRUE, L"LEFT" );
+				const Rect t = { b.x + S( X_STATUS ), y + (rh - th( 13 ) - S( 4 )) / 2, tw( tag ) + S( 12 ), th( 13 ) + S( 4 ) };
+				fill( t, GameMakeColor( 120, 86, 16, 230 ) );
+				put( tag, t.x + S( 6 ), t.y + S( 2 ), amber() );
+			}
+			drawNetCells( nc, slot, o.own, b.x + S( R_PING ), b.x + S( R_FPS ), sy );
+			y += rh;
+		}
+	}
 	if (sbW > 0)
 		drawListScroll( b.x + b.w - S( 16 ), listTop, b.y + b.h - footH );
 	const Int fy = b.y + b.h - footH + (footH - th( 10 )) / 2;
 	put( fixed( "pb.hint", 10, TRUE, L"HOLD TAB AND CLICK TO MUTE   |   RELEASE TAB TO CLOSE   |   HOVER YOUR STARS: WHAT YOU BOUGHT" ),
 		b.x + S( 22 ), fy, label() );
+	drawHostCheatsChip( b.x + b.w - S( 10 ), b.y - S( 21 ) );
 	drawBoardTip();
 }
 
@@ -4441,13 +4773,17 @@ static void drawViewingChip()
 	}
 	if (followsTheirCameraNow( rf != nullptr ))
 		parts[n++] = { fixed( "vw.cam", 11, TRUE, L"THEIR CAMERA" ), label(), nullptr, 11 };
-	const Bool leavable = s_mode == MODE_SPECTATOR && (ro != nullptr || rf != nullptr);
+	// At GAME OVER Esc opens the quit menu at once (onKey): the chip says that instead of what it leaves.
+	const Bool over = gameOver();
+	const Bool leavable = s_mode == MODE_SPECTATOR && !over && (ro != nullptr || rf != nullptr);
 	const Bool toggles = s_mode == MODE_SPECTATOR && chipToggles( currentView(), rf != nullptr ? rf->status : STATUS_ALIVE, canViewAs() );
 	if (toggles)
 		parts[n++] = ro != nullptr && ro == rf ? Part{ fixed( "vw.tomap", 11, TRUE, L"CLICK FOR WHOLE MAP" ), white(), nullptr, 11 }
 			: Part{ fixed( "vw.toeyes", 11, TRUE, L"CLICK FOR THEIR VIEW" ), white(), nullptr, 11 };
 	if (leavable)
 		parts[n++] = { fixed( "vw.esc", 11, TRUE, L"ESC TO LEAVE" ), label(), nullptr, 11 };
+	else if (over)
+		parts[n++] = { fixed( "vw.menu", 11, TRUE, L"ESC FOR MENU" ), white(), nullptr, 11 };
 	const Int pad = S( 10 ), sw = S( 10 ), h = S( 24 );
 	Int w = pad;
 	for (Int i = 0; i < n; ++i)
@@ -4542,6 +4878,7 @@ static Bool draw()
 	s_toastLineCount = 0;		// drawToasts sets the toasts' click lines again if one is drawn this frame
 	s_focusDrawn.w = 0;			// drawFocus sets it again if drawn this frame
 	s_boardRect.w = 0;			// drawPlayerBoard sets it again if the board is up this frame
+	s_boardShown.w = 0;			// ...and either board, its drawn rect
 	s_listBox.w = s_listTrack.w = 0;	// ...and a list that scrolls, its box and track, if one is
 	s_barSide[0].w = s_barSide[1].w = 0;
 	if (TheGameLogic == nullptr || !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() || TheDisplay == nullptr)
@@ -4698,6 +5035,7 @@ static void reset()
 	s_boardPressHit.kind = -1;
 	s_boardPress = 0;
 	s_boardRect.w = 0;
+	s_boardShown.w = 0;
 	s_barFirst[0] = s_barFirst[1] = 0;
 	s_listFirst = 0;
 	s_listDrag = FALSE;
@@ -4846,6 +5184,17 @@ static void act( const Hit &h )
 		case H_HIDEDEAD:
 			s_set.hideDead = !s_set.hideDead;
 			saveSettings();
+			break;
+		case H_MAPSIZE:
+			s_set.minimapSize = clampMinimapSize( h.id );
+			saveSettings();
+			break;
+		case H_SWMODE:
+			setSwTimers( h.id, s_gxSwSoonSeconds );
+			break;
+		case H_SWSTEP:
+			if (s_gxSwMode == GX_SW_TIMERS_SOON)
+				setSwTimers( s_gxSwMode, s_gxSwSoonSeconds + h.id * 10 );
 			break;
 		case H_FOLLOWCAM:
 			setFollowCamera( !followCameraOn() );		// Options.ini, not GXHud.ini: the Options menu's box is the same setting
@@ -5071,9 +5420,10 @@ static GameMessageDisposition onKey( const GameMessage *msg )
 	}
 	// Esc leaves the view and the follow (back to the whole map, free camera) - but only when there is one to leave and no
 	// menu is open, so the quit menu still opens on an Esc with nothing to leave.
+	// Nor at GAME OVER: the first Esc is the menu's there.
 	if (key == KEY_ESC && mods == 0 && s_mode == MODE_SPECTATOR
 		&& escapeLeavesView( currentView(), TheWindowManager == nullptr || TheWindowManager->winGetModal() != nullptr
-			|| (TheInGameUI != nullptr && TheInGameUI->isQuitMenuVisible()) ))
+			|| (TheInGameUI != nullptr && TheInGameUI->isQuitMenuVisible()) || gameOver() ))
 	{
 		if (down && !repeat)
 		{
@@ -5516,10 +5866,12 @@ extern Color (*gxChromeFadeColorHook)( GameWindow * );		// GameWindowTransitions
 static const struct GXCommunicatorHookInit { GXCommunicatorHookInit() { gxCommunicatorHook = &GXSpecHud::communicatorToggle; gxChromeFadeColorHook = &GXSpecHud::chromeFadeColor; } } s_gxCommunicatorHookInit;
 
 static Bool gxSpectatorHudDraw() { return GXSpecHud::draw(); }
-static void gxSpectatorHudNotDrawn() { GXSpecHud::clearReticle(); GXSpecHud::s_inputLive = FALSE; GXSpecHud::s_topInset = 0; GXSpecHud::s_insetSpanOn = FALSE; GXSpecHud::s_toastLineCount = 0; GXSpecHud::s_boardRect.w = 0; }
+static void gxSpectatorHudNotDrawn() { GXSpecHud::clearReticle(); GXSpecHud::s_inputLive = FALSE; GXSpecHud::s_topInset = 0; GXSpecHud::s_insetSpanOn = FALSE; GXSpecHud::s_toastLineCount = 0; GXSpecHud::s_boardRect.w = 0; GXSpecHud::s_boardShown.w = 0; }
 /// InGameUI::postDraw's first call every frame, before the message list: a new frame for toastLayoutForFrame.
 static void gxSpectatorHudUnderWindows( Bool overlayHidden ) { ++GXSpecHud::s_frameSerial; GXSpecHud::underWindows( overlayHidden ); }
 static void gxSpectatorHudUpdate() { GXSpecHud::trackGeneralPointUpdate(); }
+/// The caster layout is up: its VIEWING chip says how to leave at GAME OVER (InGameUI::update says it otherwise).
+static Bool gxSpectatorHudOn() { return GXSpecHud::s_modeOn; }
 Int gxSpectatorHudTopInset() { return GXSpecHud::s_topInset; }
 /// The span [x0,x1) x [y0, inset) the inset protects, FALSE when there is no inset this frame. The bar's HOME rect (and the toast), never
 /// the dragged position: the message list must not move when the strip does.
@@ -5527,6 +5879,18 @@ Bool gxSpectatorHudInsetSpan( Int *x0, Int *x1, Int *y0 )
 {
 	if (GXSpecHud::s_topInset <= 0 || !GXSpecHud::s_insetSpanOn) return FALSE;
 	*x0 = GXSpecHud::s_insetX0; *x1 = GXSpecHud::s_insetX1; *y0 = GXSpecHud::s_insetY0;
+	return TRUE;
+}
+/// The caster minimap this frame with its MAP tab above it, [x0,x1) x [y0,y1) - its docked place, as last laid out; FALSE when
+/// the spectator HUD or its minimap is off. The net stats panel's left placement keeps off it (GXNetStatsHud.inl).
+static Bool gxSpectatorHudMapZone( Int *x0, Int *y0, Int *x1, Int *y1 )
+{
+	if (!GXSpecHud::s_modeOn || !GXSpecHud::s_set.show[GXSpecHud::SHOW_MINIMAP] || GXSpecHud::s_mapHome.w <= 0)
+		return FALSE;
+	const GXSpecHud::Rect mr = GXSpecHud::placed( GXSpecHud::s_mapHome, GXSpecHud::PANEL_MAP );
+	*x0 = mr.x; *x1 = mr.x + mr.w;
+	*y0 = mr.y - GXSpecHud::S( 22 );	// its tab
+	*y1 = GXSpecHud::s_dock.panel[GXSpecHud::PANEL_MAP].open ? mr.y + mr.h : mr.y;
 	return TRUE;
 }
 /// Where the event toasts can be this frame, [x0,x1) x [y0,y1) - every place of the stack, the drop and the leaving fourth, outer lines
@@ -5569,6 +5933,14 @@ static void gxSpectatorHudReset() { GXSpecHud::reset(); }
 static void gxSpectatorHudFreeStrings() { GXSpecHud::freeStrings(); }
 /// The player Tab board is on screen this frame (banner stays out of its way).
 static inline Bool gxSpectatorHudBoardUp() { return GXSpecHud::s_boardRect.w > 0; }
+/// Either Tab board as last drawn, [x0,y0)-(x1,y1); FALSE when none is up. The net stats panel keeps off it (GXNetStatsHud.inl).
+static Bool gxSpectatorHudBoardRect( Int *r )
+{
+	const GXSpecHud::Rect &b = GXSpecHud::s_boardShown;
+	if (b.w <= 0) return FALSE;
+	r[ 0 ] = b.x; r[ 1 ] = b.y; r[ 2 ] = b.x + b.w; r[ 3 ] = b.y + b.h;
+	return TRUE;
+}
 
 /// GameClient.cpp attaches this right after the WindowTranslator (10), so a chat box or menu with focus still wins,
 /// and ahead of the MetaEventTranslator (20), so Tab never reaches the retail Diplomacy toggle for a spectator in

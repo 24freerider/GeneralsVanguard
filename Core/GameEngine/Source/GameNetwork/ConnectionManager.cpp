@@ -37,10 +37,12 @@
 #include "Common/LocalFileSystem.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/FramePacer.h"
 #include "Common/RandomValue.h"
 #include "Common/Recorder.h"
 
 #include "GameClient/Diplomacy.h"
+#include "GameClient/Display.h"
 #include "GameClient/GameText.h"
 #include "GameClient/MessageBox.h"
 #include "GameNetwork/ConnectionManager.h"
@@ -538,7 +540,8 @@ static void gxReportResendUnacked() {
 	}
 }
 
-// Commands sent only DIRECT by the peer they name (disconnect range, FRAMERESENDREQUEST, file transfer) are judged
+// Commands sent only DIRECT by the peer they name (disconnect range, FRAMERESENDREQUEST, file transfer, the router's
+// LATENCYREPORT - a forged one rewrote every board's PING and FPS) are judged
 // here, before doRelay acks them: the ack would go to the named peer and could cancel its retransmit.
 // FILEANNOUNCE and FILEPROGRESS fit one datagram, so a reassembled one is forged; a FILE is reassembled legitimately.
 // With RETAIL_COMPATIBLE_NETWORKING (476-byte packets) a long map path can wrap an announce: judged like a FILE.
@@ -552,6 +555,7 @@ Bool ConnectionManager::isForgedDirect(NetCommandMsg *msg) {
 #endif
 	const Bool judged = ((cmdType > NETCOMMANDTYPE_DISCONNECTSTART) && (cmdType < NETCOMMANDTYPE_DISCONNECTEND))
 		|| (cmdType == NETCOMMANDTYPE_FRAMERESENDREQUEST) || (cmdType == NETCOMMANDTYPE_FILEPROGRESS)
+		|| (cmdType == NETCOMMANDTYPE_LATENCYREPORT)	// GeneralsX: the router sends it direct, in one datagram
 		|| ((cmdType == NETCOMMANDTYPE_FILEANNOUNCE) && (announceAlwaysFits || (m_recvFrom != nullptr)))
 		|| ((cmdType == NETCOMMANDTYPE_FILE) && (m_recvFrom != nullptr));
 	return judged && !arrivedFrom(msg->getPlayerID());
@@ -1017,6 +1021,14 @@ void ConnectionManager::processWrapper(NetCommandRef *ref)
 	}
 }
 
+// GeneralsX: This PC's FPS cell on every Tab board - the very figure its own row shows (Display::getBoardFps: frames
+// drawn, 0 while nothing is drawn). A headless peer draws nothing and has no board; it reports its loop rate. Display
+// only: the run-ahead clamp keeps FrameMetrics' average of every loop pass, capped at 100 (processRunAheadMetrics).
+static Int gxBoardFps()
+{
+	return (TheDisplay != nullptr) ? TheDisplay->getBoardFps() : -1;
+}
+
 /**
  * A client has sent us their run ahead metrics, lets store them away for future calculations.
  */
@@ -1029,6 +1041,14 @@ void ConnectionManager::processRunAheadMetrics(NetRunAheadMetricsCommandMsg *msg
 	if (isPlayerConnected(playerID)) {
 		m_latencyAverages[playerID] = msg->getAverageLatency();
 		m_fpsAverages[playerID] = msg->getAverageFps();
+		// GeneralsX: The boards' figure is the peer's own (its board cell, sent beside this average) - never the
+		// average, which counts every loop pass and is capped below for pacing: every peer past 100 fps read "100+"
+		// Only the router keeps one from here, and only from the peer it names (a client sends its
+		// metrics direct to the router); a client's comes from the router's report.
+		if ((m_localSlot == m_packetRouterSlot) && (msg->getBoardFps() >= 0) && arrivedFrom(playerID)) {
+			m_peerFps[playerID] = msg->getBoardFps();
+			m_peerFpsTime[playerID] = timeGetTime();
+		}
 		//DEBUG_LOG(("ConnectionManager::processRunAheadMetrics - player %d, fps = %d, latency = %f", playerID, msg->getAverageFps(), msg->getAverageLatency()));
 		if (m_fpsAverages[playerID] > 100) {
 			// limit the reported frame rate average to 100.  This is done because if a
@@ -1076,16 +1096,16 @@ void ConnectionManager::publishLatencyReport()
 
 		msg->setLatencyMs(slot, ms);
 
-		// GeneralsX: The fps the router holds for this slot - the same figure the run-ahead clamp
-		// reads (getMinimumFps), read here and never written. Its own slot's is set just after this call (updateRunAhead),
-		// so the router reads its fresh average directly; a client's is the one it last sent (processRunAheadMetrics).
+		// GeneralsX: The fps the router's board shows for this slot (getSlotAverageFPS) - NOT the run-ahead clamp's
+		// m_fpsAverages, which stops at 100: its own board cell, and each client's as it last sent it, until it expires.
 		if (slot == (Int)m_localSlot) {
-			msg->setAverageFps(slot, m_frameMetrics.getAverageFPS());
+			msg->setAverageFps(slot, gxBoardFps());
 		} else if (isPlayerConnected(slot)) {
-			msg->setAverageFps(slot, m_fpsAverages[slot]);
+			const Int fps = getSlotAverageFPS(slot);
+			msg->setAverageFps(slot, fps);
 			// A remote peer's fps is something to publish on its own: on loopback or a fast LAN every round trip can
 			// measure 0 ms, and the row would then never go out.
-			if (m_fpsAverages[slot] >= 0) {
+			if (fps >= 0) {
 				anyLive = TRUE;
 			}
 		}
@@ -1134,6 +1154,11 @@ void ConnectionManager::processLatencyReport(NetLatencyReportCommandMsg *msg)
 	if (msg->getPlayerID() != m_packetRouterSlot) {
 		return;
 	}
+	// GeneralsX: ...and the claim is only a field: the report must also have ARRIVED from the router, which sends it
+	// direct in one datagram (isForgedDirect). Otherwise any peer could write every board's PING and FPS.
+	if (isForgedDirect(msg)) {
+		return;
+	}
 
 	// The router does not take its row off the wire - it has the measurements. This also means a
 	// forged report cannot reach the host at all.
@@ -1161,10 +1186,14 @@ void ConnectionManager::processLatencyReport(NetLatencyReportCommandMsg *msg)
 	for (Int slot = 0; slot < MAX_SLOTS; ++slot) {
 		// GeneralsX: The fps row: the same sender check above, the same slot test below, the same
 		// "-1 is not a figure" rule. This peer's OWN slot is kept too - it is the router's view of this peer.
+		// -1 is the router saying it holds no figure (a new router's first reports, a peer that stopped reporting):
+		// the old one goes too, rather than a figure the centre no longer vouches for staying on the board.
 		const Int fps = msg->getAverageFps(slot);
 		if ((fps >= 0) && isPlayerConnected(slot)) {
-			m_peerFps[slot] = (Short)fps;
+			m_peerFps[slot] = fps;
 			m_peerFpsTime[slot] = curTime;
+		} else if (fps < 0) {
+			m_peerFps[slot] = -1;
 		}
 
 		const UnsignedShort ms = msg->getLatencyMs(slot);
@@ -1931,6 +1960,17 @@ Bool ConnectionManager::canILeave() {
 	return areAllQueuesEmpty();
 }
 
+// GeneralsX: An executed leave marks the frame data as quitting (processPlayerLeave), a disconnect deletes it
+// (disconnectPlayer). What is left belongs to somebody still playing: the same test allCommandsReady waits by.
+Bool ConnectionManager::hasEveryoneLeft() {
+	for (Int i = 0; i < MAX_SLOTS; ++i) {
+		if ((i != m_localSlot) && (m_frameData[i] != nullptr) && (m_frameData[i]->getIsQuitting() == FALSE)) {
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 /**
  * The local player is leaving. Tell the local player as well as the other players
  * to remove this player at the specified frame.
@@ -2626,6 +2666,7 @@ void ConnectionManager::updateRunAhead(Int oldRunAhead, Int frameRate, Bool didS
 //			} else {
 				msg->setAverageFps(m_frameMetrics.getAverageFPS());
 //			}
+			msg->setBoardFps(gxBoardFps());	// GeneralsX: display only - the router's boards (processRunAheadMetrics)
 			if (didSelfSlug) {
 				//DEBUG_LOG(("ConnectionManager::updateRunAhead - average latency = %f, average fps = %d, actual fps = %d, didSelfSlug = true", m_frameMetrics.getAverageLatency(), m_frameMetrics.getAverageFPS(), m_frameMetrics.getAverageFPS()));
 			} else {
@@ -3157,6 +3198,14 @@ PlayerLeaveCode ConnectionManager::disconnectPlayer(Int slot) {
 		// caller reads PLAYERLEAVECODE_PACKETROUTER either way, and DisconnectManager's own walk
 		// (isLocalPlayerNextPacketRouter) already treats "no next router" as the end of the game.
 		DEBUG_LOG(("Packet router left.  New packet router is slot %d", m_packetRouterSlot));
+		// GeneralsX: A new router's board figures came from the old router's reports. It republishes only what the
+		// peers send it from now on (processRunAheadMetrics), never a relayed figure as its own fresh one.
+		if (m_packetRouterSlot == m_localSlot) {
+			for (Int i = 0; i < MAX_SLOTS; ++i) {
+				m_peerFps[i] = -1;
+				m_peerFpsTime[i] = 0;
+			}
+		}
 		retval = PLAYERLEAVECODE_PACKETROUTER;
 	}
 	if (m_localSlot == slot) {
@@ -3262,7 +3311,16 @@ void ConnectionManager::resendPendingCommands() {
 	NetCommandRef *ref = m_pendingCommands->getFirstMessage();
 	while (ref != nullptr) {
 		//DEBUG_LOG(("ConnectionManager::resendPendingCommands - resending command %d", ref->getCommand()->getID()));
-		sendLocalCommand(ref->getCommand(), ref->getRelay());
+		// GeneralsX: Not one whose frame every peer has executed: no peer is more than a run-ahead behind
+		// (Network::getExecutionFrame), and FRAMES_TO_KEEP is past the largest. The ACKSTAGE2 that clears a pending command is
+		// sent once and never again, so every one lost leaves its command here for the rest of the match (~200 a peer after a
+		// minute at 3% loss), and each router that left sent the next one all of them.
+		NetCommandMsg *const cmd = ref->getCommand();
+		const Bool stale = IsCommandSynchronized(cmd->getNetCommandType())
+			&& (cmd->getExecutionFrame() + (UnsignedInt)FRAMES_TO_KEEP < TheGameLogic->getFrame());
+		if (!stale) {
+			sendLocalCommand(cmd, ref->getRelay());
+		}
 		ref = ref->getNext();
 	}
 }
@@ -3864,25 +3922,26 @@ Int ConnectionManager::getSlotAverageFPS(Int slot) {
 	if ((slot < 0) || (slot >= MAX_SLOTS)) {
 		return -1;
 	}
-	// GeneralsX: A client answers from the router's published row (processLatencyReport), its
-	// own slot included: that is the figure every other peer sees and the clamp uses. Retail returned -1 here for its own
-	// slot and, never having m_fpsAverages filled for anyone else, -1 for everybody. Stale after the same window as the
-	// ping column, so a peer that stopped reporting leaves the board instead of freezing on it.
-	if (m_packetRouterSlot != m_localSlot) {
-		if (m_peerFps[slot] < 0) {
-			return -1;
-		}
-		time_t staleWindow = (time_t)TheGlobalData->m_networkDisconnectTime;
-		const time_t publishFloor = (time_t)TheGlobalData->m_networkRunAheadMetricsTime * 3;
-		if (staleWindow < publishFloor) {
-			staleWindow = publishFloor;
-		}
-		if (staleWindow < 2000) {
-			staleWindow = 2000;
-		}
-		return ((timeGetTime() - m_peerFpsTime[slot]) > staleWindow) ? -1 : (Int)m_peerFps[slot];
+	// GeneralsX: The boards' figure, display only and uncapped (m_peerFps): on the router each peer's own board cell, on
+	// a client the router's published row, its own slot included. The router's own slot is its own cell (gxBoardFps).
+	// Retail returned -1 here for its own slot and, never having m_fpsAverages filled for anyone else, -1 for everybody.
+	// Stale after the same window as the ping column, so a peer that stopped reporting leaves the board instead of
+	// freezing on it.
+	if (m_packetRouterSlot == m_localSlot && slot == (Int)m_localSlot) {
+		return gxBoardFps();
 	}
-	return m_fpsAverages[slot];
+	if (m_peerFps[slot] < 0) {
+		return -1;
+	}
+	time_t staleWindow = (time_t)TheGlobalData->m_networkDisconnectTime;
+	const time_t publishFloor = (time_t)TheGlobalData->m_networkRunAheadMetricsTime * 3;
+	if (staleWindow < publishFloor) {
+		staleWindow = publishFloor;
+	}
+	if (staleWindow < 2000) {
+		staleWindow = 2000;
+	}
+	return ((timeGetTime() - m_peerFpsTime[slot]) > staleWindow) ? -1 : m_peerFps[slot];
 }
 
 #if defined(RTS_DEBUG)

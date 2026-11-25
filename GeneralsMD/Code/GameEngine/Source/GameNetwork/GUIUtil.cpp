@@ -42,6 +42,7 @@
 #include "GameClient/GameText.h"
 #include "GameLogic/GameLogic.h" // SUPERWEAPON_RESTRICT_COUNT
 #include "GameNetwork/GameInfo.h"
+#include "GameNetwork/GXReadableLabel.h"
 #include "Common/PlayerTemplate.h"
 #include "GameNetwork/LANAPICallbacks.h" // for acceptTrueColor, etc
 #include "GameClient/ChallengeGenerals.h"
@@ -369,7 +370,13 @@ void PopulateTeamComboBox(Int comboBox, GameWindow *comboArray[], GameInfo *myGa
 																					: def;
 		const Color teamColor = (teamDef != nullptr) ? teamDef->getColor() : def->getColor();
 
-		newIndex = GadgetComboBoxAddEntry(comboArray[comboBox], teamName, teamColor);
+		// The label only, lifted to a readable tint on the list's black (GXReadableLabel.h: ColorBlack was Team 12).
+		UnsignedByte r, g, b, a;
+		GameGetColorComponents(teamColor, &r, &g, &b, &a);
+		Int lr = r, lg = g, lb = b;
+		GXReadableLabel::lift(lr, lg, lb, 0, 0, 0);
+
+		newIndex = GadgetComboBoxAddEntry(comboArray[comboBox], teamName, GameMakeColor(lr, lg, lb, a));
 		GadgetComboBoxSetItemData(comboArray[comboBox], newIndex, (void *)c);
 	}
 	GadgetComboBoxSetSelectedPos(comboArray[comboBox], 0);

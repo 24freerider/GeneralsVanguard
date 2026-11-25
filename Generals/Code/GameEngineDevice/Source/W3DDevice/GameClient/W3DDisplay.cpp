@@ -2365,7 +2365,8 @@ void W3DDisplay::draw()
 	updateAverageFPS();
 
 	extern HWND ApplicationHWnd;
-	if (ApplicationHWnd && ::IsIconic(ApplicationHWnd)) {
+	m_drawSuspended = ApplicationHWnd && ::IsIconic(ApplicationHWnd);	// GeneralsX: the boards' 0 fps (Display.h)
+	if (m_drawSuspended) {
 		return;
 	}
 

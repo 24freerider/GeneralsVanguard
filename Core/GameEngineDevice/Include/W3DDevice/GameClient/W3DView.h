@@ -194,6 +194,8 @@ public:
 	UnsignedInt m_gxCamPoseFrame;	///< the logic frame whose step left m_gxCamCur; m_gxCamPrev is the pose before it
 	UnsignedInt m_gxCamDrawnFrame;	///< the logic frame the last draw saw
 	Bool m_gxCamContinues;			///< that frame's first draw followed a draw of the frame before (Drawable's rule)
+	Real m_gxCamHeightScale;		///< the last setCameraHeightAboveGroundLimitsToDefault's scale, for a re-derive mid-match
+	Bool m_gxCamRangeOpen;			///< GXHostCamera::debugRangeAllowed() when that call cached the limits
 	ScriptedPose m_gxCamPrev;
 	ScriptedPose m_gxCamCur;
 	Coord3D m_gxBlurJumpPos;		///< a motion blur jump's target (setViewFilterPos); m_camTimeline counts the blur

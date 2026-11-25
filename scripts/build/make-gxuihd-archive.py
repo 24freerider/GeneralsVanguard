@@ -209,24 +209,30 @@ ATLAS_W, ATLAS_H = 256, 32
 TEXTURE = 'GXUIHD_Pips.tga'
 
 
-def chevrons():
-    """Retail's chevron is three diagonal bands (type = (row - |col - centre|) // thickness: 0 yellow, 1 orange, 2 black),
-    a second and third one stacked 3 bands lower and painted over the one above (SCVeter1 5x5, SCVeter2 5x8, SCVeter3 5x11
-    in the atlas, checked pixel for pixel). The same rule at arm length n and band thickness b gives the larger pair:
-    133% n=3 b=1 -> 7x6 / 7x9 / 7x12, 200% n=4 b=2 -> 9x10 / 9x16 / 9x22."""
+def chevrons(n=3, bands=(1, 1, 2), step=4):
+    """Retail's chevron (SCVeter1 5x5, SCVeter2 5x8, SCVeter3 5x11 in the atlas, checked pixel for pixel) is three diagonal
+    bands - yellow, orange, black, one texel each (type = row - |col - centre|) - at arm length 2, the second and third
+    chevron stacked 3 rows lower and painted over the one above. The larger pair keeps retail's PROPORTIONS, not only its
+    rule: 133% is the rule at arm 3, the black band two texels, the stack 4 rows apart -> 7x7 / 7x11 / 7x15, the nearest
+    whole rows to 4/3 of retail (6.7 / 10.7 / 14.7) with no hole at a joint; 200% is arm 4, every band two texels, the
+    stack 6 apart -> 9x10 / 9x16 / 9x22, retail x2 (owner 24/11/2026: the 1440p art he plays on, 7x12 for Heroic since
+    0.9.56, read shorter than the 7x16 pip beside it)."""
+    def grid(n, bands, step, count):
+        depth = sum(bands)
+        edge = (bands[0], bands[0] + bands[1], depth)
+        w, h = 2 * n + 1, n + depth + step * (count - 1)
+        g = [['.'] * w for _ in range(h)]
+        for c in range(count):
+            for r in range(n + depth):
+                for x in range(w):
+                    t = r - abs(x - n)
+                    if 0 <= t < depth:
+                        g[r + step * c][x] = 'y' if t < edge[0] else 'o' if t < edge[1] else 'k'
+        return '\n'.join(''.join(row) for row in g)
     out = {}
-    for pct, n, b in (('133', 3, 1), ('200', 4, 2)):
+    for pct, args in (('133', (n, bands, step)), ('200', (4, (2, 2, 2), 6))):
         for count in (1, 2, 3):
-            w, h = 2 * n + 1, n + 3 * b + 3 * b * (count - 1)
-            g = [['.'] * w for _ in range(h)]
-            for c in range(count):
-                for r in range(n + 3 * b):
-                    for x in range(w):
-                        d = abs(x - n)
-                        t = (r - d) // b if r - d >= 0 else -1
-                        if d <= n and 0 <= t <= 2:
-                            g[r + 3 * b * c][x] = 'yok'[t]
-            out['SCVeter%d@%s' % (count, pct)] = '\n'.join(''.join(row) for row in g)
+            out['SCVeter%d@%s' % (count, pct)] = grid(*args, count)
     return out
 
 

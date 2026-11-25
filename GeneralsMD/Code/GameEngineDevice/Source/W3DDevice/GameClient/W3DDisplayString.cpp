@@ -160,6 +160,15 @@ void W3DDisplayString::notifyTextChanged()
 	* position, or content.  If they have, we need to rebuild the sentence
 	* texture for rendering */
 //=============================================================================
+void W3DDisplayString::setItalic( Bool italic )
+{
+	if( m_italic == italic )
+		return;
+	m_italic = italic;
+	m_textRenderer.Set_Italic( italic == TRUE );
+	m_textChanged = TRUE;
+}
+
 void W3DDisplayString::draw( Int x, Int y, Color color, Color dropColor )
 {
 	if( getTextLength() == 0 )

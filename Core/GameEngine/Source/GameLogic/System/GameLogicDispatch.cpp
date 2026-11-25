@@ -56,6 +56,11 @@
 #include "GameLogic/ExperienceTracker.h"	// GeneralsX: LAN-safe cheats spawn at a veterancy level
 #include "GameLogic/GameLogic.h"
 #include "Common/GXAdminOrderMsg.h"	// GeneralsX: an admin order's signature (gxCheatTarget)
+#include "Common/GXHostCheats.h"	// GeneralsX: host cheats - the signed-order accept loop
+#include "Common/GXCheatPalette.h"	// GeneralsX: the Debug menu's Powers tab and Spawned list
+#if RTS_ZEROHOUR
+#include "GameLogic/GXCheatPower.h"	// GeneralsX: MSG_GX_CHEAT_FIRE_POWER
+#endif
 #include "GameLogic/GXStress.h"	// GeneralsX: the spawn lattice's step, shared with the stress keep-out
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Object.h"
@@ -705,6 +710,13 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 			gxCheatNotice( msg, onGxCheatDeleteObjects(msg) );
 			break;
 		}
+#if RTS_ZEROHOUR
+		case GameMessage::MSG_GX_CHEAT_FIRE_POWER:
+		{
+			gxCheatNotice( msg, onGxCheatFirePower(msg) );
+			break;
+		}
+#endif
 
 		case GameMessage::MSG_ENTER:
 		{
@@ -1749,30 +1761,25 @@ Bool GameLogic::gxAdminOrderAccepted( const GameMessage *msg, const Player *send
 	unsigned char sig[64];
 	if( msg == nullptr || !gxAdminTrailerOf( msg, &seq, sig ) )
 		return FALSE;
-	for( Int slot = 0; slot < MAX_SLOTS; ++slot )
-	{
-		if( ( m_gxAdminSlotMask & gxSlotBit( slot ) ) == 0 || !gxSlotIsSender( slot, sender ) )
-			continue;
-		GXAdminPayload payload;
-		gxAdminPayloadOf( msg, slot, seq, m_gxAdminSeed, &payload );
-		if( !gxAdminOrderDecide( &payload, m_gxAdminKeys[slot], sig, seq, m_gxAdminSeq[slot] ) )
-			continue;
-		m_gxAdminSeq[slot] = seq;
-		s_gxAdminOrderSlot = slot;
-		return TRUE;
-	}
-	return FALSE;
+	// GeneralsX: HOST CHEATS - the loop is Common/GXHostCheats.h's, so scripts/test/host-cheats-test.sh runs this code.
+	const UnsignedInt seed = m_gxAdminSeed;
+	s_gxAdminOrderSlot = gxSignedCheatSlot( (unsigned long long)m_gxAdminSlotMask, m_gxAdminKeys, m_gxAdminSeq, MAX_SLOTS, seq, sig,
+		[sender]( int slot ) { return gxSlotIsSender( slot, sender ) == TRUE; },
+		[msg, seq, seed]( int slot, GXAdminPayload *out ) { gxAdminPayloadOf( msg, slot, seq, seed, out ); } );
+	return s_gxAdminOrderSlot >= 0;
 }
 
 // ------------------------------------------------------------------------------------------------
-/** Who owns a cheat spawn. A spawn ordered by or aimed at a defeated or observing player goes to Neutral, which nobody
-	* commands, so that player can stock the map but never field units. Neutral, not the map PlyrCivilian: its relations
-	* come from the map and it may not exist. Decided from simulation state (isPlayerActive), so every peer and a replay
-	* agree. The orderer state does not matter: gxCheatTarget gates who may cheat at all. */
+/** Who owns a cheat spawn. A spawn aimed at a DEFEATED player goes to Neutral, which nobody commands: defeat latches
+	* (VictoryConditions, Player::killPlayer), so units given to them would never be commanded and would not bring them
+	* back. Neutral, not the map PlyrCivilian: its relations come from the map and it may not exist. A spawn aimed at an
+	* OBSERVER is refused instead (gxCheatTarget; observers share one Player
+	* and own no units; his 27/09 rule made it civilians). Decided from simulation state, so every peer and a replay agree.
+	* The orderer state does not matter: gxCheatTarget gates who may cheat at all. */
 // ------------------------------------------------------------------------------------------------
 Bool GameLogic::gxSpawnGoesNeutral( const Player *target )
 {
-	return target != nullptr && !target->isPlayerActive();
+	return target != nullptr && !target->isPlayerObserver() && !target->isPlayerActive();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1781,10 +1788,13 @@ Bool GameLogic::gxSpawnGoesNeutral( const Player *target )
 	* MSG_GX_CHEAT_* handler resolves its target here first, so these refusals cover them all. A spawn
 	* at a player who is out of the game resolves to the Neutral player instead (gxSpawnGoesNeutral). */
 // ------------------------------------------------------------------------------------------------
-static Player *gxCheatTarget( const GameMessage *msg )
+// GeneralsX: THE CHEAT GATE, on its own so an order with no ordinary target (the Powers tab's Neutral strike, the
+// Spawned list's removal) meets exactly the same check. Call it once per order: an admin order's sequence number is
+// spent inside it.
+static Bool gxCheatSenderOk( const GameMessage *msg )
 {
-	if( gxCheatArgsOk( msg, 1 ) == FALSE || ThePlayerList == nullptr )
-		return nullptr;
+	if( msg == nullptr || ThePlayerList == nullptr )
+		return FALSE;
 
 	// The sandbox (at most one human) takes any order, signed or not, exactly as before. Anything else must be a SIGNED
 	// order from a relay-proven admin slot (gxAdminOrderAccepted), which is also where its sequence number is spent.
@@ -1798,12 +1808,31 @@ static Player *gxCheatTarget( const GameMessage *msg )
 			const Bool adminSlot = TheGameLogic->gxCheatAllowedFor( sender );
 			fprintf( stderr, "[GXGATE] MSG_GX_CHEAT %d refused: more than one human in this match and player %d %s (frame %u)\n",
 				(Int)msg->getType(), msg->getPlayerIndex(),
-				adminSlot ? "is an admin slot but the order carries no valid signature" : "is no relay-proven admin",
+				adminSlot ? "is an admin slot but the order carries no valid signature" : "is no relay-proven admin or host-cheats host",
 				(unsigned)TheGameLogic->getFrame() );
 			fflush( stderr );
 		}
-		return nullptr;
+		return FALSE;
 	}
+	return TRUE;
+}
+
+#if RTS_ZEROHOUR
+// GeneralsX: WHO sent a cheat order that passed gxCheatSenderOk, for the Spawned list's "mine": the slot whose key verified
+// it (gxAdminOrderAccepted, just now) - observer admins share one Player, so the Player cannot tell them apart - or, in a
+// sandbox, where no order is signed, 100 + the Player index. From the order and simulation state only, like the gate.
+static Int gxCheatSenderId( const GameMessage *msg )
+{
+	if( !GameLogic::gxCheatsAllowed() && s_gxAdminOrderSlot >= 0 )
+		return s_gxAdminOrderSlot;
+	return 100 + msg->getPlayerIndex();
+}
+#endif
+
+static Player *gxCheatTarget( const GameMessage *msg )
+{
+	if( gxCheatArgsOk( msg, 1 ) == FALSE || ThePlayerList == nullptr || gxCheatSenderOk( msg ) == FALSE )
+		return nullptr;
 
 	const Int idx = msg->getArgument( 0 )->integer;
 
@@ -1815,9 +1844,23 @@ static Player *gxCheatTarget( const GameMessage *msg )
 
 	Player *target = ThePlayerList->getNthPlayer( idx );
 
-	// GeneralsX: ...EXCEPT A SPAWN, which is not refused but made NEUTRAL: aimed at a defeated
-	// or observing player, its units go to the Neutral player (gxSpawnGoesNeutral, not by the orderer's state).
-	// Checked before the refusal below, which every other order still meets unchanged.
+	// GeneralsX: A SPAWN AIMED AT AN OBSERVER IS REFUSED: observers share one Player and
+	// own no units, and making them civilians silently was the surprise. isPlayerObserver is simulation state.
+	if( msg->getType() == GameMessage::MSG_GX_CHEAT_SPAWN_UNIT && target != nullptr && target->isPlayerObserver() )
+	{
+		static Int s_observerRefusals = 0;	// capped, as the gate's refusals are
+		if( s_observerRefusals < 32 )
+		{
+			++s_observerRefusals;
+			fprintf( stderr, "[GXSPAWN] refused: SPAWN_UNIT aimed at player %d, an observer, from player %d (frame %u)\n",
+				idx, msg->getPlayerIndex(), (unsigned)TheGameLogic->getFrame() );
+			fflush( stderr );
+		}
+		return nullptr;
+	}
+
+	// GeneralsX: ...A SPAWN AIMED AT A DEFEATED PLAYER is not refused but made NEUTRAL (gxSpawnGoesNeutral,
+	// not by the orderer's state). Checked before the refusal below, which every other order still meets unchanged.
 	if( msg->getType() == GameMessage::MSG_GX_CHEAT_SPAWN_UNIT && GameLogic::gxSpawnGoesNeutral( target ) )
 	{
 		DEBUG_LOG(("GX cheat frame %d: SPAWN_UNIT aimed at player %d from player %d goes to the Neutral player",
@@ -1854,6 +1897,12 @@ static void gxCheatNotice( const GameMessage *msg, bool applied )
 {
 	if( !applied || msg == nullptr || ThePlayerList == nullptr || GameLogic::gxCheatsAllowed() )
 		return;
+	// GeneralsX: an applied cheat that changes the battle marks a match with a second human as counted for nobody (the
+	// match end's sb=1, GXPerfReport.cpp). Every peer runs this on the same frame. Reveal / re-shroud changes no battle.
+#if RTS_ZEROHOUR
+	if( msg->getType() != GameMessage::MSG_GX_CHEAT_REVEAL_MAP )
+		gxCheatLedger().battleCheatApplied = true;
+#endif
 
 	// Not const: Player::getPlayerDisplayName is not a const member.
 	Player *sender = ThePlayerList->getNthPlayer( msg->getPlayerIndex() );
@@ -1893,7 +1942,19 @@ static void gxCheatNotice( const GameMessage *msg, bool applied )
 			// the line names as their owner a player who does not own them. The target has not changed since - same dispatch.
 			what = GameLogic::gxSpawnGoesNeutral( target ) ? L"spawned civilian (Neutral) units, aimed at" : L"spawned units for";
 			break;
-		case GameMessage::MSG_GX_CHEAT_DELETE_OBJECTS:	what = L"deleted objects of"; break;
+		case GameMessage::MSG_GX_CHEAT_DELETE_OBJECTS:
+			// GeneralsX: the Spawned list's removal (a fourth argument): argument 0 is the sender's own player.
+			what = ( gxAdminLogicalArgCount( msg ) >= 4 ) ? L"removed cheat-spawned objects (Spawned list), ordered by" : L"deleted objects of";
+			break;
+#if RTS_ZEROHOUR
+		case GameMessage::MSG_GX_CHEAT_FIRE_POWER:
+		{
+			const SpecialPowerTemplate *sp = ( TheSpecialPowerStore != nullptr )
+				? TheSpecialPowerStore->findSpecialPowerTemplateByID( (UnsignedInt)msg->getArgument( 1 )->integer ) : nullptr;
+			what.format( L"fired %S as", sp != nullptr ? sp->getName().str() : "a power" );
+			break;
+		}
+#endif
 		default:										what = L"used a cheat on"; break;
 	}
 
@@ -1903,7 +1964,10 @@ static void gxCheatNotice( const GameMessage *msg, bool applied )
 	if( ThePlayerList->isSharedBySlots( sender->getPlayerIndex() ) && TheGameInfo != nullptr
 			&& TheGameInfo->getConstSlot( fromSlot ) != nullptr )
 		who = TheGameInfo->getConstSlot( fromSlot )->getName();
-	UnicodeString line = L"[Admin] ";
+	// GeneralsX: HOST CHEATS - the host's own slot, when no relay-proven admin, is named as what it is.
+	const Bool hostCheat = fromSlot == GX_HOST_CHEAT_SLOT && TheGameInfo != nullptr && TheGameInfo->getGxHostCheats()
+		&& ( TheGameInfo->getGxAdminMask() & gxSlotBit( GX_HOST_CHEAT_SLOT ) ) == 0;
+	UnicodeString line = hostCheat ? L"[Host cheat] " : L"[Admin] ";
 	line.concat( who );
 	line.concat( L" " );
 	line.concat( what );
@@ -2317,7 +2381,27 @@ bool GameLogic::onGxCheatSpawnUnit(MAYBE_UNUSED GameMessage *msg)
 	const VeterancyLevel vet = (VeterancyLevel)vetArg;
 
 	std::vector<ObjectID> spawnedIds;
+#if RTS_ZEROHOUR
+	const ObjectID firstId = getObjectIDCounter();	// GeneralsX: the ledger's first id, read before the spawn; ZH only (the ledger is)
+#endif
 	const Int spawned = gxSpawnUnitsAround( target, tmpl, msg->getArgument( 2 )->location, count, vet, &spawnedIds );
+#if RTS_ZEROHOUR
+	// GeneralsX: the Spawned list's row - every id this handler made (GXCheatPalette.h).
+	if( spawned > 0 )
+	{
+		GXCheatLedgerRow row = {};
+		row.frame = getFrame();
+		row.kind = GX_LEDGER_SPAWN;
+		row.what = templateArg;
+		row.count = spawned;
+		row.aimedAt = msg->getArgument( 0 )->integer;
+		row.owner = target->getPlayerIndex();
+		row.sender = gxCheatSenderId( msg );
+		row.firstId = (unsigned int)firstId;
+		row.endId = (unsigned int)getObjectIDCounter();
+		gxCheatLedger().add( row );
+	}
+#endif
 
 	// Neutral vehicles are spawned unmanned so a living player can take them: a transport takes only its owner units and
 	// hijacking needs an enemy (TransportContain::isValidContainerFor, ActionManager::canHijackVehicle). Unmanned is the engine
@@ -2390,6 +2474,48 @@ static void gxCheatCollectDoomed( Object *obj, void *userData )
 // ------------------------------------------------------------------------------------------------
 bool GameLogic::onGxCheatDeleteObjects(MAYBE_UNUSED GameMessage *msg)
 {
+#if RTS_ZEROHOUR
+	// GeneralsX: THE SPAWNED LIST'S REMOVAL - a fourth argument (Int row serial, <= 0 = every row the sender made). The same
+	// gate as every cheat; the rows and their objects are the ledger every peer filled on the same frames, so the same
+	// objects go on every peer. Removal is destroyObject, as below. Argument 0 is only a label (the sender's own player).
+	if( gxAdminLogicalArgCount( msg ) >= 4 )
+	{
+		if( gxCheatSenderOk( msg ) == FALSE )
+			return false;
+		const Int rowArg = msg->getArgument( 3 )->integer;
+		const GXCheatLedger &ledger = gxCheatLedger();
+		std::vector<const GXCheatLedgerRow *> named;
+		for( size_t r = 0; r < ledger.rows.size(); ++r )
+			if( gxLedgerRowNamed( ledger.rows[ r ], rowArg, gxCheatSenderId( msg ) ) )
+				named.push_back( &ledger.rows[ r ] );
+		std::vector<ObjectID> doomed;
+		for( Object *obj = getFirstObject(); obj != nullptr && !named.empty(); obj = obj->getNextObject() )
+		{
+			if( obj->isDestroyed() )
+				continue;
+			for( size_t r = 0; r < named.size(); ++r )
+				if( gxLedgerRowHas( *named[ r ], (unsigned int)obj->getID(), (unsigned int)obj->getProducerID() ) )
+				{
+					doomed.push_back( obj->getID() );
+					break;
+				}
+		}
+		Int removed = 0;
+		for( size_t i = 0; i < doomed.size(); ++i )
+		{
+			Object *obj = findObjectByID( doomed[ i ] );
+			if( obj == nullptr || obj->isDestroyed() )
+				continue;
+			destroyObject( obj );
+			++removed;
+		}
+		fprintf( stderr, "[GXSPAWNED] remove frame=%u row=%d rows=%d removed=%d from=player%d\n",
+			(unsigned)getFrame(), rowArg, (Int)named.size(), removed, msg->getPlayerIndex() );
+		fflush( stderr );
+		return removed > 0;
+	}
+#endif
+
 	Player *target = gxCheatTarget( msg );
 	if( target == nullptr || gxCheatArgsOk( msg, 3 ) == FALSE )
 		return false;
@@ -2447,6 +2573,116 @@ bool GameLogic::onGxCheatDeleteObjects(MAYBE_UNUSED GameMessage *msg)
 		removed, msg->getPlayerIndex()));
 
 	return removed > 0;
+}
+
+#if RTS_ZEROHOUR
+// ------------------------------------------------------------------------------------------------
+/** GeneralsX: MSG_GX_CHEAT_FIRE_POWER (Int asPlayer, Int specialPowerID, Location target [, Int carrierTemplateID,
+	* Int levelWireId]) - the Debug menu's Powers tab. The cheat gate first (gxCheatSenderOk, the same as every cheat);
+	* then who it fires as (gxPowerFireAs: Neutral allowed, an observer refused, a defeated player's strike is Neutral's);
+	* then the power, the way its own module would fire it, as the named general's version (the carrier template, 0 = the
+	* player's own) at the named level (its science's name id, GXWireId.h; 0 = the player's own) - GameLogic/GXCheatPower.h. A carrier that is not
+	* a template, or a level that is not a science, refuses the order. Every object the shot makes lands in one Spawned-list
+	* row. */
+// ------------------------------------------------------------------------------------------------
+bool GameLogic::onGxCheatFirePower(MAYBE_UNUSED GameMessage *msg)
+{
+	if( gxCheatArgsOk( msg, 3 ) == FALSE || ThePlayerList == nullptr || TheSpecialPowerStore == nullptr
+			|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER || msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_INTEGER
+			|| msg->getArgumentDataType( 2 ) != ARGUMENTDATATYPE_LOCATION || gxCheatSenderOk( msg ) == FALSE )
+		return false;
+
+	const Int idx = msg->getArgument( 0 )->integer;
+	const Player *named = ( idx >= 0 && idx < ThePlayerList->getPlayerCount() ) ? ThePlayerList->getNthPlayer( idx ) : nullptr;
+	const Int as = gxPowerFireAs( idx, ThePlayerList->getPlayerCount(),
+		named != nullptr && named->isPlayerObserver(), named != nullptr && named->isPlayerActive() );
+	Player *owner = ( as == GX_POWER_AS_NEUTRAL ) ? ThePlayerList->getNeutralPlayer()
+		: ( as == GX_POWER_AS_TARGET ? ThePlayerList->getNthPlayer( idx ) : nullptr );
+	const Int spId = msg->getArgument( 1 )->integer;
+	const SpecialPowerTemplate *sp = ( spId > 0 ) ? TheSpecialPowerStore->findSpecialPowerTemplateByID( (UnsignedInt)spId ) : nullptr;
+	Coord3D where = msg->getArgument( 2 )->location;
+	gxCheatClampToMap( &where );
+
+	// The general's version and the level: both or neither (an order from before them fires as the player's own). The
+	// level travels as its science's NAME id (GXWireId.h), never the ScienceType, which is this process's NameKey; 0 =
+	// the player's own sciences. Anything else - four arguments, a wrong type, a template or science this match does not
+	// have - refuses the order.
+	const ThingTemplate *carrier = nullptr;
+	ScienceType level = GX_POWER_LEVEL_AUTO;
+	Bool variantOk = TRUE;
+	const Int logicalArgs = gxAdminLogicalArgCount( msg );
+	UnsignedInt levelWire = 0;
+	if( logicalArgs != 3 )
+	{
+		variantOk = logicalArgs == 5 && msg->getArgumentDataType( 3 ) == ARGUMENTDATATYPE_INTEGER
+			&& msg->getArgumentDataType( 4 ) == ARGUMENTDATATYPE_INTEGER;
+		const Int carrierId = variantOk ? msg->getArgument( 3 )->integer : 0;
+		levelWire = variantOk ? (UnsignedInt)msg->getArgument( 4 )->integer : 0;
+		if( carrierId != 0 )
+		{
+			// ThingFactory::findByTemplateID asserts on a miss: walk the list instead.
+			for( const ThingTemplate *t = TheThingFactory != nullptr ? TheThingFactory->firstTemplate() : nullptr; t != nullptr && carrier == nullptr;
+					 t = t->friend_getNextTemplate() )
+				if( (Int)t->getTemplateID() == carrierId )
+					carrier = t;
+			variantOk = variantOk && carrier != nullptr;
+		}
+		if( levelWire != 0 )
+		{
+			level = ( TheScienceStore != nullptr ) ? TheScienceStore->getScienceFromWireId( levelWire ) : SCIENCE_INVALID;
+			variantOk = variantOk && level != SCIENCE_INVALID;
+		}
+	}
+
+	Int result = GX_POWER_NO_CARRIER;
+	const ObjectID firstId = getObjectIDCounter();
+	const Bool tried = owner != nullptr && sp != nullptr && variantOk;
+	if( tried )
+		result = gxFirePowerAs( owner, sp, where, carrier, level );
+
+	const GXPowerShot shot = tried ? gxLastPowerShot() : GXPowerShot();	// not the previous order's
+	fprintf( stderr, "[GXPOWER] frame=%u power=%s as=player%d(%d) at=%.0f,%.0f from=player%d carrier=%s level=%s ocl=%s shots=%d made=%d result=%s\n",
+		(unsigned)getFrame(), sp != nullptr ? sp->getName().str() : "?", idx, owner != nullptr ? owner->getPlayerIndex() : -1,
+		where.x, where.y, msg->getPlayerIndex(), shot.carrier.isEmpty() ? "-" : shot.carrier.str(),
+		( level == GX_POWER_LEVEL_AUTO || TheScienceStore == nullptr ) ? "own" : TheScienceStore->getInternalNameForScience( level ).str(),
+		shot.ocl.isEmpty() ? "-" : shot.ocl.str(), shot.shots, (Int)( getObjectIDCounter() - firstId ),
+		owner == nullptr ? "refused: observer or no such player" : ( !variantOk ? "refused: no such general's version or level" : gxPowerFireWhy( result ) ) );
+	fflush( stderr );
+	if( !gxPowerFired( result ) )
+	{
+		// The sender's screen said "Sent"; say why nothing came (display only, the same words on every peer that is it).
+		const Player *local = ThePlayerList->getLocalPlayer();
+		if( TheInGameUI != nullptr && local != nullptr && local->getPlayerIndex() == msg->getPlayerIndex() )
+		{
+			UnicodeString line;
+			line.format( L"Power not fired: %hs.", owner == nullptr ? "that player is observing or gone"
+				: ( !variantOk ? "no such general's version or level in this game's data" : gxPowerFireWhy( result ) ) );
+			TheInGameUI->messageNoFormat( line );
+		}
+		return false;
+	}
+
+	GXCheatLedgerRow row = {};
+	row.frame = getFrame();
+	row.kind = GX_LEDGER_POWER;
+	row.what = spId;
+	row.count = 1;
+	row.aimedAt = idx;
+	row.owner = owner->getPlayerIndex();
+	row.sender = gxCheatSenderId( msg );
+	row.firstId = (unsigned int)firstId;
+	row.endId = (unsigned int)getObjectIDCounter();
+	row.level = levelWire;		// the Spawned list names the level fired (the MOAB, not the fuel-air bomb)
+	gxCheatLedger().add( row );
+	return true;
+}
+#endif
+
+// GeneralsX: the Debug menu's Spawned list (Common/GXCheatPalette.h). Emptied by GameLogic::reset.
+GXCheatLedger &gxCheatLedger()
+{
+	static GXCheatLedger s_ledger;
+	return s_ledger;
 }
 
 bool GameLogic::onEnter(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &currentlySelectedGroup)

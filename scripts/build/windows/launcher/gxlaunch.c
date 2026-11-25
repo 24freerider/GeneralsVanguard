@@ -2539,7 +2539,7 @@ static int launch_game(int argc, wchar_t **argv)
 		HANDLE so = GetStdHandle(STD_OUTPUT_HANDLE);
 		if (so == NULL || so == INVALID_HANDLE_VALUE) {
 			MessageBoxW(NULL, L"Generals Vanguard is not installed in this folder.\r\n"
-				L"Run GeneralsX-Setup.cmd from the folder you unzipped.",
+				L"Download and run the Generals Vanguard Setup again.",
 				L"Generals Vanguard", MB_ICONERROR | MB_OK | MB_SETFOREGROUND);
 		}
 		return 1;

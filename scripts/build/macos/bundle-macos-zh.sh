@@ -928,7 +928,7 @@ if [ "${GX_RC}" -eq 78 ]; then
 
 Generals Vanguard is the engine. It does not include the game'"'"'s data, so it needs a copy of Zero Hour that you already own.
 
-Put your Zero Hour files in a folder called GeneralsZH inside a folder called GeneralsX in your home folder. It should contain about two dozen .big files, including INIZH.big.
+Put your Zero Hour files in a folder called GeneralsZH inside a folder called GeneralsVanguard in your home folder. It should contain about two dozen .big files, including INIZH.big.
 
 Open the setup instructions?" with title "Zero Hour game files not found" buttons {"Quit", "Open instructions"} default button "Open instructions" with icon caution' >/dev/null 2>&1 \
         && open "https://wh1ter0se.dev/#download" >/dev/null 2>&1

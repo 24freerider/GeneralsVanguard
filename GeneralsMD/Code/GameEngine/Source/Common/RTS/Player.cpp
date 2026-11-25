@@ -58,6 +58,7 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/PlayerTemplate.h"
+#include "Common/GXProRules.h"	// GeneralsX: Pro Rules
 #include "Common/ProductionPrerequisite.h"
 #include "Common/Radar.h"
 #include "Common/ResourceGatheringManager.h"
@@ -3101,10 +3102,50 @@ static void countExisting( Object *obj, void *userData )
 
 //=============================================================================
 // Make sure that building another of this unit/structure/object won't exceed MaxSimultaneousOfType()
+// GeneralsX: PRO RULES (Common/GXProRules.h): what the match's rules cap `tmpl` at for `player` - -1 no cap of theirs, 0 banned,
+// 1 one standing (the Superweapon General's Particle Cannon). Rules off answers -1 before reading a name.
+static Int gxProRulesThingCap( const Player *player, const ThingTemplate *tmpl )
+{
+	const UnsignedInt mask = TheGameLogic ? TheGameLogic->getGxProRules() : 0;
+	if ( mask == 0 || tmpl == nullptr )
+		return -1;
+	const PlayerTemplate *pt = player->getPlayerTemplate();
+	return GXProRules::thingCap( mask, tmpl->getName().str(), pt ? pt->getName().str() : "",
+		tmpl->isMaxSimultaneousFromSuperweaponRestriction() == TRUE );
+}
+
+Bool Player::gxProRulesRefusesBuild( const ThingTemplate *tmpl ) const
+{
+	const Int cap = gxProRulesThingCap( this, tmpl );
+	return cap == 0 || ( cap > 0 && !canBuildMoreOfType( tmpl ) );
+}
+
 Bool Player::canBuildMoreOfType( const ThingTemplate *whatToBuild ) const
 {
   // make sure we're not maxed out for this type of unit.
   UnsignedInt maxSimultaneousOfType = whatToBuild->getMaxSimultaneousOfType();
+
+	// GeneralsX: PRO RULES - a banned thing is refused outright; the Superweapon General's one Particle Cannon is the tighter of
+	// the lobby's superweapon limit and one, counted by the same walk (every superweapon shares the "Superweapon" link key).
+	// Every door asks this: the command bar, the production queue (BuildAssistant::canMakeUnit), a dozer's order
+	// (isPossibleToMakeUnit -> canBuild) and the computer players.
+	const Int proRulesCap = gxProRulesThingCap( this, whatToBuild );
+	if ( proRulesCap == 0 )
+		return false;
+	if ( proRulesCap > 0 )
+	{
+		// the allowance counts every Particle Cannon the player has, whichever general's (a captured Command Center's dozer builds
+		// the plain one) - and nothing else: not every superweapon on the shared "Superweapon" link key, or his nuke silo
+		// would use up his one cannon. Structures, so nothing is ever queued. The stock limit below still applies.
+		UnsignedInt cannons = 0;
+		iterateObjects( []( Object *obj, void *userData )
+			{
+				if ( !obj->isEffectivelyDead() && GXProRules::isParticleCannon( obj->getTemplate()->getName().str() ) )
+					++*static_cast<UnsignedInt *>( userData );
+			}, &cannons );
+		if ( cannons >= (UnsignedInt)proRulesCap )
+			return false;
+	}
   if (maxSimultaneousOfType != 0)
   {
 
@@ -3133,6 +3174,10 @@ Bool Player::canBuild(const ThingTemplate *tmplate) const
 		return false;
 
 	if (!allowedToBuild(tmplate))
+		return false;
+
+	// GeneralsX: PRO RULES - before the IGNORE_PREREQUISITES early-out below skips canBuildMoreOfType.
+	if (gxProRulesThingCap(this, tmplate) == 0)
 		return false;
 
 	if (tmplate->getBuildable() == BSTATUS_NO)

@@ -35,10 +35,68 @@
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/Drawable.h"
+#include "GameClient/ControlBar.h"
+#include "GameLogic/GameLogic.h"
+#include "GameNetwork/NetworkInterface.h"
 /**
  * This message handler displays UI "hints" (ie: a rectangle for drag selection) based
  * upon the messages that pass through it.
  */
+// GeneralsX: gxPendingRallyPoint (HintSpy.h). One per building; an entry is kept while logic's frame has not passed the
+// frame the order runs on (in a network match the execution frame, in a match on this machine the next tick). After that the
+// building's own rally point is shown again, so an order logic refused (no path) goes back to what logic really has.
+namespace
+{
+struct GxPendingRally { ObjectID building; Coord3D at; UnsignedInt dueFrame; };
+std::vector<GxPendingRally> s_gxPendingRallies;
+}
+
+static void gxPendingRallySent( ObjectID building, const Coord3D &at )
+{
+	GxPendingRally rally;
+	rally.building = building;
+	rally.at = at;
+	rally.dueFrame = TheGameLogic->getFrame();
+	if( TheNetwork != nullptr && TheNetwork->getExecutionFrame() > (Int)rally.dueFrame )
+		rally.dueFrame = (UnsignedInt)TheNetwork->getExecutionFrame();
+	size_t i = 0;
+	while( i < s_gxPendingRallies.size() && s_gxPendingRallies[ i ].building != building )
+		++i;
+	if( i < s_gxPendingRallies.size() )
+		s_gxPendingRallies[ i ] = rally;
+	else
+		s_gxPendingRallies.push_back( rally );
+	TheControlBar->markUIDirty();	// the flag moves on this frame too
+}
+
+// Every frame (MSG_FRAME_TICK), whether or not anything reads them: the flag goes back to the building's own once logic ran it.
+static void gxPendingRallyExpire()
+{
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	size_t kept = 0;
+	for( size_t i = 0; i < s_gxPendingRallies.size(); ++i )
+		if( frame <= s_gxPendingRallies[ i ].dueFrame )
+			s_gxPendingRallies[ kept++ ] = s_gxPendingRallies[ i ];
+	if( kept == s_gxPendingRallies.size() )
+		return;
+	s_gxPendingRallies.resize( kept );
+	TheControlBar->markUIDirty();
+}
+
+const Coord3D *gxPendingRallyPoint( ObjectID building )
+{
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	for( size_t i = 0; i < s_gxPendingRallies.size(); ++i )
+		if( s_gxPendingRallies[ i ].building == building && frame <= s_gxPendingRallies[ i ].dueFrame )
+			return &s_gxPendingRallies[ i ].at;
+	return nullptr;
+}
+
+void gxPendingRallyReset()
+{
+	s_gxPendingRallies.clear();
+}
+
 GameMessageDisposition HintSpyTranslator::translateGameMessage(const GameMessage *msg)
 {
 	GameMessageDisposition disp = KEEP_MESSAGE;
@@ -132,6 +190,16 @@ GameMessageDisposition HintSpyTranslator::translateGameMessage(const GameMessage
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_ENTER:
 			TheInGameUI->createGarrisonHint( msg );
+			break;
+
+		//-----------------------------------------------------------------------------
+		case GameMessage::MSG_SET_RALLY_POINT:
+			gxPendingRallySent( msg->getArgument( 0 )->objectID, msg->getArgument( 1 )->location );
+			break;
+
+		//-----------------------------------------------------------------------------
+		case GameMessage::MSG_FRAME_TICK:
+			gxPendingRallyExpire();
 			break;
 
 	}
