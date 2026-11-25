@@ -269,7 +269,7 @@ void GXConquest::end()
 	m_sitesAskedAt = 0;
 	for (Int k = 0; k < SITE_KINDS; ++k) m_siteTick[k] = 0;
 	m_reserves = 0.0f;
-	m_nextCommand = m_lastReserves = m_lastBattleNotice = 0;
+	m_nextCommand = m_lastReserves = m_lastBattleNotice = m_lastApproachNotice = 0;
 	m_armiesSent = 0;
 	m_income = m_earned = m_taken = m_lost = 0;
 	m_noticeUntil = 0;

@@ -400,6 +400,19 @@ void GXConquest::marchParked()
 			if (len <= 200.0) continue;					// there: its arrival is worked out (enemyArrivals)
 			const double go = len - 150.0 < step ? len - 150.0 : step;
 			m_host->conquestParkedMove(u.index, u.ax + dx / len * go, u.ay + dy / len * go, TRUE, u.gx, u.gy);
+			// the player warned: an enemy army 2 km from a place of his (once in 20 s)
+			if (len < 8000.0 && now - m_lastApproachNotice > 20 * kSecond) {
+				for (size_t t = 0; t < m_towns.size(); ++t) {
+					const Town &town = m_towns[t];
+					const double tx = u.gx - town.ax, ty = u.gy - town.ay;
+					if (town.owner != OWNER_PLAYER || tx * tx + ty * ty > (double)town.radius * town.radius) continue;
+					m_lastApproachNotice = now;
+					UnicodeString text;
+					text.format(L"WARNING: an enemy army is 2 km from %ls!  Defend it - or it falls.", town.name.c_str());
+					notice(text, 7);
+					break;
+				}
+			}
 			if (i == 0 && (now / kSecond) % 10 == 0)
 				log("conquest: an enemy army marching at %.0f,%.0f, %.0f to go (%d on the map)", u.ax, u.ay, len, (Int)theirs.size());
 		}

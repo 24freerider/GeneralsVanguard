@@ -216,7 +216,7 @@ private:
 	/// one of the player's; they are parked units of the enemy (the window makes them real where it meets them) marching
 	/// across the map, fighting the player's armies they meet there (reckoned) and storming what they come to
 	Real m_reserves = 0.0f;
-	UnsignedInt m_nextCommand = 0, m_lastReserves = 0, m_lastBattleNotice = 0;
+	UnsignedInt m_nextCommand = 0, m_lastReserves = 0, m_lastBattleNotice = 0, m_lastApproachNotice = 0;
 	Int m_armiesSent = 0;
 	void commander();
 	void raiseArmy(Int from, Int to, Int size, Bool relief);
