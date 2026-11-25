@@ -684,7 +684,9 @@ void GXConquest::checkTowns()
 		// REINFORCEMENT: an enemy town short of its garrison (in the window, nobody of the player's in it) gets one unit
 		// back every 2 minutes (easy 3, hard 1:15) from its barracks - a town left half beaten does not stay so, unless
 		// its barracks were destroyed
-		if (t.owner == OWNER_ENEMY && t.garrisoned && playerIn == 0 && enemyIn < t.garrison && barracks != nullptr) {
+		// (units against units: t.garrison counts the units made, not its buildings and defences - with them counted a town
+		// of 5 buildings stopped while still 5 units short)
+		if (t.owner == OWNER_ENEMY && t.garrisoned && playerIn == 0 && enemyIn - buildingsIn < t.garrison && barracks != nullptr) {
 			const UnsignedInt every = (m_settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 180 :
 				m_settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 75 : 120) * kSecond;
 			if (t.reinforcedAt == 0) t.reinforcedAt = now;
@@ -697,6 +699,7 @@ void GXConquest::checkTowns()
 				if (findSpot(*barracks->getPosition(), 80.0f, 200.0f, 10.0f, &at)) {
 					Object *o = spawn(pick->tmpl, e, at, 0.0f);
 					if (o != nullptr && o->getAIUpdateInterface() != nullptr) o->getAIUpdateInterface()->aiGuardPosition(&at, GUARDMODE_NORMAL, CMD_FROM_AI);
+					if (o != nullptr) log("conquest: %s reinforced - %s (%d units of %d)", t.nameUtf8.c_str(), pick->tmpl, enemyIn - buildingsIn + 1, t.garrison);
 				}
 			}
 		} else {
