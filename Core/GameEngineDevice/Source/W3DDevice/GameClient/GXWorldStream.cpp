@@ -995,6 +995,7 @@ private:
 		Int zombie;						///< its record in m_zombies, or -1
 		Bool hasGoal;					///< it was on its way: (gx, gy), absolute - sent there again when it comes back
 		double gx, gy;
+		Real speed;						///< its locomotor's top speed when it was parked, world units a second (0: unknown)
 	};
 	std::vector<ParkedUnit> m_parkedUnits;
 	/// restored units whose goal lies past the window: sent on towards it (to the window's edge) after every shift
@@ -3000,6 +3001,10 @@ void GXWorldStream::parkObjects(const std::vector<Object *> &out)
 		u.hasGoal = FALSE;
 		u.gx = u.gy = 0.0;
 		AIUpdateInterface *uai = obj->getAIUpdateInterface();
+		// its speed for the district map's march (a locomotor's speeds are per logic frame)
+		u.speed = 0.0f;
+		if (uai != nullptr && uai->getCurLocomotor() != nullptr)
+			u.speed = uai->getCurLocomotor()->getMaxSpeedForCondition(BODY_PRISTINE) * (Real)LOGICFRAMES_PER_SECOND;
 		for (size_t f = 0; f < m_farGoals.size(); ++f) {
 			if (m_farGoals[f].obj != obj->getID()) continue;
 			u.hasGoal = TRUE;		// still on its way to a goal past the window
@@ -3024,7 +3029,8 @@ void GXWorldStream::parkObjects(const std::vector<Object *> &out)
 		}
 		m_parkedUnits.push_back(u);
 		++m_unitsParked;
-		wsLog("unit parked: %s of player %d at %.0f,%.0f, health %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health);
+		wsLog("unit parked: %s of player %d at %.0f,%.0f, health %.0f, speed %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay,
+			u.health, u.speed);
 		TheGameLogic->destroyObject(obj);
 	}
 }
@@ -4325,6 +4331,7 @@ void GXWorldStream::conquestParked(Int playerIndex, std::vector<GXParkedView> &o
 		v.selected = u.selected;
 		v.infantry = tmpl != nullptr && tmpl->isKindOf(KINDOF_INFANTRY);
 		v.structure = tmpl == nullptr || tmpl->isKindOf(KINDOF_STRUCTURE);
+		v.speed = u.speed;
 		out.push_back(v);
 	}
 }

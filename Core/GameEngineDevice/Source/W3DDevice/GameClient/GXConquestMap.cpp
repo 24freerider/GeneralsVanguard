@@ -290,7 +290,11 @@ void GXConquest::marchParked()
 		const GXParkedView &u = parked[i];
 		if (!u.hasGoal || u.structure) continue;
 		const double dx = u.gx - u.ax, dy = u.gy - u.ay, len = sqrt(dx * dx + dy * dy);
-		const double step = (u.infantry ? kInfantrySpeed : kVehicleSpeed) * seconds * (s_fast > 0.0 ? s_fast : 1.0);
+		// its own top speed, three quarters of it (the map's way is straight, the real one winds and climbs); one
+		// parked before its speed was kept: by its kind
+		Real speed = u.speed > 1.0f ? u.speed * 0.75f : (u.infantry ? kInfantrySpeed : kVehicleSpeed);
+		speed = speed < 8.0f ? 8.0f : speed > 90.0f ? 90.0f : speed;
+		const double step = speed * seconds * (s_fast > 0.0 ? s_fast : 1.0);
 		double nx = u.ax, ny = u.ay;
 		Bool going = TRUE;
 		if (len <= step || len < 80.0) { nx = u.gx; ny = u.gy; going = FALSE; }

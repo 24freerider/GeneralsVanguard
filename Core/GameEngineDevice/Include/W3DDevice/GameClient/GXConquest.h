@@ -47,6 +47,7 @@ struct GXParkedView
 	Bool hasGoal;
 	double gx, gy;
 	Bool selected, infantry, structure;
+	Real speed;						///< its top speed, world units a second (0: unknown)
 };
 
 /** What the conquest needs from the streaming window (GXWorldStream). Positions the server knows are ABSOLUTE
