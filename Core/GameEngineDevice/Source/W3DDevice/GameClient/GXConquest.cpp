@@ -773,6 +773,7 @@ void GXConquest::takeTown(Town &t, Int newOwner)
 	t.owner = newOwner;
 	t.holder = -1;
 	t.holdSince = 0;
+	t.cutOff = FALSE;		// (worked out for its new owner within 5 s: told if it is cut off)
 	UnicodeString text;
 	if (newOwner == OWNER_PLAYER) {
 		++m_taken;
@@ -938,7 +939,7 @@ void GXConquest::checkTowns()
 		// its barracks were destroyed
 		// (units against units: t.garrison counts the units made, not its buildings and defences - with them counted a town
 		// of 5 buildings stopped while still 5 units short)
-		if (t.owner == OWNER_ENEMY && t.garrisoned && playerIn == 0 && enemyIn - buildingsIn < t.garrison && barracks != nullptr) {
+		if (t.owner == OWNER_ENEMY && t.garrisoned && !t.cutOff && playerIn == 0 && enemyIn - buildingsIn < t.garrison && barracks != nullptr) {
 			const UnsignedInt every = (m_settings.conquestDifficulty == GXWorldSettings::Z_EASY ? 180 :
 				m_settings.conquestDifficulty == GXWorldSettings::Z_HARD ? 75 : 120) * kSecond;
 			if (t.reinforcedAt == 0) t.reinforcedAt = now;
@@ -978,7 +979,8 @@ void GXConquest::payIncome()
 	m_income = 0;
 	for (size_t i = 0; i < m_towns.size(); ++i) {
 		if (m_towns[i].owner != OWNER_PLAYER) continue;
-		m_income += m_towns[i].site != SITE_NONE ? siteIncome(m_towns[i].site) : 50 + m_towns[i].people / 20;
+		const Int pays = m_towns[i].site != SITE_NONE ? siteIncome(m_towns[i].site) : 50 + m_towns[i].people / 20;
+		m_income += m_towns[i].cutOff ? pays / 2 : pays;		// cut off from the supply lines: half
 	}
 	if (now - m_lastIncome < 60 * kSecond) return;
 	m_lastIncome = now;
@@ -1146,6 +1148,81 @@ void GXConquest::armMilitia(Town &t, const Coord3D &mid, const Coord3D &from)
 	}
 }
 
+// ------------------------------------------------------------------------------------------------ supply lines
+void GXConquest::supplyLines()
+{
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (now - m_lastSupply < 5 * kSecond || m_towns.empty()) return;
+	m_lastSupply = now;
+	const double link = 28000.0;		// 7 km (4 units a metre)
+	const size_t n = m_towns.size();
+	for (Int side = OWNER_ENEMY; side <= OWNER_PLAYER; ++side) {
+		// the heart(s) of the side
+		std::vector<size_t> queue;
+		std::vector<UnsignedByte> reached(n, 0);
+		if (side == OWNER_PLAYER) {
+			if (m_towns[0].owner == OWNER_PLAYER) queue.push_back(0);
+			else {		// home lost: the player's place nearest it carries on
+				Int best = -1;
+				double bd = 1.0e30;
+				for (size_t i = 1; i < n; ++i) {
+					if (m_towns[i].owner != OWNER_PLAYER) continue;
+					const double dx = m_towns[i].ax - m_towns[0].ax, dy = m_towns[i].ay - m_towns[0].ay;
+					if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = (Int)i; }
+				}
+				if (best >= 0) queue.push_back((size_t)best);
+			}
+		} else {
+			Int biggest = -1;
+			for (size_t i = 0; i < n; ++i) {
+				const Town &t = m_towns[i];
+				if (t.owner != OWNER_ENEMY) continue;
+				if (t.site == SITE_MILITARY) queue.push_back(i);
+				if (t.site == SITE_NONE && (biggest < 0 || t.people > m_towns[(size_t)biggest].people)) biggest = (Int)i;
+			}
+			if (biggest >= 0) queue.push_back((size_t)biggest);
+		}
+		for (size_t q = 0; q < queue.size(); ++q) reached[queue[q]] = 1;
+		for (size_t q = 0; q < queue.size(); ++q) {
+			const Town &a = m_towns[queue[q]];
+			for (size_t j = 0; j < n; ++j) {
+				if (reached[j] || m_towns[j].owner != side) continue;
+				const double dx = m_towns[j].ax - a.ax, dy = m_towns[j].ay - a.ay;
+				if (dx * dx + dy * dy > link * link) continue;
+				reached[j] = 1;
+				queue.push_back(j);
+			}
+		}
+		// what changed, told once for the pass (a link lost may cut off a dozen places at once)
+		Int nowCut = 0, nowLinked = 0;
+		size_t first = 0;
+		for (size_t i = 0; i < n; ++i) {
+			Town &t = m_towns[i];
+			if (t.owner != side) continue;
+			const Bool cut = !reached[i];
+			if (cut != t.cutOff && m_regionHave && now - m_startFrame > 20 * kSecond) {
+				if (nowCut + nowLinked == 0) first = i;
+				(cut ? nowCut : nowLinked) += 1;
+				log("conquest: %s %s (%s)", t.nameUtf8.c_str(), cut ? "cut off" : "supplied again", side == OWNER_PLAYER ? "the player's" : "the enemy's");
+			}
+			t.cutOff = cut;
+		}
+		if (nowCut + nowLinked > 0) {
+			UnicodeString text;
+			const WideChar *name = m_towns[first].name.c_str();
+			if (side == OWNER_PLAYER) {
+				if (nowCut > 1) text.format(L"%d of your places are CUT OFF from your supply lines (%ls...) - they pay half. Link them up!", nowCut, name);
+				else if (nowCut == 1) text.format(L"%ls is CUT OFF from your supply lines - it pays half until you link it up again.", name);
+				else text.format(L"Supply lines restored: %d place%ls linked up again.", nowLinked, nowLinked > 1 ? L"s" : L"");
+			} else {
+				if (nowCut > 0) text.format(L"You have cut off %d of the enemy's places (%ls...) - no reserves, no reinforcements from them.", nowCut, name);
+				else text.format(L"The enemy has linked up %d place%ls again.", nowLinked, nowLinked > 1 ? L"s" : L"");
+			}
+			notice(text, 7);
+		}
+	}
+}
+
 // ------------------------------------------------------------------------------------------------ the enemy's commander
 Int GXConquest::unitStrength(const char *tmpl)
 {
@@ -1170,7 +1247,7 @@ void GXConquest::commander()
 		Real perMin = 0.0f;
 		for (size_t i = 0; i < m_towns.size(); ++i) {
 			const Town &t = m_towns[i];
-			if (t.owner != OWNER_ENEMY) continue;
+			if (t.owner != OWNER_ENEMY || t.cutOff) continue;		// a place cut off from its lines raises nothing
 			perMin += t.site != SITE_NONE ? kSiteRaise[t.site] : 0.05f + (Real)t.people / 20000.0f;
 		}
 		m_reserves += perMin * scale * (Real)(now - m_lastReserves) / (Real)(60 * kSecond);
@@ -1797,6 +1874,7 @@ void GXConquest::update()
 	testAid();
 	marchParked();
 	checkTowns();
+	supplyLines();
 	payIncome();
 	siteEffects();
 	// the enemy: its commander (armies across the map), the old scripted counterattacks only with a server without

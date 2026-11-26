@@ -149,6 +149,7 @@ private:
 		std::vector<ObjectID> militia;	///< the player's militia made for it at a counterattack in the window (alive or not)
 		Int site = 0;									///< SITE_*: a real site of the region (not a town), its effect by its kind
 		UnsignedInt militiaAt = 0;		///< the frame its militia last took up arms (once in 3 min)
+		Bool cutOff = FALSE;					///< no chain of its owner's places (each within 7 km) back to its owner's heart (supplyLines)
 		Int inHouses = 0;							///< of enemyNear: its soldiers holding the town's houses (last check)
 		UnsignedInt surrenderSince = 0;	///< only house garrisons left and the player in town since this frame (0: not so)
 	};
@@ -218,6 +219,11 @@ private:
 	Real m_reserves = 0.0f;
 	UnsignedInt m_nextCommand = 0, m_lastReserves = 0, m_lastBattleNotice = 0, m_lastApproachNotice = 0;
 	Int m_armiesSent = 0;
+	/// SUPPLY LINES: a place joined to its owner's heart (the player's home; the enemy's military bases and biggest town)
+	/// by a chain of its owner's places, each within 7 km of the next, is supplied; one that is not is cut off - the
+	/// player's pays half, the enemy's raises no reserves and gets no reinforcements. Every 5 s.
+	void supplyLines();
+	UnsignedInt m_lastSupply = 0;
 	void commander();
 	void raiseArmy(Int from, Int to, Int size, Bool relief);
 	void fieldBattles();

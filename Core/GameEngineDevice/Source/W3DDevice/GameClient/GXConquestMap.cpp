@@ -1033,6 +1033,11 @@ void GXConquest::drawMap()
 		Int r = 5 + (Int)(sqrtf((Real)t.people) / 14.0f);
 		r = r > 16 ? 16 : r;
 		const UnsignedInt fill = t.holder >= 0 ? 0xFFFFD030u : t.owner == OWNER_PLAYER ? 0xFF4C8CFFu : 0xFFE03C30u;
+		// cut off from its owner's supply lines: a yellow frame, blinking
+		if (t.cutOff && (now / 8) % 2 == 0) {
+			const Int c = (t.site != SITE_NONE ? 9 : r) + 6;
+			TheDisplay->drawOpenRect((Int)x - c, (Int)y - c, 2 * c, 2 * c, 2.0f, withAlpha(0xFFFFE040u, A));
+		}
 		if (t.site != SITE_NONE) {
 			// a site: a diamond in its owner's colour, its kind's mark in it
 			const Int d = 9;
@@ -1110,6 +1115,7 @@ void GXConquest::drawMap()
 		if (t.holder >= 0) info.format(L"changing hands: %d s", (Int)((20 * kSecond - (now - t.holdSince)) / kSecond) + 1);
 		else if (t.site != SITE_NONE) info.format(L"%ls  -  %ls%ls", siteName(t.site), t.owner == OWNER_PLAYER ? L"yours" : kArmyName[t.faction],
 			t.owner != OWNER_PLAYER && t.seenUnits >= 0 ? L" (scouted)" : L"");
+		else if (t.owner == OWNER_PLAYER && t.cutOff) info.format(L"%d people  CUT OFF: +$%d/min", t.people, (50 + t.people / 20) / 2);
 		else if (t.owner == OWNER_PLAYER) info.format(L"%d people  +$%d/min", t.people, 50 + t.people / 20);
 		else if (t.seenUnits >= 0) info.format(L"%ls: %d units, %d buildings", kArmyName[t.faction], t.seenUnits, t.seenBuildings);
 		else info.format(L"%d people  %ls  ?", t.people, kArmyName[t.faction]);
