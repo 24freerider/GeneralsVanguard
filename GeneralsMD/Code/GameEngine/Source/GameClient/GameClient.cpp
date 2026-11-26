@@ -142,6 +142,7 @@ extern void gxReplayStripUpdate();
 // GeneralsX: Defined in InGameUI.cpp (GXSpectatorHud.inl).
 extern GameMessageTranslator *gxNewSpectatorHudTranslator();
 extern GameMessageTranslator *gxNewPowerPaletteTranslator();	// GeneralsX: the Debug menu's Powers tab (DebugMenu.cpp)
+extern GameMessageTranslator *gxNewPowerPaletteHintTranslator();	// GeneralsX: ...and its cursor, after the command translator
 extern GameMessageTranslator *gxNewSpectatorHudBoardGate();
 extern GameMessageTranslator *gxNewSpectatorHudOrderGate();
 extern Bool gxSkyScriptOff();
@@ -421,6 +422,9 @@ void GameClient::init()
 		m_translators[ m_numTranslators ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") CommandTranslator,		70 );
 		// we keep a pointer to the command translator because it's useful
 		m_commandTranslator = (CommandTranslator *)TheMessageStream->findTranslator( m_translators[ m_numTranslators++ ] );
+		// GeneralsX: ...and the armed power's cursor (DebugMenu.cpp): after the command translator, which calls it invalid
+		// with nothing selected that carries the power, before the hint spy that draws it.
+		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( gxNewPowerPaletteHintTranslator(),		95 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") HintSpyTranslator,		100 );
 		// GeneralsX: A spectator's selection orders stop here (GXSpectatorHud.inl OrderGate): after every
 		// translator that can make one, before the dispatcher hands the stream to the network. Passes everything else.
@@ -3077,15 +3081,15 @@ namespace
 		return best;
 	}
 	/// Anything of the owner's named `name` made at or after `after` (dead or alive: it was made).
-	Bool prtMade( const Player *owner, const char *name, ObjectID after, const Coord3D *near, Real within )
+	Bool prtMade( const Player *owner, const char *name, ObjectID after, const Coord3D *nearPos, Real within )
 	{
 		for( Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject() )
 		{
 			if( o->getControllingPlayer() != owner || o->getID() < after || o->getTemplate()->getName().compareNoCase( name ) != 0 )
 				continue;
-			if( near == nullptr )
+			if( nearPos == nullptr )
 				return TRUE;
-			const Real dx = o->getPosition()->x - near->x, dy = o->getPosition()->y - near->y;
+			const Real dx = o->getPosition()->x - nearPos->x, dy = o->getPosition()->y - nearPos->y;
 			if( dx * dx + dy * dy <= within * within )
 				return TRUE;
 		}

@@ -1,6 +1,6 @@
 # Lines of code by origin
 
-Measured on `v0.9.90` with [`scripts/tooling/line-origin.py`](../scripts/tooling/line-origin.py). Each line counts
+Measured on `v0.9.91` with [`scripts/tooling/line-origin.py`](../scripts/tooling/line-origin.py). Each line counts
 toward the earliest of these that already has it (whitespace-only edits keep the older owner, as `git blame -w`
 does): EA's release, TheSuperHackers' mainline (merge base `f51b2804`, or `3fcbbb4d` for fixes ported later), the
 Fighter19 → fbraz3 → ammaarreshi line (`c5c8c4d3`), and otherwise this fork. Engine C/C++ is every `.c .cc .cpp .h
@@ -8,15 +8,15 @@ Fighter19 → fbraz3 → ammaarreshi line (`c5c8c4d3`), and otherwise this fork.
 
 | Engine C/C++ | Lines | Share |
 |---|---:|---:|
-| EA's 2003 release | 1,407,468 | 70.2% |
-| TheSuperHackers | 216,011 | 10.8% |
+| EA's 2003 release | 1,407,221 | 70.1% |
+| TheSuperHackers | 216,076 | 10.8% |
 | Fighter19 / fbraz3 / ammaarreshi, not in upstream | 26,979 | 1.3% |
-| This fork | 354,361 | 17.7% |
-| **Total** | **2,004,819** | |
+| This fork | 355,749 | 17.7% |
+| **Total** | **2,006,025** | |
 
-Of this fork's 354,361 engine lines, 45,529 are vendored third-party code (Vulkan Memory Allocator, volk, AMD
-FidelityFX FSR 1, dr_wav/dr_mp3), 30,576 are SPIR-V shader bytecode generated into headers, 34,867 are tests, and
-243,389 are hand-written engine code. Outside the engine C/C++, most lines are this fork's: the build and packaging
+Of this fork's 355,749 engine lines, 45,529 are vendored third-party code (Vulkan Memory Allocator, volk, AMD
+FidelityFX FSR 1, dr_wav/dr_mp3), 30,576 are SPIR-V shader bytecode generated into headers, 35,001 are tests, and
+244,643 are hand-written engine code. Outside the engine C/C++, most lines are this fork's: the build and packaging
 scripts, the data generators, and the generated [`THIRD_PARTY_NOTICES.txt`](../THIRD_PARTY_NOTICES.txt).
 
 To reproduce, fetch the base commits (all public) and run the script:
@@ -24,7 +24,7 @@ To reproduce, fetch the base commits (all public) and run the script:
 ```sh
 git fetch https://github.com/TheSuperHackers/GeneralsGameCode 3fcbbb4dcaabb59db23cbdecd2cd7ee93d599248
 git fetch https://github.com/ammaarreshi/Generals-Mac-iOS-iPad c5c8c4d3e757033d9ab464f6bd6e15e91e0e742f
-python3 scripts/tooling/line-origin.py v0.9.90 \
+python3 scripts/tooling/line-origin.py v0.9.91 \
     EA=0a05454d8574207440a5fb15241b98ad0b435590 \
     TheSuperHackers=f51b28047a8f6f1e3e6f227c32aa96e52d360fef,3fcbbb4dcaabb59db23cbdecd2cd7ee93d599248 \
     lineage=c5c8c4d3e757033d9ab464f6bd6e15e91e0e742f

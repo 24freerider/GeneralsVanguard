@@ -67,6 +67,8 @@ inline const char *const *gxEnvAllowListTable(size_t &count)
 		"GX_GFX", "GX_GFX_LOAD", "GX_GROUND", "GX_RENDERER", "GX_RSPLIT", "GX_FONT", "GX_UI", "GX_UI_SCALE", "GX_KEYS_TRACE", "GX_KEYTRACE", "GX_MAPDBG", "GX_DXVK_SEED_DIR",
 		// the launcher's Benchmark (scripts/launcher-rs/gxio/src/bench.rs sets these with GX_STRESS* and GX_TEAMS on a shipped engine)
 		"GX_BENCH_OUT", "GX_BENCH_FROM", "GX_BENCH_FRAMES", "GX_BENCH_LABEL", "GX_BENCH_MAXMS", "GX_STARTS",
+		// and the benchmark overlay's off arm (GX_BENCH_HUD=0: no readout, no card), which measures what the overlay costs
+		"GX_BENCH_HUD",
 	};
 	count = sizeof(kAllowed) / sizeof(kAllowed[0]);
 	return kAllowed;

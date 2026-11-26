@@ -299,20 +299,25 @@ void	LineGroupClass::Render(RenderInfoClass &rinfo)
 		DX8Wrapper::Set_Transform(D3DTS_VIEW, identity);
 	}
 
+	// GeneralsX: CodeQL #236/#237: the index and vertex buffers below take an unsigned short
+	// count, so draw no more lines than 65535 indices hold (24 a prism, 12 a tetrahedron). Above 2730/5461 lines the
+	// counts wrapped and the loops wrote past both buffers.
+	const int maxLines = 0xFFFF / (LineMode == PRISM ? 24 : 12);
+	const int lines = LineCount < maxLines ? LineCount : maxLines;
 	int num_tris=0;
 	int num_indices=0;
 	int num_vertices=0;
 
 	switch (LineMode)	{
 		case TETRAHEDRON:
-			num_tris			=4 * LineCount;
+			num_tris			=4 * lines;
 			num_indices		=3 * num_tris;
-			num_vertices	=4 * LineCount;
+			num_vertices	=4 * lines;
 			break;
 		case PRISM:
-			num_tris			=8 * LineCount;
+			num_tris			=8 * lines;
 			num_indices		=3 * num_tris;
-			num_vertices	=6 * LineCount;
+			num_vertices	=6 * lines;
 			break;
 	}
 
@@ -324,11 +329,12 @@ void	LineGroupClass::Render(RenderInfoClass &rinfo)
 	{
 		DynamicIBAccessClass::WriteLockClass lock(&iba);
 		unsigned short *ibptr = lock.Get_Index_Array();
-		unsigned short j, idx;
+		int j;
+		unsigned short idx;
 		switch (LineMode)	{
 			case TETRAHEDRON:
-				for (j=0; j<LineCount; j++) {
-					idx = 4 * j;
+				for (j=0; j<lines; j++) {
+					idx = (unsigned short)(4 * j);
 					// apex, offset[1], offset[0]
 					*ibptr++	= idx + 0;
 					*ibptr++	= idx + 2;
@@ -348,8 +354,8 @@ void	LineGroupClass::Render(RenderInfoClass &rinfo)
 				}
 				break;
 			case PRISM:
-				for (j=0; j<LineCount; j++) {
-					idx = 6 * j;
+				for (j=0; j<lines; j++) {
+					idx = (unsigned short)(6 * j);
 					// starting cap 0,1,2
 					*ibptr++ = idx + 0;
 					*ibptr++ = idx + 1;
@@ -400,7 +406,7 @@ void	LineGroupClass::Render(RenderInfoClass &rinfo)
 		float ucoord = DefaultLineUCoord;
 		Vector4 taildiffuse = DefaultTailDiffuse;
 
-		for (i = 0; i < LineCount; i++)
+		for (i = 0; i < lines; i++)
 		{
 			point = (ALT) ? ALT->Get_Element(i) : i;
 			if (LineSize)		size			= LineSize->Get_Element(point);

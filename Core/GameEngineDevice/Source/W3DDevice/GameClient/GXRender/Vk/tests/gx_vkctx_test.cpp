@@ -481,6 +481,133 @@ bool testDeferredConsumer(VkCtx& ctx, std::string* detail)
 	return ok;
 }
 
+uint32_t vmaAllocations(VkCtx& ctx)
+{
+	const VkPhysicalDeviceMemoryProperties* mp = nullptr;
+	vmaGetMemoryProperties(ctx.allocator(), &mp);
+	VmaBudget b[VK_MAX_MEMORY_HEAPS] = {};
+	vmaGetHeapBudgets(ctx.allocator(), b);
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < mp->memoryHeapCount; ++i)
+		n += b[i].statistics.allocationCount;
+	return n;
+}
+
+// One submission's uploads outgrow a ring that may grow: 6 x 64 KiB into 256 KiB, all for a submission not made yet. The ring
+// must double once and take no dedicated buffer; the old buffer must live until that submission (held by a gate) completes,
+// then be freed; every chunk must read back. Without a limit the same traffic still goes dedicated (today's behaviour), and
+// past the limit it does again. Returns false on any miss; *earlyFree = the old buffer was gone before its consumer ran (the
+// copies are then never recorded - they would read a freed buffer).
+bool testUploadRingGrow(VkCtx& ctx, bool* earlyFree, std::string* detail)
+{
+	const VkDeviceSize chunk = 64 << 10;
+	const uint32_t K = 6;
+	*earlyFree = false;
+	VkUploadRing ring, plain, capped;
+	HostGate gate;
+	CmdPool pool;
+	Buffer dst = makeBuffer(ctx, chunk * K, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true);
+	const bool poolOk = pool.create(ctx, 2);   // first: the closing submission below needs its command buffers
+	bool ok = poolOk && ring.init(ctx, chunk * 4) && plain.init(ctx, chunk * 4) && capped.init(ctx, chunk * 4) && gate.create(ctx) &&
+		dst.buffer && dst.mapped;
+	if (!ok)
+		*detail += "grow setup failed; ";
+	ring.setGrowLimit(chunk * 16);
+	capped.setGrowLimit(chunk * 8);
+	VkUploadRing::Alloc a[K];
+	const uint32_t base = vmaAllocations(ctx);
+	for (uint32_t i = 0; i < K && ok; ++i) {
+		ok = ring.alloc(chunk, 256, &a[i]);
+		if (ok) {
+			uint32_t* w = static_cast<uint32_t*>(a[i].cpu);
+			for (uint32_t k = 0; k < chunk / 4; ++k)
+				w[k] = pattern(2000 + i, k);
+			ring.flush(a[i]);
+		}
+	}
+	ctx.collect();
+	const uint32_t grown = vmaAllocations(ctx);
+	if (ok && (ring.stats().grows != 1 || ring.stats().dedicated != 0 || ring.capacity() != chunk * 8 || a[3].buffer == a[4].buffer)) {
+		ok = false;
+		*detail += "grow: " + std::to_string(ring.stats().grows) + " grows, " + std::to_string(ring.stats().dedicated) +
+			" dedicated, capacity " + std::to_string(ring.capacity()) + " (want 1 / 0 / " + std::to_string(chunk * 8) + "); ";
+	}
+	if (ok && grown != base + 1) {   // the new buffer, and the old one kept for the submission that has not run
+		ok = false;
+		*earlyFree = grown < base + 1;
+		*detail += "grow: VMA allocations " + std::to_string(base) + " -> " + std::to_string(grown) + " (want +1); ";
+	}
+	if (ok) {
+		gate.openAfter(200);
+		VkCommandBuffer cmd = pool.cmds[0];
+		beginCmd(cmd);
+		for (uint32_t i = 0; i < K; ++i) {
+			VkBufferCopy region = { a[i].offset, chunk * i, chunk };
+			vkCmdCopyBuffer(cmd, a[i].buffer, dst.buffer, 1, &region);
+		}
+		transferBarrier(cmd, VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+		vkEndCommandBuffer(cmd);
+		SubmitDesc s;
+		s.commandBuffers.push_back(cmd);
+		s.waits.push_back(gate.wait());
+		const uint64_t v = ctx.submit(QueueKind::Graphics, s);
+		ctx.collect();   // held: must free nothing
+		const uint32_t held = vmaAllocations(ctx);
+		ok = v && ctx.queue(QueueKind::Graphics).timeline.wait(v);
+		ctx.collect();   // now the old buffer goes
+		const uint32_t after = vmaAllocations(ctx);
+		if (held != base + 1 || after != base) {
+			ok = false;
+			*earlyFree = held < base + 1;
+			*detail += "grow: VMA allocations held " + std::to_string(held) + " after " + std::to_string(after) + " (want " +
+				std::to_string(base + 1) + " / " + std::to_string(base) + "); ";
+		}
+		if (ok) {
+			vmaInvalidateAllocation(ctx.allocator(), dst.alloc, 0, VK_WHOLE_SIZE);
+			const uint32_t* words = static_cast<const uint32_t*>(dst.mapped);
+			uint32_t bad = 0;
+			for (uint32_t i = 0; i < K; ++i)
+				for (uint32_t k = 0; k < chunk / 4; ++k)
+					bad += words[i * (chunk / 4) + k] != pattern(2000 + i, k);
+			if (bad) {
+				ok = false;
+				*detail += "grow: " + std::to_string(bad) + " bad words; ";
+			}
+		}
+	}
+	gate.destroy();
+	// no limit: today's overflow; past the limit: overflow again (13 x 64 KiB: 4 fit, the ring doubles once to 8, then 1 MiB > 512 KiB)
+	for (uint32_t i = 0; i < K + 7 && ok; ++i) {
+		VkUploadRing::Alloc junk;
+		ok = capped.alloc(chunk, 256, &junk) && (i >= K || plain.alloc(chunk, 256, &junk));
+	}
+	if (ok && (plain.stats().grows != 0 || plain.stats().dedicated != 2 || capped.stats().grows != 1 || capped.stats().dedicated != 1)) {
+		ok = false;
+		*detail += "grow: no-limit " + std::to_string(plain.stats().grows) + " grows / " + std::to_string(plain.stats().dedicated) +
+			" dedicated (want 0 / 2), capped " + std::to_string(capped.stats().grows) + " / " + std::to_string(capped.stats().dedicated) +
+			" (want 1 / 1); ";
+	}
+	if (ok)
+		*detail += "grow: 1 grow, 0 dedicated, old buffer kept while held and freed after; no-limit 2 dedicated, capped 1 grow + 1 dedicated; ";
+	if (poolOk) {   // complete the submission the abandoned allocations were tagged for, so their retirements run here
+		beginCmd(pool.cmds[1]);
+		vkEndCommandBuffer(pool.cmds[1]);
+		SubmitDesc s;
+		s.commandBuffers.push_back(pool.cmds[1]);
+		const uint64_t v = ctx.submit(QueueKind::Graphics, s);
+		if (v)
+			ctx.queue(QueueKind::Graphics).timeline.wait(v);
+	}
+	ctx.waitIdle();
+	ctx.collect();
+	pool.destroy();
+	ring.shutdown();
+	plain.shutdown();
+	capped.shutdown();
+	freeBuffer(ctx, dst);
+	return ok;
+}
+
 // Non-coherent memory: no two live ranges may share a nonCoherentAtomSize atom (a flush of one would touch the other while
 // the GPU reads it). Every device here has coherent upload memory, so the atom is forced (256). Returns the
 // number of allocation pairs whose atoms overlap among 64 small, oddly sized allocations.
@@ -1317,6 +1444,8 @@ ArmResult runArm(const std::string& arm, const Options& opt)
 		res.detail += "atom-sharing pairs=" + std::to_string(sharedAtoms) + "; ";
 		ok = ok && atomRan && sharedAtoms == 0;
 		ok = testDeferredConsumer(ctx, &res.detail) && ok;
+		bool earlyFree = false;
+		ok = testUploadRingGrow(ctx, &earlyFree, &res.detail) && ok;
 		VkGpuTimer timer;
 		VkGpuTimer::Report report;
 		const bool timerOk = timer.init(ctx, 2, 8);
@@ -1557,6 +1686,11 @@ ArmResult runArm(const std::string& arm, const Options& opt)
 		res.detected = bad > 0 && !deferredOk; // both ring tests must catch it
 		res.detail += std::to_string(bad) + " of 48 chunks read back wrong, waits=" + std::to_string(st.waits) +
 		              ", deferred-consumer test " + (deferredOk ? "PASSED (did not catch it)" : "caught it");
+	} else if (arm == "upload-grow-retire-now") {
+		g_testMutants.uploadGrowRetireNow = true;
+		bool earlyFree = false;
+		testUploadRingGrow(ctx, &earlyFree, &res.detail);
+		res.detected = earlyFree;
 	} else if (arm == "upload-atom-shared") {
 		g_testMutants.uploadIgnoreAtom = true;
 		uint32_t sharedAtoms = 0;
@@ -1622,10 +1756,10 @@ int main(int argc, char** argv)
 		idleChild(opt, unbounded, slowExit);
 	std::vector<std::string> arms;
 	if (arm == "all") {
-		arms = { "clean", "missing-barrier", "ring-no-wait", "upload-reclaim-early", "upload-atom-shared", "ts-period-mutant",
+		arms = { "clean", "missing-barrier", "ring-no-wait", "upload-reclaim-early", "upload-grow-retire-now", "upload-atom-shared", "ts-period-mutant",
 			"ts-period-low", "ts-no-work", "bad-loader", "wait-device-lost", "gputime-settle", "gputime-neverstamp", "X-gputime-nosettle", "present-order" };
 		if (!opt.validation)
-			arms = { "clean", "upload-reclaim-early", "upload-atom-shared", "ts-period-mutant", "ts-period-low", "ts-no-work",
+			arms = { "clean", "upload-reclaim-early", "upload-grow-retire-now", "upload-atom-shared", "ts-period-mutant", "ts-period-low", "ts-no-work",
 				"bad-loader", "wait-device-lost", "gputime-settle", "gputime-neverstamp", "X-gputime-nosettle", "present-order" };
 		// the submit thread's arms, unless the environment turned the thread off (they would only report "no gate ran")
 		const char* st = std::getenv("GX_VK_SUBMIT_THREAD");

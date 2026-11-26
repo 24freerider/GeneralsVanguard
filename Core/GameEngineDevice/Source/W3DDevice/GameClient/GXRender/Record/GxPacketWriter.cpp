@@ -129,6 +129,7 @@ bool GxPacketWriter::init(Vk::VkCtx& ctx, Res::GxResources& res, const GxWriterD
 			*why = "stream ring init failed";
 		return false;
 	}
+	m_stream.setGrowLimit(desc.streamMaxBytes);
 	m_slots.resize(desc.framesInFlight);
 
 	VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 32 };
@@ -974,6 +975,13 @@ VkDescriptorSet GxPacketWriter::allocSet(VkDescriptorSetLayout layout)
 
 VkDescriptorSet GxPacketWriter::uniformSet(VkBuffer vs, VkBuffer ps)
 {
+	if (m_uniformSetsGrows != m_stream.stats().grows) {
+		// the ring grew (here or in a cast-only record): a kept set names a buffer that is (or will be) freed, and a later buffer
+		// may reuse its handle, so drop it before any lookup. The set stays allocated (a command buffer in flight may still bind
+		// it; the pool cannot free) - one per growth, at most 4 under the native device's 64 MiB -> 1 GiB, inside the pool's 16
+		m_uniformSets.clear();
+		m_uniformSetsGrows = m_stream.stats().grows;
+	}
 	const bool persistent = vs == m_stream.buffer() && ps == m_stream.buffer();
 	if (persistent) {
 		auto it = m_uniformSets.find({ vs, ps });

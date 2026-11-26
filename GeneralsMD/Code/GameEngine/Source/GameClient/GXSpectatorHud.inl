@@ -5421,7 +5421,7 @@ static GameMessageDisposition onKey( const GameMessage *msg )
 	// Esc leaves the view and the follow (back to the whole map, free camera) - but only when there is one to leave and no
 	// menu is open, so the quit menu still opens on an Esc with nothing to leave.
 	// Nor at GAME OVER: the first Esc is the menu's there.
-	if (key == KEY_ESC && mods == 0 && s_mode == MODE_SPECTATOR
+	if (key == KEY_ESC && mods == 0 && s_mode == MODE_SPECTATOR && !DebugMenuPowerArmed()		// armed: Esc cancels the power
 		&& escapeLeavesView( currentView(), TheWindowManager == nullptr || TheWindowManager->winGetModal() != nullptr
 			|| (TheInGameUI != nullptr && TheInGameUI->isQuitMenuVisible()) || gameOver() ))
 	{
@@ -5507,6 +5507,11 @@ GameMessageDisposition Translator::translateGameMessage( const GameMessage *msg 
 		if (msg->getArgumentCount() < 1 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_PIXEL)
 			return KEEP_MESSAGE;
 		const ICoord2D at = msg->getArgument( 0 )->pixel;
+		if ((ht == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN || ht == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK) && DebugMenuPowerTakesPress())
+		{
+			s_leftOwned = FALSE;		// the Debug menu's armed power fires on it (DebugMenu.cpp, priority 15; wh1ter0se 6f28)
+			return KEEP_MESSAGE;
+		}
 		if (ht == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN || ht == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK)
 		{
 			s_capture = modalUp() ? CAP_NONE : CAP_WORLD;
@@ -5627,7 +5632,8 @@ GameMessageDisposition Translator::translateGameMessage( const GameMessage *msg 
 				s_dock.cancel();
 			}
 			const Hit *h = hitAt( x, y );
-			if (h == nullptr && spectatorInput())
+			// ...unless the Debug menu has a power armed: then a press on the battlefield is its shot (DebugMenu.cpp, wh1ter0se 6f28).
+			if (h == nullptr && spectatorInput() && !DebugMenuPowerTakesPress())
 			{
 				// A spectator's press on the battlefield is ours (inspectAt on its release): no box select, no order, and the
 				// meta map never makes it a click for the selection translator, whose selection would be sent to every peer.

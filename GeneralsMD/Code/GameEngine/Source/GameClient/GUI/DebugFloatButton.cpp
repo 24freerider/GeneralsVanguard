@@ -33,6 +33,7 @@
 #include "Common/GlobalData.h"
 #include "GameClient/CodeGui.h"
 #include "GameClient/DebugFloatButton.h"
+#include "GameClient/GXBenchmark.h"
 #include "GameClient/DebugMenu.h"
 #include "GameClient/Display.h"
 #include "GameClient/Gadget.h"
@@ -458,7 +459,9 @@ static void debugFloatFollowScoreScreen( void )
 	if( s_hostPanel == nullptr || TheShell == nullptr )
 		return;
 
-	const Bool scoreUp = TheShell->findScreenByFilename( "Menus/ScoreScreen.wnd" ) != nullptr;
+	// GeneralsX: ...and while the launcher's benchmark owns the screen: no input reaches the
+	// button then (GXBenchmark.inl takes it, as a cinematic does), and it is not part of the picture a benchmark shows.
+	const Bool scoreUp = TheShell->findScreenByFilename( "Menus/ScoreScreen.wnd" ) != nullptr || gxBenchmarkHudView() != nullptr;
 	if( s_hostPanel->winIsHidden() != scoreUp )
 		s_hostPanel->winHide( scoreUp );
 }

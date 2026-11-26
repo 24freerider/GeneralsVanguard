@@ -25,7 +25,9 @@
 // bytes alive however long it takes. Tags are made monotone (max-so-far), so reclaiming entry i also covers every
 // earlier entry. When the ring is full the allocator waits for the oldest SUBMITTED tag; when the oldest tag has not been
 // submitted yet (waiting would deadlock) or a request is bigger than the ring, it falls back to a dedicated buffer that
-// VkCtx::retire() frees at the same tag.
+// VkCtx::retire() frees at the same tag. With setGrowLimit(), the first of those two cases instead moves the ring to a buffer
+// twice the size (the old one retired at the newest tag, like a dedicated buffer), so one submission's uploads that outgrow
+// the ring cost one buffer, not one per allocation.
 #pragma once
 
 #include "VkAllocPolicy.h"
@@ -56,6 +58,7 @@ public:
 		uint64_t waitMicros = 0;
 		uint64_t dedicated = 0;      // overflow buffers created
 		uint64_t dedicatedBytes = 0;
+		uint64_t grows = 0;          // times the ring moved to a bigger buffer
 	};
 
 	enum : VkBufferUsageFlags {
@@ -74,6 +77,9 @@ public:
 	void flush(const Alloc& a);
 
 	VkDeviceSize capacity() const { return m_capacity; }
+	// > capacity(): when the not-yet-submitted allocations alone fill the ring, double it (up to this many bytes) rather than
+	// overflow to dedicated buffers. 0 (the default) = never grow.
+	void setGrowLimit(VkDeviceSize maxBytes) { m_growMax = maxBytes; }
 	VkBuffer buffer() const { return m_buffer; }
 	const Stats& stats() const { return m_stats; }
 	void setAllocPolicy(VkAllocPolicy* p) { m_policy = p; }
@@ -82,6 +88,8 @@ public:
 private:
 	struct Entry { uint64_t begin, end, tag; };
 	void reclaim();
+	bool createBuffer(VkCtx& ctx, VkDeviceSize capacity, uint32_t memoryTypeBits);
+	bool grow();
 	bool allocDedicated(VkDeviceSize size, uint64_t tag, Alloc* out);
 
 	VkCtx* m_ctx = nullptr;
@@ -93,6 +101,8 @@ private:
 	bool m_coherent = true;
 	VkDeviceSize m_atom = 1; // nonCoherentAtomSize on non-coherent memory, else 1
 	VkDeviceSize m_capacity = 0;
+	VkDeviceSize m_growMax = 0;
+	uint64_t m_growFailedTag = 0;   // the tag whose growth failed: the next submission may try again
 	uint64_t m_head = 0; // virtual offsets: physical = virtual % capacity
 	uint64_t m_tail = 0;
 	uint64_t m_maxTag = 0;

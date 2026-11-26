@@ -1837,6 +1837,7 @@ static Bool gxNetStatsOn();
 static Int gxNetStatsCorner();
 static void gxNetStatsReset();
 static void gxNetStatsFreeStrings();
+static void gxBenchmarkHudDraw();	// GeneralsX: GXBenchmarkHud.inl, included at the end of this file
 static Bool gxNetStatsDraw( Bool online, Bool perfPref, Bool clockPref, Int anchorX, Int anchorY, Int clockBottom,
 	Int *outX, Int *outY, Int *outW, Int *outH );
 
@@ -2033,6 +2034,31 @@ void InGameUI::setRadiusCursor(RadiusCursorType cursorType, const SpecialPowerTe
 
 	if (cursorType == RADIUSCURSOR_NONE)
 		return;
+
+	// GeneralsX: a FREE-AIM command (the Debug menu's Powers tab) is carried by no selected unit, so the lookups below find
+	// nothing and it drew no decal: show the power's own radius instead, in the local player's colour. Display only.
+	if( m_gxFreeAimCommand != nullptr && m_pendingGUICommand == m_gxFreeAimCommand && specPowTempl != nullptr
+			&& ThePlayerList != nullptr && ThePlayerList->getLocalPlayer() != nullptr )
+	{
+		const Real freeRadius = specPowTempl->getRadiusCursorRadius();
+		if( freeRadius <= 0.0f )
+			return;
+		Coord3D freePos = { 0, 0, 0 };	// handleRadiusCursor moves it to the mouse
+		m_radiusCursors[cursorType].createRadiusDecal( freePos, freeRadius, ThePlayerList->getLocalPlayer(), m_curRadiusCursor );
+		m_curRcType = cursorType;
+#if defined(GX_TEST_INSTRUMENTS)
+		static const CommandButton *s_decalLogged = nullptr;	// once per armed command: the hint path rebuilds it every hint
+		if( s_decalLogged != m_gxFreeAimCommand )
+		{
+			s_decalLogged = m_gxFreeAimCommand;
+			fprintf( stderr, "[GXPOWERPAL] free-aim decal: %s radius %.0f (cursor type %d)\n", specPowTempl->getName().str(),
+				freeRadius, (Int)cursorType );
+			fflush( stderr );
+		}
+#endif
+		handleRadiusCursor();
+		return;
+	}
 
 	Object* obj = nullptr;
 	if( m_pendingGUICommand && m_pendingGUICommand->getCommandType() == GUI_COMMAND_SPECIAL_POWER_FROM_SHORTCUT )
@@ -2888,8 +2914,9 @@ static void gxSwDrawnAdd( Int x0, Int y0, Int x1, Int y1 )
 struct GxSwTime { SuperweaponInfo *info; Bool ready; UnsignedInt frame; Int secs; Int launchers; Int seg; Bool label; Int line; Int x; Int nameW; Int timeW; Int h; };
 // One player's row: swTimes[first, first + count), its soonest time, swLines[firstLine, firstLine + lineCount).
 struct GxSwRow { Int group; Int first; Int count; Int soonest; Int firstLine; Int lineCount; };
-// One drawn line of a row (a long row wraps): its size, where it is drawn, FALSE = left out (counted in "+N more").
-struct GxSwLine { Int width; Int height; Int x; Int y; Bool shown; };
+// One drawn line of a row (a long row wraps): its size, where it is drawn, how far left of the block's edges it sits (in the
+// lane beside the shortcut tray), FALSE = left out (counted in "+N more").
+struct GxSwLine { Int width; Int height; Int x; Int y; Int shift; Bool shown; };
 // A ready launcher first (it can fire now), then the earliest ready frame.
 static Bool gxSwSooner( const GxSwTime &a, const GxSwTime &b )
 {
@@ -5344,6 +5371,9 @@ void InGameUI::postWindowDraw()
 	s_gxHudRowBottom = 0;
 	s_gxClockBottom = 0;
 	s_gxHudReadoutsCustom = FALSE;
+	// GeneralsX @feature The launcher benchmark's readout and results card (GXBenchmarkHud.inl): drawn while the HUD is hidden,
+	// which the benchmark always has it. Returns at once with no benchmark on screen.
+	gxBenchmarkHudDraw();
 	if( m_hudOverlayHidden || DebugMenuIsOpen() )
 	{
 		gxSpectatorHudNotDrawn();	// GeneralsX: a hidden HUD must not keep acting on clicks and keys
@@ -5929,13 +5959,11 @@ void InGameUI::postDraw()
 			const Int segGap = max( 4, fontH * 2 / 3 );	// about two spaces, between powers
 			const Int indent = fontH;						// a continuation line's hanging indent
 
-			// The strings' sizes, once a frame. A power's label rides with its soonest time; swRowWidest = the widest whole row
-			// on one line, with its gaps (the lane beside the shortcut tray must hold it, below).
-			Int swRowWidest = 0;
+			// The strings' sizes, once a frame. A power's label rides with its soonest time.
 			for ( size_t ri = 0; ri < swRows.size(); ++ri )
 			{
 				const GxSwRow &row = swRows[ ri ];
-				Int prevSeg = -1, rowW = 0;
+				Int prevSeg = -1;
 				for ( Int k = row.first; k < row.first + row.count; ++k )
 				{
 					GxSwTime &t = swTimes[ k ];
@@ -5944,18 +5972,18 @@ void InGameUI::postDraw()
 					t.nameW = t.info->gxNameWidth();
 					t.timeW = t.info->gxTimeWidth();
 					t.h = (Int)t.info->getHeight();
-					rowW += ( rowW > 0 ? ( t.label ? segGap : timeGap ) : 0 ) + ( t.label ? t.nameW + timeGap : 0 ) + t.timeW;
 				}
-				swRowWidest = max( swRowWidest, rowW );
 			}
 
 			// The block ends above the General's button and the right HUD (ControlBar.wnd:RightHUD, the top of the bar on the right),
-			// or the retail margin if that is higher. Beside the shortcut tray it narrows: above the tray's top it is the
-			// whole block, below it a lane from the same left edge to a gap short of the tray, never under the tray. No lane when the
-			// widest row would not fit in it on one line: the block then ends above the tray (the rest goes to "+N more"). It used
-			// to be the widest single time with its label, and at 1280x720 a 12-player list of Nuke / Uplink / Scud wrapped its last
-			// rows in the lane, "Scud 5:47" alone on a line shifted left (FOLLOWUP_superweapon-lane-wrap-0982; 24/11: no
-			// row may wrap).
+			// or the retail margin if that is higher. Beside the shortcut tray it steps aside (lane, take 4): above the
+			// tray's top a line sits where it always did; below it the line is the SAME line, whole, moved left so that it ends a gap
+			// short of the tray, never under it. Every line keeps the block's width and face, so no row wraps or breaks because of
+			// the tray. Earlier takes re-filled a lane line to the narrower width left of the tray: at 1280x720 a 12-player list of
+			// Nuke / Uplink / Scud wrapped its last rows there, "Scud 5:47" alone on a line shifted left
+			// (FOLLOWUP_superweapon-lane-wrap-0982; 24/11: no row may wrap), and the 0.9.90 gate that dropped the lane
+			// when a whole row did not fit lost every row under the tray's top to "+N more" - with the 7-10 powers a late game
+			// shows (GenPowersShortcutBarUS.wnd stacks its slots up from y=678 to y=57 at 1080p) that is most of the list.
 			static const NameKeyType swGeneralKey = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ButtonGeneral" );
 			static const NameKeyType swRightHudKey = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:RightHUD" );
 			Int swFloor = bottomMargin;
@@ -5965,14 +5993,15 @@ void InGameUI::postDraw()
 			if ( gxSwBarWindowRect( swRightHudKey, r ) && r[ 0 ] < swRight && r[ 2 ] > swLeft && r[ 3 ] > startY )
 				swFloor = min( swFloor, r[ 1 ] - swGap );
 			Int laneTop = swFloor;			// a line that ends below this is in the lane
-			Int laneRight = swRight;
+			Int laneShift = 0;				// how far left a lane line moves: its right edge lands a gap short of the tray
 			if ( gxSwShortcutTrayRect( r ) && r[ 0 ] < swRight && r[ 2 ] > swLeft && r[ 3 ] > startY )
 			{
 				laneTop = min( swFloor, r[ 1 ] - swGap );
-				if ( r[ 0 ] - segGap - swLeft >= swRowWidest )
-					laneRight = r[ 0 ] - segGap;
+				const Int need = swRight - ( r[ 0 ] - segGap );
+				if ( need <= swLeft )
+					laneShift = need;
 				else
-					swFloor = laneTop;
+					swFloor = laneTop;		// a mod's tray so wide the block cannot step clear of it on screen: end above it
 			}
 
 			// Drawn: own row, allies, enemies, each soonest first. Kept when it is too tall: the own row, then the soonest rows.
@@ -6007,14 +6036,13 @@ void InGameUI::postDraw()
 				}
 				return k;
 			};
-			// Lines, laid out in the drawn order from the top. A line takes the whole block when it ends above laneTop, else the
-			// lane. A row that fits one line is right-aligned to the clock (in the lane: to the lane's right edge). A row that wraps
-			// hangs: its first line starts at the block's left edge and each continuation one indent in from it, filled
-			// to the right edge of where it lands - so a short first line in the narrow lane does not narrow every line after it
-			// (take 3's first pictures: one row took 5 lane lines for 3 lines' worth). A single time wider than its line takes a
-			// line of its own, right-aligned; one wider than the whole block (a long localised name) is clipped at its left edge
-			// (swClip). swShow[row] = how many of its lines are drawn, -1 = all; the rest, and their launchers (an "x2" counts
-			// two), go to "+N more". Returns where the next line would start.
+			// Lines, laid out in the drawn order from the top, every one filled to the block's width. A row that fits one line is
+			// right-aligned to the clock. A row wider than the block hangs: its first line starts at the block's left
+			// edge and each continuation one indent in from it. A line that ends below laneTop is in the lane and is drawn
+			// laneShift further left (line.shift), nothing else about it changes. A single time wider than its line takes a line of
+			// its own, right-aligned; one wider than the whole block (a long localised name) is clipped at its left edge (swClip).
+			// swShow[row] = how many of its lines are drawn, -1 = all; the rest, and their launchers (an "x2" counts two), go to
+			// "+N more". Returns where the next line would start.
 			static std::vector<GxSwLine> swLines;
 			static std::vector<Int> swShow;
 			swShow.assign( swRows.size(), -1 );
@@ -6033,18 +6061,14 @@ void InGameUI::postDraw()
 					for ( Int k = row.first; k < row.first + row.count; )
 					{
 						const Int n = (Int)swLines.size() - row.firstLine;
-						Int right = swRight, used = 0, h = 0;
-						Int end = swFill( row, k, n == 0 ? swRight - swLeft : swRight - ( x0 + indent ), &used, &h );
-						if ( laneRight != swRight && y + h > laneTop )
-						{
-							right = laneRight;
-							end = swFill( row, k, n == 0 ? laneRight - swLeft : laneRight - ( x0 + indent ), &used, &h );
-						}
+						Int used = 0, h = 0;
+						const Int end = swFill( row, k, n == 0 ? swRight - swLeft : swRight - ( x0 + indent ), &used, &h );
 						const Bool wraps = n > 0 || end < row.first + row.count;
-						const Int lineX = !wraps ? right - used : n == 0 ? min( swLeft, right - used ) : min( x0 + indent, right - used );
-						const GxSwLine line = { used, h, lineX, y, show < 0 || n < show };
+						const Int shift = y + h > laneTop ? laneShift : 0;
+						const Int lineX = ( !wraps ? swRight - used : n == 0 ? min( swLeft, swRight - used ) : min( x0 + indent, swRight - used ) ) - shift;
+						const GxSwLine line = { used, h, lineX, y, shift, show < 0 || n < show };
 						if ( n == 0 )
-							x0 = max( line.x, swLeft );
+							x0 = max( lineX + shift, swLeft );	// where the continuations hang from, in the block's own coordinates
 						for ( Int x = 0; k < end; ++k )
 						{
 							GxSwTime &t = swTimes[ k ];
@@ -6105,7 +6129,8 @@ void InGameUI::postDraw()
 				m_superweaponLastFlashFrame = TheGameLogic->getFrame();
 			}
 			const Color readyColor = ( m_superweaponFlashDuration != 0.0f && !m_superweaponUsedFlashColor ) ? m_superweaponFlashColor : 0;
-			// Nothing drawn left of the block (only a time wider than the block reaches it). A no-op while the region is unchanged.
+			// Nothing drawn left of the block (only a time wider than the block reaches it; a lane line's block edge is shifted with
+			// it). A no-op while the region is unchanged.
 			IRegion2D swClip;
 			swClip.lo.x = swLeft;
 			swClip.lo.y = 0;
@@ -6120,6 +6145,7 @@ void InGameUI::postDraw()
 					const GxSwLine &line = swLines[ l ];
 					if ( !line.shown )
 						continue;
+					swClip.lo.x = swLeft - line.shift;
 					for ( Int k = row.first; k < row.first + row.count; ++k )
 					{
 						const GxSwTime &t = swTimes[ k ];
@@ -6134,7 +6160,7 @@ void InGameUI::postDraw()
 						}
 						t.info->drawTime( x, line.y, t.ready ? readyColor : 0, bgColor );
 					}
-					gxSwDrawnAdd( max( line.x, swLeft ), line.y, line.x + line.width, line.y + line.height );
+					gxSwDrawnAdd( max( line.x, swLeft - line.shift ), line.y, line.x + line.width, line.y + line.height );
 				}
 			}
 			if ( moreN > 0 && swBottom + fontH <= swFloor )
@@ -6142,10 +6168,12 @@ void InGameUI::postDraw()
 				DisplayString *more = gxSwMore( swFont, moreN );
 				if ( more != nullptr )
 				{
-					const Int moreRight = swBottom + fontH <= laneTop ? swRight : laneRight;
+					const Int moreShift = swBottom + fontH <= laneTop ? 0 : laneShift;
+					const Int moreRight = swRight - moreShift;
+					swClip.lo.x = swLeft - moreShift;
 					more->setClipRegion( &swClip );
 					more->draw( moreRight - more->getWidth(), swBottom, m_superweaponFlashColor, bgColor );
-					gxSwDrawnAdd( max( moreRight - more->getWidth(), swLeft ), swBottom, moreRight, swBottom + fontH );
+					gxSwDrawnAdd( max( moreRight - more->getWidth(), swLeft - moreShift ), swBottom, moreRight, swBottom + fontH );
 				}
 			}
 		}
@@ -9206,3 +9234,5 @@ void InGameUI::drawPlayerInfoList()
 #include "GXReplayStrip.inl"
 // GeneralsX @feature The net stats panel, same reason.
 #include "GXNetStatsHud.inl"
+// GeneralsX @feature The launcher benchmark's readout and results card, same reason; draws with the HUD kit above.
+#include "GXBenchmarkHud.inl"

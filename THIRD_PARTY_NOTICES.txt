@@ -572,16 +572,16 @@ libdrm2 2.4.125-1ubuntu0.1~24.04.2
   Source  : libdrm 2.4.125-1ubuntu0.1~24.04.2 (Ubuntu source package)
   Files   : libdrm.so.2, libdrm.so.2.125.0
   Text    : [L38]
-libdw1t64 0.190-1.1ubuntu0.1
+libdw1t64 0.190-1.1ubuntu0.2
   Licences named in its copyright file: BSD-2-clause, GFDL-NIV-1.3, GPL-2+, GPL-3+, GPL-3+ with Bison exception, LGPL-2.1+, LGPL-3+
   Project : https://sourceware.org/elfutils/
-  Source  : elfutils 0.190-1.1ubuntu0.1 (Ubuntu source package)
+  Source  : elfutils 0.190-1.1ubuntu0.2 (Ubuntu source package)
   Files   : libdw.so.1
   Text    : [L39]
-libelf1t64 0.190-1.1ubuntu0.1
+libelf1t64 0.190-1.1ubuntu0.2
   Licences named in its copyright file: BSD-2-clause, GFDL-NIV-1.3, GPL-2+, GPL-3+, GPL-3+ with Bison exception, LGPL-2.1+, LGPL-3+
   Project : https://sourceware.org/elfutils/
-  Source  : elfutils 0.190-1.1ubuntu0.1 (Ubuntu source package)
+  Source  : elfutils 0.190-1.1ubuntu0.2 (Ubuntu source package)
   Files   : libelf.so.1
   Text    : [L39]
 libenchant-2-2 2.3.3-2build2
@@ -602,10 +602,10 @@ libevdev2 1.13.1+dfsg-1build1
   Source  : libevdev 1.13.1+dfsg-1build1 (Ubuntu source package)
   Files   : libevdev.so.2
   Text    : [L42]
-libexpat1 2.6.1-2ubuntu0.6
+libexpat1 2.6.1-2ubuntu0.7
   Licences named in its copyright file: MIT
   Project : https://libexpat.github.io/
-  Source  : expat 2.6.1-2ubuntu0.6 (Ubuntu source package)
+  Source  : expat 2.6.1-2ubuntu0.7 (Ubuntu source package)
   Files   : libexpat.so.1, libexpat.so.1.9.1
   Text    : [L43]
 libffi8 3.4.6-1build1
@@ -698,10 +698,10 @@ libgsm1 1.0.22-1build1
   Source  : libgsm 1.0.22-1build1 (Ubuntu source package)
   Files   : libgsm.so.1, libgsm.so.1.0.19
   Text    : [L56]
-libgssapi-krb5-2 1.20.1-6ubuntu2.10
+libgssapi-krb5-2 1.20.1-6ubuntu2.12
   Licences named in its copyright file: see text
   Project : https://web.mit.edu/kerberos/
-  Source  : krb5 1.20.1-6ubuntu2.10 (Ubuntu source package)
+  Source  : krb5 1.20.1-6ubuntu2.12 (Ubuntu source package)
   Files   : libgssapi_krb5.so.2, libgssapi_krb5.so.2.2
   Text    : [L57]
 libgstreamer-gl1.0-0 1.24.2-1ubuntu0.7
@@ -800,10 +800,10 @@ libjxl0.7 0.7.0-10.2ubuntu6.1
   Source  : jpeg-xl 0.7.0-10.2ubuntu6.1 (Ubuntu source package)
   Files   : libjxl.so.0.7, libjxl.so.0.7.0, libjxl_threads.so.0.7, libjxl_threads.so.0.7.0
   Text    : [L71]
-libk5crypto3 1.20.1-6ubuntu2.10
+libk5crypto3 1.20.1-6ubuntu2.12
   Licences named in its copyright file: see text
   Project : https://web.mit.edu/kerberos/
-  Source  : krb5 1.20.1-6ubuntu2.10 (Ubuntu source package)
+  Source  : krb5 1.20.1-6ubuntu2.12 (Ubuntu source package)
   Files   : libk5crypto.so.3, libk5crypto.so.3.1
   Text    : [L57]
 libkeyutils1 1.6.3-3build1
@@ -812,16 +812,16 @@ libkeyutils1 1.6.3-3build1
   Source  : keyutils 1.6.3-3build1 (Ubuntu source package)
   Files   : libkeyutils.so.1, libkeyutils.so.1.10
   Text    : [L72]
-libkrb5-3 1.20.1-6ubuntu2.10
+libkrb5-3 1.20.1-6ubuntu2.12
   Licences named in its copyright file: see text
   Project : https://web.mit.edu/kerberos/
-  Source  : krb5 1.20.1-6ubuntu2.10 (Ubuntu source package)
+  Source  : krb5 1.20.1-6ubuntu2.12 (Ubuntu source package)
   Files   : libkrb5.so.3, libkrb5.so.3.3
   Text    : [L57]
-libkrb5support0 1.20.1-6ubuntu2.10
+libkrb5support0 1.20.1-6ubuntu2.12
   Licences named in its copyright file: see text
   Project : https://web.mit.edu/kerberos/
-  Source  : krb5 1.20.1-6ubuntu2.10 (Ubuntu source package)
+  Source  : krb5 1.20.1-6ubuntu2.12 (Ubuntu source package)
   Files   : libkrb5support.so.0, libkrb5support.so.0.1
   Text    : [L57]
 liblcms2-2 2.14-2ubuntu0.1
@@ -1076,10 +1076,10 @@ libsoxr0 0.1.3-4build3
   Source  : libsoxr 0.1.3-4build3 (Ubuntu source package)
   Files   : libsoxr.so.0, libsoxr.so.0.1.2
   Text    : [L109]
-libspeex1 1.2.1-2ubuntu2.24.04.1
+libspeex1 1.2.1-2ubuntu2.24.04.2
   Licences named in its copyright file: BSD-3-Clause, GFDL-1.1-or-later, LGPL-2.0-or-later, custom-1
   Project : https://www.speex.org/
-  Source  : speex 1.2.1-2ubuntu2.24.04.1 (Ubuntu source package)
+  Source  : speex 1.2.1-2ubuntu2.24.04.2 (Ubuntu source package)
   Files   : libspeex.so.1, libspeex.so.1.5.2
   Text    : [L110]
 libsqlite3-0 3.45.1-1ubuntu2.9
@@ -1403,9 +1403,9 @@ libxrandr2 2:1.5.2-2build1
   Source  : libxrandr 2:1.5.2-2build1 (Ubuntu source package)
   Files   : libXrandr.so.2
   Text    : [L146]
-libxrender1 1:0.9.10-1.1build1
+libxrender1 1:0.9.10-1.1ubuntu0.1
   Licences named in its copyright file: see text
-  Source  : libxrender 1:0.9.10-1.1build1 (Ubuntu source package)
+  Source  : libxrender 1:0.9.10-1.1ubuntu0.1 (Ubuntu source package)
   Files   : libXrender.so.1, libXrender.so.1.3.0
   Text    : [L147]
 libxslt1.1 1.1.39-0exp1ubuntu0.24.04.3

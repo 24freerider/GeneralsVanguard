@@ -419,6 +419,8 @@ static Int												 s_armedAs			= -1;
 static UnicodeString							 s_armedLabel;
 static Bool												 s_eatLeft			= FALSE;	///< swallow the rest of the click the shot took
 static Bool												 s_eatRight			= FALSE;	///< swallow the release of the cancelling right-click
+static Bool												 s_eatEscUp			= FALSE;	///< swallow the key-up of the cancelling Esc
+static Bool												 s_pressHanded	= FALSE;	///< the spectator HUD passed this left press on (DebugMenuPowerTakesPress)
 
 // Spawned tab (GeneralsX, wh1ter0se ec4a): the match's cheat ledger (Common/GXCheatPalette.h), live.
 static GameWindow *s_listSpawned						= nullptr;
@@ -2808,6 +2810,8 @@ static void disarmPower( Bool clearCursor )
 {
 	if( clearCursor && s_armedButton != nullptr && TheInGameUI != nullptr && TheInGameUI->getGUICommand() == s_armedButton )
 		TheInGameUI->setGUICommand( nullptr );
+	if( TheInGameUI != nullptr )
+		TheInGameUI->gxSetFreeAimCommand( nullptr );
 	s_armedPower = nullptr;
 	s_armedButton = nullptr;
 	s_armedCarrier = nullptr;
@@ -2820,6 +2824,8 @@ static void debugPowerForget( void )
 	disarmPower( FALSE );
 	s_eatLeft = FALSE;
 	s_eatRight = FALSE;
+	s_eatEscUp = FALSE;
+	s_pressHanded = FALSE;
 }
 
 static void powerNotice( const UnicodeString &text )
@@ -2857,6 +2863,7 @@ static void armPower( Int row, Int level )
 		s_armedLabel.format( L"%s (%s)", e.label.str(), e.general.str() );
 
 	DebugMenuClose();
+	TheInGameUI->gxSetFreeAimCommand( e.button );	// no selected unit carries it: the decal is the power's own radius
 	TheInGameUI->setGUICommand( e.button );		// the power's own cursor and radius decal
 
 	UnicodeString line;
@@ -2906,6 +2913,16 @@ public:
 			s_eatLeft = FALSE;
 		if( t == GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN || t == GameMessage::MSG_RAW_MOUSE_RIGHT_DOUBLE_CLICK )
 			s_eatRight = FALSE;
+		const Bool escKey = ( t == GameMessage::MSG_RAW_KEY_DOWN || t == GameMessage::MSG_RAW_KEY_UP ) && msg->getArgument( 0 )->integer == KEY_ESC;
+		if( escKey && t == GameMessage::MSG_RAW_KEY_DOWN && ( msg->getArgument( 1 )->integer & KEY_STATE_AUTOREPEAT ) == 0 )
+			s_eatEscUp = FALSE;
+		// A press the spectator HUD handed on (DebugMenuPowerTakesPress) is ours whatever happened since: an Esc or a right-click
+		// earlier in this batch may have cancelled the shot, and passed on it would begin a selection drag whose release the HUD
+		// has already drained.
+		const Bool press = t == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN || t == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK;
+		const Bool handed = press && s_pressHanded;
+		if( press )
+			s_pressHanded = FALSE;
 		const Bool leftFamily = t == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP
 			|| ( s_armedPower == nullptr && t == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK )
 			|| t == GameMessage::MSG_RAW_MOUSE_LEFT_DRAG || t == GameMessage::MSG_MOUSE_LEFT_CLICK || t == GameMessage::MSG_MOUSE_LEFT_DOUBLE_CLICK;
@@ -2921,14 +2938,28 @@ public:
 				s_eatRight = FALSE;
 			return DESTROY_MESSAGE;
 		}
+		// The cancelling Esc's key-up is ours too, or an Esc bound on its release would act on it.
+		if( s_eatEscUp && escKey && t == GameMessage::MSG_RAW_KEY_UP )
+		{
+			s_eatEscUp = FALSE;
+			return DESTROY_MESSAGE;
+		}
 		if( s_armedPower == nullptr )
-			return KEEP_MESSAGE;
+		{
+			if( !handed )
+				return KEEP_MESSAGE;
+			s_eatLeft = TRUE;
+			return DESTROY_MESSAGE;
+		}
 
 		// Something else took the cursor (a command bar button, a selection hotkey): the shot is off, quietly.
 		if( TheInGameUI == nullptr || TheInGameUI->getGUICommand() != s_armedButton )
 		{
 			disarmPower( FALSE );
-			return KEEP_MESSAGE;
+			if( !handed )
+				return KEEP_MESSAGE;
+			s_eatLeft = TRUE;
+			return DESTROY_MESSAGE;
 		}
 
 		switch( t )
@@ -2956,17 +2987,12 @@ public:
 			case GameMessage::MSG_RAW_KEY_DOWN:
 				if( msg->getArgument( 0 )->integer == KEY_ESC )
 				{
+					s_eatEscUp = TRUE;
 					disarmPower( TRUE );
 					powerNotice( UnicodeString( L"Power cancelled." ) );
 					return DESTROY_MESSAGE;
 				}
 				return KEEP_MESSAGE;
-			case GameMessage::MSG_MOUSEOVER_DRAWABLE_HINT:
-			case GameMessage::MSG_MOUSEOVER_LOCATION_HINT:
-				// Every point is a valid target: no selected unit carries this power, so the command translator would call
-				// the cursor invalid. Show the power's own cursor instead.
-				TheMessageStream->appendMessage( GameMessage::MSG_VALID_GUICOMMAND_HINT );
-				return DESTROY_MESSAGE;
 			default:
 				return KEEP_MESSAGE;
 		}
@@ -2974,9 +3000,67 @@ public:
 	virtual ~GXPowerPaletteTranslator() override {}
 };
 
+/// The cursor side, attached after the command translator (70) and before the hint spy (100): the mouse-over hints are made
+/// by the selection translator (50), after the palette above has run, and the command translator then calls the cursor
+/// invalid - no selected unit carries this power. Every point is a valid
+/// target, so its invalid hint goes and a valid one takes its place: the power's own cursor, as a player's command bar shows.
+class GXPowerPaletteHintTranslator : public GameMessageTranslator
+{
+public:
+	virtual GameMessageDisposition translateGameMessage( const GameMessage *msg ) override
+	{
+		if( !DebugMenuPowerArmed() )
+			return KEEP_MESSAGE;
+		switch( msg->getType() )
+		{
+			case GameMessage::MSG_INVALID_GUICOMMAND_HINT:
+				return DESTROY_MESSAGE;
+			case GameMessage::MSG_MOUSEOVER_DRAWABLE_HINT:
+			case GameMessage::MSG_MOUSEOVER_LOCATION_HINT:
+				TheMessageStream->appendMessage( GameMessage::MSG_VALID_GUICOMMAND_HINT );
+#if defined(GX_TEST_INSTRUMENTS)
+				if( m_hintLogged != s_armedPower )		// once per arm: the picture run's proof the cursor is the power's own
+				{
+					m_hintLogged = s_armedPower;
+					fprintf( stderr, "[GXPOWERPAL] frame %u cursor: valid target (%s) for %s\n",
+						TheGameLogic != nullptr ? (unsigned)TheGameLogic->getFrame() : 0u, s_armedButton->getCursorName().str(),
+						s_armedPower->getName().str() );
+					fflush( stderr );
+				}
+#endif
+				return KEEP_MESSAGE;		// the hint spy still wants it (its own mouse-over work)
+			default:
+				return KEEP_MESSAGE;
+		}
+	}
+	virtual ~GXPowerPaletteHintTranslator() override {}
+#if defined(GX_TEST_INSTRUMENTS)
+private:
+	const SpecialPowerTemplate *m_hintLogged = nullptr;
+#endif
+};
+
 GameMessageTranslator *gxNewPowerPaletteTranslator( void )
 {
 	return MSGNEW( "GameClientSubsystem" ) GXPowerPaletteTranslator;
+}
+
+GameMessageTranslator *gxNewPowerPaletteHintTranslator( void )
+{
+	return MSGNEW( "GameClientSubsystem" ) GXPowerPaletteHintTranslator;
+}
+
+Bool DebugMenuPowerArmed( void )
+{
+	return s_armedPower != nullptr && s_armedButton != nullptr && TheInGameUI != nullptr && TheInGameUI->getGUICommand() == s_armedButton;
+}
+
+Bool DebugMenuPowerTakesPress( void )
+{
+	if( !DebugMenuPowerArmed() )
+		return FALSE;
+	s_pressHanded = TRUE;
+	return TRUE;
 }
 
 #if defined(GX_TEST_INSTRUMENTS)
@@ -3057,6 +3141,61 @@ void DebugMenuTestScript( void )
 			}
 		}
 	}
+	else if( strcmp( step, "target=civ" ) == 0 )
+	{
+		// GeneralsX: the map's civilian player as the target.
+		if( s_listCheatTarget != nullptr && ThePlayerList != nullptr )
+		{
+			if( s_cheatTargetIndex.empty() || cheatRosterChanged() )
+				refreshCheatTargets();
+			for( size_t r = 0; r < s_cheatTargetIndex.size(); ++r )
+			{
+				const Player *p = ThePlayerList->getNthPlayer( s_cheatTargetIndex[r] );
+				const PlayerTemplate *pt = ( p != nullptr ) ? p->getPlayerTemplate() : nullptr;
+				if( pt == nullptr || pt->getSide().compareNoCase( "Civilian" ) != 0 )
+					continue;
+				GadgetListBoxSetSelected( s_listCheatTarget, (Int)r );
+				debugTargetPickersSync();
+				refreshCheatTargetInfo();
+				refreshSpawnTarget();
+				break;
+			}
+		}
+	}
+	else if( strcmp( step, "asneutral" ) == 0 )
+	{
+		// GeneralsX: the Powers tab's As button set to Neutral, as its click does.
+		s_powerAsNeutral = TRUE;
+		if( s_buttonPowerAs != nullptr )
+			GadgetButtonSetText( s_buttonPowerAs, UnicodeString( L"As: Neutral" ) );
+		s_powerShownAs = -2;
+		refreshPowersTab();
+	}
+	else if( strcmp( step, "state" ) == 0 )
+	{
+		// GeneralsX: is a power still armed (the Esc check: armed, a real Esc, then this says armed=0)?
+		fprintf( stderr, "[GXPOWERPAL] frame %u state armed=%d\n", (unsigned)TheGameLogic->getFrame(), DebugMenuPowerArmed() ? 1 : 0 );
+	}
+	else if( strncmp( step, "spawn=", 6 ) == 0 )
+	{
+		// GeneralsX: spawn=<template>[:<count>] - pick the template and the count, then the Spawn button's own call.
+		AsciiString want( step + 6 );
+		Int count = 1;
+		const char *colon = strchr( want.str(), ':' );
+		if( colon != nullptr )
+		{
+			count = atoi( colon + 1 );
+			AsciiString name;
+			for( const char *c = want.str(); c != colon; ++c )
+				name.concat( *c );
+			want = name;
+		}
+		s_spawnPick = want;
+		for( Int i = 0; i < DBG_NUM_SPAWN_COUNTS; ++i )
+			if( s_spawnCountSteps[i] <= count )
+				s_spawnCountIdx = i;
+		gxSpawnUnit();
+	}
 	else if( strncmp( step, "gen=", 4 ) == 0 )
 	{
 		// GeneralsX: show a general's rows (gen=<PlayerTemplate side>, e.g. gen=AmericaAirForceGeneral) - the pictures.
@@ -3096,8 +3235,13 @@ void DebugMenuTestScript( void )
 				break;
 			}
 	}
-	fprintf( stderr, "[GXPOWERPAL] frame %u step %s%s\n", (unsigned)TheGameLogic->getFrame(), step,
-		( strncmp( step, "arm", 3 ) == 0 && s_armedPower != nullptr ) ? " - test ready: armed" : "" );
+	// The Spawn pane's result line after a spawn step: what the click would have told the player.
+	AsciiString said;
+	if( strncmp( step, "spawn=", 6 ) == 0 && s_spawnResult != nullptr )
+		said.translate( GadgetStaticTextGetText( s_spawnResult ) );
+	fprintf( stderr, "[GXPOWERPAL] frame %u step %s%s%s%s\n", (unsigned)TheGameLogic->getFrame(), step,
+		( strncmp( step, "arm", 3 ) == 0 && s_armedPower != nullptr ) ? " - test ready: armed" : "",
+		said.isEmpty() ? "" : " - said: ", said.str() );
 	fflush( stderr );
 }
 #endif

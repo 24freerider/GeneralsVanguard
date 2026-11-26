@@ -70,8 +70,8 @@ the game binary is still `GeneralsXZH`, and files and install folders keep the `
   simulation changes must replay to identical per-frame CRCs; speed changes are measured A/B.
 
 This repository holds the source of each published release as one snapshot commit, tagged with its version. The
-current tag, `v0.9.90`, is the source of the 0.9.90 release and was cut from development commit
-`05c77595ae72747e9807a4e9a56caf05e2a4821b`; [SOURCE.md](SOURCE.md) lists exactly what differs from that commit.
+current tag, `v0.9.91`, is the source of the 0.9.91 release and was cut from development commit
+`033b38dbf4e5ddeac1e91fac3ce4423148cea15b`; [SOURCE.md](SOURCE.md) lists exactly what differs from that commit.
 Downloads and release notes: [wh1ter0se.dev/generals](https://wh1ter0se.dev/generals) and
 [wh1ter0se.dev/generals/changes](https://wh1ter0se.dev/generals/changes).
 
@@ -116,19 +116,19 @@ Most of this code is not ours, and the projects it comes from did the foundation
 
 ### Lines of code by origin
 
-Engine C/C++ in `v0.9.90` (`Core/`, `Generals/`, `GeneralsMD/`, `Dependencies/`), each line counted toward the
+Engine C/C++ in `v0.9.91` (`Core/`, `Generals/`, `GeneralsMD/`, `Dependencies/`), each line counted toward the
 earliest project that already has it:
 
 | Engine C/C++ | Lines | Share |
 |---|---:|---:|
-| EA's 2003 release | 1,407,468 | 70.2% |
-| TheSuperHackers | 216,011 | 10.8% |
+| EA's 2003 release | 1,407,221 | 70.1% |
+| TheSuperHackers | 216,076 | 10.8% |
 | Fighter19 / fbraz3 / ammaarreshi, not in upstream | 26,979 | 1.3% |
-| This fork | 354,361 | 17.7% |
-| **Total** | **2,004,819** | |
+| This fork | 355,749 | 17.7% |
+| **Total** | **2,006,025** | |
 
-Of this fork's lines, 45,529 are vendored third-party code, 30,576 are generated shader bytecode and 34,867 are
-tests; 243,389 are hand-written engine code. Method, the commits compared and the command to reproduce it:
+Of this fork's lines, 45,529 are vendored third-party code, 30,576 are generated shader bytecode and 35,001 are
+tests; 244,643 are hand-written engine code. Method, the commits compared and the command to reproduce it:
 [docs/LINES_BY_ORIGIN.md](docs/LINES_BY_ORIGIN.md).
 
 ## How it is built
@@ -190,7 +190,7 @@ untouched; packaging and the installer are in `scripts/build/windows/`. The Gene
 separate program and is not part of this repository; the game builds and runs without it. The Windows updater's source
 (`GeneralsXUpdate.exe`) is: `scripts/build/windows/launcher/`.
 
-A game built from the `v0.9.90` tag cannot play with the published 0.9.90: publishing edited comments in files the
+A game built from the `v0.9.91` tag cannot play with the published 0.9.91: publishing edited comments in files the
 simulation's source id is computed from, so the two refuse each other. [SOURCE.md](SOURCE.md) has the numbers and
 how to check that only comments differ; from the next release on, the tag is the tree the binaries were built from.
 

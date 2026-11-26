@@ -42,11 +42,9 @@ VkDeviceSize combineAlignment(VkDeviceSize a, VkDeviceSize b)
 
 } // namespace
 
-bool VkUploadRing::init(VkCtx& ctx, VkDeviceSize capacity, QueueKind consumer)
+// Makes the ring's buffer (memoryTypeBits 0 = any type VMA picks); on failure nothing changes.
+bool VkUploadRing::createBuffer(VkCtx& ctx, VkDeviceSize capacity, uint32_t memoryTypeBits)
 {
-	shutdown();
-	if (capacity == 0)
-		return false;
 	// Rounded to the non-coherent atom so the last range never shares an atom with the first after a wrap.
 	capacity = alignUp(capacity, ctx.limits().nonCoherentAtomSize);
 	VkBufferCreateInfo info = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
@@ -56,13 +54,16 @@ bool VkUploadRing::init(VkCtx& ctx, VkDeviceSize capacity, QueueKind consumer)
 	VmaAllocationCreateInfo allocInfo = {};
 	allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
 	allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	allocInfo.memoryTypeBits = memoryTypeBits;
+	VkBuffer buffer = VK_NULL_HANDLE;
+	VmaAllocation allocation = nullptr;
 	VmaAllocationInfo result = {};
-	if (gxCreateBuffer(ctx.allocator(), nullptr, "upload-ring", &info, &allocInfo, &m_buffer, &m_allocation, &result) != VK_SUCCESS)
-		return false;   // at creation: no policy yet (a failure refuses the device, as before)
+	if (gxCreateBuffer(ctx.allocator(), nullptr, "upload-ring", &info, &allocInfo, &buffer, &allocation, &result) != VK_SUCCESS)
+		return false;   // no policy: at init a failure refuses the device, as before; at a growth the dedicated fallback has one
 	VkMemoryPropertyFlags props = 0;
-	vmaGetAllocationMemoryProperties(ctx.allocator(), m_allocation, &props);
-	m_ctx = &ctx;
-	m_consumer = consumer;
+	vmaGetAllocationMemoryProperties(ctx.allocator(), allocation, &props);
+	m_buffer = buffer;
+	m_allocation = allocation;
 	m_mapped = static_cast<uint8_t*>(result.pMappedData);
 	m_coherent = (props & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
 	m_atom = m_coherent ? 1 : ctx.limits().nonCoherentAtomSize;
@@ -71,7 +72,17 @@ bool VkUploadRing::init(VkCtx& ctx, VkDeviceSize capacity, QueueKind consumer)
 		m_atom = g_testMutants.uploadForceAtom;
 	}
 	m_capacity = capacity;
-	m_head = m_tail = m_maxTag = 0;
+	return true;
+}
+
+bool VkUploadRing::init(VkCtx& ctx, VkDeviceSize capacity, QueueKind consumer)
+{
+	shutdown();
+	if (capacity == 0 || !createBuffer(ctx, capacity, 0))
+		return false;
+	m_ctx = &ctx;
+	m_consumer = consumer;
+	m_head = m_tail = m_maxTag = m_growFailedTag = 0;
 	m_entries.clear();
 	m_stats = Stats();
 	return true;
@@ -101,6 +112,32 @@ void VkUploadRing::reclaim()
 	while (!m_entries.empty() && (m_entries.front().tag <= done || g_testMutants.uploadRingReclaimEarly))
 		m_entries.pop_front();
 	m_tail = m_entries.empty() ? m_head : m_entries.front().begin;
+}
+
+// Every live entry belongs to a submission not made yet, so the ring cannot free anything: move to a buffer twice the size.
+// The old buffer retires at the newest tag - it holds no byte read by a later submission - exactly as a dedicated buffer
+// would, but once per growth instead of once per allocation: at 11k units a frame's FF blocks outgrew the 64 MiB ring and
+// every draw after that took a buffer of its own, ~tens of thousands created and freed per present (MoltenVK frees each
+// in time linear in the live buffers). Trade-off: grows, never shrinks - the biggest frame seen keeps its ring until shutdown.
+bool VkUploadRing::grow()
+{
+	if (m_capacity * 2 > m_growMax || m_growFailedTag == m_maxTag)
+		return false;   // past the limit, or this submission's growth already failed: no big allocation retried per request
+	VmaAllocator allocator = m_ctx->allocator();
+	const VkBuffer buffer = m_buffer;
+	const VmaAllocation allocation = m_allocation;
+	VmaAllocationInfo info = {};
+	vmaGetAllocationInfo(allocator, allocation, &info);
+	if (!createBuffer(*m_ctx, m_capacity * 2, 1u << info.memoryType)) {   // the same memory: alloc() sized this request for its atom
+		m_growFailedTag = m_maxTag;
+		return false;
+	}
+	m_ctx->retire(m_consumer, g_testMutants.uploadGrowRetireNow ? 0 : m_maxTag,
+		[allocator, buffer, allocation]() { vmaDestroyBuffer(allocator, buffer, allocation); });
+	m_entries.clear();
+	m_head = m_tail = 0;
+	++m_stats.grows;
+	return true;
 }
 
 bool VkUploadRing::allocDedicated(VkDeviceSize size, uint64_t tag, Alloc* out)
@@ -172,8 +209,11 @@ bool VkUploadRing::alloc(VkDeviceSize size, VkDeviceSize alignment, Alloc* out, 
 		}
 		// Full. Wait for the oldest consumer if it has been submitted; otherwise waiting cannot end - overflow instead.
 		const uint64_t oldest = m_entries.front().tag;
-		if (oldest > timeline.lastSubmitted())
+		if (oldest > timeline.lastSubmitted()) {
+			if (m_growMax > m_capacity && grow())
+				continue;   // the new buffer is empty: the next pass places this request at offset 0
 			return allocDedicated(size, tag, out);
+		}
 		const auto t0 = std::chrono::steady_clock::now();
 		if (!timeline.wait(oldest))
 			return allocDedicated(size, tag, out); // device lost: never hand out live bytes

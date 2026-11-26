@@ -513,6 +513,9 @@ public:  // ********************************************************************
 	virtual void setRadiusCursorNone() { setRadiusCursor(RADIUSCURSOR_NONE, nullptr, PRIMARY_WEAPON); }
 	/// GeneralsX: a radius cursor's decal template (the Debug menu's off-map shot marks its aim points with one).
 	const RadiusDecalTemplate &gxRadiusCursorTemplate( RadiusCursorType r ) const { return m_radiusCursors[ r ]; }
+	/// GeneralsX: a command aimed with nothing selected that carries it (the Debug menu's Powers tab, DebugMenu.cpp armPower):
+	/// while it is the pending command, its radius decal is the power's own radius in the local player's colour. Null = none.
+	void gxSetFreeAimCommand( const CommandButton *command ) { m_gxFreeAimCommand = command; }
 
 	virtual void setInputEnabled( Bool enable );										///< Set the input enabled or disabled
 	virtual Bool getInputEnabled() { return m_inputEnabled; }	///< Get the current input status
@@ -1127,6 +1130,7 @@ protected:
 	RadiusDecalTemplate					m_radiusCursors[RADIUSCURSOR_COUNT];
 	RadiusDecal									m_curRadiusCursor;
 	RadiusCursorType						m_curRcType;
+	const CommandButton					*m_gxFreeAimCommand = nullptr;	///< GeneralsX: gxSetFreeAimCommand
 
 	//Floating Text Data
 	FloatingTextList						m_floatingTextList;				///< Our list of floating text

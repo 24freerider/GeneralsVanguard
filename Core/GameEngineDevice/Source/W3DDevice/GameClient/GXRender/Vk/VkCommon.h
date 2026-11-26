@@ -43,6 +43,7 @@ struct TestMutants
 	bool presentMirrorBlit = false;      // one-shot: VkSwapchain::recordPresent blits mirrored in X (A23-B X-cs-recovery-mirror)
 	bool frameRingSkipWait = false;      // VkFrameRing::begin() reuses a slot without waiting for its submission
 	bool uploadRingReclaimEarly = false; // VkUploadRing treats every allocation as already consumed
+	bool uploadGrowRetireNow = false;    // VkUploadRing::grow() frees the old buffer at once, not at its newest tag
 	double timestampPeriodScale = 1.0;   // VkGpuTimer converts ticks with period * scale
 	bool timestampBeforeWork = false;    // VkGpuTimer's scaling probe writes its end stamp before the workload
 	bool gpuTimerIgnoreStage = false;    // VkGpuTimer::beginScope writes TOP_OF_PIPE whatever stage it is given (S7 A92 X-gputime-stage)

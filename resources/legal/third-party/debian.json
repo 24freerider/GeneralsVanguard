@@ -346,9 +346,9 @@
   ],
   "homepage": "https://sourceware.org/elfutils/",
   "source": "elfutils",
-  "source_version": "0.190-1.1ubuntu0.1",
+  "source_version": "0.190-1.1ubuntu0.2",
   "text": "657e078ed1e7",
-  "version": "0.190-1.1ubuntu0.1"
+  "version": "0.190-1.1ubuntu0.2"
  },
  "libelf1t64": {
   "files": [
@@ -356,9 +356,9 @@
   ],
   "homepage": "https://sourceware.org/elfutils/",
   "source": "elfutils",
-  "source_version": "0.190-1.1ubuntu0.1",
+  "source_version": "0.190-1.1ubuntu0.2",
   "text": "657e078ed1e7",
-  "version": "0.190-1.1ubuntu0.1"
+  "version": "0.190-1.1ubuntu0.2"
  },
  "libenchant-2-2": {
   "files": [
@@ -397,9 +397,9 @@
   ],
   "homepage": "https://libexpat.github.io/",
   "source": "expat",
-  "source_version": "2.6.1-2ubuntu0.6",
+  "source_version": "2.6.1-2ubuntu0.7",
   "text": "60919fe1a156",
-  "version": "2.6.1-2ubuntu0.6"
+  "version": "2.6.1-2ubuntu0.7"
  },
  "libffi8": {
   "files": [
@@ -589,9 +589,9 @@
   ],
   "homepage": "https://web.mit.edu/kerberos/",
   "source": "krb5",
-  "source_version": "1.20.1-6ubuntu2.10",
+  "source_version": "1.20.1-6ubuntu2.12",
   "text": "936728f41817",
-  "version": "1.20.1-6ubuntu2.10"
+  "version": "1.20.1-6ubuntu2.12"
  },
  "libgstreamer-gl1.0-0": {
   "files": [
@@ -795,9 +795,9 @@
   ],
   "homepage": "https://web.mit.edu/kerberos/",
   "source": "krb5",
-  "source_version": "1.20.1-6ubuntu2.10",
+  "source_version": "1.20.1-6ubuntu2.12",
   "text": "936728f41817",
-  "version": "1.20.1-6ubuntu2.10"
+  "version": "1.20.1-6ubuntu2.12"
  },
  "libkeyutils1": {
   "files": [
@@ -817,9 +817,9 @@
   ],
   "homepage": "https://web.mit.edu/kerberos/",
   "source": "krb5",
-  "source_version": "1.20.1-6ubuntu2.10",
+  "source_version": "1.20.1-6ubuntu2.12",
   "text": "936728f41817",
-  "version": "1.20.1-6ubuntu2.10"
+  "version": "1.20.1-6ubuntu2.12"
  },
  "libkrb5support0": {
   "files": [
@@ -828,9 +828,9 @@
   ],
   "homepage": "https://web.mit.edu/kerberos/",
   "source": "krb5",
-  "source_version": "1.20.1-6ubuntu2.10",
+  "source_version": "1.20.1-6ubuntu2.12",
   "text": "936728f41817",
-  "version": "1.20.1-6ubuntu2.10"
+  "version": "1.20.1-6ubuntu2.12"
  },
  "liblcms2-2": {
   "files": [
@@ -1289,9 +1289,9 @@
   ],
   "homepage": "https://www.speex.org/",
   "source": "speex",
-  "source_version": "1.2.1-2ubuntu2.24.04.1",
+  "source_version": "1.2.1-2ubuntu2.24.04.2",
   "text": "9bd13b2ec0f1",
-  "version": "1.2.1-2ubuntu2.24.04.1"
+  "version": "1.2.1-2ubuntu2.24.04.2"
  },
  "libsqlite3-0": {
   "files": [
@@ -1888,9 +1888,9 @@
   ],
   "homepage": "",
   "source": "libxrender",
-  "source_version": "1:0.9.10-1.1build1",
+  "source_version": "1:0.9.10-1.1ubuntu0.1",
   "text": "ed2a78123a50",
-  "version": "1:0.9.10-1.1build1"
+  "version": "1:0.9.10-1.1ubuntu0.1"
  },
  "libxslt1.1": {
   "files": [

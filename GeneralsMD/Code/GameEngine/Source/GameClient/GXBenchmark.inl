@@ -37,8 +37,21 @@
 //                           gets "timeout" with what was measured, never a hang
 //   GX_STRESS_UNIT / GX_STRESS_FRAME   read too (the launcher sets them for the stress option): the camera finds the armies by
 //                           their template, after their spawn frame
-// The file is "gxbench=1" then key=value lines (writeResult). Status: "complete", "timeout", or "stopped" (the player left the match). A missing file means the engine never got
-// that far - the launcher says so and reads the log for why.
+//   GX_BENCH_HUD=0          no readout and no results card: the off arm that measures what the overlay costs
+// The file is "gxbench=1" then key=value lines (writeResult). Status: "complete", "timeout", or "stopped" (Esc, or the player left
+// the match). A missing file means the engine never got that far - the launcher says so and reads the log for why.
+//
+// LIKE A GAME'S OWN BENCHMARK:
+//
+//   * the benchmark owns the camera and the input, as a cinematic does: input off (InGameUI::setInputEnabled - the wheel, drags,
+//     clicks, scroll keys and commands go nowhere; Esc still arrives), every user camera call refused (lockUserControlUntilFrame)
+//     and the view a scripted one (setUserControlled FALSE: no zoom easing, and the retail scripted geometry, which does not
+//     follow the player's own camera-height setting). Before this the wheel's zoom stuck, because W3DView::setZoomToDefault only
+//     marks a recalculation and never resets the height, and the view started from the player's own max height.
+//   * four shots (GXBenchmarkShots.h) instead of one lap, still driven by interpolated logic time.
+//   * a readout and a results card (GXBenchmarkHud.inl, drawn from InGameUI::postWindowDraw while the HUD is hidden).
+//   * Esc (ToggleQuitMenu -> gxBenchmarkEsc) stops the run with what was measured; the card stays CARD_SECONDS, Esc closes it.
+//     The result file is written BEFORE the card, so a card the -lanframes backstop cuts short loses nothing.
 //
 // THE NUMBERS are GXBenchmarkStats.h's, tested standalone by scripts/test/bench-stats-test.sh: every drawn frame's interval
 // (W3DDisplay, after End_Render - the frame really reached the screen) and the logic ticks per wall second.
@@ -81,6 +94,7 @@ enum BenchPhase
 	BENCH_OFF,
 	BENCH_WAIT,		///< on, before the window
 	BENCH_MEASURE,
+	BENCH_CARD,		///< the window is over and the result written; the results card is up
 	BENCH_DONE
 };
 
@@ -94,6 +108,7 @@ struct BenchState
 	UnsignedInt from = 0;
 	UnsignedInt frames = 0;
 	long long maxNs = 0;
+	Bool hudOn = TRUE;
 
 	Bool everInGame = FALSE;
 	Bool hudHidden = FALSE;
@@ -105,6 +120,13 @@ struct BenchState
 	Real rPrev = 0.0f, rNext = 0.0f;
 	UnsignedInt sampleFrame = 0;
 	Int armyUnits = 0;
+	Int liveUnits = -1;		///< the armies' live units at the last front sample; -1 before they spawned
+
+	// the readout's fps and tps: whole wall seconds, from the first update in the match to the card
+	long long liveAt = 0;
+	UnsignedInt liveFrame = 0;
+	int liveDrawn = 0;
+	int fps = -1, tps = -1;
 
 	// the window
 	long long t0 = 0;
@@ -115,7 +137,22 @@ struct BenchState
 	std::vector<unsigned int> frameUs;
 	std::vector<GXBenchSecond> secs;
 	GXBenchSecond cur;
+	int curShot = 0;		///< the shot the camera showed at the last update
+	int shotFrames[ GX_BENCH_SHOTS ] = {};
+	double shotUs[ GX_BENCH_SHOTS ] = {};
+
+	// the overlay's own CPU time while measuring (gxBenchmarkHudCost)
+	long long hudNs = 0, hudMaxNs = 0;
+	int hudFrames = 0;
+
+	// the results card
+	const char *status = "";
+	GXBenchSummary sum;
+	Int seats = 0;
+	long long cardAt = 0;
 };
+
+enum { CARD_SECONDS = 8 };	///< under the launcher's -lanframes backstop (600 frames = 10 s after the window at 60 Hz)
 
 BenchState s_bench;
 
@@ -156,11 +193,12 @@ void readEnv()
 	b.from = (UnsignedInt)envNumber( "GX_BENCH_FROM", (long long)b.spawnFrame + LOGICFRAMES_PER_SECOND );
 	b.frames = (UnsignedInt)envNumber( "GX_BENCH_FRAMES", 60LL * LOGICFRAMES_PER_SECOND );
 	b.maxNs = envNumber( "GX_BENCH_MAXMS", 600000 ) * 1000000LL;
+	b.hudOn = envNumber( "GX_BENCH_HUD", 1 ) != 0;
 	if( b.frames < 1 )
 		b.frames = 1;
 	b.phase = BENCH_WAIT;
-	fprintf( stderr, "[GXBENCH] on: label=%s from=%u frames=%u unit=%s out=%s\n", b.label.c_str(), (unsigned)b.from,
-		(unsigned)b.frames, b.unit.c_str(), b.out.c_str() );
+	fprintf( stderr, "[GXBENCH] on: label=%s from=%u frames=%u unit=%s hud=%d out=%s\n", b.label.c_str(), (unsigned)b.from,
+		(unsigned)b.frames, b.unit.c_str(), b.hudOn ? 1 : 0, b.out.c_str() );
 	fflush( stderr );
 }
 
@@ -204,6 +242,7 @@ void findRing()
 		++n;
 	}
 	b.armyUnits = n;
+	b.liveUnits = n;
 	if( n == 0 )
 	{
 		// No army (a wrong unit name, or a stress option the host refused): fly round the middle of the map instead of nowhere.
@@ -237,19 +276,21 @@ void sampleFront( UnsignedInt frame )
 	BenchState &b = s_bench;
 	Int n = 0;
 	const Real r = frontRadius( b.cx, b.cy, &n );
+	b.liveUnits = n;
 	b.rPrev = b.rNext;
 	if( n >= 4 )
 		b.rNext = ( r < CAMERA_MIN_RADIUS ) ? CAMERA_MIN_RADIUS : r;
 	b.sampleFrame = frame;
 }
 
-/// One lap round the battle over the window, on the armies' front as they close on the centre (sampleFront), always facing the
-/// centre. Driven by interpolated LOGIC time (frame + render phase), so the view at a given moment of the battle is the same on every
-/// run and on every machine, however fast it draws; the player's wheel and edge-scroll are overridden every frame.
+/// The shot at this moment of the window (GXBenchmarkShots.h), round the armies' centre and their front as it closes in
+/// (sampleFront). Driven by interpolated LOGIC time (frame + render phase), so the view at a given moment of the battle is the same
+/// on every run and on every machine, however fast it draws. Before the window: the first shot's opening pose.
 void flyCamera()
 {
 	BenchState &b = s_bench;
-	if( TheTacticalView == NULL || TheDisplay == NULL )
+	View *v = TheTacticalView;
+	if( v == NULL || TheDisplay == NULL )
 		return;
 	const Real t = (Real)TheGameLogic->getFrame() + TheDisplay->getLogicPhase();
 	Real p = ( t - (Real)b.from ) / (Real)b.frames;
@@ -258,18 +299,59 @@ void flyCamera()
 	Real a = ( t - (Real)b.sampleFrame ) / (Real)FRONT_SAMPLE_FRAMES;
 	if( a < 0.0f ) a = 0.0f;
 	if( a > 1.0f ) a = 1.0f;
-	const Real theta = 2.0f * PI * p;
 	const Real rc = b.rPrev + ( b.rNext - b.rPrev ) * a;
+	const GXBenchPose pose = gxBenchShotPose( p, b.cx, b.cy, rc );
+	b.curShot = gxBenchShotAt( p );
 	Coord3D target;
-	target.x = b.cx + rc * Cos( theta );
-	target.y = b.cy + rc * Sin( theta );
+	target.x = pose.x;
+	target.y = pose.y;
 	target.z = 0.0f;
-	TheTacticalView->setZoomToDefault();
-	TheTacticalView->setPitchToDefault();
-	// W3DView::buildCameraPosition: the camera sits behind its target along (angle - ViewDefaultYawRadians) + pi/2, so this faces
-	// the ring's centre from outside it.
-	TheTacticalView->setAngle( theta + PI * 0.5f + ViewDefaultYawRadians );
-	TheTacticalView->lookAt( &target );
+	// The look-at first: it puts the pivot on the ground, which the zoom below is measured from.
+	v->lookAt( &target );
+	// W3DView::buildCameraPosition: the camera sits behind its target along (angle - ViewDefaultYawRadians) + pi/2, so an
+	// angle of heading - pi/2 + ViewDefaultYawRadians looks along the heading.
+	v->setAngle( pose.heading - PI * 0.5f + ViewDefaultYawRadians );
+	v->setPitchToDefault();		// the FX pitch back to 1, which a map script may have moved
+	v->setPitch( pose.pitch );
+	// setZoom puts the height above ground at once (no easing): the pose's height, whatever the player's own camera range.
+	const Real ref = v->getZoomReferenceHeight();
+	if( ref > 0.0f )
+		v->setZoom( pose.height / ref );
+}
+
+/// The benchmark owns the screen like a cinematic: no input but Esc, no user camera, a scripted view. Every update, because a map
+/// script may enable input again and a replay-camera path may release the lock.
+void takeInput()
+{
+	if( TheInGameUI != NULL && TheInGameUI->getInputEnabled() )
+		TheInGameUI->setInputEnabled( FALSE );
+	if( TheTacticalView != NULL )
+	{
+		TheTacticalView->lockUserControlUntilFrame( 0xffffffffu );
+		TheTacticalView->setUserControlled( FALSE );
+	}
+}
+
+/// The readout's fps and tps, over whole wall seconds.
+void sampleLive( UnsignedInt frame, long long now )
+{
+	BenchState &b = s_bench;
+	if( b.liveAt == 0 || frame < b.liveFrame )
+	{
+		b.liveAt = now;
+		b.liveFrame = frame;
+		b.liveDrawn = 0;
+		return;
+	}
+	const long long dt = now - b.liveAt;
+	if( dt < 1000000000LL )
+		return;
+	const double s = (double)dt / 1.0e9;
+	b.fps = (int)( (double)b.liveDrawn / s + 0.5 );
+	b.tps = (int)( (double)( frame - b.liveFrame ) / s + 0.5 );
+	b.liveAt = now;
+	b.liveFrame = frame;
+	b.liveDrawn = 0;
 }
 
 /// One "key=value" line. The launcher's reader (gxio::bench::parse_result) splits on the FIRST '=', so a value may hold '=', and a
@@ -329,7 +411,8 @@ void writeResult( const char *status, const GXBenchSummary &s )
 	o.reserve( 4096 + b.secs.size() * 10 );
 	kv( o, "gxbench", "1" );
 	kv( o, "status", status );
-	kv( o, "label", b.label.c_str() );
+	kv( o, "label", gxBenchFilmedLabel( b.label ).c_str() );	// the scene this engine films, not the one asked for
+	kvInt( o, "scene.version", GX_BENCH_SCENE_VERSION );
 	kvInt( o, "logicHz", LOGICFRAMES_PER_SECOND );
 	kvInt( o, "window.fromFrame", b.from );
 	kvInt( o, "window.frames", b.frames );
@@ -361,6 +444,16 @@ void writeResult( const char *status, const GXBenchSummary &s )
 	kvInt( o, "scene.seats", countSeats() );
 	kvInt( o, "scene.armyUnits", b.armyUnits );
 	kv( o, "scene.unit", b.unit.c_str() );
+	// Each camera shot's average fps (0 = the window never reached it). New keys: the launcher's reader ignores keys it does not know.
+	for( int i = 0; i < GX_BENCH_SHOTS; ++i )
+	{
+		char key[ 32 ];
+		snprintf( key, sizeof( key ), "shot.%d.name", i );
+		kv( o, key, gxBenchShotName( i ) );
+		snprintf( key, sizeof( key ), "shot.%d.fpsAvg", i );
+		kvNum( o, key, gxBenchShotFps( b.shotFrames[ i ], b.shotUs[ i ] ) );
+	}
+	kvInt( o, "hud.on", b.hudOn ? 1 : 0 );
 	for( size_t i = 0; i < s_facts.size(); ++i )
 		kv( o, ( std::string( "device." ) + s_facts[ i ].first ).c_str(), s_facts[ i ].second.c_str() );
 	kv( o, "build.sha", GitSHA1 );
@@ -384,27 +477,42 @@ void writeResult( const char *status, const GXBenchSummary &s )
 	fflush( stderr );
 }
 
+void leave()
+{
+	s_bench.phase = BENCH_DONE;
+	if( TheGameEngine != NULL )
+		TheGameEngine->setQuitting( TRUE );
+}
+
 void finish( const char *status )
 {
 	BenchState &b = s_bench;
+	const long long now = gxPerfMonoNs();
+	GXBenchSummary s;
 	if( b.phase == BENCH_MEASURE )
 	{
-		const long long now = gxPerfMonoNs();
 		if( b.cur.drawn > 0 || b.cur.ticks > 0 )
 		{
 			b.cur.full = false;
 			b.secs.push_back( b.cur );
 		}
-		const GXBenchSummary s = gxBenchSummarize( b.frameUs, b.secs, (double)( now - b.t0 ) / 1.0e9, (int)( b.lastFrame - b.startFrame ) );
-		writeResult( status, s );
+		s = gxBenchSummarize( b.frameUs, b.secs, (double)( now - b.t0 ) / 1.0e9, (int)( b.lastFrame - b.startFrame ) );
+	}
+	writeResult( status, s );
+	fprintf( stderr, "[GXBENCH] hud: on=%d frames=%d mean_us=%.1f max_us=%.1f\n", b.hudOn ? 1 : 0, b.hudFrames,
+		b.hudFrames > 0 ? (double)b.hudNs / 1000.0 / (double)b.hudFrames : 0.0, (double)b.hudMaxNs / 1000.0 );
+	fflush( stderr );
+	b.status = status;
+	b.sum = s;
+	b.seats = countSeats();
+	// The card, while the match is still there to draw it on; the player who left the match has nothing to come back to.
+	if( TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
+	{
+		b.phase = BENCH_CARD;
+		b.cardAt = now;
 	}
 	else
-	{
-		writeResult( status, GXBenchSummary() );
-	}
-	b.phase = BENCH_DONE;
-	if( TheGameEngine != NULL )
-		TheGameEngine->setQuitting( TRUE );
+		leave();
 }
 
 } // namespace
@@ -417,12 +525,22 @@ void gxBenchmarkUpdate()
 	if( b.phase == BENCH_OFF || b.phase == BENCH_DONE || TheGameLogic == NULL )
 		return;
 
+	if( b.phase == BENCH_CARD )
+	{
+		// The results card: the camera stays where the window ended, the launcher comes back after CARD_SECONDS (Esc: at once).
+		// A match that ended under it (the -lanframes backstop) ends the card too; the result is already written.
+		if( !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() || gxPerfMonoNs() - b.cardAt >= CARD_SECONDS * 1000000000LL )
+			leave();
+		else
+			takeInput();
+		return;
+	}
 	if( TheGameLogic->isInShellGame() )
 		return;
 	if( !TheGameLogic->isInGame() )
 	{
 		if( b.everInGame )
-			finish( "stopped" );	// the player left the match (Esc, Quit) before the window ended
+			finish( "stopped" );	// the player left the match before the window ended
 		return;
 	}
 	b.everInGame = TRUE;
@@ -430,7 +548,8 @@ void gxBenchmarkUpdate()
 	const UnsignedInt frame = TheGameLogic->getFrame();
 	// It reads every player's units and steers the camera to them, so it is held exactly where GX_CAM is (gxProbeMaySeeOthers,
 	// GameClient.cpp): another human in this network match and you playing. The launcher's benchmark - all AI, watched from an
-	// observer seat - is allowed. Switched off, not finished: no result, no quit, the HUD left alone in somebody's real match.
+	// observer seat - is allowed. Switched off, not finished: no result, no quit, the HUD and the input left alone in somebody's
+	// real match.
 	if( !gxProbeMaySeeOthers() )
 	{
 		fprintf( stderr, "[GXBENCH] off at f=%u: another human is in this network match and you are playing\n", (unsigned)frame );
@@ -438,6 +557,7 @@ void gxBenchmarkUpdate()
 		b.phase = BENCH_OFF;
 		return;
 	}
+	takeInput();
 	if( !b.hudHidden && frame >= 1 )
 	{
 		// A clean picture of the battle, as every benchmark shows: no command bar, no HUD readouts. Runtime state only, never saved.
@@ -454,6 +574,7 @@ void gxBenchmarkUpdate()
 		flyCamera();
 
 	const long long now = gxPerfMonoNs();
+	sampleLive( frame, now );
 	if( b.phase == BENCH_WAIT && frame >= b.from )
 	{
 		b.phase = BENCH_MEASURE;
@@ -491,6 +612,8 @@ void gxBenchmarkUpdate()
 void gxBenchmarkFrameDrawn()
 {
 	BenchState &b = s_bench;
+	if( b.phase == BENCH_WAIT || b.phase == BENCH_MEASURE )
+		++b.liveDrawn;
 	if( b.phase != BENCH_MEASURE )
 		return;
 	const long long now = gxPerfMonoNs();
@@ -498,4 +621,85 @@ void gxBenchmarkFrameDrawn()
 	b.frameUs.push_back( (unsigned int)( us < 0 ? 0 : ( us > 0x7fffffffLL ? 0x7fffffffLL : us ) ) );
 	b.lastDraw = now;
 	++b.cur.drawn;
+	if( b.curShot >= 0 && b.curShot < GX_BENCH_SHOTS )
+	{
+		++b.shotFrames[ b.curShot ];
+		b.shotUs[ b.curShot ] += (double)( us < 0 ? 0 : us );
+	}
+}
+
+const GXBenchHudView *gxBenchmarkHudView()
+{
+	const BenchState &b = s_bench;
+	if( ( b.phase != BENCH_WAIT && b.phase != BENCH_MEASURE && b.phase != BENCH_CARD ) || !b.everInGame || TheGameLogic == NULL
+		|| !TheGameLogic->isInGame() || TheGameLogic->isInShellGame() || TheDisplay == NULL )
+		return NULL;
+	static GXBenchHudView v;
+	v.on = b.hudOn != FALSE;
+	v.fps = b.fps;
+	v.tps = b.tps;
+	v.units = b.liveUnits;
+	v.logicHz = LOGICFRAMES_PER_SECOND;
+	const Real t = (Real)TheGameLogic->getFrame() + TheDisplay->getLogicPhase();
+	Real p = ( t - (Real)b.from ) / (Real)b.frames;
+	v.progress = p < 0.0f ? 0.0f : ( p > 1.0f ? 1.0f : p );
+	if( b.phase == BENCH_CARD )
+	{
+		v.phase = GXBenchHudView::CARD;
+		v.status = b.status;
+		v.cardAge = (float)( (double)( gxPerfMonoNs() - b.cardAt ) / 1.0e9 );
+		const int left = (int)ceilf( (float)CARD_SECONDS - v.cardAge );
+		v.secondsLeft = left < 0 ? 0 : left;
+		v.sum = b.sum;
+		for( int i = 0; i < GX_BENCH_SHOTS; ++i )
+			v.shotFps[ i ] = gxBenchShotFps( b.shotFrames[ i ], b.shotUs[ i ] );
+		v.seats = b.seats;
+		v.armyUnits = b.armyUnits;
+		v.simulatedSeconds = (int)( ( b.lastFrame - b.startFrame ) / LOGICFRAMES_PER_SECOND );
+		v.windowSeconds = (int)( b.frames / LOGICFRAMES_PER_SECOND );
+	}
+	else if( b.phase == BENCH_MEASURE )
+	{
+		v.phase = GXBenchHudView::MEASURING;
+		v.shot = b.curShot;
+		const int left = (int)ceilf( ( (Real)( b.from + b.frames ) - t ) / (Real)LOGICFRAMES_PER_SECOND );
+		v.secondsLeft = left < 0 ? 0 : left;
+	}
+	else
+	{
+		v.phase = GXBenchHudView::WARMING;
+		v.shot = 0;
+		const int left = (int)ceilf( ( (Real)b.from - t ) / (Real)LOGICFRAMES_PER_SECOND );
+		v.secondsLeft = left < 0 ? 0 : left;
+	}
+	return &v;
+}
+
+bool gxBenchmarkEsc()
+{
+	BenchState &b = s_bench;
+	if( b.phase == BENCH_CARD )
+	{
+		leave();
+		return true;
+	}
+	if( ( b.phase == BENCH_WAIT || b.phase == BENCH_MEASURE ) && b.everInGame && TheGameLogic != NULL && TheGameLogic->isInGame()
+		&& !TheGameLogic->isInShellGame() )
+	{
+		fprintf( stderr, "[GXBENCH] Esc at f=%u: stopped\n", (unsigned)TheGameLogic->getFrame() );
+		finish( "stopped" );
+		return true;
+	}
+	return false;
+}
+
+void gxBenchmarkHudCost( long long ns )
+{
+	BenchState &b = s_bench;
+	if( b.phase != BENCH_MEASURE )
+		return;
+	b.hudNs += ns;
+	if( ns > b.hudMaxNs )
+		b.hudMaxNs = ns;
+	++b.hudFrames;
 }

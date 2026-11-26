@@ -89,7 +89,7 @@ DDSFileClass::DDSFileClass(const char* name,unsigned reduction_factor)
 	if (read_bytes==0 || read_bytes!=SurfaceDesc.Size)
 	{
 		StringClass tmp(0,true);
-		tmp.Format("File %s loading failed.\nTried to read %d bytes, got %d. (SurfDesc.size=%d)",name,sizeof(LegacyDDSURFACEDESC2),read_bytes,SurfaceDesc.Size);
+		tmp.Format("File %s loading failed.\nTried to read %d bytes, got %d. (SurfDesc.size=%d)",name,(int)sizeof(LegacyDDSURFACEDESC2),read_bytes,SurfaceDesc.Size);
 		WWASSERT_PRINT(0,tmp.str());
 		return;
 	}

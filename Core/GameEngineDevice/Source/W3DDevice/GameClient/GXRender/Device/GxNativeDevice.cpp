@@ -693,7 +693,7 @@ void GxNativeDevice::logStatsLine(const char* when, const char* end, const Front
 		"cs=%s cs_cmds=%llu cs_bytes=%llu cs_payload_bytes=%llu cs_frame_bytes_max=%llu cs_syncs=%llu cs_sync_top=%s cs_drain_top=%s "
 		"cs_full_waits=%llu cs_full_ns=%llu cs_lead_waits=%llu cs_lead_ns=%llu cs_drain_ns=%llu cs_present_recovery=%llu "
 		"cs_create_retries=%llu cs_wakes=%llu cs_prod_wakes=%llu cs_busy_ns=%llu cs_seq_errors=%llu cs_recoveries=%llu alloc_failures=%llu "
-		"dyn_slice_bytes=%llu "
+		"dyn_slice_bytes=%llu stream_dedicated=%llu stream_grows=%llu stream_ring_bytes=%llu "
 		"present_direct=%llu bb=%ux%u swapchain=%ux%u%s%s why=%s",
 		when, u(s.presents), u(bad), u(s.draws), u(s.drawsRefused), u(w.refused), u(s.clears), u(s.creates), u(s.createsRefused),
 		u(s.targetsRefused), u(s.targetSizeRefused), u(s.copiesRefused), u(s.resourceErrors), u(s.presentErrors),
@@ -704,7 +704,8 @@ void GxNativeDevice::logStatsLine(const char* when, const char* end, const Front
 		m_cs.running() ? "on" : "off", u(c.cmds), u(c.bytes), u(c.payloadBytes), u(f->frameBytesMax), u(f->syncs),
 		f->syncTop[0] ? f->syncTop : "-", f->drainTop[0] ? f->drainTop : "-", u(c.fullWaits), u(c.fullNs), u(c.leadWaits), u(c.leadNs), u(c.drainNs),
 		u(m_csPresentRecovery), u(f->createRetries), u(c.wakes), u(c.producerWakes), u(c.busyNs), u(c.seqErrors), u(m_recoveries.load()), u(allocFailures),
-		u(m_gx.dynSliceBytes.load()),
+		u(m_gx.dynSliceBytes.load()), u(m_writer.streamStats().dedicated), u(m_writer.streamStats().grows),
+		u(m_writer.streamCapacity()),
 		u(s.presentsDirect), m_pp.BackBufferWidth, m_pp.BackBufferHeight,
 		m_haveSwapchain ? m_swapchain.extent().width : 0u, m_haveSwapchain ? m_swapchain.extent().height : 0u, end ? " end=" : "",
 		end ? end : "", why.empty() ? "-" : why.c_str());
@@ -957,6 +958,7 @@ bool GxNativeDevice::initVulkan(std::string* why)
 	wd.vsBlockBytes = sizeof(GxFFVsBlock);
 	wd.psBlockBytes = sizeof(GxFFPsBlock);
 	wd.streamBytes = 64ull << 20;   // gxcap-replay-vk's size: the FF blocks of a 52k-draw G2 frame fit
+	wd.streamMaxBytes = 1ull << 30;   // a bigger frame (11k units: ~140k draws) doubles the ring instead of a buffer per draw
 	wd.check = m_host.orderCheck;
 	if (!m_writer.init(m_ctx, m_gx, wd, why))
 		return false;

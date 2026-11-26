@@ -2383,8 +2383,8 @@ void MapTransferLoadScreen::init( GameInfo *game )
 	// This one never did.
 	//
 	// TRUE = created, not fitted, as MultiplayerLoadScreen::init does: fitted, every slot was squeezed into the authored
-	// band whatever the player count, and two players got rows a few pixels tall with a face to match (wh1ter0se's
-	// 2560x1440 picture, 24/11). LoadScreenSplitRows below places the FILLED rows once their count is known: up to the
+	// band whatever the player count, and two players got rows a few pixels tall with a face to match.
+	// LoadScreenSplitRows below places the FILLED rows once their count is known: up to the
 	// authored eight the rows are EA's, untouched; past that, two groups side by side.
 	//
 	// LoadScreenEnsureRows is a null check when no builder is registered, so the Generals twin -

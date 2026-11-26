@@ -38,6 +38,7 @@
 #include "Common/PlayerList.h"
 #include "Common/RandomValue.h"
 #include "Common/Recorder.h"
+#include "GameClient/GXBenchmark.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/GameWindowManager.h"
@@ -304,6 +305,11 @@ Bool canOpenQuitMenu()
 //-------------------------------------------------------------------------------------------------
 void ToggleQuitMenu()
 {
+	// GeneralsX: In the launcher's benchmark Esc stops the run (or closes its results card)
+	// instead of opening this menu: the benchmark owns the screen like a cinematic (GXBenchmark.inl).
+	if (gxBenchmarkEsc())
+		return;
+
 	if (!isVisible && !canOpenQuitMenu())
 		return;
 

@@ -44,6 +44,11 @@ void DebugMenuClose ( void );		///< destroy it; safe to call from inside its own
 void DebugMenuToggle( void );		///< open if closed, close if open — for the floating button
 Bool DebugMenuIsOpen( void );
 void DebugMenuForgetTarget( void );	///< GeneralsX: a new match starts with no remembered cheat target (GameClient::reset)
+/// GeneralsX: does the Powers tab hold the cursor (an armed power)? The spectator HUD then lets a map click and Esc reach it.
+Bool DebugMenuPowerArmed( void );
+/// GeneralsX: the spectator HUD hands a battlefield left press on: TRUE while a power is armed, and the press is then the Powers
+/// tab's - its shot, or swallowed if an Esc / right-click earlier in the same batch cancelled it. Call once per press.
+Bool DebugMenuPowerTakesPress( void );
 
 /// Refresh the live readouts. Driven by the overlay's own draw func so the screen is self-contained,
 /// but exposed so a per-frame owner (GameClient::update) can drive it too. Idempotent and throttled.

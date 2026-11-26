@@ -204,6 +204,7 @@ struct GxWriterDesc
 {
 	uint32_t framesInFlight = 2;
 	VkDeviceSize streamBytes = 8ull << 20;
+	VkDeviceSize streamMaxBytes = 0;   // > streamBytes: the stream ring doubles up to this when one frame outgrows it (VkUploadRing::setGrowLimit)
 	uint32_t vsBlockBytes = 0, psBlockBytes = 0;   // the FF blocks' sizes (GxRecordLayout)
 	bool check = false;                            // check mode (also GX_REC_CHECK=1)
 	uint32_t lookFeatures = 0;                     // GxRecordLayout's look mask (bit 0 = set 2, the shadow map's receivers)
@@ -293,6 +294,7 @@ public:
 	GxImageTracker& tracker() { return m_tracker; }
 	const GxWriterStats& stats() const { return m_stats; }
 	const Vk::VkUploadRing::Stats& streamStats() const { return m_stream.stats(); }
+	VkDeviceSize streamCapacity() const { return m_stream.capacity(); }
 	void setAllocPolicy(Vk::VkAllocPolicy* p) { m_stream.setAllocPolicy(p); }   // A23-B §3.8: the stream ring's dedicated overflow
 	GxRecDebug& debug() { return m_debug; }
 	uint64_t retireViolations() const { return m_stats.retireViolations; }
@@ -354,6 +356,7 @@ private:
 	std::vector<Slot> m_slots;
 	VkDescriptorPool m_persistentPool = VK_NULL_HANDLE;
 	std::map<std::pair<VkBuffer, VkBuffer>, VkDescriptorSet> m_uniformSets;   // ring buffer pairs (persistent)
+	uint64_t m_uniformSetsGrows = 0;   // the stream ring's grows when m_uniformSets was last valid
 	VkDescriptorPool m_lookPool = VK_NULL_HANDLE;   // set 2 (one persistent set) and its per-slot UBO
 	VkDescriptorSet m_lookSet = VK_NULL_HANDLE;
 	VkBuffer m_lookUbo = VK_NULL_HANDLE;
