@@ -1212,6 +1212,11 @@ void GXConquest::drawMap()
 			continue;
 		}
 		if ((Int)i == m_mapHover) TheDisplay->drawFillRect((Int)x - r - 5, (Int)y - r - 5, 2 * r + 10, 2 * r + 10, withAlpha(0xFFFFFFFFu, A));
+		// a BOSS town still the enemy's: a double gold frame round its square
+		if (t.boss >= 0 && t.owner == OWNER_ENEMY) {
+			TheDisplay->drawOpenRect((Int)x - r - 6, (Int)y - r - 6, 2 * r + 12, 2 * r + 12, 2.0f, withAlpha(0xFFFFB020u, A));
+			TheDisplay->drawOpenRect((Int)x - r - 10, (Int)y - r - 10, 2 * r + 20, 2 * r + 20, 1.0f, withAlpha(0xFFFFB020u, A));
+		}
 		TheDisplay->drawFillRect((Int)x - r - 2, (Int)y - r - 2, 2 * r + 4, 2 * r + 4, withAlpha(0xFF000000u, A));
 		TheDisplay->drawFillRect((Int)x - r, (Int)y - r, 2 * r, 2 * r, withAlpha(fill, A));
 		if (i == 0) TheDisplay->drawFillRect((Int)x - 2, (Int)y - 2, 4, 4, withAlpha(0xFFFFFFFFu, A));	// the start
@@ -1261,8 +1266,14 @@ void GXConquest::drawMap()
 		// a site's name only zoomed in or under the mouse (two dozen more names would bury the towns')
 		if (t.site != SITE_NONE && !(s < 60.0f || (Int)townLabels[k].i == m_mapHover)) continue;
 		DisplayString *name = m_mapNames[townLabels[k].i];
-		name->setText(UnicodeString(t.name.c_str()));
-		const UnsignedInt colour = t.holder >= 0 ? 0xFFFFE060u : t.owner == OWNER_PLAYER ? 0xFFB8D4FFu : 0xFFFFC0B8u;
+		const Bool bossHere = t.boss >= 0 && t.owner == OWNER_ENEMY;
+		if (bossHere) {
+			UnicodeString bossName;
+			bossName.format(L"%ls - BOSS", t.name.c_str());
+			name->setText(bossName);
+		}
+		else name->setText(UnicodeString(t.name.c_str()));
+		const UnsignedInt colour = t.holder >= 0 ? 0xFFFFE060u : t.owner == OWNER_PLAYER ? 0xFFB8D4FFu : bossHere ? 0xFFFFB020u : 0xFFFFC0B8u;
 		name->draw(townLabels[k].x - name->getWidth() / 2, townLabels[k].y, withAlpha(colour, A), withAlpha(0xFF000000u, A));
 		// what is known of it: the enemy seen in it, or what it pays
 		UnicodeString info;
@@ -1271,6 +1282,9 @@ void GXConquest::drawMap()
 			t.owner != OWNER_PLAYER && t.seenUnits >= 0 ? L" (scouted)" : L"");
 		else if (t.owner == OWNER_PLAYER && t.cutOff) info.format(L"%d people  CUT OFF: +$%d/min", t.people, (50 + t.people / 20) / 2);
 		else if (t.owner == OWNER_PLAYER) info.format(L"%d people  +$%d/min", t.people, 50 + t.people / 20);
+		else if (bossHere && t.seenUnits >= 0) info.format(L"%ls: %d units, %d buildings - his builder for you", bossTitle(t.boss), t.seenUnits,
+			t.seenBuildings);
+		else if (bossHere) info.format(L"%ls - fortified; take it: his builder is yours", bossTitle(t.boss));
 		else if (t.seenUnits >= 0) info.format(L"%ls: %d units, %d buildings", kArmyName[t.faction], t.seenUnits, t.seenBuildings);
 		else info.format(L"%d people  %ls  ?", t.people, kArmyName[t.faction]);
 		// the second line only zoomed in, or for the town under the mouse (else they pile up)

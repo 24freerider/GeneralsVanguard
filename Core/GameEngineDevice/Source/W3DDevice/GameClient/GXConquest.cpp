@@ -124,6 +124,70 @@ const char *const kSquadGLA[] = { "GLAVehicleTechnical", "GLAVehicleTechnical", 
 	"GLAInfantryRebel", "GLAInfantryRebel", "GLAInfantryRebel", "GLAInfantryRebel", "GLAInfantryTunnelDefender",
 	"GLAInfantryTunnelDefender" };
 
+// BOSS TOWNS (ZeroHourEarth 27/11/2026, the owner): a few of the region's biggest enemy towns are held by one of the
+// special generals, heavily fortified with his own units and defences; the first time one is taken, the player gets
+// that general's builder (and so his buildings, units and powers) and two general's points. The first two kinds are
+// infantry (a boss town's reinforcements); `crew` mans its bunkers / fire bases.
+struct Boss
+{
+	Int faction;									///< 0 GLA, 1 China, 2 USA (the town's army)
+	const WideChar *title;
+	const char *dozer;
+	Kind units[5];
+	const char *defence[2];				///< alternated; the second is manned by `crew` (not GLA)
+	const char *crew;
+	const char *base[4];					///< every boss town has all four (a barracks among them: its reinforcements)
+	const char *trap;							///< GLA: demo traps round the middle
+};
+const Boss kBosses[] = {
+	{ 2, L"AIR FORCE GENERAL", "AirF_AmericaVehicleDozer",
+		{ { "AirF_AmericaInfantryRanger", 0, 30 }, { "AirF_AmericaInfantryMissileDefender", 0, 25 }, { "AirF_AmericaVehicleComanche", 0, 20 },
+			{ "AirF_AmericaVehicleHumvee", 0, 15 }, { "AirF_AmericaTankAvenger", 0, 10 } },
+		{ "AirF_AmericaPatriotBattery", "AirF_AmericaFireBase" }, "AirF_AmericaInfantryRanger",
+		{ "AirF_AmericaCommandCenter", "AirF_AmericaBarracks", "AirF_AmericaAirfield", "AirF_AmericaPowerPlant" }, nullptr },
+	{ 2, L"LASER GENERAL", "Lazr_AmericaVehicleDozer",
+		{ { "Lazr_AmericaInfantryRanger", 0, 25 }, { "Lazr_AmericaInfantryMissileDefender", 0, 20 }, { "Lazr_AmericaTankCrusader", 0, 25 },
+			{ "Lazr_AmericaTankPaladin", 0, 15 }, { "Lazr_AmericaTankAvenger", 0, 15 } },
+		{ "Lazr_AmericaPatriotBattery", "Lazr_AmericaFireBase" }, "Lazr_AmericaInfantryRanger",
+		{ "Lazr_AmericaCommandCenter", "Lazr_AmericaBarracks", "Lazr_AmericaWarFactory", "Lazr_AmericaPowerPlant" }, nullptr },
+	{ 2, L"SUPERWEAPON GENERAL", "SupW_AmericaVehicleDozer",
+		{ { "SupW_AmericaInfantryRanger", 0, 25 }, { "SupW_AmericaInfantryMissileDefender", 0, 25 }, { "SupW_AmericaTankCrusader", 0, 20 },
+			{ "SupW_AmericaTankPaladin", 0, 15 }, { "SupW_AmericaVehicleTomahawk", 0, 15 } },
+		{ "SupW_AmericaPatriotBattery", "SupW_AmericaFireBase" }, "SupW_AmericaInfantryRanger",
+		{ "SupW_AmericaCommandCenter", "SupW_AmericaBarracks", "SupW_AmericaParticleCannonUplink", "SupW_AmericaPowerPlant" }, nullptr },
+	{ 1, L"TANK GENERAL", "Tank_ChinaVehicleDozer",
+		{ { "Tank_ChinaInfantryRedguard", 0, 15 }, { "Tank_ChinaInfantryTankHunter", 0, 15 }, { "Tank_ChinaTankBattleMaster", 0, 30 },
+			{ "Tank_ChinaTankEmperor", 0, 20 }, { "Tank_ChinaTankDragon", 0, 20 } },
+		{ "Tank_ChinaGattlingCannon", "Tank_ChinaBunker" }, "Tank_ChinaInfantryRedguard",
+		{ "Tank_ChinaCommandCenter", "Tank_ChinaBarracks", "Tank_ChinaWarFactory", "Tank_ChinaPowerPlant" }, nullptr },
+	{ 1, L"INFANTRY GENERAL", "Infa_ChinaVehicleDozer",
+		{ { "Infa_ChinaInfantryMiniGunner", 0, 35 }, { "Infa_ChinaInfantryTankHunter", 0, 25 }, { "Infa_ChinaVehicleTroopCrawler", 0, 15 },
+			{ "Infa_ChinaTankGattling", 0, 15 }, { "Infa_ChinaVehicleInfernoCannon", 0, 10 } },
+		{ "Infa_ChinaGattlingCannon", "Infa_ChinaBunker" }, "Infa_ChinaInfantryMiniGunner",
+		{ "Infa_ChinaCommandCenter", "Infa_ChinaBarracks", "Infa_ChinaPropagandaCenter", "Infa_ChinaPowerPlant" }, nullptr },
+	{ 1, L"NUKE GENERAL", "Nuke_ChinaVehicleDozer",
+		{ { "Nuke_ChinaInfantryRedguard", 0, 25 }, { "Nuke_ChinaInfantryTankHunter", 0, 20 }, { "Nuke_ChinaTankBattleMaster", 0, 25 },
+			{ "Nuke_ChinaTankOverlord", 0, 15 }, { "Nuke_ChinaVehicleNukeLauncher", 0, 15 } },
+		{ "Nuke_ChinaGattlingCannon", "Nuke_ChinaBunker" }, "Nuke_ChinaInfantryRedguard",
+		{ "Nuke_ChinaCommandCenter", "Nuke_ChinaBarracks", "Nuke_ChinaNuclearMissileLauncher", "Nuke_ChinaPowerPlant" }, nullptr },
+	{ 0, L"TOXIN GENERAL", "Chem_GLAInfantryWorker",
+		{ { "Chem_GLAInfantryRebel", 0, 30 }, { "Chem_GLAInfantryTunnelDefender", 0, 20 }, { "Chem_GLAVehicleToxinTruck", 0, 20 },
+			{ "Chem_GLATankScorpion", 0, 15 }, { "Chem_GLATankMarauder", 0, 15 } },
+		{ "Chem_GLAStingerSite", "Chem_GLATunnelNetwork" }, nullptr,
+		{ "Chem_GLACommandCenter", "Chem_GLABarracks", "Chem_GLAPalace", "Chem_GLAArmsDealer" }, "Chem_GLADemoTrap" },
+	{ 0, L"DEMOLITION GENERAL", "Demo_GLAInfantryWorker",
+		{ { "Demo_GLAInfantryRebel", 0, 30 }, { "Demo_GLAInfantryTerrorist", 0, 15 }, { "Demo_GLAVehicleBombTruck", 0, 15 },
+			{ "Demo_GLATankScorpion", 0, 20 }, { "Demo_GLAVehicleTechnical", 0, 20 } },
+		{ "Demo_GLAStingerSite", "Demo_GLATunnelNetwork" }, nullptr,
+		{ "Demo_GLACommandCenter", "Demo_GLABarracks", "Demo_GLAPalace", "Demo_GLAArmsDealer" }, "Demo_GLADemoTrap" },
+	{ 0, L"STEALTH GENERAL", "Slth_GLAInfantryWorker",
+		{ { "Slth_GLAInfantryRebel", 0, 30 }, { "Slth_GLAInfantryTunnelDefender", 0, 20 }, { "Slth_GLAVehicleRocketBuggy", 0, 20 },
+			{ "Slth_GLATankScorpion", 0, 15 }, { "Slth_GLAVehicleQuadCannon", 0, 15 } },
+		{ "Slth_GLAStingerSite", "Slth_GLATunnelNetwork" }, nullptr,
+		{ "Slth_GLACommandCenter", "Slth_GLABarracks", "Slth_GLAPalace", "Slth_GLAArmsDealer" }, "Slth_GLADemoTrap" },
+};
+const Int kBossCount = (Int)(sizeof(kBosses) / sizeof(kBosses[0]));
+
 Real difficultyScale(Int d)
 {
 	return d == GXWorldSettings::Z_EASY ? 0.6f : d == GXWorldSettings::Z_HARD ? 1.5f : 1.0f;
@@ -324,9 +388,88 @@ void GXConquest::regionReply(unsigned int rid, const std::string &body)
 			home ? "" : (t.faction == 1 ? "China" : t.faction == 2 ? "USA" : "GLA"));
 	}
 	m_regionHave = TRUE;
+	pickBosses();
 	UnicodeString text;
-	text.format(L"CONQUEST: %d towns within %d km belong to the enemy - take them!", (Int)m_towns.size() - 1, m_settings.conquestRegionKm);
-	notice(text, 8);
+	Int bosses = 0;
+	for (size_t i = 0; i < m_towns.size(); ++i) if (m_towns[i].boss >= 0) ++bosses;
+	text.format(L"CONQUEST: %d towns within %d km belong to the enemy - take them!  %d are held by special generals: take one, "
+		L"get his builder.", (Int)m_towns.size() - 1, m_settings.conquestRegionKm, bosses);
+	notice(text, 10);
+}
+
+const WideChar *GXConquest::bossTitle(Int boss)
+{
+	return boss >= 0 && boss < kBossCount ? kBosses[boss].title : L"";
+}
+
+/** THE BOSS TOWNS: 1 (10 km), 2 (15), 3 (25) or 5 (50 km) of the biggest enemy towns of 1000 people or more, spread
+apart (a third of the region's radius at least, while there are towns enough), each held by a special general of the
+town's army - all three of an army's before one comes again. ZHE_CBOSS=<n> makes the n nearest towns bosses
+instead (a test aid). */
+void GXConquest::pickBosses()
+{
+	const Int km = m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15;
+	Int want = km <= 10 ? 1 : km <= 15 ? 2 : km <= 25 ? 3 : 5;
+	std::vector<size_t> order;
+	for (size_t i = 1; i < m_towns.size(); ++i) {
+		if (m_towns[i].owner == OWNER_ENEMY && m_towns[i].site == SITE_NONE && m_towns[i].people >= 1000) order.push_back(i);
+	}
+	const char *test = getenv("ZHE_CBOSS");
+	const Bool nearest = test != nullptr && atoi(test) > 0;
+	if (nearest) want = atoi(test);
+	const double hx = m_towns.empty() ? 0.0 : m_towns[0].ax, hy = m_towns.empty() ? 0.0 : m_towns[0].ay;
+	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+		if (nearest) {
+			const double da = (m_towns[a].ax - hx) * (m_towns[a].ax - hx) + (m_towns[a].ay - hy) * (m_towns[a].ay - hy);
+			const double db = (m_towns[b].ax - hx) * (m_towns[b].ax - hx) + (m_towns[b].ay - hy) * (m_towns[b].ay - hy);
+			return da < db;
+		}
+		return m_towns[a].people > m_towns[b].people;
+	});
+	const double apart = nearest ? 0.0 : km * 4000.0 / 3.0;		// world units (4 a metre)
+	Int next[3] = { (Int)rnd(3), (Int)rnd(3), (Int)rnd(3) };		// each army's generals in turn, from a random one
+	Int made = 0;
+	for (Int pass = 0; pass < 2 && made < want; ++pass) {
+		for (size_t k = 0; k < order.size() && made < want; ++k) {
+			Town &t = m_towns[order[k]];
+			if (t.boss >= 0) continue;
+			Bool tooClose = FALSE;
+			for (size_t j = 0; j < m_towns.size() && pass == 0; ++j) {
+				if (m_towns[j].boss < 0) continue;
+				const double dx = m_towns[j].ax - t.ax, dy = m_towns[j].ay - t.ay;
+				if (dx * dx + dy * dy < apart * apart) tooClose = TRUE;
+			}
+			if (tooClose) continue;		// (the second pass takes the biggest left, apart or not)
+			// the army's three generals: GLA 6..8, China 3..5, USA 0..2
+			const Int first = t.faction == 0 ? 6 : t.faction == 1 ? 3 : 0;
+			t.boss = first + next[t.faction] % 3;
+			++next[t.faction];
+			++made;
+			log("conquest: BOSS town %s (%d people) - %s", t.nameUtf8.c_str(), t.people, kBosses[t.boss].dozer);
+		}
+	}
+}
+
+/** A boss town taken the first time: its general's builder at its middle, and two general's points. */
+void GXConquest::bossReward(Town &t)
+{
+	if (t.boss < 0 || t.bossRewarded) return;
+	t.bossRewarded = TRUE;
+	const Boss &b = kBosses[t.boss];
+	Player *me = player();
+	Coord3D mid, at;
+	Object *dozer = nullptr;
+	if (me != nullptr && m_host->conquestToWindow(t.ax, t.ay, 0.0f, &mid) &&
+			(findSpot(mid, 0.0f, t.radius * 0.4f, 12.0f, &at) || findSpot(mid, 0.0f, t.radius * 0.8f, 8.0f, &at))) {
+		dozer = spawn(b.dozer, me, at, 0.0f);
+	}
+	if (me != nullptr) me->addSciencePurchasePoints(2);
+	UnicodeString text;
+	if (dozer != nullptr) text.format(L"THE %ls IS BEATEN!  His builder is yours (at %ls) - build his base!  +2 general's points",
+		b.title, t.name.c_str());
+	else text.format(L"THE %ls IS BEATEN!  +2 general's points", b.title);
+	notice(text, 15);
+	log("conquest: boss %s beaten - %s %s", t.nameUtf8.c_str(), b.dozer, dozer != nullptr ? "given" : "NOT placed");
 }
 
 // ------------------------------------------------------------------------------------------------ the sites
@@ -605,10 +748,13 @@ void GXConquest::makeGarrison(Town &t)
 	t.garrisoned = TRUE;
 	Int want = (Int)floorf((4.0f + sqrtf((Real)t.people) / 2.5f) * difficultyScale(m_settings.conquestDifficulty) + 0.5f);
 	want = want < 5 ? 5 : want > 60 ? 60 : want;
+	const Boss *boss = t.boss >= 0 && t.boss < kBossCount ? &kBosses[t.boss] : nullptr;
+	if (boss != nullptr) want = want * 2 < 25 ? 25 : want * 2 > 100 ? 100 : want * 2;		// a boss: twice, 25..100
 	const Int room = m_settings.conquestEnemyCap - enemyUnitsInGame();
 	if (want > room) want = room > 0 ? room : 0;
 	Int kinds = 0;
 	const Kind *table = kindsOf(t.faction, &kinds);
+	if (boss != nullptr) { table = boss->units; kinds = 5; }
 	Int total = 0;
 	for (Int k = 0; k < kinds; ++k) if (t.people >= table[k].minPeople) total += table[k].weight;
 	Player *e = enemy();
@@ -654,10 +800,12 @@ void GXConquest::makeGarrison(Town &t)
 	static const Int kBaseFrom[5] = { 0, 800, 1500, 1500, 5000 };
 	Int buildings = 0;
 	for (Int i = 0; i < 5; ++i) {
-		if (t.people < kBaseFrom[i]) continue;
+		// a boss town: its general's four (and a second power plant: his patriots / cannons and his superweapon)
+		const char *what = boss == nullptr ? kBase[t.faction][i] : i < 4 ? boss->base[i] : t.faction != 0 ? boss->base[3] : nullptr;
+		if (what == nullptr || (boss == nullptr && t.people < kBaseFrom[i])) continue;
 		Coord3D at;
 		if (!findSpot(mid, t.radius * 0.1f, t.radius * 0.8f, 60.0f, &at) && !findSpot(mid, t.radius * 0.1f, t.radius * 0.9f, 45.0f, &at)) continue;
-		if (spawn(kBase[t.faction][i], e, at, (Real)rnd(628) / 100.0f) != nullptr) ++buildings;
+		if (spawn(what, e, at, (Real)rnd(628) / 100.0f) != nullptr) ++buildings;
 	}
 	// DEFENCES: one from 800 people, one more each 3000 (at most 6). GLA: stinger sites, tunnels and demo traps; China:
 	// gattling cannons and bunkers, America: patriots and fire bases (the powered ones run on the outpost's power plant;
@@ -667,20 +815,22 @@ void GXConquest::makeGarrison(Town &t)
 		{ "ChinaGattlingCannon", "ChinaBunker", "ChinaGattlingCannon" },
 		{ "AmericaPatriotBattery", "AmericaFireBase", "AmericaPatriotBattery" } };
 	Int defences = 0;
-	if (t.people >= 800) {
+	if (t.people >= 800 || boss != nullptr) {
 		Int want2 = 1 + (t.people - 800) / 3000;
 		want2 = want2 > 6 ? 6 : want2;
-		const Bool powered = t.faction == 0 || t.people >= kBaseFrom[3];
+		if (boss != nullptr) want2 = want2 + 2 < 6 ? 6 : want2 + 2 > 8 ? 8 : want2 + 2;		// a boss: 6..8, all powered
+		const Bool powered = t.faction == 0 || t.people >= kBaseFrom[3] || boss != nullptr;
 		for (Int i = 0; i < want2; ++i) {
-			const Int slot = powered ? i % 3 : 1;
-			const char *tmpl = kDefence[t.faction][slot];
+			const Int slot = boss != nullptr ? (i % 2 == 0 ? 0 : 1) : powered ? i % 3 : 1;
+			const char *tmpl = boss != nullptr ? boss->defence[slot] : kDefence[t.faction][slot];
 			Coord3D at;
 			if (!findSpot(mid, t.radius * 0.15f, t.radius * 0.7f, 35.0f, &at)) continue;
 			Object *d = spawn(tmpl, e, at, (Real)rnd(628) / 100.0f);
 			if (d == nullptr) continue;
 			++defences;
 			if (t.faction == 0 || slot != 1) continue;
-			const char *crew = t.faction == 1 ? "ChinaInfantryRedguard" : "AmericaInfantryRanger";
+			const char *crew = boss != nullptr && boss->crew != nullptr ? boss->crew :
+				t.faction == 1 ? "ChinaInfantryRedguard" : "AmericaInfantryRanger";
 			for (Int k = 0; k < 2; ++k) {
 				Coord3D p;
 				if (!findSpot(at, 50.0f, 90.0f, 8.0f, &p)) continue;
@@ -690,17 +840,20 @@ void GXConquest::makeGarrison(Town &t)
 		}
 		// GLA: demo traps round the middle as well (one each 1500 people, at most 4)
 		if (t.faction == 0) {
-			const Int traps = t.people / 1500 > 4 ? 4 : t.people / 1500;
+			Int traps = t.people / 1500 > 4 ? 4 : t.people / 1500;
+			if (boss != nullptr) traps = 6;
 			for (Int i = 0; i < traps; ++i) {
 				Coord3D at;
-				if (findSpot(mid, t.radius * 0.1f, t.radius * 0.5f, 12.0f, &at)) spawn("GLADemoTrap", e, at, 0.0f);
+				if (findSpot(mid, t.radius * 0.1f, t.radius * 0.5f, 12.0f, &at))
+					spawn(boss != nullptr && boss->trap != nullptr ? boss->trap : "GLADemoTrap", e, at, 0.0f);
 			}
 		}
 	}
 	enemy()->getDefaultTeam()->setActive();
 	t.garrison = made;
 	log("conquest: %s has %d buildings, %d defences", t.nameUtf8.c_str(), buildings, defences);
-	log("conquest: %s garrisoned - %d %s units (wanted %d)", t.nameUtf8.c_str(), made, kFactionNameA[t.faction], want);
+	log("conquest: %s garrisoned - %d %s units (wanted %d)%s", t.nameUtf8.c_str(), made, kFactionNameA[t.faction], want,
+		boss != nullptr ? " - a BOSS town" : "");
 }
 
 /** ROADBLOCKS on the roads out of the town, just outside its radius (they do not hold it): sandbags on both kerbs and
@@ -810,6 +963,7 @@ void GXConquest::takeTown(Town &t, Int newOwner)
 		else if (points > 0) text.format(L"%ls CAPTURED!  +$%d a minute, +%d general's point%ls", t.name.c_str(), 50 + t.people / 20, points, points > 1 ? L"s" : L"");
 		else text.format(L"%ls CAPTURED!  +$%d a minute", t.name.c_str(), 50 + t.people / 20);
 		notice(text, 10);
+		bossReward(t);		// a boss town the first time: his builder (its notice over this one)
 	} else {
 		++m_lost;
 		text.format(L"%ls IS LOST to the enemy!", t.name.c_str());
@@ -951,6 +1105,7 @@ void GXConquest::checkTowns()
 				t.reinforcedAt = now;
 				Int kinds = 0;
 				const Kind *table = kindsOf(t.faction, &kinds);
+				if (t.boss >= 0 && t.boss < kBossCount) table = kBosses[t.boss].units;		// a boss: his own infantry
 				const Kind *pick = &table[rnd(2)];		// infantry: a rifleman or a rocket man
 				Coord3D at;
 				if (findSpot(*barracks->getPosition(), 80.0f, 200.0f, 10.0f, &at)) {
@@ -1561,6 +1716,29 @@ void GXConquest::testAid()
 	static const char s_mode = getenv("ZHE_CTEST") != nullptr ? getenv("ZHE_CTEST")[0] : '0';	// 1: the nearest town, 2: the nearest of 2000 people or more
 	// ZHE_CMAP: the district map - 1 pinned (M) from 15 s, 2 the camera raised to half its fade, 6 to the top
 	static const char s_map = getenv("ZHE_CMAP") != nullptr ? getenv("ZHE_CMAP")[0] : '0';
+	// ZHE_CBOSSTEST=1: the camera to the nearest boss town at 15 s (as a click on the map); 2: and once its garrison
+	// stands, the town taken (the reward, as a real capture gives it)
+	static const char s_boss = getenv("ZHE_CBOSSTEST") != nullptr ? getenv("ZHE_CBOSSTEST")[0] : '0';
+	if (s_boss != '0' && TheTacticalView != nullptr) {
+		Int bi = -1;
+		double bd = 1.0e300;
+		for (size_t i = 1; i < m_towns.size(); ++i) {
+			if (m_towns[i].boss < 0) continue;
+			const double dx = m_towns[i].ax - m_towns[0].ax, dy = m_towns[i].ay - m_towns[0].ay;
+			if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; bi = (Int)i; }
+		}
+		if (bi >= 0 && TheGameLogic->getFrame() - m_startFrame == 15 * kSecond) {
+			log("conquest: test - to the boss town %s, %.1f km away", m_towns[bi].nameUtf8.c_str(), sqrt(bd) / 4000.0);
+			mapLookAt(m_towns[bi].ax, m_towns[bi].ay);
+		}
+		Town *bt = bi >= 0 ? &m_towns[bi] : nullptr;
+		if (s_boss == '2' && bt != nullptr && bt->garrisoned && bt->owner == OWNER_ENEMY && bt->inWindow && !m_testDone &&
+				TheGameLogic->getFrame() - m_startFrame >= 45 * kSecond) {
+			m_testDone = TRUE;
+			log("conquest: test - the boss town %s taken", bt->nameUtf8.c_str());
+			takeTown(*bt, OWNER_PLAYER);
+		}
+	}
 	if (s_map != '0' && TheTacticalView != nullptr && TheGameLogic->getFrame() - m_startFrame == 15 * kSecond) {
 		if (s_map == '1' || s_map == '4' || s_map == '8') {
 			mapPinRegion();
@@ -2003,13 +2181,15 @@ void GXConquest::drawHud(Bool debugOverlay)
 			if (t.holder >= 0) {
 				const Int left = (Int)((kHoldFrames - (now - t.holdSince)) / kSecond) + 1;
 				label.format(L"%ls  - %d s", t.name.c_str(), left);
+			} else if (t.owner == OWNER_ENEMY && t.boss >= 0) {
+				label.format(L"%ls - BOSS: %ls", t.name.c_str(), bossTitle(t.boss));
 			} else if (t.owner == OWNER_ENEMY) {
 				label.format(L"%ls (%ls)", t.name.c_str(), kFactionName[t.faction]);
 			} else {
 				label = UnicodeString(t.name.c_str());
 			}
 			m_labels[i]->setText(label);
-			const UnsignedInt colour = t.holder >= 0 ? 0xFFFFDC28 : t.owner == OWNER_PLAYER ? 0xFF60A0FF : 0xFFFF5040;
+			const UnsignedInt colour = t.holder >= 0 ? 0xFFFFDC28 : t.owner == OWNER_PLAYER ? 0xFF60A0FF : t.boss >= 0 ? 0xFFFF9A20 : 0xFFFF5040;
 			m_labels[i]->draw(sp.x - m_labels[i]->getWidth() / 2, sp.y, colour, 0xFF000000);
 		}
 		// the last few enemies holding the town nearest the camera, marked (a stinger site behind the houses is hard to find)

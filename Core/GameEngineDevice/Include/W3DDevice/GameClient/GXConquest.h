@@ -152,6 +152,8 @@ private:
 		Bool cutOff = FALSE;					///< no chain of its owner's places (each within 7 km) back to its owner's heart (supplyLines)
 		Int inHouses = 0;							///< of enemyNear: its soldiers holding the town's houses (last check)
 		UnsignedInt surrenderSince = 0;	///< only house garrisons left and the player in town since this frame (0: not so)
+		Int boss = -1;								///< a BOSS town: the special general holding it (kBosses), -1 none
+		Bool bossRewarded = FALSE;		///< its general's dozer was given (once)
 	};
 	struct Attack
 	{
@@ -190,6 +192,9 @@ private:
 	void log(const char *format, ...);
 	Bool placeStart();
 	void makeGarrison(Town &t);
+	void pickBosses();								///< the boss towns, once the towns are in
+	void bossReward(Town &t);						///< a boss town taken the first time: its general's dozer
+	static const WideChar *bossTitle(Int boss);
 	Int makeRoadblocks(Town &t, const Coord3D &mid);
 	Object *spawn(const char *tmpl, Player *owner, const Coord3D &at, Real angle);
 	Bool clearSpot(const Coord3D &c, Real half) const;
