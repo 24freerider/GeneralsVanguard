@@ -183,6 +183,7 @@ const Real kShiftHysteresis = 0.1f;			// of a chunk: the centre must be this far
 const double kRoadDebounce = 0.25;			// s between road rebuilds for late chunks
 const double kRadarInterval = 0.25;			// s between radar rebuilds for late chunks (at most 4 a second)
 const Real kFreeCameraMaxHeight = 8000.0f;
+const Real kWorldMaxCameraHeight = 4500.0f;	// the camera's ceiling in the world: over the district map's 3600 (GXConquestMap)
 const Int kMaxBridges = 12;							// the pathfinder has 13 bridge layers (LAYER_GROUND+1 .. LAYER_WALL-1)
 const Real kBridgeNearChunks = 5.0f;			// a bridge left out this near the camera (Manhattan, chunks) takes a place in the set
 // the traffic (TRAFFIC below)
@@ -1089,6 +1090,8 @@ private:
 	// free camera
 	Bool m_freeCamera = FALSE;
 	Real m_savedMaxCameraHeight = 0.0f;
+	Bool m_worldCameraRaised = FALSE;			///< the world raised the camera's ceiling (kWorldMaxCameraHeight)
+	Real m_worldSavedMaxCamera = 0.0f;		///< the player's own ceiling, given back when the world closes
 	Bool m_savedEnforceMaxHeight = TRUE;
 	Bool m_savedZoomLimited = TRUE;
 	Bool m_keyFreeCam = FALSE, m_keyOverlay = FALSE;
@@ -3725,6 +3728,16 @@ void GXWorldStream::onMapLoaded()
 	if (TheTacticalView != nullptr) {
 		TheTacticalView->setCameraAreaConstraintsEnabled(FALSE);
 		if (m_settings.wireframe) TheTacticalView->set3DWireFrameMode(TRUE);
+		// ZeroHourEarth 27/11/2026: the camera rises as high as the district map needs (GXConquestMap: it turns down from
+		// 2400 and the map is up at 3600), whatever the player's own ceiling is (Options.ini: 1000 without the Debug menu's
+		// heights) - a higher one of his own is kept. Given back when the world closes.
+		m_worldSavedMaxCamera = TheGlobalData->m_maxCameraHeight;
+		m_worldCameraRaised = TheGlobalData->m_maxCameraHeight < kWorldMaxCameraHeight;
+		if (m_worldCameraRaised) {
+			TheWritableGlobalData->m_maxCameraHeight = kWorldMaxCameraHeight;
+			TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
+			wsLog("the camera's ceiling %.0f for the world (the player's %.0f)", kWorldMaxCameraHeight, m_worldSavedMaxCamera);
+		}
 	}
 	m_vehicleID = INVALID_ID;
 	Object *unit = nullptr;
@@ -5733,6 +5746,13 @@ void GXWorldStream::onGameEnded()
 	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
 	restoreLighting();
 	zombieEnd();
+	if (m_worldCameraRaised) {
+		// the player's own ceiling again (the free camera, if on, gives back what it found: put it off first)
+		if (m_freeCamera) setFreeCamera(FALSE);
+		TheWritableGlobalData->m_maxCameraHeight = m_worldSavedMaxCamera;
+		if (TheTacticalView != nullptr) TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
+		m_worldCameraRaised = FALSE;
+	}
 	m_unitView.end();
 	m_conquest.end();
 	trafficClear(FALSE);
