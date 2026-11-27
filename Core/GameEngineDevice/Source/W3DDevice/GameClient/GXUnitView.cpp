@@ -38,12 +38,19 @@
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameFont.h"
+#include "GameClient/GUICallbacks.h"
+#include "GameClient/Image.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
+#include "GameLogic/Module/BodyModule.h"
+#include "Common/FileSystem.h"
+#include "Common/File.h"
+#include "WW3D2/texture.h"
+#include "WW3D2/surfaceclass.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
@@ -53,6 +60,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <map>
+#include <string>
 
 extern Bool gxWorldKeyHeld(Int key);										// GameClient.cpp
 extern Bool (*gxWorldUnitInput)(const GameMessage *msg);	// GameClient.cpp
@@ -94,6 +103,135 @@ Real edgeRate(Real n, Real dead)
 }
 }
 
+// ------------------------------------------------------------------------------------------------ the weapon's look
+namespace
+{
+double nowSeconds()
+{
+	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+/** A first person's weapon picture (tools/gen_weapons.py): a 32-bit TGA from Data\ZeroHourEarth\Weapons through the
+engine's file system, made a texture the first time it is drawn; its muzzle from weapons.txt. */
+struct WeaponArt
+{
+	Image *image = nullptr;
+	Real w = 0.0f, h = 0.0f, muzzleX = 0.0f, muzzleY = 0.0f;
+	Bool tried = FALSE;
+};
+std::map<std::string, WeaponArt> s_art;
+
+Bool readWhole(const char *path, std::vector<unsigned char> &out)
+{
+	File *f = TheFileSystem != nullptr ? TheFileSystem->openFile(path, File::READ | File::BINARY) : nullptr;
+	if (f == nullptr) return FALSE;
+	const Int n = f->size();
+	out.resize(n > 0 ? (size_t)n : 0);
+	const Int got = n > 0 ? f->read(out.data(), n) : 0;
+	f->close();
+	return n > 0 && got == n;
+}
+
+WeaponArt *weaponArt(const char *name)
+{
+	WeaponArt &a = s_art[name];
+	if (a.tried) return a.image != nullptr ? &a : nullptr;
+	a.tried = TRUE;
+	std::vector<unsigned char> d;
+	const std::string path = std::string("Data\\ZeroHourEarth\\Weapons\\") + name + ".tga";
+	if (!readWhole(path.c_str(), d) || d.size() < 18) {
+		fprintf(stderr, "[WORLD] unit view: no %s (run tools/gen_weapons.py)\n", path.c_str());
+		return nullptr;
+	}
+	const Int idLen = d[0], type = d[2], w = d[12] | (d[13] << 8), h = d[14] | (d[15] << 8), bits32 = d[16];
+	const Bool topDown = (d[17] & 0x20) != 0;
+	if (type != 2 || bits32 != 32 || w <= 0 || h <= 0 || d.size() < (size_t)(18 + idLen) + (size_t)w * h * 4) return nullptr;
+	TextureClass *tex = MSGNEW("TextureClass") TextureClass(w, h, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1);
+	SurfaceClass *surface = tex != nullptr ? tex->Get_Surface_Level() : nullptr;
+	if (surface == nullptr) {
+		if (tex != nullptr) REF_PTR_RELEASE(tex);
+		return nullptr;
+	}
+	SurfaceClass::SurfaceDescription sd;
+	surface->Get_Description(sd);
+	int pitch = 0;
+	void *bits = surface->Lock(&pitch);
+	const unsigned int bpp = Get_Bytes_Per_Pixel(sd.Format);
+	if (bits != nullptr) {
+		const unsigned char *px = &d[18 + idLen];
+		for (Int y = 0; y < h; ++y) {
+			const unsigned char *row = px + (size_t)(topDown ? y : h - 1 - y) * w * 4;
+			for (Int x = 0; x < w; ++x) {
+				const Color c = GameMakeColor(row[4 * x + 2], row[4 * x + 1], row[4 * x], row[4 * x + 3]);
+				surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(sd.Format, c), bpp, bits, pitch);
+			}
+		}
+		surface->Unlock();
+	}
+	REF_PTR_RELEASE(surface);
+	a.image = newInstance(Image);
+	Region2D uv;
+	uv.lo.x = 0.0f; uv.lo.y = 0.0f;
+	uv.hi.x = 1.0f; uv.hi.y = 1.0f;
+	a.image->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+	a.image->setRawTextureData(tex);
+	a.image->setUV(&uv);
+	a.image->setTextureWidth(w);
+	a.image->setTextureHeight(h);
+	ICoord2D size;
+	size.x = w;
+	size.y = h;
+	a.image->setImageSize(&size);
+	a.w = (Real)w;
+	a.h = (Real)h;
+	a.muzzleX = (Real)w * 0.25f;
+	a.muzzleY = (Real)h * 0.37f;
+	std::vector<unsigned char> list;
+	if (readWhole("Data\\ZeroHourEarth\\Weapons\\weapons.txt", list)) {
+		list.push_back(0);
+		const char *p = (const char *)list.data();
+		while (p != nullptr && *p != 0) {
+			char n[32] = { 0 };
+			float mx = 0.0f, my = 0.0f;
+			if (sscanf(p, "%31s %f %f", n, &mx, &my) == 3 && strcmp(n, name) == 0) { a.muzzleX = mx; a.muzzleY = my; }
+			p = strchr(p, '\n');
+			if (p != nullptr) ++p;
+		}
+	}
+	fprintf(stderr, "[WORLD] unit view: the weapon %s - %dx%d, its muzzle at %.0f,%.0f\n", name, w, h, a.muzzleX, a.muzzleY);
+	return &a;
+}
+
+/** The weapon an infantryman's side carries in the first person. */
+const char *weaponFor(const Object *u)
+{
+	const char *n = u != nullptr && u->getTemplate() != nullptr ? u->getTemplate()->getName().str() : "";
+	if (strstr(n, "GLA") != nullptr) return "ak47";
+	if (strstr(n, "China") != nullptr) return "qbz95";
+	return "m4";
+}
+}
+
+Bool GXUnitView::barrelView(const Object *u) const
+{
+	return u != nullptr && u->isKindOf(KINDOF_VEHICLE) && !u->isKindOf(KINDOF_AIRCRAFT);
+}
+
+void GXUnitView::onShot(Object *u, Object *target)
+{
+	m_shotAt = nowSeconds();
+	const Bool infantry = u != nullptr && u->isKindOf(KINDOF_INFANTRY);
+	m_kick += infantry ? 0.012f : 0.026f;
+	if (m_kick > 0.09f) m_kick = 0.09f;
+	m_spread += infantry ? 5.0f : 9.0f;
+	if (m_spread > 40.0f) m_spread = 40.0f;
+	if (target != nullptr && target->getBodyModule() != nullptr) {
+		m_hitTarget = target->getID();
+		m_hitHealth = target->getBodyModule()->getHealth();
+		m_hitWatchUntil = m_shotAt + 1.5;
+	}
+}
+
 // ------------------------------------------------------------------------------------------------ the mode
 Object *GXUnitView::unit() const
 {
@@ -120,6 +258,7 @@ void GXUnitView::setMode(Mode mode, Object *u)
 			if (m_flyHeight > 0.0f && loco != nullptr) loco->restorePreferredHeightFromTemplate();		// its own height again
 		}
 		setLooking(FALSE);
+		if (m_barHidden) { ShowControlBar(TRUE); m_barHidden = FALSE; }
 		m_flyHeight = 0.0f;
 		m_mode = OFF;
 		m_unit = INVALID_ID;
@@ -138,7 +277,7 @@ void GXUnitView::setMode(Mode mode, Object *u)
 	m_mode = mode;
 	m_unit = u->getID();
 	m_fireTarget = INVALID_ID;
-	if (mode == FIRST && u->getDrawable() != nullptr && !u->getDrawable()->isDrawableEffectivelyHidden()) {
+	if (mode == FIRST && !barrelView(u) && u->getDrawable() != nullptr && !u->getDrawable()->isDrawableEffectivelyHidden()) {
 		u->getDrawable()->setDrawableHidden(TRUE);		// its own body is not in its own eyes
 		m_hidUnit = TRUE;
 	}
@@ -293,17 +432,25 @@ Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 	const Vector3 at = pose.Get_Translation();
 	const Real height = u->getGeometryInfo().getMaxHeightAbovePosition();
 	const Real radius = u->getGeometryInfo().getBoundingCircleRadius();
-	const Real cp = cosf(self->m_pitch);
+	// the recoil lifts the view and eases back
+	self->m_kick *= expf(-9.0f * dt);
+	const Real lookPitch = self->m_pitch + self->m_kick;
+	const Real cp = cosf(lookPitch);
 	Coord3D f;
 	f.x = cosf(self->m_yaw) * cp;
 	f.y = sinf(self->m_yaw) * cp;
-	f.z = sinf(self->m_pitch);
+	f.z = sinf(lookPitch);
 	const Bool first = self->m_mode == FIRST;
 	// the field of view eases to the mode's (the zoom in and out)
 	const Real want = first ? (self->m_zoom ? kFovFirstZoom : kFovFirst) : (self->m_zoom ? kFovThirdZoom : kFovThird);
 	if (self->m_fov <= 0.0f) self->m_fov = want;
 	self->m_fov += (want - self->m_fov) * (1.0f - expf(-12.0f * dt));
-	if (first) {
+	if (first && self->barrelView(u)) {
+		// a vehicle: from just behind and over its turret, so its gun runs out ahead into the view
+		eyeAt->x = at.X - cosf(self->m_yaw) * radius * 0.85f;
+		eyeAt->y = at.Y - sinf(self->m_yaw) * radius * 0.85f;
+		eyeAt->z = at.Z + height * 1.05f + 7.0f;
+	} else if (first) {
 		// its eyes: near the top of it, a little ahead of its middle
 		const Real eyeH = height > 6.0f ? height * 0.85f : 6.0f;
 		eyeAt->x = at.X + cosf(self->m_yaw) * radius * 0.35f;
@@ -346,17 +493,21 @@ void GXUnitView::update()
 		s_testSecond = (Real)since / (Real)LOGICFRAMES_PER_SECOND;
 		const Player *me = ThePlayerList != nullptr ? ThePlayerList->getLocalPlayer() : nullptr;
 		if (since == 15 * LOGICFRAMES_PER_SECOND && m_mode == OFF) {
-			for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
-				if (o->getControllingPlayer() == me && !o->isKindOf(KINDOF_STRUCTURE) && o->getAIUpdateInterface() != nullptr &&
-						!o->isKindOf(KINDOF_PROJECTILE) && !o->isEffectivelyDead() && o->getCurrentWeapon() != nullptr) {
-					setMode(THIRD, o);
-					fprintf(stderr, "[WORLD] unit view: test - third person on %s\n", o->getTemplate()->getName().str());
-					break;
+			// an infantryman first (the weapon's picture), else anything armed
+			for (Int pass = 0; pass < 2 && m_mode == OFF; ++pass) {
+				for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
+					if (o->getControllingPlayer() == me && !o->isKindOf(KINDOF_STRUCTURE) && o->getAIUpdateInterface() != nullptr &&
+							!o->isKindOf(KINDOF_PROJECTILE) && !o->isEffectivelyDead() && o->getCurrentWeapon() != nullptr &&
+							(pass == 1 || o->isKindOf(KINDOF_INFANTRY))) {
+						setMode(THIRD, o);
+						fprintf(stderr, "[WORLD] unit view: test - third person on %s\n", o->getTemplate()->getName().str());
+						break;
+					}
 				}
 			}
 		}
 		if (since == 25 * LOGICFRAMES_PER_SECOND && m_mode == THIRD) setMode(FIRST, unit());
-		m_firing = s_testSecond >= 20.0f && s_testSecond < 24.0f && m_mode != OFF;		// while it drives
+		m_firing = ((s_testSecond >= 20.0f && s_testSecond < 24.0f) || (s_testSecond >= 27.0f && s_testSecond < 33.0f)) && m_mode != OFF;
 		if (m_mode != OFF && since % LOGICFRAMES_PER_SECOND == 0 && unit() != nullptr)
 			fprintf(stderr, "[WORLD] unit view: test %.0f s - mode %d, at %.0f,%.0f, yaw %.0f, moving %d, firing %d, weapon %d\n", s_testSecond,
 				(Int)m_mode, unit()->getPosition()->x, unit()->getPosition()->y, m_yaw * 180.0f / kPi, (Int)m_moving, (Int)m_firing,
@@ -376,6 +527,16 @@ void GXUnitView::update()
 	// the world's window follows the unit (it follows the RTS camera's place)
 	if (TheTacticalView != nullptr && frame % 4 == 0) TheTacticalView->lookAt(&pos);
 	const Real radius = u->getGeometryInfo().getBoundingCircleRadius();
+	// a hit: what the last shot went at lost health (or died) a moment after
+	if (m_hitTarget != INVALID_ID) {
+		Object *t = TheGameLogic->findObjectByID(m_hitTarget);
+		if (t == nullptr || t->isEffectivelyDead() || (t->getBodyModule() != nullptr && t->getBodyModule()->getHealth() < m_hitHealth - 0.01f)) {
+			m_hitAt = nowSeconds();
+			m_hitTarget = INVALID_ID;
+		} else if (nowSeconds() > m_hitWatchUntil) {
+			m_hitTarget = INVALID_ID;
+		}
+	}
 	// AIRCRAFT: Space climbs, C sinks - the height its locomotor keeps (helicopters, jets, anything flying)
 	{
 		Locomotor *loco = ai->getCurLocomotor();
@@ -413,7 +574,7 @@ void GXUnitView::update()
 				const Real range = w->getAttackRange(u);
 				const Real dx = aim.x - pos.x, dy = aim.y - pos.y, dist = sqrtf(dx * dx + dy * dy);
 				if (target != nullptr && dist <= range * 1.05f) {
-					w->fireWeapon(u, target);
+					if (w->fireWeapon(u, target)) onShot(u, target);
 				} else if (dist > 1.0f) {
 					// out of reach (or the ground): at the point along the aim as far as it reaches
 					Coord3D shot = aim;
@@ -422,7 +583,7 @@ void GXUnitView::update()
 						shot.y = pos.y + dy / dist * range;
 						shot.z = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(shot.x, shot.y) : aim.z;
 					}
-					w->fireWeapon(u, &shot);
+					if (w->fireWeapon(u, &shot)) onShot(u, nullptr);
 				}
 			}
 		}
@@ -463,12 +624,52 @@ void GXUnitView::update()
 // ------------------------------------------------------------------------------------------------ the HUD
 void GXUnitView::drawHud()
 {
+	// the control bar away for the first person's mouselook (Alt brings it and the cursor back)
+	const Bool barAway = m_mode == FIRST && m_looking;
+	if (barAway != m_barHidden) {
+		if (barAway) HideControlBar(TRUE);
+		else ShowControlBar(TRUE);
+		m_barHidden = barAway;
+	}
 	if (m_mode == OFF || TheDisplay == nullptr || TheMouse == nullptr) return;
-	// the sight at the cursor: four short bars round a gap, red over a unit it would attack
+	static double s_last = 0.0;
+	const double now = nowSeconds();
+	Real dt = s_last > 0.0 ? (Real)(now - s_last) : 0.0f;
+	s_last = now;
+	dt = dt < 0.0f ? 0.0f : dt > 0.1f ? 0.1f : dt;
+	const Int sw = TheDisplay->getWidth(), sh = TheDisplay->getHeight();
+	Object *u = unit();
+	// THE WEAPON (an infantryman's first person): its side's rifle low on the right, swaying with the walk, kicked back by
+	// each shot, its muzzle flashing
+	if (m_mode == FIRST && u != nullptr && u->isKindOf(KINDOF_INFANTRY)) {
+		WeaponArt *a = weaponArt(weaponFor(u));
+		if (a != nullptr) {
+			if (m_moving) m_bob += dt * 9.0f;
+			const Real sway = m_moving ? 1.0f : 0.25f;
+			const Real since = (Real)(now - m_shotAt);
+			const Real recoil = since < 0.12f ? 1.0f - since / 0.12f : 0.0f;
+			const Real scale = (Real)sw * (m_zoom ? 0.50f : 0.62f) / a->w;		// through the zoom: pulled in, smaller
+			const Real w = a->w * scale, h = a->h * scale;
+			const Real x0 = (Real)sw - w * (m_zoom ? 0.78f : 0.90f) + sinf(m_bob) * 9.0f * sway + recoil * 14.0f;
+			const Real y0 = (Real)sh - h * 0.98f + fabsf(cosf(m_bob)) * 8.0f * sway + recoil * 22.0f;
+			TheDisplay->drawImage(a->image, (Int)x0, (Int)y0, (Int)(x0 + w), (Int)(y0 + h));
+			if (since < 0.06f) {
+				WeaponArt *f = weaponArt("flash");
+				if (f != nullptr) {
+					const Real fs = w * 0.16f, fx = x0 + a->muzzleX * scale, fy = y0 + a->muzzleY * scale;
+					TheDisplay->drawImage(f->image, (Int)(fx - fs), (Int)(fy - fs), (Int)(fx + fs), (Int)(fy + fs));
+				}
+			}
+		}
+	}
+	// THE SIGHT: four bars round a gap that opens moving and firing and closes aiming still (and through the zoom)
 	ICoord2D at = TheMouse->getMouseStatus()->pos;
-	if (m_looking) { at.x = TheDisplay->getWidth() / 2; at.y = TheDisplay->getHeight() / 2; }		// mouselook: the middle
+	if (m_looking) { at.x = sw / 2; at.y = sh / 2; }		// mouselook: the middle
+	const Real rest = (m_zoom ? 3.0f : 6.0f) + (m_moving ? 7.0f : 0.0f);
+	if (m_spread < rest) m_spread += (rest - m_spread) * (1.0f - expf(-10.0f * dt));
+	else m_spread += (rest - m_spread) * (1.0f - expf(-5.0f * dt));
 	const UnsignedInt c = m_firing ? 0xFFFF5040u : 0xE0FFFFFFu, shade = 0x90000000u;
-	const Int g = m_zoom ? 4 : 6, l = m_zoom ? 10 : 8;
+	const Int g = (Int)m_spread, l = m_zoom ? 10 : 8;
 	for (Int pass = 0; pass < 2; ++pass) {
 		const Int o = pass == 0 ? 1 : 0;
 		const UnsignedInt col = pass == 0 ? shade : c;
@@ -476,6 +677,38 @@ void GXUnitView::drawHud()
 		TheDisplay->drawFillRect(at.x + g + o, at.y - 1 + o, l, 2, col);
 		TheDisplay->drawFillRect(at.x - 1 + o, at.y - g - l + o, 2, l, col);
 		TheDisplay->drawFillRect(at.x - 1 + o, at.y + g + o, 2, l, col);
+	}
+	// THE HIT MARKER: a white X round the sight a moment after a shot that hurt
+	const Real sinceHit = (Real)(now - m_hitAt);
+	if (sinceHit < 0.25f) {
+		const UnsignedInt hc = (UnsignedInt)(255.0f * (1.0f - sinceHit / 0.25f)) << 24 | 0x00FFFFFFu;
+		for (Int k = 4; k < 12; ++k) {
+			TheDisplay->drawFillRect(at.x - k - 1, at.y - k - 1, 2, 2, hc);
+			TheDisplay->drawFillRect(at.x + k - 1, at.y - k - 1, 2, 2, hc);
+			TheDisplay->drawFillRect(at.x - k - 1, at.y + k - 1, 2, 2, hc);
+			TheDisplay->drawFillRect(at.x + k - 1, at.y + k - 1, 2, 2, hc);
+		}
+	}
+	// THE AMMUNITION: the clip's rounds (or its readiness), the reload as a filling bar - bottom right
+	if (m_ammo == nullptr && TheDisplayStringManager != nullptr && TheFontLibrary != nullptr) {
+		m_ammo = TheDisplayStringManager->newDisplayString();
+		if (m_ammo != nullptr) m_ammo->setFont(TheFontLibrary->getFont(AsciiString("Arial"), 22, TRUE));
+	}
+	const Weapon *w = u != nullptr ? u->getCurrentWeapon() : nullptr;
+	if (w != nullptr && m_ammo != nullptr) {
+		const Int clip = w->getClipSize();
+		const Bool reloading = w->getStatus() == RELOADING_CLIP;
+		UnicodeString text;
+		if (reloading) text = UnicodeString(L"RELOADING");
+		else if (clip > 0) text.format(L"%d / %d", (Int)w->getRemainingAmmo(), clip);
+		else text = UnicodeString(w->getStatus() == READY_TO_FIRE ? L"READY" : L"...");
+		m_ammo->setText(text);
+		const Int bx = sw - 230, by = m_barHidden ? sh - 60 : sh - 250;
+		m_ammo->draw(bx, by, reloading ? 0xFFFFB040u : 0xFFF0F0F0u, 0xFF000000u);
+		const Real ready = w->getPercentReadyToFire();
+		TheDisplay->drawFillRect(bx, by + 30, 200, 6, 0x80000000u);
+		TheDisplay->drawFillRect(bx, by + 30, (Int)(200.0f * (ready < 0.0f ? 0.0f : ready > 1.0f ? 1.0f : ready)), 6,
+			reloading ? 0xFFFFB040u : 0xFFE0E0E0u);
 	}
 	if (m_help == nullptr && TheDisplayStringManager != nullptr && TheFontLibrary != nullptr) {
 		m_help = TheDisplayStringManager->newDisplayString();
@@ -485,8 +718,7 @@ void GXUnitView::drawHud()
 		m_help->setText(UnicodeString(m_mode == FIRST
 			? L"FIRST PERSON   WASD move   mouse looks   left button fire   right button zoom   Space / C up / down (aircraft)   Alt: free cursor   V: back to RTS"
 			: L"THIRD PERSON   WASD move   mouse looks   left button fire   right button zoom   wheel distance   Space / C up / down (aircraft)   Alt: free cursor   V: first person"));
-		m_help->draw(TheDisplay->getWidth() / 2 - m_help->getWidth() / 2, 128, 0xFFFFE080u, 0xFF000000u);
+		m_help->draw(sw / 2 - m_help->getWidth() / 2, 128, 0xFFFFE080u, 0xFF000000u);
 	}
 }
-
 #endif // RTS_ZEROHOUR

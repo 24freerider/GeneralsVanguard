@@ -58,6 +58,18 @@ private:
 	Real m_fov = 0.0f;										///< eased towards the mode's (zoom: narrower)
 	Real m_distance = 1.0f;								///< the third person's distance, by the wheel
 	Bool m_zoom = FALSE, m_firing = FALSE;
+	// the weapon's look (first person): its recoil, the sight's spread, the hit marker, the shot's flash
+	Real m_kick = 0.0f;										///< the recoil's lift of the view (radians), easing back
+	Real m_spread = 0.0f;									///< the sight's gap (pixels), wider moving and firing
+	double m_shotAt = -10.0, m_hitAt = -10.0;	///< when the last shot went, when the last one hit (seconds)
+	ObjectID m_hitTarget = INVALID_ID;		///< what the last shot went at (its health then), watched a moment for a hit
+	Real m_hitHealth = 0.0f;
+	double m_hitWatchUntil = 0.0;
+	Bool m_barHidden = FALSE;							///< the control bar put away for the first person's mouselook
+	Real m_bob = 0.0f;										///< the walk's sway of the weapon (its phase)
+	DisplayString *m_ammo = nullptr;
+	Bool barrelView(const Object *u) const;
+	void onShot(Object *u, Object *target);	///< a shot went: the recoil, the spread, a hit watched for	///< a vehicle's first person: from behind its turret, its gun in view
 	Bool m_turretAimed = FALSE;						///< its turret was turned to the sight (let go with the button)
 	Real m_flyHeight = 0.0f;							///< an aircraft's height, Space / C (0: its own)
 	Bool m_looking = FALSE;								///< mouselook: the cursor hidden, back in the middle every draw
