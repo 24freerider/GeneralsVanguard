@@ -58,6 +58,12 @@ private:
 	Real m_fov = 0.0f;										///< eased towards the mode's (zoom: narrower)
 	Real m_distance = 1.0f;								///< the third person's distance, by the wheel
 	Bool m_zoom = FALSE, m_firing = FALSE;
+	Bool m_turretAimed = FALSE;						///< its turret was turned to the sight (let go with the button)
+	Real m_flyHeight = 0.0f;							///< an aircraft's height, Space / C (0: its own)
+	Bool m_looking = FALSE;								///< mouselook: the cursor hidden, back in the middle every draw
+	Bool m_lookPrimed = FALSE;						///< the cursor was put in the middle last draw (its offset now is the move)
+	Bool lookWanted() const;
+	void setLooking(Bool on);
 	Bool m_moving = FALSE;
 	Int m_moveKeys = 0;										///< the WASD held at the last order
 	UnsignedInt m_lastMoveOrder = 0, m_lastFireOrder = 0;

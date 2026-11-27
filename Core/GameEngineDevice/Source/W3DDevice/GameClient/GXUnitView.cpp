@@ -43,6 +43,7 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
@@ -67,6 +68,7 @@ const Real kPitchLo = -40.0f * kPi / 180.0f, kPitchHi = 35.0f * kPi / 180.0f;
 const Real kTurnRate = 160.0f * kPi / 180.0f;		// a second, the cursor at the screen's very edge
 const Real kPitchRate = 70.0f * kPi / 180.0f;
 const Real kKeyTurnRate = 110.0f * kPi / 180.0f;	// Q / E
+const Real s_lookSpeed = 1.0f;										// mouselook: 1 = 0.15 degrees a pixel
 const Real kDeadX = 0.30f, kDeadY = 0.40f;				// of the half screen: the cursor aims there, the view stands
 
 // ZHE_UNITVIEW=1 (a test aid, nobody at the keys): at 15 s the player's first unit in third person, W held 18..24 s with
@@ -112,8 +114,13 @@ void GXUnitView::setMode(Mode mode, Object *u)
 	if (m_hidUnit && was != nullptr && was->getDrawable() != nullptr) was->getDrawable()->setDrawableHidden(FALSE);
 	m_hidUnit = FALSE;
 	if (mode == OFF || u == nullptr) {
-		if (m_mode != OFF && was != nullptr && was->getAIUpdateInterface() != nullptr && (m_moving || m_firing))
-			was->getAIUpdateInterface()->aiIdle(CMD_FROM_PLAYER);
+		if (m_mode != OFF && was != nullptr && was->getAIUpdateInterface() != nullptr) {
+			if (m_moving) was->getAIUpdateInterface()->aiIdle(CMD_FROM_PLAYER);
+			Locomotor *loco = was->getAIUpdateInterface()->getCurLocomotor();
+			if (m_flyHeight > 0.0f && loco != nullptr) loco->restorePreferredHeightFromTemplate();		// its own height again
+		}
+		setLooking(FALSE);
+		m_flyHeight = 0.0f;
 		m_mode = OFF;
 		m_unit = INVALID_ID;
 		m_moving = m_firing = m_zoom = FALSE;
@@ -126,6 +133,7 @@ void GXUnitView::setMode(Mode mode, Object *u)
 		m_pitch = -8.0f * kPi / 180.0f;
 		m_distance = 1.0f;
 		m_fov = 0.0f;
+		m_flyHeight = 0.0f;
 	}
 	m_mode = mode;
 	m_unit = u->getID();
@@ -179,7 +187,7 @@ Bool GXUnitView::input(const GameMessage *msg)
 		}
 		if (self->m_mode == OFF) return FALSE;
 		// the unit's keys: not the hotkeys under them while it is played
-		return key == KEY_W || key == KEY_A || key == KEY_S || key == KEY_D || key == KEY_Q || key == KEY_E;
+		return key == KEY_W || key == KEY_A || key == KEY_S || key == KEY_D || key == KEY_Q || key == KEY_E || key == KEY_SPACE || key == KEY_C;
 	}
 	if (self->m_mode == OFF) return FALSE;
 	switch (type) {
@@ -215,13 +223,45 @@ Bool GXUnitView::input(const GameMessage *msg)
 }
 
 // ------------------------------------------------------------------------------------------------ the camera
-/** The view turns by the cursor at the screen's edge (and Q / E): per draw, by the time since the last one. */
+/** MOUSELOOK while the unit is played: not with Alt held (the cursor free for the control bar - and it aims, the view
+turning at the screen's edge as without mouselook), nor while the game is away (another window, paused, a menu). */
+Bool GXUnitView::lookWanted() const
+{
+	if (m_mode == OFF || TheMouse == nullptr || TheDisplay == nullptr) return FALSE;
+	if (TheGameEngine == nullptr || !TheGameEngine->isActive()) return FALSE;
+	if (TheGameLogic != nullptr && TheGameLogic->isGamePaused()) return FALSE;
+	if (s_test) return FALSE;		// the test aid leaves the owner's real cursor alone
+	return !(held(KEY_LALT) || held(KEY_RALT));
+}
+
+void GXUnitView::setLooking(Bool on)
+{
+	if (on == m_looking) return;
+	m_looking = on;
+	m_lookPrimed = FALSE;
+	if (TheMouse == nullptr) return;
+	TheMouse->setVisibility(!on);		// the sight is drawn in the middle instead
+	if (!on && TheDisplay != nullptr) TheMouse->setPosition(TheDisplay->getWidth() / 2, TheDisplay->getHeight() / 2);
+}
+
+/** The view turns: mouselook - by how far the mouse moved the cursor from the middle since the last draw (then put back
+there); with the cursor free - by the cursor at the screen's edge. Q / E too. Per draw. */
 void GXUnitView::steer(Real dt)
 {
 	if (TheMouse == nullptr || TheDisplay == nullptr) return;
 	const Real w = (Real)TheDisplay->getWidth(), h = (Real)TheDisplay->getHeight();
 	const MouseIO *m = TheMouse->getMouseStatus();
-	if (m != nullptr && w > 1.0f && h > 1.0f && TheGameEngine != nullptr && TheGameEngine->isActive()) {
+	setLooking(lookWanted());
+	if (m_looking && m != nullptr && w > 1.0f && h > 1.0f) {
+		const Int cx = (Int)(w * 0.5f), cy = (Int)(h * 0.5f);
+		if (m_lookPrimed) {
+			const Real perPixel = (m_zoom ? 0.0009f : 0.0026f) * s_lookSpeed;		// radians
+			m_yaw -= (Real)(m->pos.x - cx) * perPixel;
+			m_pitch -= (Real)(m->pos.y - cy) * perPixel;
+		}
+		if (m->pos.x != cx || m->pos.y != cy) TheMouse->setPosition(cx, cy);
+		m_lookPrimed = TRUE;
+	} else if (m != nullptr && w > 1.0f && h > 1.0f && TheGameEngine != nullptr && TheGameEngine->isActive()) {
 		const Real nx = ((Real)m->pos.x - w * 0.5f) / (w * 0.5f), ny = ((Real)m->pos.y - h * 0.5f) / (h * 0.5f);
 		const Real slow = m_zoom ? 0.35f : 1.0f;		// aiming through the zoom: finer
 		m_yaw -= edgeRate(nx, kDeadX) * kTurnRate * slow * dt;
@@ -308,7 +348,7 @@ void GXUnitView::update()
 		if (since == 15 * LOGICFRAMES_PER_SECOND && m_mode == OFF) {
 			for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
 				if (o->getControllingPlayer() == me && !o->isKindOf(KINDOF_STRUCTURE) && o->getAIUpdateInterface() != nullptr &&
-						!o->isKindOf(KINDOF_PROJECTILE) && !o->isEffectivelyDead()) {
+						!o->isKindOf(KINDOF_PROJECTILE) && !o->isEffectivelyDead() && o->getCurrentWeapon() != nullptr) {
 					setMode(THIRD, o);
 					fprintf(stderr, "[WORLD] unit view: test - third person on %s\n", o->getTemplate()->getName().str());
 					break;
@@ -316,10 +356,11 @@ void GXUnitView::update()
 			}
 		}
 		if (since == 25 * LOGICFRAMES_PER_SECOND && m_mode == THIRD) setMode(FIRST, unit());
-		m_firing = s_testSecond >= 27.0f && s_testSecond < 31.0f && m_mode != OFF;
+		m_firing = s_testSecond >= 20.0f && s_testSecond < 24.0f && m_mode != OFF;		// while it drives
 		if (m_mode != OFF && since % LOGICFRAMES_PER_SECOND == 0 && unit() != nullptr)
-			fprintf(stderr, "[WORLD] unit view: test %.0f s - mode %d, at %.0f,%.0f, yaw %.0f, moving %d, firing %d\n", s_testSecond,
-				(Int)m_mode, unit()->getPosition()->x, unit()->getPosition()->y, m_yaw * 180.0f / kPi, (Int)m_moving, (Int)m_firing);
+			fprintf(stderr, "[WORLD] unit view: test %.0f s - mode %d, at %.0f,%.0f, yaw %.0f, moving %d, firing %d, weapon %d\n", s_testSecond,
+				(Int)m_mode, unit()->getPosition()->x, unit()->getPosition()->y, m_yaw * 180.0f / kPi, (Int)m_moving, (Int)m_firing,
+				unit()->getCurrentWeapon() != nullptr ? (Int)unit()->getCurrentWeapon()->getStatus() : -1);
 	}
 	if (m_mode == OFF || TheGameLogic == nullptr) return;
 	Object *u = unit();
@@ -335,40 +376,60 @@ void GXUnitView::update()
 	// the world's window follows the unit (it follows the RTS camera's place)
 	if (TheTacticalView != nullptr && frame % 4 == 0) TheTacticalView->lookAt(&pos);
 	const Real radius = u->getGeometryInfo().getBoundingCircleRadius();
+	// AIRCRAFT: Space climbs, C sinks - the height its locomotor keeps (helicopters, jets, anything flying)
+	{
+		Locomotor *loco = ai->getCurLocomotor();
+		const Bool flies = u->isKindOf(KINDOF_AIRCRAFT) || (loco != nullptr && (loco->getAppearance() == LOCO_WINGS ||
+			loco->getAppearance() == LOCO_THRUST || loco->getAppearance() == LOCO_HOVER));
+		const Int climb = (held(KEY_SPACE) ? 1 : 0) - (held(KEY_C) ? 1 : 0);
+		if (flies && loco != nullptr && climb != 0) {
+			if (m_flyHeight <= 0.0f) m_flyHeight = loco->getPreferredHeight() > 1.0f ? loco->getPreferredHeight() : 100.0f;
+			m_flyHeight += (Real)climb * 180.0f / (Real)LOGICFRAMES_PER_SECOND;
+			m_flyHeight = m_flyHeight < 15.0f ? 15.0f : m_flyHeight > 900.0f ? 900.0f : m_flyHeight;
+			loco->setPreferredHeight(m_flyHeight);
+		}
+	}
+	// FIRE AS IN A SHOOTER: the weapon fired straight at what is under the sight whenever it is ready - no attack order,
+	// so the unit keeps walking or driving (an order would stop it to aim); a turret is turned there too
 	if (m_firing && TheTacticalView != nullptr && TheMouse != nullptr) {
-		// what is under the sight: a unit or a building - attacked; else the ground there (fired at, as a forced attack)
-		if (frame - m_lastFireOrder >= 5) {
-			m_lastFireOrder = frame;
-			const ICoord2D at = TheMouse->getMouseStatus()->pos;
-			Drawable *d = TheTacticalView->pickDrawable(&at, TRUE, (PickType)(PICK_TYPE_SELECTABLE | PICK_TYPE_FORCEATTACKABLE));
-			Object *target = d != nullptr ? d->getObject() : nullptr;
-			if (target != nullptr && target != u && !target->isEffectivelyDead()) {
-				if (target->getID() != m_fireTarget) {
-					ai->aiAttackObject(target, NO_MAX_SHOTS_LIMIT, CMD_FROM_PLAYER);
-					m_fireTarget = target->getID();
-				}
-			} else {
-				Coord3D ground;
-				if (TheTacticalView->screenToTerrain(&at, &ground)) {
-					const Real dx = ground.x - m_firePoint.x, dy = ground.y - m_firePoint.y;
-					if (m_fireTarget != INVALID_ID || dx * dx + dy * dy > 15.0f * 15.0f) {
-						ai->aiAttackPosition(&ground, NO_MAX_SHOTS_LIMIT, CMD_FROM_PLAYER);
-						m_firePoint = ground;
-						m_fireTarget = INVALID_ID;
+		ICoord2D at = TheMouse->getMouseStatus()->pos;
+		if (m_looking && TheDisplay != nullptr) { at.x = TheDisplay->getWidth() / 2; at.y = TheDisplay->getHeight() / 2; }
+		Drawable *d = TheTacticalView->pickDrawable(&at, TRUE, (PickType)(PICK_TYPE_SELECTABLE | PICK_TYPE_FORCEATTACKABLE));
+		Object *target = d != nullptr ? d->getObject() : nullptr;
+		if (target == u || (target != nullptr && target->isEffectivelyDead())) target = nullptr;
+		Coord3D aim;
+		Bool haveAim = FALSE;
+		if (target != nullptr) { aim = *target->getPosition(); haveAim = TRUE; }
+		else haveAim = TheTacticalView->screenToTerrain(&at, &aim);
+		Weapon *w = u->getCurrentWeapon();
+		if (haveAim && w != nullptr) {
+			const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
+			if (tur != TURRET_INVALID) {
+				if (target != nullptr) ai->setTurretTargetObject(tur, target, TRUE);
+				else ai->setTurretTargetPosition(tur, &aim);
+				m_turretAimed = TRUE;
+			}
+			if (w->getStatus() == READY_TO_FIRE) {
+				const Real range = w->getAttackRange(u);
+				const Real dx = aim.x - pos.x, dy = aim.y - pos.y, dist = sqrtf(dx * dx + dy * dy);
+				if (target != nullptr && dist <= range * 1.05f) {
+					w->fireWeapon(u, target);
+				} else if (dist > 1.0f) {
+					// out of reach (or the ground): at the point along the aim as far as it reaches
+					Coord3D shot = aim;
+					if (dist > range) {
+						shot.x = pos.x + dx / dist * range;
+						shot.y = pos.y + dy / dist * range;
+						shot.z = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(shot.x, shot.y) : aim.z;
 					}
+					w->fireWeapon(u, &shot);
 				}
 			}
 		}
-		m_moving = FALSE;		// it stands and fires (the game's units aim standing)
-		m_moveKeys = -1;
-		return;
-	}
-	if (m_fireTarget != INVALID_ID || m_moveKeys == -1) {
-		// the button let go: the attack called off
-		ai->aiIdle(CMD_FROM_PLAYER);
-		m_fireTarget = INVALID_ID;
-		m_firePoint.x = m_firePoint.y = 1.0e9f;
-		m_moveKeys = 0;
+	} else if (m_turretAimed) {
+		const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
+		if (tur != TURRET_INVALID) ai->setTurretTargetObject(tur, nullptr, FALSE);
+		m_turretAimed = FALSE;
 	}
 	// WASD along the view: W ahead, S back, A / D to the side
 	const Int keys = (held(KEY_W) ? 1 : 0) | (held(KEY_S) ? 2 : 0) | (held(KEY_A) ? 4 : 0) | (held(KEY_D) ? 8 : 0);
@@ -404,7 +465,8 @@ void GXUnitView::drawHud()
 {
 	if (m_mode == OFF || TheDisplay == nullptr || TheMouse == nullptr) return;
 	// the sight at the cursor: four short bars round a gap, red over a unit it would attack
-	const ICoord2D at = TheMouse->getMouseStatus()->pos;
+	ICoord2D at = TheMouse->getMouseStatus()->pos;
+	if (m_looking) { at.x = TheDisplay->getWidth() / 2; at.y = TheDisplay->getHeight() / 2; }		// mouselook: the middle
 	const UnsignedInt c = m_firing ? 0xFFFF5040u : 0xE0FFFFFFu, shade = 0x90000000u;
 	const Int g = m_zoom ? 4 : 6, l = m_zoom ? 10 : 8;
 	for (Int pass = 0; pass < 2; ++pass) {
@@ -421,8 +483,8 @@ void GXUnitView::drawHud()
 	}
 	if (m_help != nullptr) {
 		m_help->setText(UnicodeString(m_mode == FIRST
-			? L"FIRST PERSON   WASD move   cursor aims, to the edge turns (Q/E)   left button fire   right button zoom   V: back to RTS"
-			: L"THIRD PERSON   WASD move   cursor aims, to the edge turns (Q/E)   left button fire   right button zoom   wheel distance   V: first person"));
+			? L"FIRST PERSON   WASD move   mouse looks   left button fire   right button zoom   Space / C up / down (aircraft)   Alt: free cursor   V: back to RTS"
+			: L"THIRD PERSON   WASD move   mouse looks   left button fire   right button zoom   wheel distance   Space / C up / down (aircraft)   Alt: free cursor   V: first person"));
 		m_help->draw(TheDisplay->getWidth() / 2 - m_help->getWidth() / 2, 128, 0xFFFFE080u, 0xFF000000u);
 	}
 }

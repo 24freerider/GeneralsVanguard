@@ -852,6 +852,28 @@ void SDL3Mouse::scaleMouseCoordinates(int rawX, int rawY, Uint32 windowID, int& 
 	scaledY = static_cast<int>(rawY * factorY);
 }
 
+/** GeneralsX @feature ZeroHourEarth 27/11/2026: the cursor put at game pixels (x, y) - the system cursor too (World
+ * Exploration's mouselook brings it back to the middle every frame). scaleMouseCoordinates the other way round. */
+void SDL3Mouse::setPosition(Int x, Int y)
+{
+	Mouse::setPosition(x, y);
+	if (!m_Window || !TheDisplay || TheDisplay->getWidth() <= 0 || TheDisplay->getHeight() <= 0) return;
+	float wx = (float)x, wy = (float)y;
+	int pbX, pbY, pbW, pbH;
+	if (TheDisplay->getViewportRect(pbX, pbY, pbW, pbH) && pbW > 0 && pbH > 0) {
+		wx = (float)pbX + (float)x * (float)pbW / (float)TheDisplay->getWidth();
+		wy = (float)pbY + (float)y * (float)pbH / (float)TheDisplay->getHeight();
+	} else {
+		int windowWidth = 0, windowHeight = 0;
+		SDL_GetWindowSize(m_Window, &windowWidth, &windowHeight);
+		if (windowWidth > 0 && windowHeight > 0) {
+			wx = (float)x * (float)windowWidth / (float)TheDisplay->getWidth();
+			wy = (float)y * (float)windowHeight / (float)TheDisplay->getHeight();
+		}
+	}
+	SDL_WarpMouseInWindow(m_Window, wx, wy);
+}
+
 /**
  * Add raw SDL_Event to mouse event buffer
  * Fighter19 pattern: unified method that accepts any SDL_Event
