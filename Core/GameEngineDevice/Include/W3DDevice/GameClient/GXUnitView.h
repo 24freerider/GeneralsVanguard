@@ -74,7 +74,8 @@ private:
 	Bool m_eyeValid = FALSE;
 	ObjectID m_lockTarget = INVALID_ID;		///< an aircraft's lock: what it is on, and how far (1: locked)
 	Real m_lockProgress = 0.0f;
-	Bool scopeView(const Object *u) const;	///< a sniper: the right button looks through his scope
+	Bool scopeView(const Object *u) const;
+	Real m_scopeFov = 0.0f;								///< the scope's field of view as the wheel set it (0: its default)	///< a sniper: the right button looks through his scope
 	Bool m_turretAimed = FALSE;						///< its turret was turned to the sight (let go with the button)
 	Real m_flyHeight = 0.0f;							///< an aircraft's height, Space / C (0: its own)
 	Bool m_looking = FALSE;								///< mouselook: the cursor hidden, back in the middle every draw

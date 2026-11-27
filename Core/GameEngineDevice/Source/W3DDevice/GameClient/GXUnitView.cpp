@@ -311,6 +311,7 @@ void GXUnitView::setMode(Mode mode, Object *u)
 		m_distance = 1.0f;
 		m_fov = 0.0f;
 		m_flyHeight = 0.0f;
+		m_scopeFov = 0.0f;
 	}
 	m_mode = mode;
 	m_unit = u->getID();
@@ -387,7 +388,12 @@ Bool GXUnitView::input(const GameMessage *msg)
 			return TRUE;
 		case GameMessage::MSG_RAW_MOUSE_WHEEL: {
 			const Real spin = msg->getArgumentCount() >= 2 ? msg->getArgument(1)->real : 0.0f;
-			if (self->m_mode == THIRD) {
+			if (self->m_mode == FIRST && self->m_zoom && self->scopeView(self->unit())) {
+				// through the scope the wheel sets its magnification (3..14 degrees across)
+				Real fov = (self->m_scopeFov > 0.0f ? self->m_scopeFov : kScopeFov) * powf(1.18f, -spin);
+				const Real lo = 3.0f * kPi / 180.0f, hi = 14.0f * kPi / 180.0f;
+				self->m_scopeFov = fov < lo ? lo : fov > hi ? hi : fov;
+			} else if (self->m_mode == THIRD) {
 				self->m_distance *= powf(1.12f, -spin);
 				self->m_distance = self->m_distance < 0.45f ? 0.45f : self->m_distance > 3.0f ? 3.0f : self->m_distance;
 			}
@@ -432,7 +438,9 @@ void GXUnitView::steer(Real dt)
 	if (m_looking && m != nullptr && w > 1.0f && h > 1.0f) {
 		const Int cx = (Int)(w * 0.5f), cy = (Int)(h * 0.5f);
 		if (m_lookPrimed) {
-			const Real perPixel = (m_zoom ? (m_mode == FIRST && scopeView(unit()) ? 0.00035f : 0.0009f) : 0.0026f) * s_lookSpeed;		// radians
+			// through the scope: the finer the narrower it is (a pixel of mouse is the same part of the lens at any power)
+			const Real scopeFov = m_scopeFov > 0.0f ? m_scopeFov : kScopeFov;
+			const Real perPixel = (m_zoom ? (m_mode == FIRST && scopeView(unit()) ? 0.00035f * scopeFov / kScopeFov : 0.0009f) : 0.0026f) * s_lookSpeed;		// radians
 			m_yaw -= (Real)(m->pos.x - cx) * perPixel;
 			m_pitch -= (Real)(m->pos.y - cy) * perPixel;
 		}
@@ -481,7 +489,7 @@ Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 	const Bool first = self->m_mode == FIRST;
 	// the field of view eases to the mode's (the zoom in and out)
 	const Bool scoped = first && self->m_zoom && self->scopeView(u);
-	const Real want = scoped ? kScopeFov : first ? (self->m_zoom ? kFovFirstZoom : kFovFirst) : (self->m_zoom ? kFovThirdZoom : kFovThird);
+	const Real want = scoped ? (self->m_scopeFov > 0.0f ? self->m_scopeFov : kScopeFov) : first ? (self->m_zoom ? kFovFirstZoom : kFovFirst) : (self->m_zoom ? kFovThirdZoom : kFovThird);
 	if (self->m_fov <= 0.0f) self->m_fov = want;
 	self->m_fov += (want - self->m_fov) * (1.0f - expf(-12.0f * dt));
 	if (first && self->barrelView(u)) {
@@ -567,6 +575,7 @@ void GXUnitView::update()
 		if (since == 25 * LOGICFRAMES_PER_SECOND && m_mode == THIRD) setMode(FIRST, unit());
 		m_firing = ((s_testSecond >= 20.0f && s_testSecond < 24.0f) || (s_testSecond >= 27.0f && s_testSecond < 33.0f)) && m_mode != OFF;
 		m_zoom = s_testSecond >= 35.0f && s_testSecond < 45.0f && m_mode != OFF;		// the zoom (a sniper's scope)
+		if (s_testSecond >= 40.0f && s_testSecond < 40.1f) m_scopeFov = 4.0f * kPi / 180.0f;		// as the wheel turns it up
 		if (m_mode != OFF && since % LOGICFRAMES_PER_SECOND == 0 && unit() != nullptr)
 			fprintf(stderr, "[WORLD] unit view: test %.0f s - mode %d, at %.0f,%.0f, yaw %.0f, moving %d, firing %d, weapon %d\n", s_testSecond,
 				(Int)m_mode, unit()->getPosition()->x, unit()->getPosition()->y, m_yaw * 180.0f / kPi, (Int)m_moving, (Int)m_firing,
