@@ -2733,6 +2733,8 @@ void GXWorldStream::askSatellite(Int level, Int ccx, Int ccy)
 {
 	static const Bool s_off = getenv("ZHE_SATELLITE") != nullptr && getenv("ZHE_SATELLITE")[0] == '0';
 	if (s_off || m_serverProtocol < 10 || level < 0 || level >= GXHorizon::LEVELS || !m_connected) return;
+	static const Bool s_skip0 = getenv("ZHE_SATSKIP0") != nullptr;		// a test aid: level 0 takes level 1's picture
+	if (s_skip0 && level == 0) return;
 	const double now = wsNow();
 	const Bool same = ccx == m_satCx[level] && ccy == m_satCy[level];
 	if (same && (m_satHave[level] || (m_satRid[level] != 0 && now - m_satAskedAt[level] < 2.0 * kHorizonRetry) ||
@@ -3864,6 +3866,7 @@ void GXWorldStream::onMapLoaded()
 		// ZeroHourEarth 27/11/2026: the camera rises as high as the district map needs (GXConquestMap: it turns down from
 		// 2400 and the map is up at 3600), whatever the player's own ceiling is (Options.ini: 1000 without the Debug menu's
 		// heights) - a higher one of his own is kept. Given back when the world closes.
+		View::setWorldPitchOpen(TRUE);		// the tilt down to 5 degrees: out over the horizon (off when the world ends)
 		m_worldSavedMaxCamera = TheGlobalData->m_maxCameraHeight;
 		m_worldCameraRaised = TheGlobalData->m_maxCameraHeight < kWorldMaxCameraHeight;
 		if (m_worldCameraRaised) {
@@ -5879,6 +5882,7 @@ void GXWorldStream::onGameEnded()
 	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
 	restoreLighting();
 	zombieEnd();
+	View::setWorldPitchOpen(FALSE);
 	if (m_worldCameraRaised) {
 		// the player's own ceiling again (the free camera, if on, gives back what it found: put it off first)
 		if (m_freeCamera) setFreeCamera(FALSE);

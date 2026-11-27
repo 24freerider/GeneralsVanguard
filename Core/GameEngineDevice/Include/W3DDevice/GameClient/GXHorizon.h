@@ -72,7 +72,7 @@ namespace GXHorizon
 
 	/// THE FAR VIEW (ZeroHourEarth 27/11/2026): the camera high above the ground - the window's own detail (every tree,
 	/// building, terrain tile: 10 fps over a 6.4 km window) gives way to the far land (level 0 covers the window, its
-	/// satellite picture over it). 0 below 7500 world units, 1 from 9000 (~2.25 km) - drawFarView alone - and between,
+	/// satellite picture over it). 0 below 6000 world units, 1 from 10500 (~2.6 km) - drawFarView alone - and between,
 	/// smoothly: the scene, then drawFarViewOver with that much of the far land.
 	Real farViewAmount(Real heightAboveGround);
 	void drawFarViewOver(CameraClass &camera, Real amount);

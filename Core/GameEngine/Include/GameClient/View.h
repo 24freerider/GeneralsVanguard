@@ -155,6 +155,8 @@ public:
 	/// The pitch range the player's camera may take now, in radians: the uncapped one (to 89.9) when it is set and
 	/// allowed here, else CameraPitchLo .. CameraPitchHi.
 	static void getPlayerPitchRange( Real *lo, Real *hi );
+	/// ZeroHourEarth: World Exploration open (the tilt as Uncap pitch: 5 .. 89.9) while its world runs
+	static void setWorldPitchOpen( Bool open ) { s_worldPitchOpen = open; }
 
 	virtual void setZoomLimited( Bool limit ) { m_zoomLimited = limit; }			///< limit the zoom height
 	virtual Bool isZoomLimited() const { return m_zoomLimited; }							///< get status of zoom limit
@@ -405,6 +407,7 @@ protected:
 	Real m_defaultAngle;																				///< Expected normalized
 	Real m_defaultPitch;																				///< Expected normalized
 	static Bool s_cameraPitchUncapped;																	///< GeneralsX: see isCameraPitchUncapped
+	static Bool s_worldPitchOpen;																				///< ZeroHourEarth: see setWorldPitchOpen
 	Real m_currentHeightAboveGround;														///< Actual camera height above ground, or rather height above ground at default pitch
 	Real m_terrainHeightAtPivot;																///< Actual terrain height at camera pivot
 

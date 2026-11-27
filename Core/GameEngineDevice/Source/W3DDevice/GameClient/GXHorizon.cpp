@@ -145,7 +145,9 @@ Bool s_asked[GXHorizon::LEVELS] = {};
 // the edge band (edgeFadeBegin): level 0's colours as a texture (a texel per vertex, so its bilinear filter is the
 // mesh's own blend), and how much of them over the drawn ground (alpha, by the distance to the ground's edge)
 const Int kEdgeTex = 256;									// holds level 0's 129 x 129 (and the mask's 256 x 256)
-const Real kEdgeBandChunks = 2.0f;				// the band: 320 m (the camera looks at least 3 chunks in from the edge)
+// the band: 640 m (27/11/2026, the owner: the ground into the satellite picture more gently; was 2 chunks, 320 m), at
+// most a quarter of the drawn ground's side (edgeFadeBegin). Its tiles are drawn once more: about half of a 4 km window
+const Real kEdgeBandChunks = 4.0f;
 const Real kEdgeLift = 6.0f;							// world units the band is drawn nearer the eye, over roads and decals
 TextureClass *s_edgeColour = nullptr;
 Bool s_edgeColourReady = FALSE;
@@ -882,14 +884,36 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 		Matrix3D tm(1);
 		tm.Set_Translation(Vector3(ox, oy, 0.0f));
 		DX8Wrapper::Set_Transform(D3DTS_WORLD, tm);
-		// ZeroHourEarth 27/11/2026: its satellite picture, lit by the vertices' light (alpha, half: MODULATE2X)
-		const Bool sat = satFits(lv) && !s_satOff;
+		// ZeroHourEarth 27/11/2026: its satellite picture, lit by the vertices' light (alpha, half: MODULATE2X). A level whose
+		// own picture has not come yet (a new place: its grid came first) takes a coarser level's, mapped onto it by the
+		// texture transform - a picture from above rather than the land cover's colours
+		const Level *src = nullptr;
+		if (!s_satOff) {
+			for (Int c = l; c < LEVELS && src == nullptr; ++c) if (satFits(s_levels[c])) src = &s_levels[c];
+		}
+		const Bool sat = src != nullptr;
 		DX8Wrapper::Set_Shader(sat ? textured : shader);
-		DX8Wrapper::Set_Texture(0, sat ? lv.sat : nullptr);
+		DX8Wrapper::Set_Texture(0, sat ? src->sat : nullptr);
 		DX8Wrapper::Apply_Render_State_Changes();
 		if (sat) {
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | 0);
-			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+			if (src != &lv) {
+				// u on src = a * u on this level + b (each spans its own grid's vertices; positions from the window's origin)
+				const Real spL = lv.step * cellUnits(), spC = src->step * cellUnits();
+				const Real hL = (Real)((lv.n - 1) / 2), hC = (Real)((src->n - 1) / 2);
+				const Real spanL = (lv.n - 1) * spL, spanC = (src->n - 1) * spC;
+				const Real x0L = (lv.ccx - s_winCx) * s_chunkUnits - hL * spL, y0L = (lv.ccy - s_winCy) * s_chunkUnits - hL * spL;
+				const Real x0C = (src->ccx - s_winCx) * s_chunkUnits - hC * spC, y0C = (src->ccy - s_winCy) * s_chunkUnits - hC * spC;
+				D3DXMATRIX m;
+				memset(&m, 0, sizeof(m));
+				m._11 = spanL / spanC; m._22 = spanL / spanC;
+				m._31 = (x0L - x0C) / spanC; m._32 = (y0L - y0C) / spanC;		// a 2-element coordinate's translation row
+				m._33 = 1.0f; m._44 = 1.0f;
+				DX8Wrapper::_Set_DX8_Transform(D3DTS_TEXTURE0, *(const Matrix4x4 *)&m);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
+			} else {
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+			}
 			static const Bool s_satDebug = getenv("ZHE_SATDEBUG") != nullptr;		// the picture alone (a test aid)
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, s_satDebug ? D3DTOP_SELECTARG1 : D3DTOP_MODULATE2X);
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
@@ -925,6 +949,7 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 		}
 	}
 	// what the satellite (and the fade) set up must not stay for the next pass
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
 	DX8Wrapper::Set_Texture(0, nullptr);
 	if (fading) DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
 	ShaderClass::Invalidate();
@@ -956,8 +981,9 @@ void drawAfterScene(CameraClass &camera)
 // the far view's heights (world units above the ground under the camera). Measured at Poltar, a 6.4 km window: at 7500
 // the detailed view draws in ~29 ms; at the 13,000 of the Debug menu's ceiling ~38 ms here, ~100 ms on the owner's PC.
 // 27/11/2026 (the owner): no switch - from kFarFadeFrom up the far land is drawn over the scene, more of it with the
-// height (smoothstep), and from kFarViewFull up alone
-static const Real kFarFadeFrom = 7500.0f, kFarViewFull = 9000.0f;
+// height, and from kFarViewFull up alone. (The owner, again: gentler - 7500..9000 smoothstep -> 6000..10500 smootherstep,
+// flat at both ends: it starts and ends without a visible edge.)
+static const Real kFarFadeFrom = 6000.0f, kFarViewFull = 10500.0f;
 
 Real farViewAmount(Real heightAboveGround)
 {
@@ -967,9 +993,23 @@ Real farViewAmount(Real heightAboveGround)
 	Real t = 0.0f;
 	if (!s_off && s_active && s_levels[0].ready && s_levels[1].ready) {
 		t = clamp01((heightAboveGround - kFarFadeFrom) / (kFarViewFull - kFarFadeFrom));
-		t = t * t * (3.0f - 2.0f * t);
+		t = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);		// smootherstep: no change of pace at either end
+	}
+	// and eased in time (~0.35 s): a quick turn of the wheel through the band does not flash it in or out
+	{
+		static std::chrono::steady_clock::time_point s_last;
+		static Real s_eased = 0.0f;
+		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+		Real dt = s_last.time_since_epoch().count() != 0 ? std::chrono::duration<Real>(now - s_last).count() : 1.0f;
+		s_last = now;
+		dt = dt < 0.0f ? 0.0f : dt > 1.0f ? 1.0f : dt;
+		s_eased += (t - s_eased) * (1.0f - expf(-dt * 6.0f));
+		if (fabsf(t - s_eased) < 0.003f) s_eased = t;
+		t = s_eased;
+	}
+	{
 		static const char *s_force = getenv("ZHE_FARFADE");		// a test aid: this much of it at any height (0..1)
-		if (s_force != nullptr) t = clamp01((Real)atof(s_force));
+		if (s_force != nullptr && s_active) t = clamp01((Real)atof(s_force));
 	}
 	const Int state = t <= 0.0f ? 0 : t >= 1.0f ? 2 : 1;
 	if (state != s_state) {
@@ -1061,7 +1101,7 @@ Bool edgeFadeBegin(CameraClass &camera, Real x0, Real y0, Real x1, Real y1, Real
 			d = py < d ? py : d;
 			d = h - py < d ? h - py : d;
 			Real t = clamp01(1.0f - d / band);
-			t = t * t * (3.0f - 2.0f * t);
+			t = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);		// smootherstep (27/11/2026): no visible start of the band
 			return ((UnsignedInt)(t * 255.0f + 0.5f) << 24) | 0x00FFFFFFu;
 		});
 		if (!ok) return FALSE;
