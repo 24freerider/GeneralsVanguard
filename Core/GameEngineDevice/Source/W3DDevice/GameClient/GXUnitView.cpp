@@ -48,6 +48,7 @@
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Locomotor.h"
+#include "GameLogic/PartitionManager.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "Common/FileSystem.h"
 #include "Common/File.h"
@@ -80,7 +81,11 @@ const Real kTurnRate = 160.0f * kPi / 180.0f;		// a second, the cursor at the sc
 const Real kPitchRate = 70.0f * kPi / 180.0f;
 const Real kKeyTurnRate = 110.0f * kPi / 180.0f;	// Q / E
 const Real s_lookSpeed = 1.0f;										// mouselook: 1 = 0.15 degrees a pixel
-const Real kDeadX = 0.30f, kDeadY = 0.40f;				// of the half screen: the cursor aims there, the view stands
+const Real kDeadX = 0.30f, kDeadY = 0.40f;
+const Real kNoLimitReach = 4000.0f;								// the shots' ray (the unit's view has no limit of reach)
+const Real kLockCone = 7.0f * 3.14159265f / 180.0f;				// an aircraft's lock: within this of the sight
+const Real kLockReach = 3000.0f;
+const Real kScopeFov = 9.0f * 3.14159265f / 180.0f;				// a sniper's scope				// of the half screen: the cursor aims there, the view stands
 
 // ZHE_UNITVIEW=1 (a test aid, nobody at the keys): at 15 s the player's first unit in third person, W held 18..24 s with
 // the view turning (Q) 20..22 s, first person at 25 s, fire at the nearest enemy 27..31 s
@@ -239,6 +244,12 @@ const char *weaponFor(const Object *u)
 	return "ak47_gla";
 }
 }
+Bool GXUnitView::scopeView(const Object *u) const
+{
+	const char *w = u != nullptr && u->isKindOf(KINDOF_INFANTRY) ? weaponFor(u) : nullptr;
+	return w != nullptr && (strcmp(w, "sniper_usa") == 0 || strcmp(w, "svd_gla") == 0);
+}
+
 Bool GXUnitView::barrelView(const Object *u) const
 {
 	return u != nullptr && u->isKindOf(KINDOF_VEHICLE) && !u->isKindOf(KINDOF_AIRCRAFT);
@@ -421,7 +432,7 @@ void GXUnitView::steer(Real dt)
 	if (m_looking && m != nullptr && w > 1.0f && h > 1.0f) {
 		const Int cx = (Int)(w * 0.5f), cy = (Int)(h * 0.5f);
 		if (m_lookPrimed) {
-			const Real perPixel = (m_zoom ? 0.0009f : 0.0026f) * s_lookSpeed;		// radians
+			const Real perPixel = (m_zoom ? (m_mode == FIRST && scopeView(unit()) ? 0.00035f : 0.0009f) : 0.0026f) * s_lookSpeed;		// radians
 			m_yaw -= (Real)(m->pos.x - cx) * perPixel;
 			m_pitch -= (Real)(m->pos.y - cy) * perPixel;
 		}
@@ -469,7 +480,8 @@ Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 	f.z = sinf(lookPitch);
 	const Bool first = self->m_mode == FIRST;
 	// the field of view eases to the mode's (the zoom in and out)
-	const Real want = first ? (self->m_zoom ? kFovFirstZoom : kFovFirst) : (self->m_zoom ? kFovThirdZoom : kFovThird);
+	const Bool scoped = first && self->m_zoom && self->scopeView(u);
+	const Real want = scoped ? kScopeFov : first ? (self->m_zoom ? kFovFirstZoom : kFovFirst) : (self->m_zoom ? kFovThirdZoom : kFovThird);
 	if (self->m_fov <= 0.0f) self->m_fov = want;
 	self->m_fov += (want - self->m_fov) * (1.0f - expf(-12.0f * dt));
 	if (first && self->barrelView(u)) {
@@ -554,6 +566,7 @@ void GXUnitView::update()
 		}
 		if (since == 25 * LOGICFRAMES_PER_SECOND && m_mode == THIRD) setMode(FIRST, unit());
 		m_firing = ((s_testSecond >= 20.0f && s_testSecond < 24.0f) || (s_testSecond >= 27.0f && s_testSecond < 33.0f)) && m_mode != OFF;
+		m_zoom = s_testSecond >= 35.0f && s_testSecond < 45.0f && m_mode != OFF;		// the zoom (a sniper's scope)
 		if (m_mode != OFF && since % LOGICFRAMES_PER_SECOND == 0 && unit() != nullptr)
 			fprintf(stderr, "[WORLD] unit view: test %.0f s - mode %d, at %.0f,%.0f, yaw %.0f, moving %d, firing %d, weapon %d\n", s_testSecond,
 				(Int)m_mode, unit()->getPosition()->x, unit()->getPosition()->y, m_yaw * 180.0f / kPi, (Int)m_moving, (Int)m_firing,
@@ -596,6 +609,42 @@ void GXUnitView::update()
 			loco->setPreferredHeight(m_flyHeight);
 		}
 	}
+	// THE LOCK (aircraft): the enemy nearest the sight within a few degrees and its reach is locked after 0.4 s on it -
+	// the rockets then go at it (they home); a lock lost when it leaves the cone
+	{
+		Locomotor *loco = ai->getCurLocomotor();
+		const Bool airborne = u->isKindOf(KINDOF_AIRCRAFT) || (loco != nullptr && (loco->getAppearance() == LOCO_WINGS ||
+			loco->getAppearance() == LOCO_THRUST || loco->getAppearance() == LOCO_HOVER));
+		Object *best = nullptr;
+		if (airborne && m_eyeValid && ThePartitionManager != nullptr) {
+			Real bestAngle = kLockCone;
+			PartitionFilterRelationship enemies(u, PartitionFilterRelationship::ALLOW_ENEMIES);
+			PartitionFilterAlive living;
+			PartitionFilter *filters[] = { &enemies, &living, nullptr };
+			ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(u, kLockReach, FROM_CENTER_2D, filters);
+			MemoryPoolObjectHolder hold(iter);
+			for (Object *o = iter->first(); o != nullptr; o = iter->next()) {
+				if (o->isKindOf(KINDOF_PROJECTILE)) continue;
+				const Coord3D *op = o->getPosition();
+				const Real vx = op->x - m_eyePos.x, vy = op->y - m_eyePos.y, vz = op->z + 8.0f - m_eyePos.z;
+				const Real dlen = sqrtf(vx * vx + vy * vy + vz * vz);
+				if (dlen < 1.0f) continue;
+				Real cosA = (vx * m_eyeDir.x + vy * m_eyeDir.y + vz * m_eyeDir.z) / dlen;
+				cosA = cosA > 1.0f ? 1.0f : cosA < -1.0f ? -1.0f : cosA;
+				const Real angle = acosf(cosA);
+				if (angle < bestAngle) { bestAngle = angle; best = o; }
+			}
+		}
+		if (best != nullptr && best->getID() == m_lockTarget) {
+			const Real was = m_lockProgress;
+			m_lockProgress += 1.0f / (0.4f * (Real)LOGICFRAMES_PER_SECOND);
+			if (m_lockProgress > 1.0f) m_lockProgress = 1.0f;
+			if (was < 1.0f && m_lockProgress >= 1.0f && s_test) fprintf(stderr, "[WORLD] unit view: test - locked %s\n", best->getTemplate()->getName().str());
+		} else {
+			m_lockTarget = best != nullptr ? best->getID() : INVALID_ID;
+			m_lockProgress = 0.0f;
+		}
+	}
 	// FIRE AS IN A SHOOTER: the weapon fired straight at what is under the sight whenever it is ready - no attack order,
 	// so the unit keeps walking or driving (an order would stop it to aim); a turret is turned there too
 	if (m_firing && TheTacticalView != nullptr && TheMouse != nullptr) {
@@ -604,6 +653,9 @@ void GXUnitView::update()
 		Drawable *d = TheTacticalView->pickDrawable(&at, TRUE, (PickType)(PICK_TYPE_SELECTABLE | PICK_TYPE_FORCEATTACKABLE));
 		Object *target = d != nullptr ? d->getObject() : nullptr;
 		if (target == u || (target != nullptr && target->isEffectivelyDead())) target = nullptr;
+		// an aircraft's rockets go to what it has locked (they home on it)
+		Object *locked = m_lockTarget != INVALID_ID && m_lockProgress >= 1.0f ? TheGameLogic->findObjectByID(m_lockTarget) : nullptr;
+		if (locked != nullptr && !locked->isEffectivelyDead()) target = locked;
 		Coord3D aim;
 		Bool haveAim = FALSE;
 		Weapon *w = u->getCurrentWeapon();
@@ -611,11 +663,9 @@ void GXUnitView::update()
 			aim = *target->getPosition();
 			haveAim = TRUE;
 		} else if (m_eyeValid && w != nullptr && TheDisplay != nullptr) {
-			// along the sight's ray as far as the weapon reaches from the unit - the ground where the ray meets it first,
-			// else the point in the air at full reach (a rocket fired level flies level, not into the grass at its feet)
-			const Real range = w->getAttackRange(u);
-			const Real ex = m_eyePos.x - pos.x, ey = m_eyePos.y - pos.y;
-			const Real reach = range + sqrtf(ex * ex + ey * ey);
+			// along the sight's ray - the ground where the ray meets it first, else a point far along it in the air (no limit of the
+			// weapon's own reach here: a rocket fired level flies level and on, not into the grass at its feet)
+			const Real reach = kNoLimitReach;
 			// the ray through the sight (the middle, or the free cursor): the view's direction turned by its place on the screen
 			const Real sw = (Real)TheDisplay->getWidth(), sh = (Real)TheDisplay->getHeight();
 			const Real nx = ((Real)at.x - sw * 0.5f) / (sw * 0.5f), ny = ((Real)at.y - sh * 0.5f) / (sh * 0.5f);
@@ -634,8 +684,7 @@ void GXUnitView::update()
 				const Real ground = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(p.x, p.y) : p.z - 1.0f;
 				aim = p;
 				if (p.z <= ground) { aim.z = ground; break; }
-				const Real dx = p.x - pos.x, dy = p.y - pos.y;
-				if (dx * dx + dy * dy > range * range) break;		// out of the weapon's reach: there, in the air
+				if (t > 400.0f) t += 8.0f;		// farther, coarser steps
 			}
 			haveAim = TRUE;
 		} else {
@@ -653,25 +702,15 @@ void GXUnitView::update()
 					target != nullptr ? target->getTemplate()->getName().str() : "-", aim.x, aim.y, aim.z, pos.x, pos.y, pos.z, (Int)w->getStatus(),
 					w->getAttackRange(u), w->getName().str());
 			if (w->getStatus() == READY_TO_FIRE) {
-				const Real range = w->getAttackRange(u);
+				// NO LIMIT OF REACH in the unit's view: at the unit under the sight however far, else at the point along the aim
 				const Real dx = aim.x - pos.x, dy = aim.y - pos.y, dist = sqrtf(dx * dx + dy * dy);
-				if (target != nullptr && dist <= range * 1.05f) {
+				if (target != nullptr) {
 					w->fireWeapon(u, target);		// (its answer: whether the clip was reloaded after the shot)
 					onShot(u, target);
 				} else if (dist > 1.0f) {
-					// out of reach (or the ground): at the point along the aim as far as it reaches
 					Coord3D shot = aim;
-					if (dist > range) {
-						// along the line to it (its height in proportion: not dropped onto the ground there)
-						shot.x = pos.x + dx / dist * range;
-						shot.y = pos.y + dy / dist * range;
-						shot.z = pos.z + (aim.z - pos.z) * range / dist;
-						const Real ground = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(shot.x, shot.y) : shot.z;
-						if (shot.z < ground) shot.z = ground;
-					}
 					w->fireWeapon(u, &shot);		// (its answer: whether the clip was reloaded after the shot)
-					onShot(u, nullptr);
-					if (s_test) fprintf(stderr, "[WORLD] unit view: test fire - fired at %.0f,%.0f,%.0f\n", shot.x, shot.y, shot.z);
+					onShot(u, nullptr);					if (s_test) fprintf(stderr, "[WORLD] unit view: test fire - fired at %.0f,%.0f,%.0f\n", shot.x, shot.y, shot.z);
 				}
 			}
 		}
@@ -729,7 +768,8 @@ void GXUnitView::drawHud()
 	Object *u = unit();
 	// THE WEAPON (an infantryman's first person): its side's rifle low on the right, swaying with the walk, kicked back by
 	// each shot, its muzzle flashing
-	if (m_mode == FIRST && u != nullptr && u->isKindOf(KINDOF_INFANTRY)) {
+	const Bool scoped = m_mode == FIRST && m_zoom && scopeView(u);
+	if (m_mode == FIRST && u != nullptr && u->isKindOf(KINDOF_INFANTRY) && !scoped) {
 		const char *carried = weaponFor(u);
 		WeaponArt *a = carried != nullptr ? weaponArt(carried) : nullptr;
 		if (a != nullptr) {
@@ -755,23 +795,64 @@ void GXUnitView::drawHud()
 				}
 			}
 		}
-	}	// THE SIGHT: four bars round a gap that opens moving and firing and closes aiming still (and through the zoom)
+	}
 	ICoord2D at = TheMouse->getMouseStatus()->pos;
 	if (m_looking) { at.x = sw / 2; at.y = sh / 2; }		// mouselook: the middle
-	const Real rest = (m_zoom ? 3.0f : 6.0f) + (m_moving ? 7.0f : 0.0f);
-	if (m_spread < rest) m_spread += (rest - m_spread) * (1.0f - expf(-10.0f * dt));
-	else m_spread += (rest - m_spread) * (1.0f - expf(-5.0f * dt));
-	const UnsignedInt c = m_firing ? 0xFFFF5040u : 0xE0FFFFFFu, shade = 0x90000000u;
-	const Int g = (Int)m_spread, l = m_zoom ? 10 : 8;
-	for (Int pass = 0; pass < 2; ++pass) {
-		const Int o = pass == 0 ? 1 : 0;
-		const UnsignedInt col = pass == 0 ? shade : c;
-		TheDisplay->drawFillRect(at.x - g - l + o, at.y - 1 + o, l, 2, col);
-		TheDisplay->drawFillRect(at.x + g + o, at.y - 1 + o, l, 2, col);
-		TheDisplay->drawFillRect(at.x - 1 + o, at.y - g - l + o, 2, l, col);
-		TheDisplay->drawFillRect(at.x - 1 + o, at.y + g + o, 2, l, col);
+	if (scoped) {
+		// THE SCOPE: the world through a round lens in the middle, black round it, a reticle - thin cross, heavy posts from
+		// the edge, a red dot - and the lens's dark rim
+		const Int cx = sw / 2, cy = sh / 2, r = (Int)((Real)sh * 0.47f);
+		for (Int y = 0; y < sh; y += 2) {
+			const Int dy = y - cy;
+			if (dy * dy >= r * r) { TheDisplay->drawFillRect(0, y, sw, 2, 0xFF000000u); continue; }
+			const Int half = (Int)sqrtf((Real)(r * r - dy * dy));
+			TheDisplay->drawFillRect(0, y, cx - half, 2, 0xFF000000u);
+			TheDisplay->drawFillRect(cx + half, y, sw - cx - half, 2, 0xFF000000u);
+			// the rim: a soft dark band inside the edge
+			TheDisplay->drawFillRect(cx - half, y, 10, 2, 0x70000000u);
+			TheDisplay->drawFillRect(cx + half - 10, y, 10, 2, 0x70000000u);
+		}
+		TheDisplay->drawFillRect(cx - r, cy, 2 * r, 1, 0xE0000000u);
+		TheDisplay->drawFillRect(cx, cy - r, 1, 2 * r, 0xE0000000u);
+		TheDisplay->drawFillRect(cx - r, cy - 2, r * 2 / 3, 5, 0xF0000000u);
+		TheDisplay->drawFillRect(cx + r / 3, cy - 2, r * 2 / 3, 5, 0xF0000000u);
+		TheDisplay->drawFillRect(cx - 2, cy + r / 3, 5, r * 2 / 3, 0xF0000000u);
+		for (Int k = 1; k <= 4; ++k)		// the range marks under the middle
+			TheDisplay->drawFillRect(cx - 6 + k, cy + k * r / 14, 12 - 2 * k, 1, 0xE0000000u);
+		TheDisplay->drawFillRect(cx - 1, cy - 1, 3, 3, 0xFFFF2020u);
+	} else {
+		// THE SIGHT: four bars round a gap that opens moving and firing and closes aiming still (and through the zoom)
+		const Real rest = (m_zoom ? 3.0f : 6.0f) + (m_moving ? 7.0f : 0.0f);
+		if (m_spread < rest) m_spread += (rest - m_spread) * (1.0f - expf(-10.0f * dt));
+		else m_spread += (rest - m_spread) * (1.0f - expf(-5.0f * dt));
+		const UnsignedInt c = m_firing ? 0xFFFF5040u : 0xE0FFFFFFu, shade = 0x90000000u;
+		const Int g = (Int)m_spread, l = m_zoom ? 10 : 8;
+		for (Int pass = 0; pass < 2; ++pass) {
+			const Int o = pass == 0 ? 1 : 0;
+			const UnsignedInt col = pass == 0 ? shade : c;
+			TheDisplay->drawFillRect(at.x - g - l + o, at.y - 1 + o, l, 2, col);
+			TheDisplay->drawFillRect(at.x + g + o, at.y - 1 + o, l, 2, col);
+			TheDisplay->drawFillRect(at.x - 1 + o, at.y - g - l + o, 2, l, col);
+			TheDisplay->drawFillRect(at.x - 1 + o, at.y + g + o, 2, l, col);
+		}
 	}
-	// THE HIT MARKER: a white X round the sight a moment after a shot that hurt
+	// THE LOCK (aircraft): a box round what the rockets are locking on - yellow closing in while it locks, red locked
+	if (m_lockTarget != INVALID_ID && TheTacticalView != nullptr && TheGameLogic != nullptr) {
+		Object *t = TheGameLogic->findObjectByID(m_lockTarget);
+		ICoord2D s;
+		if (t != nullptr && TheTacticalView->worldToScreen(t->getPosition(), &s)) {
+			const Bool locked = m_lockProgress >= 1.0f;
+			const Int half = locked ? 18 : 18 + (Int)((1.0f - m_lockProgress) * 30.0f);
+			const UnsignedInt col = locked ? 0xFFFF3030u : 0xFFFFD040u;
+			TheDisplay->drawFillRect(s.x - half, s.y - half, 2 * half, 2, col);
+			TheDisplay->drawFillRect(s.x - half, s.y + half - 2, 2 * half, 2, col);
+			TheDisplay->drawFillRect(s.x - half, s.y - half, 2, 2 * half, col);
+			TheDisplay->drawFillRect(s.x + half - 2, s.y - half, 2, 2 * half, col);
+			if (locked) {
+				TheDisplay->drawFillRect(s.x - 3, s.y - 3, 6, 6, col);
+			}
+		}
+	}	// THE HIT MARKER: a white X round the sight a moment after a shot that hurt
 	const Real sinceHit = (Real)(now - m_hitAt);
 	if (sinceHit < 0.25f) {
 		const UnsignedInt hc = (UnsignedInt)(255.0f * (1.0f - sinceHit / 0.25f)) << 24 | 0x00FFFFFFu;

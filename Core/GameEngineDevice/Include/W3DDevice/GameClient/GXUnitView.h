@@ -72,6 +72,9 @@ private:
 	void onShot(Object *u, Object *target);	///< a shot went: the recoil, the spread, a hit watched for	///< a vehicle's first person: from behind its turret, its gun in view
 	Coord3D m_eyePos = { 0.0f, 0.0f, 0.0f }, m_eyeDir = { 1.0f, 0.0f, 0.0f };	///< the sight's ray, as last drawn
 	Bool m_eyeValid = FALSE;
+	ObjectID m_lockTarget = INVALID_ID;		///< an aircraft's lock: what it is on, and how far (1: locked)
+	Real m_lockProgress = 0.0f;
+	Bool scopeView(const Object *u) const;	///< a sniper: the right button looks through his scope
 	Bool m_turretAimed = FALSE;						///< its turret was turned to the sight (let go with the button)
 	Real m_flyHeight = 0.0f;							///< an aircraft's height, Space / C (0: its own)
 	Bool m_looking = FALSE;								///< mouselook: the cursor hidden, back in the middle every draw
