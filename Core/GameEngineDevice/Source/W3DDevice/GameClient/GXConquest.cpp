@@ -217,6 +217,7 @@ void GXConquest::start(GXConquestHost *host, const GXWorldSettings &settings)
 	m_mapZoom = 1.0f;
 	m_tiltOwned = FALSE;
 	m_tiltNow = m_mapZoomWant = m_camWant = 0.0f;
+	m_zoomAnchored = m_mapEaseFollow = FALSE;
 	m_mapFollow = TRUE;
 	m_mapDragging = m_mapDragged = FALSE;
 	m_lastMarch = 0;

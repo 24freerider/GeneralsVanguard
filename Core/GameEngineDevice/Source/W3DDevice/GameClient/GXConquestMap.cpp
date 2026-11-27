@@ -247,8 +247,19 @@ void GXConquest::mapUpdate()
 	}
 	// the map's own zoom (the wheel past the top)
 	if (m_mapZoomWant > 0.0f) {
+		// about the cursor: the place under it before the step is under it after
+		double bx = 0.0, by = 0.0, ax2 = 0.0, ay2 = 0.0;
+		if (m_zoomAnchored) screenToMap((Real)m_zoomAnchorX, (Real)m_zoomAnchorY, &bx, &by);
 		m_mapZoom += (m_mapZoomWant - m_mapZoom) * ease(12.0f);
 		if (fabsf(m_mapZoom / m_mapZoomWant - 1.0f) < 0.002f) { m_mapZoom = m_mapZoomWant; m_mapZoomWant = 0.0f; }
+		if (m_zoomAnchored) {
+			screenToMap((Real)m_zoomAnchorX, (Real)m_zoomAnchorY, &ax2, &ay2);
+			m_mapCx += bx - ax2;
+			m_mapCy += by - ay2;
+			m_mapFollow = FALSE;
+			m_mapEaseFollow = FALSE;
+			if (m_mapZoomWant <= 0.0f) m_zoomAnchored = FALSE;
+		}
 	}
 	const Real h = TheTacticalView->getHeightAboveGround();
 	const Real band = (h - kMapFadeFrom) / (kMapFadeTo - kMapFadeFrom);
@@ -285,7 +296,39 @@ void GXConquest::mapUpdate()
 		m_mapZoomWant = 0.0f;
 		m_mapDragging = FALSE;
 	}
-	if (m_mapFollow) m_host->conquestToAbsolute(TheTacticalView->getPosition(), &m_mapCx, &m_mapCy);
+	if (m_mapFollow) {
+		double cx = 0.0, cy = 0.0;
+		m_host->conquestToAbsolute(TheTacticalView->getPosition(), &cx, &cy);
+		if (m_mapEaseFollow && m_mapAlpha > 0.02f) {
+			// the map's middle glides to where the camera went down (the place under the cursor comes to the middle)
+			m_mapCx += (cx - m_mapCx) * ease(8.0f);
+			m_mapCy += (cy - m_mapCy) * ease(8.0f);
+			if (fabs(cx - m_mapCx) < 2.0 && fabs(cy - m_mapCy) < 2.0) m_mapEaseFollow = FALSE;
+		} else {
+			m_mapCx = cx;
+			m_mapCy = cy;
+			m_mapEaseFollow = FALSE;
+		}
+	}
+}
+
+/** The wheel in on the map: the camera to the place under the cursor - put there at once when the window has it (it
+comes down there), else the jump there (mapLookAt: it holds the map until the ground is in). FALSE: the jump. */
+Bool GXConquest::mapDescendTo(Int sx, Int sy)
+{
+	if (TheTacticalView == nullptr || m_host == nullptr || m_mapAlpha < 0.5f) return TRUE;
+	double ax = 0.0, ay = 0.0;
+	screenToMap((Real)sx, (Real)sy, &ax, &ay);
+	Coord3D p;
+	if (m_host->conquestToWindow(ax, ay, 300.0f, &p)) {
+		p.z = TheTacticalView->getPosition().z;
+		TheTacticalView->lookAt(&p);
+		m_mapFollow = TRUE;
+		m_mapEaseFollow = TRUE;
+		return TRUE;
+	}
+	mapLookAt(ax, ay);
+	return FALSE;
 }
 
 /** M: the map up, the whole region in view - a little above the middle (the control bar covers the bottom). */
@@ -653,14 +696,22 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 				Real z = zoomNow * powf(1.2f, -spin);
 				if (z > maxZoom) z = maxZoom < 1.0f ? 1.0f : maxZoom;
 				self->m_mapZoomWant = z;
+				self->m_zoomAnchorX = at.x;		// the place under the cursor stays under it
+				self->m_zoomAnchorY = at.y;
+				self->m_zoomAnchored = TRUE;
 				return TRUE;
 			}
 			if (spin > 0.0f) {		// in
 				if (zoomNow > 1.001f) {
 					Real z = zoomNow / powf(1.2f, spin);
 					self->m_mapZoomWant = z < 1.0f ? 1.0f : z;
+					self->m_zoomAnchorX = at.x;
+					self->m_zoomAnchorY = at.y;
+					self->m_zoomAnchored = TRUE;
 					return TRUE;
 				}
+				// down into the game WHERE THE CURSOR IS on the map (not back where the map was opened)
+				if (!self->mapDescendTo(at.x, at.y)) return TRUE;		// far off: the jump there (the ground comes first)
 				if (self->m_mapPinned) {		// the pin off: the camera takes the wheel from here (down: the map fades)
 					self->m_mapPinned = FALSE;
 					self->m_camWant = 0.0f;

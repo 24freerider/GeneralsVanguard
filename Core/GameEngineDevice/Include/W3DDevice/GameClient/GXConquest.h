@@ -264,6 +264,10 @@ private:
 	Real m_tiltNow = 0.0f;									///< the tilt as eased so far (0 the player's pitch, 1 straight down)
 	Real m_mapZoomWant = 0.0f;							///< the map's zoom the wheel asked for, eased towards (0: none)
 	Real m_camWant = 0.0f;									///< the camera's height the wheel asked for, eased towards (0: none)
+	Int m_zoomAnchorX = 0, m_zoomAnchorY = 0;	///< the map's zoom about this screen point (the cursor at the notch)
+	Bool m_zoomAnchored = FALSE;
+	Bool m_mapEaseFollow = FALSE;						///< the map's middle glides to the camera (after a descent to the cursor)
+	Bool mapDescendTo(Int sx, Int sy);
 	void mapTilt(Real tilt);
 	Bool camWheel(Real spin);
 	Bool m_mapFollow = TRUE;								///< the map's middle follows the camera until it is dragged
