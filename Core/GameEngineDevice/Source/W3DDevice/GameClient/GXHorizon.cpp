@@ -780,7 +780,9 @@ Bool has(Int level)
 	return level >= 0 && level < LEVELS && (s_levels[level].ready || s_asked[level]);
 }
 
-static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderViewport &farVp)
+/** overlay > 0 (27/11/2026, the far view's fade): over what the scene drew, this much of it - no depth test (the levels
+are laid back to front, as always), blended by a constant alpha. */
+static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderViewport &farVp, Real overlay = 0.0f)
 {
 	struct { CameraClass &Camera; } rinfo = { camera };
 	collect();
@@ -823,6 +825,13 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 	// opaque (27/11/2026): the vertices' alpha is their light now (for the satellite picture), not a coverage
 	shader.Set_Src_Blend_Func(ShaderClass::SRCBLEND_ONE);
 	shader.Set_Dst_Blend_Func(ShaderClass::DSTBLEND_ZERO);
+	const Bool fading = overlay > 0.0f;
+	const UnsignedInt fadeAlpha = (UnsignedInt)(clamp01(overlay) * 255.0f + 0.5f);
+	if (fading) {
+		shader.Set_Src_Blend_Func(ShaderClass::SRCBLEND_SRC_ALPHA);
+		shader.Set_Dst_Blend_Func(ShaderClass::DSTBLEND_ONE_MINUS_SRC_ALPHA);
+		shader.Set_Depth_Compare(ShaderClass::PASS_ALWAYS);
+	}
 	shader.Set_Texturing(ShaderClass::TEXTURING_DISABLE);
 	shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
 	// the haze: the scene's fog, by the eye's distance like everything nearer (the far depth is the viewport's, not the
@@ -895,7 +904,19 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 		}
-		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
+		if (fading) {
+			// the fade's alpha from the texture factor (the vertices' alpha is their light); the colour as drawn above
+			DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, fadeAlpha << 24);
+			if (!sat) {
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+			}
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
+		}
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, fading ? D3DZB_FALSE : D3DZB_TRUE);
 		DX8Wrapper::Set_Vertex_Buffer(lv.vb);
 		for (size_t p = 0; p < lv.ib.size(); ++p) {
 			if (lv.ib[p] == nullptr || lv.ibCount[p] < 3) continue;
@@ -903,8 +924,9 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 			DX8Wrapper::Draw_Triangles(0, (unsigned short)(lv.ibCount[p] / 3), 0, (unsigned short)(lv.n * lv.n));
 		}
 	}
-	// what the satellite set up must not stay for the next pass
+	// what the satellite (and the fade) set up must not stay for the next pass
 	DX8Wrapper::Set_Texture(0, nullptr);
+	if (fading) DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
 	ShaderClass::Invalidate();
 	DX8Wrapper::Invalidate_Cached_Render_States();
 	if (widened) {
@@ -931,23 +953,44 @@ void drawAfterScene(CameraClass &camera)
 	Renderer::Set_Viewport(savedVp);
 }
 
-// the far view's heights (world units above the ground under the camera): on above, off below. Measured at Poltar, a
-// 6.4 km window: at 7500 the detailed view draws in ~29 ms and looks far better than the far land's 80 m cells; at the
-// 13,000 of the Debug menu's ceiling it was ~100 ms
-static const Real kFarViewOn = 9000.0f, kFarViewOff = 8000.0f;
+// the far view's heights (world units above the ground under the camera). Measured at Poltar, a 6.4 km window: at 7500
+// the detailed view draws in ~29 ms; at the 13,000 of the Debug menu's ceiling ~38 ms here, ~100 ms on the owner's PC.
+// 27/11/2026 (the owner): no switch - from kFarFadeFrom up the far land is drawn over the scene, more of it with the
+// height (smoothstep), and from kFarViewFull up alone
+static const Real kFarFadeFrom = 7500.0f, kFarViewFull = 9000.0f;
 
-Bool farViewWanted(Real heightAboveGround)
+Real farViewAmount(Real heightAboveGround)
 {
-	// on above 5600 world units (1.4 km), off below 5000: no flicker at the line. ZHE_FARVIEW=0: never (to compare)
-	static const Bool s_off = getenv("ZHE_FARVIEW") != nullptr && getenv("ZHE_FARVIEW")[0] == '0';
-	static Bool s_on = FALSE;
+	static const Bool s_off = getenv("ZHE_FARVIEW") != nullptr && getenv("ZHE_FARVIEW")[0] == '0';	// never (to compare)
+	static Int s_state = 0;		// 0 none, 1 fading, 2 full: logged when it changes
 	collect();
-	if (s_off || !s_active || !s_levels[0].ready || !s_levels[1].ready) { s_on = FALSE; return FALSE; }
-	const Bool was = s_on;
-	if (heightAboveGround > kFarViewOn) s_on = TRUE;
-	else if (heightAboveGround < kFarViewOff) s_on = FALSE;
-	if (s_on != was) fprintf(stderr, "[WORLD] far view %s at %.0f above the ground\n", s_on ? "on" : "off", heightAboveGround);
-	return s_on;
+	Real t = 0.0f;
+	if (!s_off && s_active && s_levels[0].ready && s_levels[1].ready) {
+		t = clamp01((heightAboveGround - kFarFadeFrom) / (kFarViewFull - kFarFadeFrom));
+		t = t * t * (3.0f - 2.0f * t);
+		static const char *s_force = getenv("ZHE_FARFADE");		// a test aid: this much of it at any height (0..1)
+		if (s_force != nullptr) t = clamp01((Real)atof(s_force));
+	}
+	const Int state = t <= 0.0f ? 0 : t >= 1.0f ? 2 : 1;
+	if (state != s_state) {
+		s_state = state;
+		fprintf(stderr, "[WORLD] far view %s at %.0f above the ground\n", state == 2 ? "on" : state == 1 ? "fading in" : "off",
+			heightAboveGround);
+	}
+	return t;
+}
+
+void drawFarViewOver(CameraClass &camera, Real amount)
+{
+	collect();
+	if (!s_active || amount <= 0.0f) return;
+	IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
+	D3DVIEWPORT8 saved;
+	if (dev == nullptr || FAILED(dev->GetViewport(&saved))) return;
+	TheDX8MeshRenderer.Flush();
+	const RenderViewport vp = { (unsigned int)saved.X, (unsigned int)saved.Y, (unsigned int)saved.Width, (unsigned int)saved.Height, saved.MinZ, saved.MaxZ };
+	drawLevels(camera, camera.Get_Position(), vp, amount);
+	Renderer::Set_Viewport(vp);
 }
 
 void drawFarView(CameraClass &camera)

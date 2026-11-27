@@ -2658,8 +2658,11 @@ void W3DView::draw()
 	// GeneralsX @perf ZeroHourEarth 27/11/2026: THE FAR VIEW - World Exploration's camera high above the ground: the
 	// window's detail (a 6.4 km window: 1681 chunks of terrain, 32,000 trees, 4,000 buildings - 10 fps at 13,000) is not
 	// drawn; the far land is, over the window too (GXHorizon::farViewWanted)
-	if (!skipRender && this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT &&
-			GXHorizon::farViewWanted(getHeightAboveGround()))
+	// (between, the scene and the far land over it - more of it the higher: a fade, not a switch)
+	Real gxFarView = 0.0f;
+	if (!skipRender && this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+		gxFarView = GXHorizon::farViewAmount(getHeightAboveGround());
+	if (gxFarView >= 1.0f)
 	{
 		skipRender = true;
 		GXHorizon::drawFarView(*m_3DCamera);
@@ -2691,6 +2694,8 @@ void W3DView::draw()
 		// GeneralsX @feature ZeroHourEarth: World Exploration's far land, where the scene drew nothing (GXHorizon.h)
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
 			GXHorizon::drawAfterScene(*m_3DCamera);
+		if (gxFarView > 0.0f)
+			GXHorizon::drawFarViewOver(*m_3DCamera, gxFarView);
 		GxShadowMapArmedCamera = nullptr;	// never left armed past the pass (a scene that did not fire it starts no frame)
 		GxShadowMapArmedScene = nullptr;
 		if (gxShadowFrame)
