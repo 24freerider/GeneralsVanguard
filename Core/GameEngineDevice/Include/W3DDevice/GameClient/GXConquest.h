@@ -259,6 +259,13 @@ private:
 	Real m_mapAlpha = 0.0f;
 	Bool m_mapPinned = FALSE;
 	Real m_mapZoom = 1.0f;									///< the wheel's zoom out past where the camera stops
+	Bool m_tiltOwned = FALSE;								///< the camera's pitch is the map's (rising into it: towards straight down)
+	Real m_tiltBase = 0.0f;									///< the player's own pitch, given back once the camera is down again
+	Real m_tiltNow = 0.0f;									///< the tilt as eased so far (0 the player's pitch, 1 straight down)
+	Real m_mapZoomWant = 0.0f;							///< the map's zoom the wheel asked for, eased towards (0: none)
+	Real m_camWant = 0.0f;									///< the camera's height the wheel asked for, eased towards (0: none)
+	void mapTilt(Real tilt);
+	Bool camWheel(Real spin);
 	Bool m_mapFollow = TRUE;								///< the map's middle follows the camera until it is dragged
 	double m_mapCx = 0.0, m_mapCy = 0.0;
 	Bool m_mapDragging = FALSE, m_mapDragged = FALSE;

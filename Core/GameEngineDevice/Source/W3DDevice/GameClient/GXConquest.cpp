@@ -215,6 +215,8 @@ void GXConquest::start(GXConquestHost *host, const GXWorldSettings &settings)
 	m_mapAlpha = 0.0f;
 	m_mapPinned = FALSE;
 	m_mapZoom = 1.0f;
+	m_tiltOwned = FALSE;
+	m_tiltNow = m_mapZoomWant = m_camWant = 0.0f;
 	m_mapFollow = TRUE;
 	m_mapDragging = m_mapDragged = FALSE;
 	m_lastMarch = 0;
@@ -246,6 +248,7 @@ void GXConquest::end()
 		s_current = nullptr;
 		if (gxWorldMapInput == &GXConquest::mapInput) gxWorldMapInput = nullptr;
 	}
+	mapTilt(0.0f);		// the player's own pitch back
 	mapEnd();
 	for (size_t i = 0; i < m_hud.size(); ++i) {
 		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_hud[i]);

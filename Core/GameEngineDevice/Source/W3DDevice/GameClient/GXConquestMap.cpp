@@ -57,6 +57,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Object.h"
+#include "GameClient/Keyboard.h"
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/Weapon.h"		// NO_MAX_SHOTS_LIMIT
 
@@ -69,10 +70,15 @@ GXConquest *GXConquest::s_current = nullptr;
 
 namespace
 {
-const Real kMapFadeFrom = 1800.0f;		// camera height: the map starts to show
-const Real kMapFadeTo = 2700.0f;			// fully up; the camera rises no further while it is (the 3D view's cost grows
-																			// with the height: 144 -> 64 fps at 3000), the wheel zooms the map instead
-const Real kMapMatch = 1.7f;					// the ground the 3D view shows across the screen, by its height (roughly)
+// Rising, the camera first turns to look straight down (the map is drawn from straight above) and the map fades in over
+// it as it does, so the ground and the map meet with the same look. Both on the camera's height between kMapFadeFrom and
+// kMapFadeTo: the tilt over its first kTiltSpan, the map over the part from kFadeFrom on, each eased in and out.
+const Real kMapFadeFrom = 2400.0f;		// camera height: the camera starts to turn down
+const Real kMapFadeTo = 3600.0f;			// the map fully up; the camera rises no further while it is, the wheel zooms the
+																			// map instead (looking straight down the 3D view sees far less than tilted: no horizon)
+const Real kTiltSpan = 0.6f;					// of the band: straight down by here
+const Real kFadeFrom = 0.3f;					// of the band: the map starts to show here
+const Real kMapMatch = 1.7f;					// the ground the 3D view shows across the screen, by its height, until measured
 const Real kLookHeight = 1100.0f;			// a click on the map brings the camera down to this
 const UnsignedInt kSecond = LOGICFRAMES_PER_SECOND;
 const Real kInfantrySpeed = 22.0f;		// world units a second, marching outside the window
@@ -80,6 +86,12 @@ const Real kVehicleSpeed = 40.0f;
 
 const WideChar *const kArmyName[3] = { L"GLA", L"China", L"USA" };
 std::chrono::steady_clock::time_point s_mapDrawnAt;	///< the last drawMap (mapCoversScreen)
+
+Real smooth01(Real x)
+{
+	x = x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
+	return x * x * (3.0f - 2.0f * x);
+}
 
 Real screenW() { return TheDisplay != nullptr ? (Real)TheDisplay->getWidth() : 1600.0f; }
 Real screenH() { return TheDisplay != nullptr ? (Real)TheDisplay->getHeight() : 900.0f; }
@@ -120,6 +132,41 @@ Real GXConquest::mapScale() const
 	if (h < kMapFadeFrom) h = kMapFadeFrom;
 	if (m_mapPinned && h < kMapFadeTo) h = kMapFadeTo;
 	return h * kMapMatch / screenW() * m_mapZoom;
+}
+
+/** The wheel over the game, in the conquest: the camera's height eased to where the notches ask (the stock wheel jumps a
+tenth of the height a notch - through the tilt into the map that showed as a stutter). The same 10 % a notch as
+LookAtXlat's; notches in a row add up. Option/Alt + wheel (the tilt) stays the game's. */
+Bool GXConquest::camWheel(Real spin)
+{
+	if (TheTacticalView == nullptr || spin == 0.0f || (TheKeyboard != nullptr && TheKeyboard->isAlt())) return FALSE;
+	const Real h = TheTacticalView->getHeightAboveGround();
+	if (h <= 1.0f) return FALSE;
+	Real want = (m_camWant > 0.0f ? m_camWant : h) * powf(1.1f, -spin);
+	// out: the camera stops where the map is fully up (the wheel zooms the map from there)
+	if (spin < 0.0f && want > kMapFadeTo && h <= kMapFadeTo * 1.001f) want = kMapFadeTo;
+	m_camWant = want;
+	return TRUE;
+}
+
+/** The camera's pitch on the way up: from the player's own (tilt 0) to straight down (1); 0 again gives it back exactly. */
+void GXConquest::mapTilt(Real tilt)
+{
+	if (TheTacticalView == nullptr) return;
+	if (tilt <= 0.0f) {
+		if (m_tiltOwned) {
+			TheTacticalView->setPitch(m_tiltBase);
+			m_tiltOwned = FALSE;
+		}
+		return;
+	}
+	if (!m_tiltOwned) {
+		m_tiltBase = TheTacticalView->getPitch();
+		m_tiltOwned = TRUE;
+	}
+	const Real down = DEG_TO_RADF(89.9f);
+	const Real want = m_tiltBase + (down - m_tiltBase) * tilt;
+	if (fabsf(want - TheTacticalView->getPitch()) > 1.0e-4f) TheTacticalView->setPitch(want);
 }
 
 void GXConquest::mapToScreen(double ax, double ay, Real *sx, Real *sy) const
@@ -164,9 +211,53 @@ Bool GXConquest::mapCoversScreen()
 void GXConquest::mapUpdate()
 {
 	if (TheTacticalView == nullptr) return;
+	// everything here eases by the time since the last frame (the same feel at 30 fps and at 240)
+	static std::chrono::steady_clock::time_point s_last;
+	const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+	Real dt = s_last.time_since_epoch().count() != 0 ? std::chrono::duration<Real>(now - s_last).count() : 0.0f;
+	s_last = now;
+	dt = dt < 0.0f ? 0.0f : dt > 0.1f ? 0.1f : dt;
+	auto ease = [dt](Real rate) { return 1.0f - expf(-rate * dt); };
+	// ZHE_CMAP=9 (a test aid): the wheel as the player turns it - a notch out every 0.4 s over 15..30 s, a notch in every
+	// 0.4 s over 40..55 s; the tilt and the fade logged every 5th frame
+	static const Bool s_sweep = getenv("ZHE_CMAP") != nullptr && getenv("ZHE_CMAP")[0] == '9';
+	if (s_sweep) {
+		static UnsignedInt s_lastFrame = 0;
+		const UnsignedInt since = TheGameLogic->getFrame() - m_startFrame;
+		if (since != s_lastFrame) {
+			s_lastFrame = since;
+			const UnsignedInt notch = kSecond * 2 / 5;
+			if (since >= 15 * kSecond && since <= 30 * kSecond && (since - 15 * kSecond) % notch == 0) camWheel(-1.0f);
+			if (since >= 40 * kSecond && since <= 55 * kSecond && (since - 40 * kSecond) % notch == 0) camWheel(1.0f);
+			if (since >= 14 * kSecond && since <= 60 * kSecond && since % 5 == 0)
+				log("conquest: test - sweep %.2f s: height %.0f, pitch %.1f, map %.3f, zoom %.2f", (Real)since / (Real)kSecond,
+					TheTacticalView->getHeightAboveGround(), RAD_TO_DEGF(TheTacticalView->getPitch()), m_mapAlpha, m_mapZoom);
+		}
+	}
+	// the wheel's height (camWheel): a few frames to get there - by height, as the game's own wheel moves it (the zoom
+	// is not the height by a factor); given up when the camera goes no further (its limits)
+	if (m_camWant > 0.0f) {
+		const Real h0 = TheTacticalView->getHeightAboveGround();
+		if (h0 <= 1.0f || fabsf(m_camWant - h0) < 0.5f || TheTacticalView->isUserControlLocked()) {
+			m_camWant = 0.0f;
+		} else {
+			TheTacticalView->userZoom((m_camWant - h0) * ease(12.0f));
+			if (fabsf(TheTacticalView->getHeightAboveGround() - h0) < 0.01f) m_camWant = 0.0f;		// at its limit
+		}
+	}
+	// the map's own zoom (the wheel past the top)
+	if (m_mapZoomWant > 0.0f) {
+		m_mapZoom += (m_mapZoomWant - m_mapZoom) * ease(12.0f);
+		if (fabsf(m_mapZoom / m_mapZoomWant - 1.0f) < 0.002f) { m_mapZoom = m_mapZoomWant; m_mapZoomWant = 0.0f; }
+	}
 	const Real h = TheTacticalView->getHeightAboveGround();
-	Real target = (h - kMapFadeFrom) / (kMapFadeTo - kMapFadeFrom);
-	target = target < 0.0f ? 0.0f : target > 1.0f ? 1.0f : target;
+	const Real band = (h - kMapFadeFrom) / (kMapFadeTo - kMapFadeFrom);
+	// the tilt eases after the height (a jump of the height - a click on the map, M - turns the camera over a moment)
+	const Real tiltWant = smooth01(band / kTiltSpan);
+	m_tiltNow += (tiltWant - m_tiltNow) * ease(7.0f);
+	if (fabsf(tiltWant - m_tiltNow) < 0.001f) m_tiltNow = tiltWant;
+	mapTilt(m_tiltNow);
+	Real target = smooth01((band - kFadeFrom) / (1.0f - kFadeFrom));
 	if (m_mapPinned) target = 1.0f;
 	// after a click: the map stays up until the ground where the camera went is in (no flat empty land), 12 s at most
 	if (m_mapHold) {
@@ -177,6 +268,7 @@ void GXConquest::mapUpdate()
 		if (ready || TheGameLogic->getFrame() - m_mapHoldSince > 12 * kSecond) {
 			m_mapHold = FALSE;
 			m_mapZoom = 1.0f;		// down with the camera now
+			m_mapZoomWant = 0.0f;
 			m_mapFollow = TRUE;
 			log("conquest: the map's jump - the ground %s after %.1f s", ready ? "in" : "still coming",
 				(Real)(TheGameLogic->getFrame() - m_mapHoldSince) / (Real)kSecond);
@@ -184,13 +276,13 @@ void GXConquest::mapUpdate()
 			target = 1.0f;
 		}
 	}
-	// the height moves smoothly by itself; the pin and the hold ease in and out over a few frames
-	const Real step = m_mapHold || m_mapPinned ? 0.12f : 0.06f;
-	if (m_mapAlpha < target) m_mapAlpha = m_mapAlpha + step > target ? target : m_mapAlpha + step;
-	else if (m_mapAlpha > target) m_mapAlpha = m_mapAlpha - step < target ? target : m_mapAlpha - step;
+	// eased; the pin and the hold faster. Close to its end it lands on it (fully up: the 3D view is not drawn)
+	m_mapAlpha += (target - m_mapAlpha) * ease(m_mapHold || m_mapPinned ? 14.0f : 8.0f);
+	if (fabsf(target - m_mapAlpha) < 0.004f) m_mapAlpha = target;
 	if (m_mapAlpha <= 0.0f) {
 		m_mapFollow = TRUE;
 		m_mapZoom = 1.0f;
+		m_mapZoomWant = 0.0f;
 		m_mapDragging = FALSE;
 	}
 	if (m_mapFollow) m_host->conquestToAbsolute(TheTacticalView->getPosition(), &m_mapCx, &m_mapCy);
@@ -205,6 +297,7 @@ void GXConquest::mapPinRegion()
 	const Real base = (h > kMapFadeTo ? h : kMapFadeTo) * kMapMatch / screenW();
 	const Real zoom = 2.25f * half / (screenH() - 200.0f) / base;
 	m_mapZoom = zoom < 1.0f ? 1.0f : zoom;
+	m_mapZoomWant = 0.0f;
 	m_mapFollow = FALSE;
 	if (!m_towns.empty()) {
 		m_mapCx = m_towns[0].ax;
@@ -218,6 +311,7 @@ void GXConquest::mapLookAt(double ax, double ay)
 	Coord3D p;
 	m_host->conquestToWindow(ax, ay, -1.0e9f, &p);
 	TheTacticalView->lookAt(&p);
+	m_camWant = m_mapZoomWant = 0.0f;
 	const Real maxH = TheGlobalData->m_maxCameraHeight;
 	if (maxH > 1.0f) TheTacticalView->setZoom((kLookHeight < maxH ? kLookHeight : maxH) / maxH);
 	// the map keeps its view while the ground there comes (mapUpdate lets it go and follow the camera down after)
@@ -483,6 +577,7 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 			if (self->m_mapAlpha > 0.5f) {
 				// closing: the pin off, and the camera below the fade if it is up there
 				self->m_mapPinned = FALSE;
+				self->m_camWant = 0.0f;
 				const Real maxH = TheGlobalData->m_maxCameraHeight;
 				if (TheTacticalView->getHeightAboveGround() > kMapFadeFrom && maxH > 1.0f)
 					TheTacticalView->setZoom(kMapFadeFrom * 0.8f / maxH);
@@ -493,7 +588,10 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 		return TRUE;
 	}
 	if (type <= GameMessage::MSG_RAW_MOUSE_BEGIN || type >= GameMessage::MSG_RAW_MOUSE_END) return FALSE;
-	if (self->m_mapAlpha < 0.5f) return FALSE;		// mostly the game: its own
+	if (self->m_mapAlpha < 0.5f) {		// mostly the game: its own - but the wheel eased (camWheel)
+		if (type == GameMessage::MSG_RAW_MOUSE_WHEEL && msg->getArgumentCount() >= 2) return self->camWheel(msg->getArgument(1)->real);
+		return FALSE;
+	}
 	const ICoord2D at = msg->getArgument(0)->pixel;
 	self->m_mouseX = at.x;
 	self->m_mouseY = at.y;
@@ -547,24 +645,29 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 			const Real h = TheTacticalView->getHeightAboveGround();
 			const Real half = (Real)(self->m_settings.conquestRegionKm > 0 ? self->m_settings.conquestRegionKm : 15) * 4000.0f;
 			const Real maxZoom = 3.0f * half / screenH() / (kMapFadeTo * kMapMatch / screenW());
+			// (the height the camera is going to, while the wheel's last notches ease it there)
+			const Real camTo = self->m_camWant > 0.0f ? self->m_camWant : h;
+			const Real zoomNow = self->m_mapZoomWant > 0.0f ? self->m_mapZoomWant : self->m_mapZoom;
 			if (spin < 0.0f) {		// toward the user: out
-				if (!self->m_mapPinned && h < kMapFadeTo && h < maxH * 0.97f) return FALSE;		// the camera rises first
-				self->m_mapZoom *= 1.2f;
-				if (self->m_mapZoom > maxZoom) self->m_mapZoom = maxZoom < 1.0f ? 1.0f : maxZoom;
+				if (!self->m_mapPinned && camTo < kMapFadeTo * 0.999f && h < maxH * 0.97f) return self->camWheel(spin);		// the camera rises first
+				Real z = zoomNow * powf(1.2f, -spin);
+				if (z > maxZoom) z = maxZoom < 1.0f ? 1.0f : maxZoom;
+				self->m_mapZoomWant = z;
 				return TRUE;
 			}
 			if (spin > 0.0f) {		// in
-				if (self->m_mapZoom > 1.001f) {
-					self->m_mapZoom /= 1.2f;
-					if (self->m_mapZoom < 1.0f) self->m_mapZoom = 1.0f;
+				if (zoomNow > 1.001f) {
+					Real z = zoomNow / powf(1.2f, spin);
+					self->m_mapZoomWant = z < 1.0f ? 1.0f : z;
 					return TRUE;
 				}
 				if (self->m_mapPinned) {		// the pin off: the camera takes the wheel from here (down: the map fades)
 					self->m_mapPinned = FALSE;
+					self->m_camWant = 0.0f;
 					if (h < kMapFadeTo && maxH > 1.0f) TheTacticalView->setZoom(kMapFadeTo / maxH);
 					return TRUE;
 				}
-				return FALSE;
+				return self->camWheel(spin);
 			}
 			return TRUE;
 		}
