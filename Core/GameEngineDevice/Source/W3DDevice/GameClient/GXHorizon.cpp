@@ -48,6 +48,8 @@
 #include "GameClient/Display.h"			// the cloud passage (drawCloudPassage)
 #include "GameClient/Image.h"
 #include "GameClient/View.h"
+#include "GameLogic/TerrainLogic.h"		// the clouds' shadows on the window's ground (drawGroundShadows)
+#include "W3DDevice/GameClient/W3DWater.h"	// the sky box over the far view (drawFarView)
 #include "d3dx8math.h"
 
 #if defined(__APPLE__)
@@ -1179,6 +1181,7 @@ static Real s_deckGround = 0.0f;
 static Bool s_deckGroundSet = FALSE;
 static Real s_veil = 0.0f, s_veilH = 0.0f;			// drawClouds -> drawCloudPassage: how much of the eye is in a cloud
 static UnsignedInt s_veilRgb = 0x00E6EBF0u;
+static Real s_cloudUpm = 4.0f;		// world units a metre (setClouds)
 static const Bool s_cloudsOff = getenv("ZHE_CLOUDS") != nullptr && getenv("ZHE_CLOUDS")[0] == '0';
 
 static inline Real smooth01(Real e0, Real e1, Real x)
@@ -1256,7 +1259,7 @@ static CloudSet *makeCloudSet(const CloudParams &p)
 	for (Int w = 0; w < 4; ++w) fillLattice(warp[w], warpPer[w], seed);
 	// the cover: the field's threshold and the width of its edge (few ~20 % of the sky, scattered ~40 %, overcast ~90 %)
 	// (a power near 1: round domes - a low one makes mesas whose slices stack into contour lines at the edge)
-	const Real c = p.cover == 1 ? 0.64f : p.cover == 2 ? 0.58f : 0.42f;
+	const Real c = p.cover == 1 ? 0.585f : p.cover == 2 ? 0.54f : 0.42f;		// (the owner: few was too thin)
 	const Real width = p.cover == 3 ? 0.30f : 0.26f;
 	const Real power = p.cover == 3 ? 0.70f : 0.95f;
 	std::vector<float> &T = set->thick;
@@ -1323,7 +1326,7 @@ static CloudSet *makeCloudSet(const CloudParams &p)
 				Real t = 0.0f;
 				for (Int j = 0; j < f; ++j) for (Int i = 0; i < f; ++i) t += T[(size_t)(y * f + j) * S + x * f + i];
 				t /= (Real)(f * f);
-				const Real shade = 1.0f - 0.5f * smooth01(0.02f, 0.4f, t);
+				const Real shade = 1.0f - 0.45f * smooth01(0.0f, 0.22f, t);		// a thin cloud shades too
 				img[(size_t)y * s + x] = 0xFF000000u | packRgb(shade, shade, shade * 1.02f);
 			}
 		set->shadow = cloudMips(img, s);
@@ -1481,6 +1484,7 @@ void setClouds(Int cover, const Look &look, Real unitsPerMetre)
 	fprintf(stderr, "[WORLD] clouds: %s\n", s_cloudCover == 0 ? "clear" : s_cloudCover == 1 ? "few" : s_cloudCover == 2 ? "scattered" : "overcast");
 	if (s_cloudCover == 0 || s_cloudsOff) return;
 	const Real upm = unitsPerMetre > 0.0f ? unitsPerMetre : 4.0f;
+	s_cloudUpm = upm;
 	CloudParams p;
 	p.cover = s_cloudCover;
 	Real sun[3] = { 0.40f, 0.30f, 0.87f };
@@ -1508,12 +1512,170 @@ void setClouds(Int cover, const Look &look, Real unitsPerMetre)
 	s_cloudThread = std::thread(cloudThreadMain, p);
 }
 
+// ---- THE CLOUDS' SHADOWS ON THE WINDOW'S OWN GROUND
+// The streamed ground is drawn by the game's terrain shaders, which know no clouds. Over it, after the scene: a sheet of
+// kGroundGrid^2 vertices across the map's extent at the ground's height (each the highest of five samples round it) and
+// kGroundLiftM up, that multiplies what is under it by the shadow texture - depth-tested, so a hill in front hides it.
+// The heights are sampled a few rows a frame (a chunk that came in shows within a quarter of a second); a window shift
+// samples them all at once (the vertex points only: ~4,000 height lookups). Things taller than the lift stick out of it
+// in the sun (from up high: the tops of the tallest buildings).
+static const Int kGroundGrid = 65;
+static const Int kGroundRowsPerFrame = 4;
+static const Real kGroundLiftM = 15.0f;
+static DX8VertexBufferClass *s_gsVb = nullptr;
+static DX8IndexBufferClass *s_gsIb = nullptr;
+static std::vector<Real> s_gsZ;
+static Real s_gsX0 = 0.0f, s_gsY0 = 0.0f, s_gsX1 = 0.0f, s_gsY1 = 0.0f;
+static Int s_gsWinCx = 0x7FFFFFFF, s_gsWinCy = 0x7FFFFFFF;
+static Int s_gsRow = 0;
+static Bool s_gsDirty = TRUE;
+
+/** How much of the shadows the window's ground shows: none near it, all from ~750 m up (the RTS camera zoomed out),
+less as the far land takes over (it has its own). */
+static Real groundShadowAmount()
+{
+	if (s_aboveGround < 0.0f) return 0.0f;
+	return smooth01(1500.0f, 3000.0f, s_aboveGround) * (1.0f - s_farLast);
+}
+
+static void sampleGroundRow(Int j, Bool fine)
+{
+	const Int G = kGroundGrid;
+	const Real cw = (s_gsX1 - s_gsX0) / (G - 1), ch = (s_gsY1 - s_gsY0) / (G - 1);
+	const Real y = s_gsY0 + ch * j;
+	for (Int i = 0; i < G; ++i) {
+		const Real x = s_gsX0 + cw * i;
+		Real z = TheTerrainLogic->getGroundHeight(x, y);
+		if (fine) {
+			// the land between the vertices may rise over the line between them: the highest of it near the vertex
+			const Real hx = cw * 0.5f, hy = ch * 0.5f;
+			const Real more[4] = { TheTerrainLogic->getGroundHeight(x - hx, y), TheTerrainLogic->getGroundHeight(x + hx, y),
+				TheTerrainLogic->getGroundHeight(x, y - hy), TheTerrainLogic->getGroundHeight(x, y + hy) };
+			for (Int k = 0; k < 4; ++k) z = more[k] > z ? more[k] : z;
+		}
+		Real &old = s_gsZ[(size_t)j * G + i];
+		if (fabsf(z - old) > 0.5f) { old = z; s_gsDirty = TRUE; }
+	}
+}
+
+void drawGroundShadows(CameraClass &camera)
+{
+	(void)camera;
+	if (s_cloudsOff || !s_active || TheTerrainLogic == nullptr) return;
+	const Real amount = groundShadowAmount();
+	if (amount <= 0.004f) return;
+	Real su = 0.0f, ou = 0.0f, ov = 0.0f;
+	TextureClass *const tex = cloudShadowFor(su, ou, ov);
+	if (tex == nullptr) return;
+	Region3D ext;
+	TheTerrainLogic->getExtent(&ext);
+	if (ext.hi.x - ext.lo.x < 1.0f || ext.hi.y - ext.lo.y < 1.0f) return;
+	const Int G = kGroundGrid;
+	if (s_gsZ.size() != (size_t)G * G || ext.lo.x != s_gsX0 || ext.lo.y != s_gsY0 || ext.hi.x != s_gsX1 || ext.hi.y != s_gsY1 ||
+			s_winCx != s_gsWinCx || s_winCy != s_gsWinCy) {
+		s_gsX0 = ext.lo.x; s_gsY0 = ext.lo.y; s_gsX1 = ext.hi.x; s_gsY1 = ext.hi.y;
+		s_gsWinCx = s_winCx; s_gsWinCy = s_winCy;
+		s_gsZ.assign((size_t)G * G, -1.0e9f);
+		for (Int j = 0; j < G; ++j) sampleGroundRow(j, FALSE);
+		s_gsRow = 0;
+	} else {
+		for (Int r = 0; r < kGroundRowsPerFrame; ++r) { sampleGroundRow(s_gsRow, TRUE); s_gsRow = (s_gsRow + 1) % G; }
+	}
+	if (s_gsIb == nullptr) {
+		s_gsIb = NEW_REF(DX8IndexBufferClass, ((unsigned short)((G - 1) * (G - 1) * 6), DX8IndexBufferClass::USAGE_DEFAULT));
+		DX8IndexBufferClass::WriteLockClass lock(s_gsIb);
+		UnsignedShort *dst = lock.Get_Index_Array();
+		if (dst != nullptr)
+			for (Int j = 0; j < G - 1; ++j)
+				for (Int i = 0; i < G - 1; ++i) {
+					const UnsignedShort a = (UnsignedShort)(j * G + i), b = (UnsignedShort)(a + 1), c = (UnsignedShort)(a + G), d = (UnsignedShort)(a + G + 1);
+					*dst++ = a; *dst++ = b; *dst++ = d;
+					*dst++ = a; *dst++ = d; *dst++ = c;
+				}
+	}
+	if (s_gsVb == nullptr) {
+		s_gsVb = NEW_REF(DX8VertexBufferClass, (DX8_FVF_XYZDUV1, (unsigned short)(G * G), DX8VertexBufferClass::USAGE_DEFAULT));
+		s_gsDirty = TRUE;
+	}
+	if (s_gsVb == nullptr || s_gsIb == nullptr) return;
+	if (s_gsDirty) {
+		s_gsDirty = FALSE;
+		const Real lift = kGroundLiftM * s_cloudUpm;
+		DX8VertexBufferClass::WriteLockClass lock(s_gsVb);
+		VertexFormatXYZDUV1 *v = (VertexFormatXYZDUV1 *)lock.Get_Vertex_Array();
+		if (v != nullptr)
+			for (Int j = 0; j < G; ++j)
+				for (Int i = 0; i < G; ++i, ++v) {
+					v->x = s_gsX0 + (s_gsX1 - s_gsX0) * i / (G - 1);
+					v->y = s_gsY0 + (s_gsY1 - s_gsY0) * j / (G - 1);
+					v->z = s_gsZ[(size_t)j * G + i] + lift;
+					v->diffuse = 0xFFFFFFFFu;
+					v->u1 = v->x; v->v1 = v->y;		// the world position: the texture transform maps it as the far land's
+				}
+	}
+	TheDX8MeshRenderer.Flush();
+	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
+	DX8Wrapper::Set_Material(vmat);
+	REF_PTR_RELEASE(vmat);
+	// what is under it times the texel: dst * src (the src: the shade, toward white by how little of it is wanted)
+	ShaderClass shader = ShaderClass::_PresetMultiplicativeShader;
+	shader.Set_Texturing(ShaderClass::TEXTURING_ENABLE);
+	shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
+	shader.Set_Depth_Compare(ShaderClass::PASS_LEQUAL);
+	shader.Set_Depth_Mask(ShaderClass::DEPTH_WRITE_DISABLE);
+	shader.Set_Fog_Func(ShaderClass::FOG_DISABLE);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD, Matrix3D(true));
+	DX8Wrapper::Set_Vertex_Buffer(s_gsVb);
+	DX8Wrapper::Set_Index_Buffer(s_gsIb, 0);
+	DX8Wrapper::Set_Shader(shader);
+	DX8Wrapper::Set_Texture(0, tex);
+	DX8Wrapper::Set_Texture(1, nullptr);
+	DX8Wrapper::Apply_Render_State_Changes();
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
+	// the factor: alpha = how much, colour = what is left white (1 - how much): shade * a + (1 - a)
+	const UnsignedInt a8 = (UnsignedInt)(clamp01(amount) * 255.0f + 0.5f), rest = 255u - a8;
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, (a8 << 24) | (rest << 16) | (rest << 8) | rest);
+	D3DXMATRIX m;
+	memset(&m, 0, sizeof(m));
+	m._11 = su; m._22 = su; m._31 = ou; m._32 = ov; m._33 = 1.0f; m._44 = 1.0f;		// a 2-element coordinate's translation row
+	DX8Wrapper::_Set_DX8_Transform(D3DTS_TEXTURE0, *(const Matrix4x4 *)&m);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | 0);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG2, D3DTA_TFACTOR | D3DTA_ALPHAREPLICATE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_ADD);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLORARG1, D3DTA_CURRENT);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLORARG2, D3DTA_TFACTOR);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAARG1, D3DTA_CURRENT);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+	DX8Wrapper::Draw_Triangles(0, (unsigned short)((G - 1) * (G - 1) * 2), 0, (unsigned short)(G * G));
+	// nothing of it stays for the next pass
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+	DX8Wrapper::Set_Texture(0, nullptr);
+	ShaderClass::Invalidate();
+	DX8Wrapper::Invalidate_Cached_Render_States();
+}
+
 static TextureClass *cloudShadowFor(Real &su, Real &ou, Real &ov)
 {
-	if (s_cloudsOff || !s_active || s_cloudCover <= 0 || !s_cloudReady || s_shadowTex == nullptr || s_farLast <= 0.02f) return nullptr;
+	if (s_cloudsOff || !s_active || s_cloudCover <= 0 || !s_cloudReady || s_shadowTex == nullptr) return nullptr;
+	if (s_farLast <= 0.02f && groundShadowAmount() <= 0.02f) return nullptr;		// near the ground: none (the owner)
 	const CloudParams &p = s_shown;
-	// a ground point is under the cloud toward the sun from it, the deck's lower third up
-	const Real sz = p.sun[2] > 0.2f ? p.sun[2] : 0.2f;
+	// a ground point is under the cloud toward the sun from it, the deck's lower third up (a low sun as ~20 degrees:
+	// the shadow stays within ~2.7 deck heights of its cloud, in sight with it)
+	const Real sz = p.sun[2] > 0.35f ? p.sun[2] : 0.35f;
 	const Real up = p.baseUnits + 0.3f * p.thickUnits;
 	double wx, wy, secs;
 	cloudWind(wx, wy, secs);
@@ -1535,15 +1697,36 @@ void drawClouds(CameraClass &camera)
 	if (s_deckVb == nullptr || s_deckIb == nullptr) return;
 	const CloudParams &p = s_shown;
 	const Vector3 eye = camera.Get_Position();
-	// the ground under the eye, eased (a hill passing under does not lift the deck; a jump snaps it)
+	// the deck's ground: the window's mean ground, eased (27/11/2026, the owner: the clouds jumped while zooming out - it was
+	// the eye's height less the view's "height above ground", which is not the eye's and changes with the zoom and the
+	// pitch). Sampled 9 x 9 over the map, again every 2 s (chunks coming in) and at once on a window shift.
 	{
-		static std::chrono::steady_clock::time_point s_last;
+		static std::chrono::steady_clock::time_point s_last, s_lastSample;
+		static Real s_ground = 0.0f;
+		static Bool s_groundOk = FALSE;
+		static Int s_groundWinCx = 0x7FFFFFFF, s_groundWinCy = 0x7FFFFFFF;
 		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
 		Real dt = s_last.time_since_epoch().count() != 0 ? std::chrono::duration<Real>(now - s_last).count() : 1.0f;
 		s_last = now;
 		dt = dt < 0.0f ? 0.0f : dt > 1.0f ? 1.0f : dt;
-		const Real ground = eye.Z - s_aboveGround;
-		if (!s_deckGroundSet || fabsf(ground - s_deckGround) > p.baseUnits * 0.5f) s_deckGround = ground;
+		const Bool shifted = s_winCx != s_groundWinCx || s_winCy != s_groundWinCy;
+		if (TheTerrainLogic != nullptr && (shifted || !s_groundOk || std::chrono::duration<Real>(now - s_lastSample).count() > 2.0f)) {
+			Region3D ext;
+			TheTerrainLogic->getExtent(&ext);
+			if (ext.hi.x - ext.lo.x > 1.0f && ext.hi.y - ext.lo.y > 1.0f) {
+				Real sum = 0.0f;
+				for (Int j = 0; j < 9; ++j)
+					for (Int i = 0; i < 9; ++i)
+						sum += TheTerrainLogic->getGroundHeight(ext.lo.x + (ext.hi.x - ext.lo.x) * (i + 0.5f) / 9.0f,
+							ext.lo.y + (ext.hi.y - ext.lo.y) * (j + 0.5f) / 9.0f);
+				s_ground = sum / 81.0f;
+				s_groundOk = TRUE;
+			}
+			s_lastSample = now;
+			s_groundWinCx = s_winCx; s_groundWinCy = s_winCy;
+		}
+		const Real ground = s_groundOk ? s_ground : eye.Z - s_aboveGround;
+		if (!s_deckGroundSet) s_deckGround = ground;
 		else s_deckGround += (ground - s_deckGround) * (1.0f - expf(-dt / 4.0f));
 		s_deckGroundSet = TRUE;
 	}
@@ -1691,15 +1874,21 @@ void drawClouds(CameraClass &camera)
 
 void drawCloudPassage()
 {
-	// the eye in a cloud (drawClouds measured it this frame; taken, so a frame without the deck shows none)
-	const Real cover = s_veil;
-	const Real t = clamp01(s_veilH);
+	// two reasons for it, the more of them: the swap of the window for the far land (27/11/2026, the owner: it hides it -
+	// thickest halfway through the fade, none at its ends; sin^0.6 closes in early and opens late), and the eye in a cloud
+	// of the deck (drawClouds measured it this frame; taken, so a frame without the deck shows none)
+	const Real veil = s_veil;
 	s_veil = 0.0f;
+	const Real fade = s_active ? s_farLast : 0.0f;
+	const Real passage = fade > 0.001f && fade < 0.999f ? powf(sinf(fade * 3.14159265f), 0.6f) : 0.0f;
+	const Bool byPassage = passage >= veil;
+	const Real cover = byPassage ? passage : veil;
+	const Real t = byPassage ? fade : clamp01(s_veilH);
 	if (s_cloudsOff || cover <= 0.004f || TheDisplay == nullptr || TheTacticalView == nullptr) return;
 	if (!makeClouds()) return;
 	const Int W = (Int)TheDisplay->getWidth(), H = (Int)TheDisplay->getHeight();
 	// the white of the cloud's inside, under the layers
-	TheDisplay->drawFillRect(0, 0, W, H, ((UnsignedInt)(cover * 0.7f * 255.0f) << 24) | (s_veilRgb & 0x00FFFFFFu));
+	TheDisplay->drawFillRect(0, 0, W, H, ((UnsignedInt)(cover * (byPassage ? 0.55f : 0.7f) * 255.0f) << 24) | (s_veilRgb & 0x00FFFFFFu));
 	const Coord3D cam = TheTacticalView->getPosition();
 	for (Int layer = 0; layer < 2; ++layer) {
 		// a layer's tile grows as the camera rises (t): the clouds come at the eye and pass it
@@ -1777,7 +1966,34 @@ void drawFarView(CameraClass &camera)
 	// the haze's colour behind it all (the sky's place), the depth cleared for the levels' far-depth test
 	const Vector3 haze(((s_hazeRgb >> 16) & 255) / 255.0f, ((s_hazeRgb >> 8) & 255) / 255.0f, (s_hazeRgb & 255) / 255.0f);
 	DX8Wrapper::Clear(true, true, s_hazeOn ? haze : Vector3(0.55f, 0.62f, 0.70f), 0.0f, 1.0f, 0);
+	// 27/11/2026 (the owner): the game's own sky, as over the near view (the water object draws it in the scene, which is
+	// not drawn here): at the far depth, the land over it
+	// the eye over the land, and the Earth's horizon that far below the eye's level (the far land's own curve)
+	const Real eyeH = s_deckGroundSet ? camera.Get_Position().Z - s_deckGround : (s_aboveGround > 0.0f ? s_aboveGround : 0.0f);
+	const Real earthR = s_deckEarthR > 1.0f ? s_deckEarthR : 6371000.0f * s_cloudUpm;
+	const Real dip = eyeH > 0.0f ? acosf(earthR / (earthR + eyeH)) : 0.0f;
+	if (TheWaterRenderObj != nullptr) {
+		RenderInfoClass rinfo(camera);
+		TheWaterRenderObj->renderSkyBox(rinfo, dip);
+		TheDX8MeshRenderer.Flush();
+		DX8Wrapper::Apply_Render_State_Changes();
+		ShaderClass::Invalidate();
+		DX8Wrapper::Invalidate_Cached_Render_States();
+		camera.Apply();
+	}
+	// 27/11/2026 (the owner): the haze up here too. The scene, which sets the fog, is not drawn: set here, for the far land
+	// and the deck, off after. Gentle: it starts below the eye (the land under it stays clear), all haze a little past the
+	// visibility - the far land and the horizon go into the sky's colour.
+	// (the owner: the land far off was a grey wall) high up the air is clearer: from the near view's haze at the swap to
+	// six times as far from ~5 km up - the mountains 100 km off stand faint in it
+	if (s_hazeOn) {
+		const Real k = smooth01(kFarViewFull, kFarViewFull * 2.0f, s_aboveGround);
+		const Real start = (eyeH > 0.0f ? eyeH : 0.0f) * 0.7f * k;
+		DX8Wrapper::Set_Fog(true, haze, start, start + s_hazeEnd * (1.0f + 5.0f * k));
+	}
 	drawAfterScene(camera);
+	drawClouds(camera);
+	if (s_hazeOn) DX8Wrapper::Set_Fog(false, haze, 0.0f, 1.0f);
 }
 
 void setHaze(Bool on, UnsignedInt rgb, Real visibilityUnits)

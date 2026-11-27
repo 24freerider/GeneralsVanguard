@@ -374,7 +374,7 @@ static void settingsFromEnvironment()
 		s_settings.zombieAreaMetres = atoi(v);
 	// ZHE_CLOUDCOVER=clear|few|scattered|overcast (ZHE_CLOUDS=0 turns the clouds off in the renderer itself)
 	if ((v = getenv("ZHE_CLOUDCOVER")) != nullptr && v[0] != '\0')
-		s_settings.clouds = v[0] == 'c' || v[0] == '0' ? 0 : v[0] == 'f' || v[0] == '1' ? 1 : v[0] == 'o' || v[0] == '3' ? 3 : 2;
+		s_settings.clouds = v[0] == 'c' || v[0] == '0' ? 0 : v[0] == 'f' || v[0] == '1' ? 1 : v[0] == 'o' || v[0] == '3' ? 3 : v[0] == 's' || v[0] == '2' ? 2 : 1;
 	// ZHE_HAZE=off|<0..100>: the haze off, or on at that strength
 	if ((v = getenv("ZHE_HAZE")) != nullptr && v[0] != '\0')
 	{

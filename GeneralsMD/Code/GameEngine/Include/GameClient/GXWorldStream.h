@@ -103,7 +103,7 @@ struct GXWorldSettings
 	Int conquestEnemyCap;	///< the enemy's units in the game at once (50..1000)
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
-		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65), clouds(CLOUDS_SCATTERED),
+		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65), clouds(CLOUDS_FEW),
 		traffic(TRUE), ambience(TRUE), zombieDifficulty(Z_NORMAL), zombieAreaMetres(1000), nukeFree(FALSE),
 		conquestMode(FALSE), conquestArmy(ARMY_USA), conquestEnemy(ENEMY_GLA), conquestDifficulty(Z_NORMAL),
 		conquestStart(START_BASE), conquestRegionKm(15), conquestCounter(TRUE), conquestEnemyCap(200) {}

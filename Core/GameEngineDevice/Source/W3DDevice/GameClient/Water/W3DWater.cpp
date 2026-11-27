@@ -2015,6 +2015,24 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 			break;
 	}
 
+	renderSkyBox(rinfo);
+
+	//Clean up after any pixel shaders.
+	//Force render state apply so that the null texture gets applied to D3D, thus releasing shroud reference count.
+	DX8Wrapper::Apply_Render_State_Changes();
+	DX8Wrapper::Invalidate_Cached_Render_States();
+
+	if (m_waterTrackSystem)
+		m_waterTrackSystem->flush(rinfo);
+
+//	renderWaterMesh();
+//	renderWaterWave();
+}
+
+// ZeroHourEarth 27/11/2026: the sky box, out of Render so World Exploration's far view (GXHorizon::drawFarView: the scene
+// is not drawn there) can draw the same sky over its land
+void WaterRenderObjClass::renderSkyBox(RenderInfoClass & rinfo, Real dip)
+{
 	const Bool scriptSky = TheGlobalData && TheGlobalData->m_drawSkyBox;
 	if (m_skyBox && TheGlobalData && (scriptSky || (skyAlwaysOn() && !s_scriptSkyOff && !skyDrawIsDeferred(m_skyBox))))
 	{
@@ -2133,6 +2151,9 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 				skyVp.min_z = 1.0f;
 				skyVp.max_z = 1.0f;
 				Renderer::Set_Viewport(skyVp);
+				// the far view's dip: the box lowered so its horizon (on its faces, ~0.65 of its sphere out) is that far down
+				if (dip > 0.0f)
+					pos.Z -= m_skyBox->Get_Bounding_Sphere().Radius * 0.65f * tanf(dip);
 				m_skyBox->Set_Position(pos);
 				m_skyBox->Render(rinfo);
 				TheDX8MeshRenderer.Flush();
@@ -2145,17 +2166,6 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 			}
 		}
 	}
-
-	//Clean up after any pixel shaders.
-	//Force render state apply so that the null texture gets applied to D3D, thus releasing shroud reference count.
-	DX8Wrapper::Apply_Render_State_Changes();
-	DX8Wrapper::Invalidate_Cached_Render_States();
-
-	if (m_waterTrackSystem)
-		m_waterTrackSystem->flush(rinfo);
-
-//	renderWaterMesh();
-//	renderWaterWave();
 }
 
 //-------------------------------------------------------------------------------------------------

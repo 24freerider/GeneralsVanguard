@@ -2665,8 +2665,7 @@ void W3DView::draw()
 	if (gxFarView >= 1.0f)
 	{
 		skipRender = true;
-		GXHorizon::drawFarView(*m_3DCamera);
-		GXHorizon::drawClouds(*m_3DCamera);		// ZeroHourEarth 27/11/2026: the cloud deck over the far land
+		GXHorizon::drawFarView(*m_3DCamera);		// the far land, the cloud deck over it (ZeroHourEarth 27/11/2026), in the haze
 	}
 
 	if (!skipRender)
@@ -2694,7 +2693,10 @@ void W3DView::draw()
 		W3DDisplay::m_3DScene->doRender( m_3DCamera );
 		// GeneralsX @feature ZeroHourEarth: World Exploration's far land, where the scene drew nothing (GXHorizon.h)
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+		{
+			GXHorizon::drawGroundShadows(*m_3DCamera);		// ZeroHourEarth 27/11/2026: the clouds' shadows on the window
 			GXHorizon::drawAfterScene(*m_3DCamera);
+		}
 		if (gxFarView > 0.0f)
 			GXHorizon::drawFarViewOver(*m_3DCamera, gxFarView);
 		// ZeroHourEarth 27/11/2026: the cloud deck, over the scene and the far land

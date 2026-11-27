@@ -88,6 +88,9 @@ namespace GXHorizon
 	/// The deck, after the tactical view's scene and the far land (W3DView::drawView): under it, at the far depth (only
 	/// where nothing was drawn); in or over it, over everything. ZHE_CLOUDS=0: none.
 	void drawClouds(CameraClass &camera);
+	/// The clouds' shadows on the window's own ground (its terrain shaders know no clouds): a sheet over it that darkens
+	/// what is under it. After the tactical view's scene, before the far land; from ~750 m up (zoomed out).
+	void drawGroundShadows(CameraClass &camera);
 	/// Inside a cloud: its white over the screen (how much: where the eye is in the cloud field). 2D, after the 3D view,
 	/// under the HUD (GXWorldStream::drawOverlay).
 	void drawCloudPassage();
