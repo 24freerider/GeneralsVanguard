@@ -137,12 +137,28 @@ Real GXConquest::mapScale() const
 /** The wheel over the game, in the conquest: the camera's height eased to where the notches ask (the stock wheel jumps a
 tenth of the height a notch - through the tilt into the map that showed as a stutter). The same 10 % a notch as
 LookAtXlat's; notches in a row add up. Option/Alt + wheel (the tilt) stays the game's. */
+/** ZeroHourEarth 27/11/2026: the wheel turned fast goes further - a notch within 0.25 s of the last one is worth 1.35x
+the one before it (at most 2.2 notches); a pause brings it back to one. From the whole region down into the game took
+~40 notches. */
+static Real wheelBoost()
+{
+	static std::chrono::steady_clock::time_point s_last;
+	static Real s_boost = 1.0f;
+	const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+	const Bool quick = s_last.time_since_epoch().count() != 0 && now - s_last < std::chrono::milliseconds(250);
+	s_boost = quick ? (s_boost * 1.35f > 2.2f ? 2.2f : s_boost * 1.35f) : 1.0f;
+	s_last = now;
+	return s_boost;
+}
+
 Bool GXConquest::camWheel(Real spin)
 {
 	if (TheTacticalView == nullptr || spin == 0.0f || (TheKeyboard != nullptr && TheKeyboard->isAlt())) return FALSE;
 	const Real h = TheTacticalView->getHeightAboveGround();
 	if (h <= 1.0f) return FALSE;
-	Real want = (m_camWant > 0.0f ? m_camWant : h) * powf(1.1f, -spin);
+	// 10 % a notch near the ground (as the game's own wheel), 25 % high up (half the map's fade and above)
+	const Real step = h > kMapFadeFrom * 0.5f ? 1.25f : 1.1f;
+	Real want = (m_camWant > 0.0f ? m_camWant : h) * powf(step, -spin * wheelBoost());
 	// out: the camera stops where the map is fully up (the wheel zooms the map from there)
 	if (spin < 0.0f && want > kMapFadeTo && h <= kMapFadeTo * 1.001f) want = kMapFadeTo;
 	m_camWant = want;
@@ -276,7 +292,9 @@ void GXConquest::mapUpdate()
 		Coord3D there;
 		const Bool ready = m_host->conquestToWindow(m_mapHoldX, m_mapHoldY, 700.0f, &there) &&
 			m_host->conquestGroundReady(m_mapHoldX, m_mapHoldY, 700.0f);
-		if (ready || TheGameLogic->getFrame() - m_mapHoldSince > 12 * kSecond) {
+		// (27/11/2026: 12 -> 30 s - the window moves on its middle now, so this is reached only where the server is slow;
+		// before, the 12 s let the camera down onto empty flat land)
+		if (ready || TheGameLogic->getFrame() - m_mapHoldSince > 30 * kSecond) {
 			m_mapHold = FALSE;
 			m_mapZoom = 1.0f;		// down with the camera now
 			m_mapZoomWant = 0.0f;
@@ -693,7 +711,7 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 			const Real zoomNow = self->m_mapZoomWant > 0.0f ? self->m_mapZoomWant : self->m_mapZoom;
 			if (spin < 0.0f) {		// toward the user: out
 				if (!self->m_mapPinned && camTo < kMapFadeTo * 0.999f && h < maxH * 0.97f) return self->camWheel(spin);		// the camera rises first
-				Real z = zoomNow * powf(1.2f, -spin);
+				Real z = zoomNow * powf(1.3f, -spin * wheelBoost());		// (27/11/2026: 1.2 -> 1.3 a notch, faster spun)
 				if (z > maxZoom) z = maxZoom < 1.0f ? 1.0f : maxZoom;
 				self->m_mapZoomWant = z;
 				self->m_zoomAnchorX = at.x;		// the place under the cursor stays under it
@@ -703,7 +721,7 @@ Bool GXConquest::mapInput(const GameMessage *msg)
 			}
 			if (spin > 0.0f) {		// in
 				if (zoomNow > 1.001f) {
-					Real z = zoomNow / powf(1.2f, spin);
+					Real z = zoomNow / powf(1.3f, spin * wheelBoost());
 					self->m_mapZoomWant = z < 1.0f ? 1.0f : z;
 					self->m_zoomAnchorX = at.x;
 					self->m_zoomAnchorY = at.y;

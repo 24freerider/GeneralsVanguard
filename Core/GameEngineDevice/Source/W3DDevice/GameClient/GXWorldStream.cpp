@@ -181,6 +181,8 @@ const Real kStartCameraHeight = 560.0f;	// world units above the ground (1 unit 
 const Real kRtsCameraHeight = 900.0f;		// the RTS / free camera's start
 const Real kShiftHysteresis = 0.1f;			// of a chunk: the centre must be this far past the middle chunk's edge
 const double kRoadDebounce = 0.25;			// s between road rebuilds for late chunks
+const double kRoadDebounceBurst = 1.0;	// the same while more than 40 of the window's chunks are still to come
+const double kTerrainBatch = 0.25;			// s: late chunks' drawn terrain gathered this long (or 6 of them) per rebuild
 const double kRadarInterval = 0.25;			// s between radar rebuilds for late chunks (at most 4 a second)
 const Real kFreeCameraMaxHeight = 8000.0f;
 const Real kWorldMaxCameraHeight = 4500.0f;	// the camera's ceiling in the world: over the district map's 3600 (GXConquestMap)
@@ -224,6 +226,8 @@ const double kCreateBudgetMs = 2.0;
 // ZeroHourEarth 27/11/2026: 25 -> 51 (8 km). 41 (6.4 km) and 51 need the pathfinder's 24-bit zones (AIPathfind.h);
 // a shift there costs about 2.7x / 4x the 4 km window's
 const Int kMaxWindow = 51;
+// a jump (the district map's click) moves the window once the chunks within this many of its new middle are in
+const Int kJumpRing = 4;
 // the zombie run: a shift of 6 chunks (~1 km), and none while more than kZombieFightCount zombies are within
 // kZombieFightRadius of the camera (unless it is at the window's very edge)
 const Int kZombieShiftStep = 6;
@@ -713,6 +717,9 @@ private:
 	Bool wanted(const ChunkKey &key, double now);	///< neither here nor parked nor asked for recently
 	void parkChunk(Chunk *c);
 	Bool stripReady(Int dcx, Int dcy);				///< every chunk a shift by (dcx, dcy) brings in is in memory (asks for the rest)
+	Bool jumpCentreReady(Int dcx, Int dcy);				///< the middle kJumpRing chunks of the window a jump by (dcx, dcy) brings are in
+	double m_jumpAskedAt = 0.0;								///< the jump under way was first wanted at (wsNow), 0: none
+	void flattenMissing();										///< after a jump: the window's chunks not come yet, flat at the middle's height
 	void updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Bool readyS);
 	// ---- the big window (kBigWindow)
 	Bool bigWindow() const { return m_window >= kBigWindow; }
@@ -945,6 +952,7 @@ private:
 	void updateHorizon();										///< the window moved far from a grid (or it is missing / incomplete): ask again
 	// the drawn terrain: the cells written since it was last told (applyTerrain), and whether all of it must be rebuilt
 	std::vector<IRegion2D> m_terrainCells;
+	double m_terrainBatchSince = 0.0;					///< late chunks' drawn terrain waiting since (wsNow), 0: none
 	Bool m_terrainAll = FALSE;
 	Int m_partialTerrain = 0, m_fullTerrain = 0;	///< counters for the log
 	// ZHE_FPSLOG: where the last logic frame's time went (ms), for the [ZHEHITCH] line of a slow frame
@@ -1219,6 +1227,56 @@ Bool GXWorldStream::stripReady(Int dcx, Int dcy)
 		}
 	}
 	return ready;
+}
+
+/** A JUMP needs the middle of its new window only: the chunks within kJumpRing of the new middle (9 x 9). */
+Bool GXWorldStream::jumpCentreReady(Int dcx, Int dcy)
+{
+	const Int mid = m_window / 2;
+	const Int cx = m_winCx + dcx + mid, cy = m_winCy + dcy + mid;
+	const Int r = kJumpRing < mid ? kJumpRing : mid;
+	for (Int y = cy - r; y <= cy + r; ++y) {
+		for (Int x = cx - r; x <= cx + r; ++x) {
+			const ChunkKey key = { x, y };
+			if (!haveChunk(key)) return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/** After a jump on its middle only: the window's chunks that have not come yet hold the old edge's ground stretched (the
+scroll fills with the nearest row) - a flat plain at another height, cliffs against the new ground. They are set flat at
+the middle's mean height until each comes (applyTerrain writes it over, as a late chunk). */
+void GXWorldStream::flattenMissing()
+{
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	if (map == nullptr) return;
+	const Int mid = m_window / 2;
+	const ChunkKey centre = { m_winCx + mid, m_winCy + mid };
+	std::map<ChunkKey, Chunk *>::const_iterator ci = m_chunks.find(centre);
+	if (ci == m_chunks.end() || ci->second->heights.empty()) return;
+	double sum = 0.0;
+	for (size_t k = 0; k < ci->second->heights.size(); ++k) sum += ci->second->heights[k];
+	const Real z = (Real)(sum / (double)ci->second->heights.size());
+	const std::vector<Real> flat((size_t)m_n * m_n, z);
+	Int flattened = 0;
+	for (Int cy = m_winCy; cy < m_winCy + m_window; ++cy) {
+		for (Int cx = m_winCx; cx < m_winCx + m_window; ++cx) {
+			const ChunkKey key = { cx, cy };
+			std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.find(key);
+			if (it != m_chunks.end() && it->second->applied) continue;
+			const Int x0 = (cx - m_winCx) * m_n, y0 = (cy - m_winCy) * m_n;
+			map->streamWriteHeights(x0, y0, m_n, m_n, flat.data());
+			map->streamRecomputeCliffs(x0 - 1, y0 - 1, x0 + m_n, y0 + m_n);
+			IRegion2D cells;
+			cells.lo.x = x0 - 3; cells.lo.y = y0 - 3;
+			cells.hi.x = x0 + m_n + 2; cells.hi.y = y0 + m_n + 2;
+			m_terrainCells.push_back(cells);
+			++flattened;
+		}
+	}
+	if (flattened > 0) m_terrainDirty = TRUE;
+	wsLog("jump: %d chunk(s) not come yet, flat at %.0f until they do", flattened, z);
 }
 
 /** Hold the camera inside the window on a side whose next strip has not come yet: it slows down past the shift
@@ -1702,6 +1760,9 @@ kIncompleteRetry seconds while it is in memory; the full one replaces it (replac
 void GXWorldStream::retryIncomplete()
 {
 	if (!m_connected) return;
+	// ZeroHourEarth 27/11/2026: not while a jump waits for its new window - the old one's full versions would take the
+	// server's workers from it (they are made again from scratch once Overpass has answered)
+	if (m_jumpAskedAt > 0.0) return;
 	const double now = wsNow();
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
@@ -6097,12 +6158,22 @@ void GXWorldStream::logicUpdateBody()
 	m_cost.fullPaths = paths;
 	const double c3 = wsNow();
 	if (late || paths || m_terrainDirty) {
-		terrainChanged(paths);
+		// ZeroHourEarth 27/11/2026: late chunks only (no shift, no pathfinder): their drawn terrain gathered for up to
+		// kTerrainBatch s or 6 chunks (a whole rebuild past 8), one rebuild instead of one a chunk while the window fills
+		const Bool lateOnly = !paths && !m_terrainAll && m_terrainCells.size() < 6;
+		if (m_terrainBatchSince <= 0.0) m_terrainBatchSince = now;
+		if (!lateOnly || now - m_terrainBatchSince >= kTerrainBatch) {
+			terrainChanged(paths);
+			m_terrainBatchSince = 0.0;
+		}
 	}
 	const double c4 = wsNow();
 	m_cost.terrain = (c4 - c3) * 1000.0;
 	if (late) {
-		if (!m_roadsDirty) m_roadDue = m_lastRoadBuild + kRoadDebounce;
+		// ZeroHourEarth 27/11/2026: while the window fills in a burst (after a jump on its middle: hundreds of chunks), the
+		// roads are rebuilt once a second, not four times (20-60 ms each: 2.5 s of the frames after one jump)
+		const Bool burst = m_window * m_window - windowChunksPresent() > 40;
+		if (!m_roadsDirty) m_roadDue = m_lastRoadBuild + (burst ? kRoadDebounceBurst : kRoadDebounce);
 		m_roadsDirty = TRUE;
 		m_radarDirty = TRUE;
 	}
@@ -6221,10 +6292,20 @@ void GXWorldStream::logicUpdateBody()
 		const Int jx = jfx - mid, jy = jfy - mid;
 		const Bool jumping = abs(jx) > m_window || abs(jy) > m_window;
 		if (jumping) {
-			if (stripReady(jx, jy)) {
-				wsLog("jump: the window moves %d,%d chunks at once", jx, jy);
+			// ZeroHourEarth 27/11/2026: the move waits for the new window's MIDDLE only (kJumpRing, 9 x 9 chunks), not
+			// all of it (625 at 4 km, 2601 at 8 km: ~50 s where the region is not made ahead yet); the rest comes as late
+			// chunks, nearest the camera first, flat meanwhile (flattenMissing). stripReady still asks for all of it.
+			const Bool all = stripReady(jx, jy);
+			if (all || jumpCentreReady(jx, jy)) {
+				if (m_jumpAskedAt <= 0.0) m_jumpAskedAt = wsNow();
+				wsLog("jump: the window moves %d,%d chunks at once (%s, %.1f s after it was asked for)", jx, jy,
+					all ? "all of it in" : "its middle in", wsNow() - m_jumpAskedAt);
+				m_jumpAskedAt = 0.0;
 				shiftWorld(jx, jy);
+				if (!all) flattenMissing();
 				focusPoint(&focus, &heading);
+			} else if (m_jumpAskedAt <= 0.0) {
+				m_jumpAskedAt = wsNow();
 			}
 		} else if (bigWindow()) {
 			// the big window: nothing moves while the camera is more than kEdgeMargin chunks from every edge; past that,
