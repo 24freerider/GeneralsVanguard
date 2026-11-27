@@ -33,6 +33,8 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/ThingTemplate.h"
+#include "Common/ThingFactory.h"
+#include "Common/Team.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
@@ -117,6 +119,7 @@ struct WeaponArt
 {
 	Image *image = nullptr;
 	Real w = 0.0f, h = 0.0f, muzzleX = 0.0f, muzzleY = 0.0f;
+	Real cropX = 0.0f, cropY = 0.0f, frameW = 0.0f, frameH = 0.0f;	///< its place in the first person's whole view (0: none)
 	Bool tried = FALSE;
 };
 std::map<std::string, WeaponArt> s_art;
@@ -192,8 +195,10 @@ WeaponArt *weaponArt(const char *name)
 		const char *p = (const char *)list.data();
 		while (p != nullptr && *p != 0) {
 			char n[32] = { 0 };
-			float mx = 0.0f, my = 0.0f;
-			if (sscanf(p, "%31s %f %f", n, &mx, &my) == 3 && strcmp(n, name) == 0) { a.muzzleX = mx; a.muzzleY = my; }
+			float cx = 0.0f, cy = 0.0f, cw = 0.0f, ch = 0.0f, fw = 0.0f, fh = 0.0f, mx = 0.0f, my = 0.0f;
+			if (sscanf(p, "%31s %f %f %f %f %f %f %f %f", n, &cx, &cy, &cw, &ch, &fw, &fh, &mx, &my) == 9 && strcmp(n, name) == 0) {
+				a.cropX = cx; a.cropY = cy; a.frameW = fw; a.frameH = fh; a.muzzleX = mx; a.muzzleY = my;
+			}
 			p = strchr(p, '\n');
 			if (p != nullptr) ++p;
 		}
@@ -202,16 +207,38 @@ WeaponArt *weaponArt(const char *name)
 	return &a;
 }
 
-/** The weapon an infantryman's side carries in the first person. */
+/** The weapon an infantryman carries in the first person (tools/render_viewmodels.py): by what he is - a sniper, a
+rocket soldier, a gunner, a pistol man - and his side's look. nullptr: nothing in his hands (a hacker, a worker). */
+Bool nameHas(const char *n, const char *part)
+{
+	for (const char *p = n; *p != 0; ++p) {
+		const char *a = p, *b = part;
+		while (*a != 0 && *b != 0 && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
+		if (*b == 0) return TRUE;
+	}
+	return FALSE;
+}
+
 const char *weaponFor(const Object *u)
 {
 	const char *n = u != nullptr && u->getTemplate() != nullptr ? u->getTemplate()->getName().str() : "";
-	if (strstr(n, "GLA") != nullptr) return "ak47";
-	if (strstr(n, "China") != nullptr) return "qbz95";
-	return "m4";
+	const Bool gla = nameHas(n, "GLA"), china = nameHas(n, "China"), usa = nameHas(n, "America");
+	if (nameHas(n, "Hacker") || nameHas(n, "BlackLotus") || nameHas(n, "Worker") || nameHas(n, "Terrorist")) return nullptr;
+	if (nameHas(n, "Pathfinder")) return "sniper_usa";
+	if (nameHas(n, "Jarmen") || nameHas(n, "Sniper")) return usa ? "sniper_usa" : "svd_gla";
+	if (nameHas(n, "MissileDefender")) return "launcher_usa";
+	if (nameHas(n, "TankHunter")) return "launcher_china";
+	if (nameHas(n, "TunnelDefender") || nameHas(n, "RPG") || nameHas(n, "Rocket")) return china ? "launcher_china" : usa ? "launcher_usa" : "rpg7_gla";
+	if (nameHas(n, "MiniGun")) return "minigun_china";
+	if (nameHas(n, "Hijacker") || nameHas(n, "Saboteur") || nameHas(n, "Pilot") || nameHas(n, "Pistol") || nameHas(n, "Agent"))
+		return usa ? "pistol_usa" : "pistol_gla";
+	if (nameHas(n, "AngryMob") && !nameHas(n, "AK")) return nullptr;		// rocks and bottles: empty hands for now
+	if (gla) return "ak47_gla";
+	if (china) return "qbz95_china";
+	if (usa) return "m4_usa";
+	return "ak47_gla";
 }
 }
-
 Bool GXUnitView::barrelView(const Object *u) const
 {
 	return u != nullptr && u->isKindOf(KINDOF_VEHICLE) && !u->isKindOf(KINDOF_AIRCRAFT);
@@ -400,7 +427,7 @@ void GXUnitView::steer(Real dt)
 		}
 		if (m->pos.x != cx || m->pos.y != cy) TheMouse->setPosition(cx, cy);
 		m_lookPrimed = TRUE;
-	} else if (m != nullptr && w > 1.0f && h > 1.0f && TheGameEngine != nullptr && TheGameEngine->isActive()) {
+	} else if (!s_test && m != nullptr && w > 1.0f && h > 1.0f && TheGameEngine != nullptr && TheGameEngine->isActive()) {
 		const Real nx = ((Real)m->pos.x - w * 0.5f) / (w * 0.5f), ny = ((Real)m->pos.y - h * 0.5f) / (h * 0.5f);
 		const Real slow = m_zoom ? 0.35f : 1.0f;		// aiming through the zoom: finer
 		m_yaw -= edgeRate(nx, kDeadX) * kTurnRate * slow * dt;
@@ -478,6 +505,9 @@ Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 	}
 	*dir = f;
 	*fov = self->m_fov;
+	self->m_eyePos = *eyeAt;		// the sight's ray (the shots go along it)
+	self->m_eyeDir = f;
+	self->m_eyeValid = TRUE;
 	return TRUE;
 }
 
@@ -493,6 +523,22 @@ void GXUnitView::update()
 		s_testSecond = (Real)since / (Real)LOGICFRAMES_PER_SECOND;
 		const Player *me = ThePlayerList != nullptr ? ThePlayerList->getLocalPlayer() : nullptr;
 		if (since == 15 * LOGICFRAMES_PER_SECOND && m_mode == OFF) {
+			// ZHE_UNITVIEW_UNIT=<template>: that unit made beside the player's first one, and taken
+			const char *make = getenv("ZHE_UNITVIEW_UNIT");
+			if (make != nullptr && *make != 0 && TheThingFactory != nullptr && me != nullptr) {
+				const ThingTemplate *t = TheThingFactory->findTemplate(AsciiString(make));
+				Object *beside = nullptr;
+				for (Object *o = TheGameLogic->getFirstObject(); o != nullptr && beside == nullptr; o = o->getNextObject())
+					if (o->getControllingPlayer() == me && !o->isKindOf(KINDOF_STRUCTURE) && o->getAIUpdateInterface() != nullptr) beside = o;
+				if (t != nullptr && beside != nullptr) {
+					Object *made = TheThingFactory->newObject(t, const_cast<Player *>(me)->getDefaultTeam());
+					Coord3D p = *beside->getPosition();
+					p.x += 30.0f;
+					made->setPosition(&p);
+					setMode(THIRD, made);
+					fprintf(stderr, "[WORLD] unit view: test - third person on %s (made)\n", make);
+				}
+			}
 			// an infantryman first (the weapon's picture), else anything armed
 			for (Int pass = 0; pass < 2 && m_mode == OFF; ++pass) {
 				for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
@@ -554,15 +600,47 @@ void GXUnitView::update()
 	// so the unit keeps walking or driving (an order would stop it to aim); a turret is turned there too
 	if (m_firing && TheTacticalView != nullptr && TheMouse != nullptr) {
 		ICoord2D at = TheMouse->getMouseStatus()->pos;
-		if (m_looking && TheDisplay != nullptr) { at.x = TheDisplay->getWidth() / 2; at.y = TheDisplay->getHeight() / 2; }
+		if ((m_looking || s_test) && TheDisplay != nullptr) { at.x = TheDisplay->getWidth() / 2; at.y = TheDisplay->getHeight() / 2; }
 		Drawable *d = TheTacticalView->pickDrawable(&at, TRUE, (PickType)(PICK_TYPE_SELECTABLE | PICK_TYPE_FORCEATTACKABLE));
 		Object *target = d != nullptr ? d->getObject() : nullptr;
 		if (target == u || (target != nullptr && target->isEffectivelyDead())) target = nullptr;
 		Coord3D aim;
 		Bool haveAim = FALSE;
-		if (target != nullptr) { aim = *target->getPosition(); haveAim = TRUE; }
-		else haveAim = TheTacticalView->screenToTerrain(&at, &aim);
 		Weapon *w = u->getCurrentWeapon();
+		if (target != nullptr) {
+			aim = *target->getPosition();
+			haveAim = TRUE;
+		} else if (m_eyeValid && w != nullptr && TheDisplay != nullptr) {
+			// along the sight's ray as far as the weapon reaches from the unit - the ground where the ray meets it first,
+			// else the point in the air at full reach (a rocket fired level flies level, not into the grass at its feet)
+			const Real range = w->getAttackRange(u);
+			const Real ex = m_eyePos.x - pos.x, ey = m_eyePos.y - pos.y;
+			const Real reach = range + sqrtf(ex * ex + ey * ey);
+			// the ray through the sight (the middle, or the free cursor): the view's direction turned by its place on the screen
+			const Real sw = (Real)TheDisplay->getWidth(), sh = (Real)TheDisplay->getHeight();
+			const Real nx = ((Real)at.x - sw * 0.5f) / (sw * 0.5f), ny = ((Real)at.y - sh * 0.5f) / (sh * 0.5f);
+			const Real tx = tanf(m_fov * 0.5f), ty = tx * sh / sw;
+			Coord3D f = m_eyeDir, right, up;
+			right.x = f.y; right.y = -f.x; right.z = 0.0f;
+			const Real rl = sqrtf(right.x * right.x + right.y * right.y);
+			if (rl > 1.0e-4f) { right.x /= rl; right.y /= rl; }
+			up.x = right.y * f.z - right.z * f.y; up.y = right.z * f.x - right.x * f.z; up.z = right.x * f.y - right.y * f.x;
+			Coord3D ray = { f.x + right.x * nx * tx - up.x * ny * ty, f.y + right.y * nx * tx - up.y * ny * ty, f.z + right.z * nx * tx - up.z * ny * ty };
+			const Real rlen = sqrtf(ray.x * ray.x + ray.y * ray.y + ray.z * ray.z);
+			if (rlen > 1.0e-4f) { ray.x /= rlen; ray.y /= rlen; ray.z /= rlen; }
+			aim = m_eyePos;
+			for (Real t = 0.0f; t <= reach; t += 8.0f) {
+				Coord3D p = { m_eyePos.x + ray.x * t, m_eyePos.y + ray.y * t, m_eyePos.z + ray.z * t };
+				const Real ground = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(p.x, p.y) : p.z - 1.0f;
+				aim = p;
+				if (p.z <= ground) { aim.z = ground; break; }
+				const Real dx = p.x - pos.x, dy = p.y - pos.y;
+				if (dx * dx + dy * dy > range * range) break;		// out of the weapon's reach: there, in the air
+			}
+			haveAim = TRUE;
+		} else {
+			haveAim = TheTacticalView->screenToTerrain(&at, &aim);
+		}
 		if (haveAim && w != nullptr) {
 			const WhichTurretType tur = ai->getWhichTurretForCurWeapon();
 			if (tur != TURRET_INVALID) {
@@ -570,20 +648,30 @@ void GXUnitView::update()
 				else ai->setTurretTargetPosition(tur, &aim);
 				m_turretAimed = TRUE;
 			}
+			if (s_test && frame % 15 == 0)
+				fprintf(stderr, "[WORLD] unit view: test fire - target %s, aim %.0f,%.0f,%.0f (unit %.0f,%.0f,%.0f), status %d, range %.0f, weapon %s\n",
+					target != nullptr ? target->getTemplate()->getName().str() : "-", aim.x, aim.y, aim.z, pos.x, pos.y, pos.z, (Int)w->getStatus(),
+					w->getAttackRange(u), w->getName().str());
 			if (w->getStatus() == READY_TO_FIRE) {
 				const Real range = w->getAttackRange(u);
 				const Real dx = aim.x - pos.x, dy = aim.y - pos.y, dist = sqrtf(dx * dx + dy * dy);
 				if (target != nullptr && dist <= range * 1.05f) {
-					if (w->fireWeapon(u, target)) onShot(u, target);
+					w->fireWeapon(u, target);		// (its answer: whether the clip was reloaded after the shot)
+					onShot(u, target);
 				} else if (dist > 1.0f) {
 					// out of reach (or the ground): at the point along the aim as far as it reaches
 					Coord3D shot = aim;
 					if (dist > range) {
+						// along the line to it (its height in proportion: not dropped onto the ground there)
 						shot.x = pos.x + dx / dist * range;
 						shot.y = pos.y + dy / dist * range;
-						shot.z = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(shot.x, shot.y) : aim.z;
+						shot.z = pos.z + (aim.z - pos.z) * range / dist;
+						const Real ground = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(shot.x, shot.y) : shot.z;
+						if (shot.z < ground) shot.z = ground;
 					}
-					if (w->fireWeapon(u, &shot)) onShot(u, nullptr);
+					w->fireWeapon(u, &shot);		// (its answer: whether the clip was reloaded after the shot)
+					onShot(u, nullptr);
+					if (s_test) fprintf(stderr, "[WORLD] unit view: test fire - fired at %.0f,%.0f,%.0f\n", shot.x, shot.y, shot.z);
 				}
 			}
 		}
@@ -642,27 +730,32 @@ void GXUnitView::drawHud()
 	// THE WEAPON (an infantryman's first person): its side's rifle low on the right, swaying with the walk, kicked back by
 	// each shot, its muzzle flashing
 	if (m_mode == FIRST && u != nullptr && u->isKindOf(KINDOF_INFANTRY)) {
-		WeaponArt *a = weaponArt(weaponFor(u));
+		const char *carried = weaponFor(u);
+		WeaponArt *a = carried != nullptr ? weaponArt(carried) : nullptr;
 		if (a != nullptr) {
 			if (m_moving) m_bob += dt * 9.0f;
 			const Real sway = m_moving ? 1.0f : 0.25f;
 			const Real since = (Real)(now - m_shotAt);
 			const Real recoil = since < 0.12f ? 1.0f - since / 0.12f : 0.0f;
-			const Real scale = (Real)sw * (m_zoom ? 0.50f : 0.62f) / a->w;		// through the zoom: pulled in, smaller
+			// the picture is its place in the first person's whole view (rendered at the game's field of view), the view's
+			// width the screen's and its bottom the screen's; through the zoom it comes in towards the middle
+			const Real frameW = a->frameW > 1.0f ? a->frameW : a->w, frameH = a->frameH > 1.0f ? a->frameH : a->h;
+			const Real scale = (Real)sw / frameW;
+			const Real top = (Real)sh - frameH * scale;
+			const Real dx = sinf(m_bob) * 9.0f * sway + recoil * 10.0f - (m_zoom ? (Real)sw * 0.10f : 0.0f);
+			const Real dy = fabsf(cosf(m_bob)) * 8.0f * sway + recoil * 18.0f + (m_zoom ? (Real)sh * 0.03f : 0.0f);
+			const Real x0 = a->cropX * scale + dx, y0 = top + a->cropY * scale + dy;
 			const Real w = a->w * scale, h = a->h * scale;
-			const Real x0 = (Real)sw - w * (m_zoom ? 0.78f : 0.90f) + sinf(m_bob) * 9.0f * sway + recoil * 14.0f;
-			const Real y0 = (Real)sh - h * 0.98f + fabsf(cosf(m_bob)) * 8.0f * sway + recoil * 22.0f;
 			TheDisplay->drawImage(a->image, (Int)x0, (Int)y0, (Int)(x0 + w), (Int)(y0 + h));
 			if (since < 0.06f) {
 				WeaponArt *f = weaponArt("flash");
 				if (f != nullptr) {
-					const Real fs = w * 0.16f, fx = x0 + a->muzzleX * scale, fy = y0 + a->muzzleY * scale;
+					const Real fs = (Real)sw * 0.05f, fx = a->muzzleX * scale + dx, fy = top + a->muzzleY * scale + dy;
 					TheDisplay->drawImage(f->image, (Int)(fx - fs), (Int)(fy - fs), (Int)(fx + fs), (Int)(fy + fs));
 				}
 			}
 		}
-	}
-	// THE SIGHT: four bars round a gap that opens moving and firing and closes aiming still (and through the zoom)
+	}	// THE SIGHT: four bars round a gap that opens moving and firing and closes aiming still (and through the zoom)
 	ICoord2D at = TheMouse->getMouseStatus()->pos;
 	if (m_looking) { at.x = sw / 2; at.y = sh / 2; }		// mouselook: the middle
 	const Real rest = (m_zoom ? 3.0f : 6.0f) + (m_moving ? 7.0f : 0.0f);

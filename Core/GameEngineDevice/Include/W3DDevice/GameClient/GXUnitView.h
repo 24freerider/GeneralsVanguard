@@ -70,6 +70,8 @@ private:
 	DisplayString *m_ammo = nullptr;
 	Bool barrelView(const Object *u) const;
 	void onShot(Object *u, Object *target);	///< a shot went: the recoil, the spread, a hit watched for	///< a vehicle's first person: from behind its turret, its gun in view
+	Coord3D m_eyePos = { 0.0f, 0.0f, 0.0f }, m_eyeDir = { 1.0f, 0.0f, 0.0f };	///< the sight's ray, as last drawn
+	Bool m_eyeValid = FALSE;
 	Bool m_turretAimed = FALSE;						///< its turret was turned to the sight (let go with the button)
 	Real m_flyHeight = 0.0f;							///< an aircraft's height, Space / C (0: its own)
 	Bool m_looking = FALSE;								///< mouselook: the cursor hidden, back in the middle every draw
