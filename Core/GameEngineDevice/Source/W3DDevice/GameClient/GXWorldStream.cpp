@@ -57,6 +57,9 @@
 
 #include "W3DDevice/GameClient/GXWorldStreamNet.h"
 #include "W3DDevice/GameClient/GXHorizon.h"
+#if defined(__APPLE__)
+#include <TargetConditionals.h>		// TARGET_OS_IPHONE: the iPad's smaller satellite pictures
+#endif
 #include "W3DDevice/GameClient/GXConquest.h"
 #include "W3DDevice/GameClient/GXUnitView.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
@@ -162,17 +165,26 @@ namespace
 
 enum
 {
+	M_SATELLITE = 15, R_SATELLITE = 113,		// protocol 10: the horizon's satellite picture (worldserver/satellite.py)
 	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10, M_REGION = 11,
 	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_REGION = 109,
 	R_REGIONMAP = 110, R_PREBAKE = 111, R_SITES = 112, R_ERROR = 199
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 9;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail; 9: SITES (worldserver/server.py)
+const unsigned int kProtocol = 10;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail; 9: SITES; 10: SATELLITE (worldserver/server.py)
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
-const Int kHorizonStep[3] = { 32, 128, 512 };				// 80 m, 320 m, 1.28 km
-const Int kHorizonSamples[3] = { 129, 129, 65 };			// ~5 km, ~20 km, ~41 km each way
+// 27/11/2026: level 0 every 16 cells (40 m) on 255 samples (the most a 16-bit index reaches), was 32 on 129
+const Int kHorizonStep[3] = { 16, 128, 512 };				// 40 m, 320 m, 1.28 km
+const Int kHorizonSamples[3] = { 255, 129, 65 };			// ~5 km, ~20 km, ~41 km each way
+// the satellite picture of each level (protocol 10), px a side: ~5 m, ~20 m, ~80 m a pixel (32 + 16 + 4 MB of
+// textures with their mips); iPad: half (8 + 4 + 1 MB... a quarter of the memory)
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+const Int kSatelliteSize[3] = { 1024, 1024, 512 };
+#else
+const Int kSatelliteSize[3] = { 2048, 2048, 1024 };
+#endif
 const Int kHorizonRecentre[3] = { 8, 24, 64 };
 const double kHorizonRetry = 30.0;			// s: an incomplete grid (land cover still coming) or one never answered is asked again
 const char *const kVehicle = "AmericaVehicleHumvee";
@@ -940,6 +952,12 @@ private:
 	// THE HORIZON (GXHorizon): the grid of each level asked for round chunk (m_farCx, m_farCy), its request, its state
 	unsigned int m_serverProtocol = 0;
 	unsigned int m_farRid[GXHorizon::LEVELS] = {};		///< the request on its way (0: none)
+	// the satellite picture of each level's grid (protocol 10): asked for the grid it is for; again later if incomplete
+	unsigned int m_satRid[GXHorizon::LEVELS] = {};
+	Int m_satCx[GXHorizon::LEVELS] = {}, m_satCy[GXHorizon::LEVELS] = {};
+	Bool m_satHave[GXHorizon::LEVELS] = {};				///< a complete picture came for (m_satCx, m_satCy)
+	double m_satAskedAt[GXHorizon::LEVELS] = {};
+	void askSatellite(Int level, Int ccx, Int ccy);
 	Bool m_farAsked[GXHorizon::LEVELS] = {};
 	Bool m_farComplete[GXHorizon::LEVELS] = {};
 	Int m_farCx[GXHorizon::LEVELS] = {}, m_farCy[GXHorizon::LEVELS] = {};
@@ -1107,6 +1125,7 @@ private:
 	Bool m_keyFreeCam = FALSE, m_keyOverlay = FALSE;
 	// overlay
 	std::vector<DisplayString *> m_overlayLines;
+	DisplayString *m_satCredit = nullptr;			///< the satellite pictures' attribution (drawOverlay)
 };
 
 GXWorldStreamInterface *TheWorldStream = nullptr;
@@ -1384,6 +1403,14 @@ void GXWorldStream::threadMain()
 				// parse and prepare its roads here too: the game thread only places what is ready
 				m.chunk = parseChunk(m.body);
 				std::string().swap(m.body);
+			} else if (m.type == R_SATELLITE && length >= 6 + 19) {
+				// the horizon's satellite picture, inflated here: body = its 15-byte head + the RGB rows
+				unsigned int rawSize = 0;
+				memcpy(&rawSize, frame.data() + 6 + 15, 4);
+				if (rawSize == 0 || rawSize > (48u << 20)) break;
+				m.body.assign(frame.data() + 6, 15);
+				m.body.resize(15 + (size_t)rawSize);
+				if (!GXWorldInflate((const unsigned char *)frame.data() + 6 + 19, length - 6 - 19, (unsigned char *)&m.body[15], rawSize)) break;
 			} else if (m.type == R_FARTERRAIN && length >= 6 + 17) {
 				// the horizon's grid, inflated here too: body = its 13-byte head + f32 heights + u8 cover
 				unsigned int rawSize = 0;
@@ -1460,7 +1487,7 @@ void GXWorldStream::handle(const Message &m)
 	case R_HELLO_OK:
 		m_serverProtocol = r.get<unsigned int>();
 		wsLog("connected to the world server (protocol %u)", m_serverProtocol);
-		for (Int l = 0; l < GXHorizon::LEVELS; ++l) m_farRid[l] = 0;		// a new server: nothing of the horizon is on its way
+		for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farRid[l] = 0; m_satRid[l] = 0; m_satHave[l] = FALSE; m_satAskedAt[l] = 0.0; }		// a new server: nothing of the horizon is on its way
 		if (m_active && m_hasSession) {
 			// the server restarted under a running game: open the same place again, the grid is the same
 			Writer w;
@@ -1573,6 +1600,25 @@ void GXWorldStream::handle(const Message &m)
 		GXHorizon::submit(level, ccx, ccy, step, n, heights.data(), raw + cells * 4, m_horizonLook);
 		wsLog("horizon level %d: %dx%d every %d cell(s) round chunk %d,%d%s", level, n, n, step, ccx, ccy,
 			complete ? "" : " (land cover still coming: asked again later)");
+		askSatellite(level, ccx, ccy);
+		break;
+	}
+
+	case R_SATELLITE: {
+		const Int ccx = r.get<int>(), ccy = r.get<int>();
+		const Int step = r.get<unsigned short>(), n = r.get<unsigned short>(), size = r.get<unsigned short>();
+		const Bool complete = r.get<unsigned char>() != 0;
+		Int level = -1;
+		for (Int l = 0; l < GXHorizon::LEVELS; ++l) {
+			if (m.rid == m_satRid[l] && step == kHorizonStep[l]) level = l;
+		}
+		const unsigned char *rgb = r.raw((size_t)size * size * 3);
+		if (level < 0 || !r.ok || rgb == nullptr || !m_active) break;
+		m_satRid[level] = 0;
+		m_satHave[level] = complete && ccx == m_satCx[level] && ccy == m_satCy[level];
+		GXHorizon::submitSatellite(level, ccx, ccy, step, n, size, rgb);
+		wsLog("horizon level %d: satellite %dx%d round chunk %d,%d%s", level, size, size, ccx, ccy,
+			complete ? "" : " (tiles missing: asked again later)");
 		break;
 	}
 
@@ -2681,6 +2727,26 @@ void GXWorldStream::applyHaze()
 
 /** Ask for a level's grid round the window's middle when there is none, when the window has moved more than
 kHorizonRecentre chunks from it, or when it came incomplete (land cover still on its way) or never came. */
+/** The satellite picture of a level's grid (protocol 10), unless it is here or on its way; an incomplete one again after
+kHorizonRetry. ZHE_SATELLITE=0: never asked. */
+void GXWorldStream::askSatellite(Int level, Int ccx, Int ccy)
+{
+	static const Bool s_off = getenv("ZHE_SATELLITE") != nullptr && getenv("ZHE_SATELLITE")[0] == '0';
+	if (s_off || m_serverProtocol < 10 || level < 0 || level >= GXHorizon::LEVELS || !m_connected) return;
+	const double now = wsNow();
+	const Bool same = ccx == m_satCx[level] && ccy == m_satCy[level];
+	if (same && (m_satHave[level] || (m_satRid[level] != 0 && now - m_satAskedAt[level] < 2.0 * kHorizonRetry) ||
+			now - m_satAskedAt[level] < kHorizonRetry)) return;
+	Writer w;
+	w.put<int>(ccx); w.put<int>(ccy);
+	w.put<unsigned short>((unsigned short)kHorizonStep[level]); w.put<unsigned short>((unsigned short)kHorizonSamples[level]);
+	w.put<unsigned short>((unsigned short)kSatelliteSize[level]);
+	m_satRid[level] = sendMessage(M_SATELLITE, w.b);
+	m_satCx[level] = ccx; m_satCy[level] = ccy;
+	m_satHave[level] = FALSE;
+	m_satAskedAt[level] = now;
+}
+
 void GXWorldStream::updateHorizon()
 {
 	const Bool on = horizonWanted() && m_active;
@@ -2690,6 +2756,8 @@ void GXWorldStream::updateHorizon()
 	const Int midCx = m_winCx + m_window / 2, midCy = m_winCy + m_window / 2;
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) {
 		const Int step = kHorizonStep[l];
+		// its satellite picture: a grid that came and has none yet (or an incomplete one, again after a while)
+		if (m_farAsked[l] && m_farRid[l] == 0) askSatellite(l, m_farCx[l], m_farCy[l]);
 		// the grid's middle on its own lattice (a chunk corner that is a whole number of steps from the grid's origin),
 		// so the samples of two grids of a level fall on the same places
 		const Int lattice = step > m_n ? step / m_n : 1;
@@ -3785,7 +3853,7 @@ void GXWorldStream::onMapLoaded()
 	GXHorizon::reset();
 	GXHorizon::setWindow(m_n * MAP_XY_FACTOR, m_n, m_winCx, m_winCy);
 	makeHorizonLook(map);
-	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; }
+	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; m_satRid[l] = 0; m_satHave[l] = FALSE; m_satAskedAt[l] = 0.0; }
 	updateHorizon();
 	applyHaze();
 
@@ -5841,7 +5909,7 @@ void GXWorldStream::onGameEnded()
 	GXHorizon::setActive(FALSE);
 	GXHorizon::reset();
 	GXHorizon::setHaze(FALSE, 0, 1.0f);		// the next game (a skirmish too) draws without fog, as it always did
-	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; }
+	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; m_satRid[l] = 0; m_satHave[l] = FALSE; m_satAskedAt[l] = 0.0; }
 	if (TheTerrainRenderObject != nullptr) {
 		TheTerrainRenderObject->streamSetRoads(nullptr, -1);	// the next map draws its own roads
 	}
@@ -6540,6 +6608,18 @@ void GXWorldStream::drawOverlay()
 	if (m_active) drawZombieHud();
 	if (m_active) m_conquest.drawHud(m_settings.debugOverlay);
 	if (m_active) m_unitView.drawHud();
+	// the satellite pictures' licence (CC BY-NC-SA 4.0) asks for their attribution where they are shown
+	if (m_active && GXHorizon::satelliteShown() && TheDisplay != nullptr && TheDisplayStringManager != nullptr && TheFontLibrary != nullptr) {
+		if (m_satCredit == nullptr) {
+			m_satCredit = TheDisplayStringManager->newDisplayString();
+			if (m_satCredit != nullptr) {
+				m_satCredit->setFont(TheFontLibrary->getFont(AsciiString("Arial"), 10, FALSE));
+				m_satCredit->setText(UnicodeString(L"Horizon imagery: Sentinel-2 cloudless 2023 by EOX (s2maps.eu), modified Copernicus Sentinel data, CC BY-NC-SA 4.0"));
+			}
+		}
+		if (m_satCredit != nullptr)
+			m_satCredit->draw(TheDisplay->getWidth() - m_satCredit->getWidth() - 10, 72, 0xC0FFFFFF, 0xC0000000);
+	}
 	if (!m_settings.debugOverlay || TheTacticalView == nullptr || TheDisplay == nullptr || TheTerrainLogic == nullptr) return;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	const Real size = m_window * chunkUnits;

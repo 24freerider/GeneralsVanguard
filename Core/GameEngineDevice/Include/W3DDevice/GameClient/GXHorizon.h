@@ -60,6 +60,11 @@ namespace GXHorizon
 	/// world z, rows south to north.
 	void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, const unsigned char *cover, const Look &look);
 	Bool has(Int level);						///< a mesh of that level is drawn (or on its way)
+	/// SATELLITE (ZeroHourEarth 27/11/2026; worldserver/satellite.py: Sentinel-2 cloudless 2023 by EOX, CC BY-NC-SA 4.0):
+	/// the picture of a level's grid from above, size x size RGB (a power of two), rows south to north, spanning the
+	/// grid's vertices exactly. Drawn over the level, lit by its own light, while the level's grid is that one.
+	void submitSatellite(Int level, Int ccx, Int ccy, Int step, Int n, Int size, const unsigned char *rgb);
+	Bool satelliteShown();					///< a picture is on the horizon now (its attribution is due on screen)
 	/// The tactical view, right after its scene (W3DView::drawView): at the far depth (viewport MinZ = MaxZ = 1), so only
 	/// where nothing was drawn. Not in the water's sky pass: the scene draws the water object only while its bounds are
 	/// in view, and the horizon is wanted in every view.

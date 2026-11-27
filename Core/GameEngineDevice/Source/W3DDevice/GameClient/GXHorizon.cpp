@@ -89,9 +89,31 @@ struct Grid
 };
 Grid s_grids[GXHorizon::LEVELS];
 
+/** SATELLITE (ZeroHourEarth 27/11/2026): a level's picture from above (worldserver/satellite.py: Sentinel-2 cloudless
+2023, CC BY-NC-SA 4.0), exactly over its grid; the worker makes its mip chain, the game thread uploads it. */
+struct SatJob
+{
+	unsigned int serial;
+	Int level, ccx, ccy, step, n, size;
+	std::vector<unsigned char> rgb;		///< size * size * 3, rows south to north
+};
+struct SatBuilt
+{
+	unsigned int serial;
+	Int level, ccx, ccy, step, n, size;
+	std::vector<std::vector<UnsignedInt> > mips;	///< 0xFFRRGGBB, level 0 size * size, then halves
+	std::vector<UnsignedInt> atVertex;					///< the picture at each grid vertex (n * n), for the edge band
+};
+
 struct Level
 {
 	DX8VertexBufferClass *vb = nullptr;
+	// the satellite picture (drawn when its grid is this level's: ccx, ccy, step, n)
+	TextureClass *sat = nullptr;
+	Int satCcx = 0, satCcy = 0, satStep = 0, satN = 0;
+	std::vector<UnsignedInt> satAtVertex;
+	std::vector<unsigned char> light;		///< the mesh's light at each vertex (its colour's alpha: half the brightness)
+	std::vector<UnsignedInt> coverColours;	///< the mesh's own colours (the land cover's, lit)
 	std::vector<DX8IndexBufferClass *> ib;		///< parts of at most kIndicesPerPart, drawn in order
 	std::vector<Int> ibCount;
 	Int ccx = 0, ccy = 0, step = 1, n = 0;
@@ -108,6 +130,8 @@ std::mutex s_lock;											// s_jobs, s_done, s_quit
 std::condition_variable s_wake;
 std::deque<Job *> s_jobs;
 std::deque<Built *> s_done;
+std::deque<SatJob *> s_satJobs;
+std::deque<SatBuilt *> s_satDone;
 Bool s_quit = FALSE;
 std::thread s_thread;
 unsigned int s_serial = 1;							// game thread; jobs and results carry the one they were made under
@@ -219,9 +243,13 @@ void buildVertices(const Job &job, std::vector<VertexFormatXYZDUV1> &out)
 			const Real b = base[k * 3 + 2] * clamp01(lb);
 			VertexFormatXYZDUV1 &v = out[k];
 			v.x = x; v.y = y; v.z = z;
-			v.diffuse = 0xFF000000u | ((UnsignedInt)(clamp01(r) * 255.0f + 0.5f) << 16) |
+			// ZeroHourEarth 27/11/2026: the alpha holds the light alone (half of it: drawn MODULATE2X with the satellite
+			// picture), the colour the land cover's lit (drawn without a picture); the horizon is drawn opaque
+			const Real light = clamp01((clamp01(lr) + clamp01(lg) + clamp01(lb)) / 3.0f * 0.5f);
+			v.diffuse = ((UnsignedInt)(light * 255.0f + 0.5f) << 24) | ((UnsignedInt)(clamp01(r) * 255.0f + 0.5f) << 16) |
 				((UnsignedInt)(clamp01(g) * 255.0f + 0.5f) << 8) | (UnsignedInt)(clamp01(b) * 255.0f + 0.5f);
-			v.u1 = 0.0f; v.v1 = 0.0f;
+			// the satellite picture spans the grid's vertices exactly (satellite.py), row 0 at the south
+			v.u1 = (Real)i / (Real)(n - 1); v.v1 = (Real)j / (Real)(n - 1);
 		}
 	}
 }
@@ -267,7 +295,11 @@ void bendOnto(const Grid &fine, const Grid &coarse, std::vector<VertexFormatXYZD
 			v.z = zc + (v.z - zc) * w;
 			Real own[3];
 			unpack(v.diffuse, own);
-			UnsignedInt packed = 0xFF000000u;
+			// the light (alpha) bent as the colour is
+			const Real la = (Real)(a.diffuse >> 24), lb = (Real)(b.diffuse >> 24), lc = (Real)(c.diffuse >> 24), ld = (Real)(d.diffuse >> 24);
+			const Real lCoarse = la * wa + lb * wb + lc * wc + ld * wd;
+			const Real lMixed = lCoarse + ((Real)(v.diffuse >> 24) - lCoarse) * w;
+			UnsignedInt packed = (UnsignedInt)(lMixed < 0.0f ? 0.0f : lMixed > 255.0f ? 255.0f : lMixed + 0.5f) << 24;
 			for (Int k = 0; k < 3; ++k) {
 				const Real cv = ca[k] * wa + cb[k] * wb + cc[k] * wc + cd[k] * wd;
 				const Real m = cv + (own[k] - cv) * w;
@@ -293,16 +325,75 @@ void emitLevel(Int level, double ms)
 	s_done.push_back(built);
 }
 
+/** A satellite picture's mip chain (2 x 2 box filter down to 1 x 1) and its colour at each grid vertex. The worker's. */
+SatBuilt *buildSat(const SatJob &job)
+{
+	SatBuilt *b = new SatBuilt;
+	b->serial = job.serial; b->level = job.level; b->ccx = job.ccx; b->ccy = job.ccy; b->step = job.step; b->n = job.n;
+	b->size = job.size;
+	const Int s0 = job.size;
+	b->mips.emplace_back((size_t)s0 * s0);
+	std::vector<UnsignedInt> &m0 = b->mips.back();
+	for (size_t k = 0; k < m0.size(); ++k) {
+		const unsigned char *p = &job.rgb[k * 3];
+		m0[k] = 0xFF000000u | ((UnsignedInt)p[0] << 16) | ((UnsignedInt)p[1] << 8) | p[2];
+	}
+	for (Int s = s0 / 2; s >= 1; s /= 2) {
+		const std::vector<UnsignedInt> &up = b->mips.back();
+		const Int su = s * 2;
+		std::vector<UnsignedInt> down((size_t)s * s);
+		for (Int y = 0; y < s; ++y) {
+			for (Int x = 0; x < s; ++x) {
+				const UnsignedInt q[4] = { up[(size_t)(2 * y) * su + 2 * x], up[(size_t)(2 * y) * su + 2 * x + 1],
+					up[(size_t)(2 * y + 1) * su + 2 * x], up[(size_t)(2 * y + 1) * su + 2 * x + 1] };
+				UnsignedInt r = 0, g = 0, bl = 0;
+				for (Int i = 0; i < 4; ++i) { r += (q[i] >> 16) & 255; g += (q[i] >> 8) & 255; bl += q[i] & 255; }
+				down[(size_t)y * s + x] = 0xFF000000u | ((r + 2) / 4 << 16) | ((g + 2) / 4 << 8) | ((bl + 2) / 4);
+			}
+		}
+		b->mips.push_back(std::move(down));
+	}
+	// at the vertices: vertex (i, j) is the picture's (i / (n - 1), j / (n - 1)) - from the mip about a step's size
+	const Int n = job.n;
+	if (n >= 2) {
+		Int lvl = 0;
+		while (lvl + 1 < (Int)b->mips.size() && (s0 >> (lvl + 1)) >= n) ++lvl;
+		const Int s = s0 >> lvl;
+		const std::vector<UnsignedInt> &m = b->mips[(size_t)lvl];
+		b->atVertex.resize((size_t)n * n);
+		for (Int j = 0; j < n; ++j) {
+			for (Int i = 0; i < n; ++i) {
+				const Int x = (Int)((Real)i / (n - 1) * (s - 1) + 0.5f), y = (Int)((Real)j / (n - 1) * (s - 1) + 0.5f);
+				b->atVertex[(size_t)j * n + i] = m[(size_t)y * s + x];
+			}
+		}
+	}
+	return b;
+}
+
 void workerMain()
 {
 	for (;;) {
 		Job *job = nullptr;
+		SatJob *sat = nullptr;
 		{
 			std::unique_lock<std::mutex> lock(s_lock);
-			s_wake.wait(lock, [] { return s_quit || !s_jobs.empty(); });
+			s_wake.wait(lock, [] { return s_quit || !s_jobs.empty() || !s_satJobs.empty(); });
 			if (s_quit) return;
-			job = s_jobs.front();
-			s_jobs.pop_front();
+			if (!s_jobs.empty()) {		// the meshes first: a picture waits for its grid anyway
+				job = s_jobs.front();
+				s_jobs.pop_front();
+			} else {
+				sat = s_satJobs.front();
+				s_satJobs.pop_front();
+			}
+		}
+		if (sat != nullptr) {
+			SatBuilt *built = buildSat(*sat);
+			delete sat;
+			std::lock_guard<std::mutex> lock(s_lock);
+			s_satDone.push_back(built);
+			continue;
 		}
 		const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
 		const Int level = job->level;
@@ -333,8 +424,12 @@ struct WorkerOwner
 		if (s_thread.joinable()) s_thread.join();
 		for (size_t i = 0; i < s_jobs.size(); ++i) delete s_jobs[i];
 		for (size_t i = 0; i < s_done.size(); ++i) delete s_done[i];
+		for (size_t i = 0; i < s_satJobs.size(); ++i) delete s_satJobs[i];
+		for (size_t i = 0; i < s_satDone.size(); ++i) delete s_satDone[i];
 		s_jobs.clear();
 		s_done.clear();
+		s_satJobs.clear();
+		s_satDone.clear();
 	}
 } s_workerOwner;
 
@@ -401,9 +496,83 @@ void fillEdgeColour(const Level &lv)
 	s_edgeColourReady = TRUE;
 }
 
+const Bool s_satOff = getenv("ZHE_SATELLITE") != nullptr && getenv("ZHE_SATELLITE")[0] == '0';	// test aid: the land cover's colours
+
+/** The level's satellite picture is for its present grid (ccx, ccy, step, n). */
+inline Bool satFits(const Level &lv)
+{
+	return lv.sat != nullptr && lv.ready && lv.satCcx == lv.ccx && lv.satCcy == lv.ccy && lv.satStep == lv.step && lv.satN == lv.n;
+}
+
+/** Level 0's edge band in the satellite's colours (lit as the mesh is) once both are there, else in the land cover's. */
+void refreshEdgeColour(Level &lv, const std::vector<UnsignedInt> &coverColours)
+{
+	if (&lv.colours != &coverColours) lv.colours = coverColours;
+	if (satFits(lv) && lv.satAtVertex.size() == lv.colours.size() && lv.light.size() == lv.colours.size()) {
+		for (size_t k = 0; k < lv.colours.size(); ++k) {
+			const UnsignedInt c = lv.satAtVertex[k];
+			const UnsignedInt l2 = (UnsignedInt)lv.light[k] * 2;		// MODULATE2X: light / 255 * 2
+			const UnsignedInt r = (((c >> 16) & 255) * l2 + 127) / 255, g = (((c >> 8) & 255) * l2 + 127) / 255, b = ((c & 255) * l2 + 127) / 255;
+			lv.colours[k] = 0xFF000000u | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
+		}
+	}
+	fillEdgeColour(lv);
+}
+
+/** Finished satellite pictures into textures, their whole mip chain (the game thread). */
+void collectSat()
+{
+	std::deque<SatBuilt *> done;
+	{
+		std::lock_guard<std::mutex> lock(s_lock);
+		done.swap(s_satDone);
+	}
+	for (size_t q = 0; q < done.size(); ++q) {
+		SatBuilt *b = done[q];
+		if (b->serial == s_serial && b->level >= 0 && b->level < GXHorizon::LEVELS && !b->mips.empty()) {
+			Level &lv = s_levels[b->level];
+			const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+			TextureClass *t = NEW_REF(TextureClass, ((unsigned)b->size, (unsigned)b->size, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_ALL,
+				TextureClass::POOL_MANAGED, false, false));
+			Bool ok = t != nullptr;
+			unsigned int written = 0;
+			// every level the texture has (Get_Mip_Level_Count says 0 for MIP_LEVELS_ALL here: asked level by level)
+			for (unsigned int m = 0; ok && m < b->mips.size(); ++m) {
+				SurfaceClass *surf = t->Get_Surface_Level(m);
+				if (surf == nullptr) { ok = m > 0; break; }
+				++written;
+				const Int s = b->size >> m;
+				int pitch = 0;
+				unsigned char *bits = (unsigned char *)surf->Lock(&pitch);
+				if (bits != nullptr) {
+					for (Int y = 0; y < s; ++y) memcpy(bits + (size_t)y * pitch, &b->mips[m][(size_t)y * s], (size_t)s * 4);
+					surf->Unlock();
+				} else {
+					ok = FALSE;
+				}
+				REF_PTR_RELEASE(surf);
+			}
+			if (ok) {
+				REF_PTR_RELEASE(lv.sat);
+				lv.sat = t;
+				t = nullptr;
+				lv.satCcx = b->ccx; lv.satCcy = b->ccy; lv.satStep = b->step; lv.satN = b->n;
+				lv.satAtVertex.swap(b->atVertex);
+				if (b->level == 0 && lv.ready) refreshEdgeColour(lv, lv.coverColours);
+			}
+			REF_PTR_RELEASE(t);
+			fprintf(stderr, "[WORLD] horizon level %d: satellite %dx%d round chunk %d,%d %s, %u mip level(s) (%.1f ms)\n", b->level,
+				b->size, b->size, b->ccx, b->ccy, ok ? "in" : "NOT uploaded", written,
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		}
+		delete b;
+	}
+}
+
 /** The finished meshes of this world into static vertex buffers (the game thread; the device is its). */
 void collect()
 {
+	collectSat();
 	std::deque<Built *> done;
 	{
 		std::lock_guard<std::mutex> lock(s_lock);
@@ -423,9 +592,15 @@ void collect()
 			}
 			lv.ccx = b->ccx; lv.ccy = b->ccy; lv.step = b->step; lv.n = b->n;
 			lv.ready = TRUE;
-			lv.colours.resize(b->vertices.size());
-			for (size_t k = 0; k < b->vertices.size(); ++k) lv.colours[k] = b->vertices[k].diffuse;
-			if (b->level == 0) fillEdgeColour(lv);
+			std::vector<UnsignedInt> cover(b->vertices.size());
+			lv.light.resize(b->vertices.size());
+			for (size_t k = 0; k < b->vertices.size(); ++k) {
+				cover[k] = 0xFF000000u | (b->vertices[k].diffuse & 0x00FFFFFFu);
+				lv.light[k] = (unsigned char)(b->vertices[k].diffuse >> 24);
+			}
+			lv.coverColours = cover;
+			lv.colours = cover;
+			if (b->level == 0) refreshEdgeColour(lv, lv.coverColours);
 			fprintf(stderr, "[WORLD] horizon level %d: %dx%d every %d cell(s) round chunk %d,%d, built in %.1f ms on the worker\n",
 				b->level, b->n, b->n, b->step, b->ccx, b->ccy, b->ms);
 		}
@@ -523,9 +698,17 @@ void reset()
 		s_jobs.clear();
 		for (size_t i = 0; i < s_done.size(); ++i) delete s_done[i];
 		s_done.clear();
+		for (size_t i = 0; i < s_satJobs.size(); ++i) delete s_satJobs[i];
+		s_satJobs.clear();
+		for (size_t i = 0; i < s_satDone.size(); ++i) delete s_satDone[i];
+		s_satDone.clear();
 	}
 	for (Int l = 0; l < LEVELS; ++l) {
 		releaseLevel(s_levels[l]);
+		REF_PTR_RELEASE(s_levels[l].sat);
+		s_levels[l].satAtVertex.clear();
+		s_levels[l].light.clear();
+		s_levels[l].coverColours.clear();
 		s_levels[l].colours.clear();
 		s_asked[l] = FALSE;
 	}
@@ -563,6 +746,33 @@ void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, 
 		if (!s_thread.joinable()) s_thread = std::thread(workerMain);
 	}
 	s_wake.notify_one();
+}
+
+void submitSatellite(Int level, Int ccx, Int ccy, Int step, Int n, Int size, const unsigned char *rgb)
+{
+	// a power of two (the mip chain halves down to one pixel), 64..4096
+	if (level < 0 || level >= LEVELS || rgb == nullptr || size < 64 || size > 4096 || (size & (size - 1)) != 0) return;
+	SatJob *job = new SatJob;
+	job->serial = s_serial;
+	job->level = level; job->ccx = ccx; job->ccy = ccy; job->step = step; job->n = n; job->size = size;
+	job->rgb.assign(rgb, rgb + (size_t)size * size * 3);
+	{
+		std::lock_guard<std::mutex> lock(s_lock);
+		for (std::deque<SatJob *>::iterator it = s_satJobs.begin(); it != s_satJobs.end();) {
+			if ((*it)->level == level) { delete *it; it = s_satJobs.erase(it); }
+			else ++it;
+		}
+		s_satJobs.push_back(job);
+		if (!s_thread.joinable()) s_thread = std::thread(workerMain);
+	}
+	s_wake.notify_one();
+}
+
+Bool satelliteShown()
+{
+	if (!s_active) return FALSE;
+	for (Int l = 0; l < LEVELS; ++l) if (satFits(s_levels[l])) return TRUE;
+	return FALSE;
 }
 
 Bool has(Int level)
@@ -609,12 +819,17 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
 	DX8Wrapper::Set_Material(vmat);
 	REF_PTR_RELEASE(vmat);
-	ShaderClass shader = ShaderClass::_PresetAlphaShader;	// LEQUAL, no depth write, vertex alpha (opaque: 255)
+	ShaderClass shader = ShaderClass::_PresetAlphaShader;	// LEQUAL, no depth write
+	// opaque (27/11/2026): the vertices' alpha is their light now (for the satellite picture), not a coverage
+	shader.Set_Src_Blend_Func(ShaderClass::SRCBLEND_ONE);
+	shader.Set_Dst_Blend_Func(ShaderClass::DSTBLEND_ZERO);
 	shader.Set_Texturing(ShaderClass::TEXTURING_DISABLE);
 	shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
 	// the haze: the scene's fog, by the eye's distance like everything nearer (the far depth is the viewport's, not the
 	// eye's: the fog does not see it)
 	if (DX8Wrapper::Get_Fog_Enable()) shader.Set_Fog_Func(ShaderClass::FOG_ENABLE);
+	ShaderClass textured = shader;
+	textured.Set_Texturing(ShaderClass::TEXTURING_ENABLE);
 	DX8Wrapper::Set_Shader(shader);
 	DX8Wrapper::Set_Texture(0, nullptr);
 	DX8Wrapper::Set_Texture(1, nullptr);
@@ -658,6 +873,29 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 		Matrix3D tm(1);
 		tm.Set_Translation(Vector3(ox, oy, 0.0f));
 		DX8Wrapper::Set_Transform(D3DTS_WORLD, tm);
+		// ZeroHourEarth 27/11/2026: its satellite picture, lit by the vertices' light (alpha, half: MODULATE2X)
+		const Bool sat = satFits(lv) && !s_satOff;
+		DX8Wrapper::Set_Shader(sat ? textured : shader);
+		DX8Wrapper::Set_Texture(0, sat ? lv.sat : nullptr);
+		DX8Wrapper::Apply_Render_State_Changes();
+		if (sat) {
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | 0);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+			static const Bool s_satDebug = getenv("ZHE_SATDEBUG") != nullptr;		// the picture alone (a test aid)
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, s_satDebug ? D3DTOP_SELECTARG1 : D3DTOP_MODULATE2X);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE | D3DTA_ALPHAREPLICATE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		}
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
 		DX8Wrapper::Set_Vertex_Buffer(lv.vb);
 		for (size_t p = 0; p < lv.ib.size(); ++p) {
 			if (lv.ib[p] == nullptr || lv.ibCount[p] < 3) continue;
@@ -665,6 +903,10 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 			DX8Wrapper::Draw_Triangles(0, (unsigned short)(lv.ibCount[p] / 3), 0, (unsigned short)(lv.n * lv.n));
 		}
 	}
+	// what the satellite set up must not stay for the next pass
+	DX8Wrapper::Set_Texture(0, nullptr);
+	ShaderClass::Invalidate();
+	DX8Wrapper::Invalidate_Cached_Render_States();
 	if (widened) {
 		rinfo.Camera.Set_Clip_Planes(zNear, zFar);
 		rinfo.Camera.Apply();
