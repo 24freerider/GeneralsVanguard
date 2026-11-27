@@ -2655,6 +2655,15 @@ void W3DView::draw()
 	// view: its 3D scene is not drawn (none of it would show; at the map's height it is the dearest part of the frame)
 	if (!skipRender && this == TheTacticalView && GXConquest::mapCoversScreen())
 		skipRender = true;
+	// GeneralsX @perf ZeroHourEarth 27/11/2026: THE FAR VIEW - World Exploration's camera high above the ground: the
+	// window's detail (a 6.4 km window: 1681 chunks of terrain, 32,000 trees, 4,000 buildings - 10 fps at 13,000) is not
+	// drawn; the far land is, over the window too (GXHorizon::farViewWanted)
+	if (!skipRender && this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT &&
+			GXHorizon::farViewWanted(getHeightAboveGround()))
+	{
+		skipRender = true;
+		GXHorizon::drawFarView(*m_3DCamera);
+	}
 
 	if (!skipRender)
 	{

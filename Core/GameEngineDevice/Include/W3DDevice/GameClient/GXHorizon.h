@@ -65,6 +65,13 @@ namespace GXHorizon
 	/// in view, and the horizon is wanted in every view.
 	void drawAfterScene(CameraClass &camera);
 
+	/// THE FAR VIEW (ZeroHourEarth 27/11/2026): the camera high above the ground (above 9000 units, ~2.25 km; off again
+	/// below 8000) - the window's own detail (every tree, building, terrain tile: 10 fps over a 6.4 km window) is not drawn, the
+	/// far land is, there too (level 0 covers the window at 80 m). True while it is on; heightAboveGround in world units.
+	Bool farViewWanted(Real heightAboveGround);
+	/// Instead of the scene: the haze's colour, the depth cleared, the levels (the camera applied first).
+	void drawFarView(CameraClass &camera);
+
 	/// The haze: the tactical scene's fog (the engine's linear vertex fog, by distance from the eye), clear at the eye
 	/// and all haze at `visibilityUnits`. The scene fogs its meshes, the terrain its own passes (ShaderClass's forced
 	/// fog), the horizon its cells: one curve for all, so nothing shows where one ends and the next begins. Off: no fog.

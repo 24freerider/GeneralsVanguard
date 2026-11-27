@@ -689,6 +689,34 @@ void drawAfterScene(CameraClass &camera)
 	Renderer::Set_Viewport(savedVp);
 }
 
+// the far view's heights (world units above the ground under the camera): on above, off below. Measured at Poltar, a
+// 6.4 km window: at 7500 the detailed view draws in ~29 ms and looks far better than the far land's 80 m cells; at the
+// 13,000 of the Debug menu's ceiling it was ~100 ms
+static const Real kFarViewOn = 9000.0f, kFarViewOff = 8000.0f;
+
+Bool farViewWanted(Real heightAboveGround)
+{
+	// on above 5600 world units (1.4 km), off below 5000: no flicker at the line. ZHE_FARVIEW=0: never (to compare)
+	static const Bool s_off = getenv("ZHE_FARVIEW") != nullptr && getenv("ZHE_FARVIEW")[0] == '0';
+	static Bool s_on = FALSE;
+	collect();
+	if (s_off || !s_active || !s_levels[0].ready || !s_levels[1].ready) { s_on = FALSE; return FALSE; }
+	const Bool was = s_on;
+	if (heightAboveGround > kFarViewOn) s_on = TRUE;
+	else if (heightAboveGround < kFarViewOff) s_on = FALSE;
+	if (s_on != was) fprintf(stderr, "[WORLD] far view %s at %.0f above the ground\n", s_on ? "on" : "off", heightAboveGround);
+	return s_on;
+}
+
+void drawFarView(CameraClass &camera)
+{
+	camera.Apply();
+	// the haze's colour behind it all (the sky's place), the depth cleared for the levels' far-depth test
+	const Vector3 haze(((s_hazeRgb >> 16) & 255) / 255.0f, ((s_hazeRgb >> 8) & 255) / 255.0f, (s_hazeRgb & 255) / 255.0f);
+	DX8Wrapper::Clear(true, true, s_hazeOn ? haze : Vector3(0.55f, 0.62f, 0.70f), 0.0f, 1.0f, 0);
+	drawAfterScene(camera);
+}
+
 void setHaze(Bool on, UnsignedInt rgb, Real visibilityUnits)
 {
 	s_hazeOn = on;
