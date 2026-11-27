@@ -139,6 +139,8 @@ extern void gxSetSkyScriptOff(Bool off);
 // GeneralsX @feature ZeroHourEarth 24/11/2026: World Exploration's district map (GXConquestMap.cpp, in the device
 // library) takes the mouse while it is up, and its key. Set by the conquest while it runs; nullptr passes everything.
 Bool (*gxWorldMapInput)(const GameMessage *msg) = nullptr;
+// ZeroHourEarth 27/11/2026: playing as one unit (GXUnitView.cpp, V): its keys and buttons, asked before the map's
+Bool (*gxWorldUnitInput)(const GameMessage *msg) = nullptr;
 // ZeroHourEarth 25/11/2026: World Exploration's held keys (GXWorldKeyDown: Ctrl+F9, Page Up / Down, the arrows that
 // drive the Humvee) from the raw key messages - the same on every system (it read Win32's GetAsyncKeyState, so on
 // Linux and macOS no key of it worked). A key the window system took (typing in a text box) is not seen here.
@@ -156,6 +158,7 @@ public:
 			const Int key = msg->getArgument(0)->integer;
 			if (key >= 0 && key < 256) s_gxKeyHeld[key] = msg->getType() == GameMessage::MSG_RAW_KEY_DOWN;
 		}
+		if (gxWorldUnitInput != nullptr && msg != nullptr && gxWorldUnitInput(msg)) return DESTROY_MESSAGE;
 		return gxWorldMapInput != nullptr && msg != nullptr && gxWorldMapInput(msg) ? DESTROY_MESSAGE : KEEP_MESSAGE;
 	}
 };

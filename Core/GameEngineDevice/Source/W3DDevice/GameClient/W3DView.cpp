@@ -2342,6 +2342,28 @@ void W3DView::update()
 				TheGameLogic ? (unsigned)TheGameLogic->getFrame() : 0u, blended ? 1 : 0, (double)TheDisplay->getLogicPhase(), at.X, at.Y);
 		}
 	}
+	// GeneralsX @feature ZeroHourEarth 27/11/2026: the unit camera (View.h gxCameraEye) - every draw, over the camera built
+	// above; the RTS camera's own state is untouched, and once the eye is let go it is rebuilt from it (and its view plane)
+	{
+		static Bool s_eyeOn = FALSE;
+		static Real s_rtsFov = 0.0f;
+		Coord3D eye, dir;
+		Real fov = 0.0f;
+		if (this == TheTacticalView && gxCameraEye != nullptr && gxCameraEye(&eye, &dir, &fov)) {
+			if (!s_eyeOn) {
+				s_rtsFov = m_3DCamera->Get_Horizontal_FOV();
+				s_eyeOn = TRUE;
+			}
+			if (fov > 0.01f && fabsf(fov - m_3DCamera->Get_Horizontal_FOV()) > 1.0e-4f) m_3DCamera->Set_View_Plane(fov, -1);
+			Matrix3D eyeTransform;
+			eyeTransform.Look_At_Dir(Vector3(eye.x, eye.y, eye.z), Vector3(dir.x, dir.y, dir.z), 0.0f);
+			setCameraTransform(eyeTransform);
+		} else if (s_eyeOn && this == TheTacticalView) {
+			s_eyeOn = FALSE;
+			if (s_rtsFov > 0.01f) m_3DCamera->Set_View_Plane(s_rtsFov, -1);
+			updateCameraTransform();
+		}
+	}
 	// only when the drawn look-at moved: the blur keeps the last movement while the camera stands, as it always did, and an
 	// END_PAN normalises it (a zero vector there drew NaNs)
 	// the first draw of a game starts the history where the camera is, not at the last game's position, and so does

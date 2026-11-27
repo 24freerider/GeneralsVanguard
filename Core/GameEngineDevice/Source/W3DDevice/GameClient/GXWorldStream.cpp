@@ -58,6 +58,7 @@
 #include "W3DDevice/GameClient/GXWorldStreamNet.h"
 #include "W3DDevice/GameClient/GXHorizon.h"
 #include "W3DDevice/GameClient/GXConquest.h"
+#include "W3DDevice/GameClient/GXUnitView.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 
@@ -806,6 +807,7 @@ private:
 
 	// ---- the conquest mode (GXConquest.cpp): this window is its host
 	GXConquest m_conquest;
+	GXUnitView m_unitView;								///< playing as one unit (V: third / first person)
 	virtual Bool conquestToWindow(double ax, double ay, Real inset, Coord3D *out) const override;
 	virtual void conquestToAbsolute(const Coord3D &p, double *ax, double *ay) const override;
 	virtual Bool conquestGroundReady(double ax, double ay, Real radius) const override;
@@ -5731,6 +5733,7 @@ void GXWorldStream::onGameEnded()
 	g_gxHorizonHaze = g_gxHorizonGround = 0;		// other maps keep the stock black past their edge
 	restoreLighting();
 	zombieEnd();
+	m_unitView.end();
 	m_conquest.end();
 	trafficClear(FALSE);
 	trainClear(FALSE);
@@ -6361,6 +6364,7 @@ void GXWorldStream::logicUpdateBody()
 	m_cost.create = (wsNow() - cq) * 1000.0;
 	m_cost.total += m_cost.create;
 	zombieUpdate();
+	m_unitView.update();
 	m_conquest.update();
 	if (TheGameLogic->getFrame() % 5 == 0) pocketUpdate();		// what the pocketed buildings made, out onto the map
 	trafficUpdate();
@@ -6430,6 +6434,7 @@ void GXWorldStream::drawOverlay()
 	}
 	if (m_active) drawZombieHud();
 	if (m_active) m_conquest.drawHud(m_settings.debugOverlay);
+	if (m_active) m_unitView.drawHud();
 	if (!m_settings.debugOverlay || TheTacticalView == nullptr || TheDisplay == nullptr || TheTerrainLogic == nullptr) return;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	const Real size = m_window * chunkUnits;

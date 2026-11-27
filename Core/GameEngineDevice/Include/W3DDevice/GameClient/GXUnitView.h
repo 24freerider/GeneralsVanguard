@@ -1,0 +1,70 @@
+/*
+**	Command & Conquer Generals Zero Hour(tm)
+**	Copyright 2025 Electronic Arts Inc.
+**
+**	This program is free software: you can redistribute it and/or modify
+**	it under the terms of the GNU General Public License as published by
+**	the Free Software Foundation, either version 3 of the License, or
+**	(at your option) any later version.
+**
+**	This program is distributed in the hope that it will be useful,
+**	but WITHOUT ANY WARRANTY; without even the implied warranty of
+**	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+**	GNU General Public License for more details.
+**
+**	You should have received a copy of the GNU General Public License
+**	along with this program.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+// FILE: GXUnitView.h /////////////////////////////////////////////////////////////////////////////
+// GeneralsX @feature ZeroHourEarth 27/11/2026 World Exploration: PLAYING AS ONE UNIT - third person (behind it) and
+// first person (its eyes), V to switch (RTS -> third -> first -> RTS) on the selected unit. WASD walks or drives it
+// along the view, the cursor is the sight (left button fires at what is under it, right button held zooms), the view
+// turns as the cursor goes towards the screen's edge (Q / E too), the wheel sets the third person's distance. The
+// camera is View.h's gxCameraEye; the orders are the game's own (move, attack), as a click gives them.
+///////////////////////////////////////////////////////////////////////////////////////////////////
+
+#pragma once
+
+#include "Common/GameType.h"
+#include "Lib/BaseType.h"
+
+class GameMessage;
+class Object;
+class DisplayString;
+
+class GXUnitView
+{
+public:
+	enum Mode { OFF, THIRD, FIRST };
+
+	void update();				///< every logic frame (GXWorldStream::update): the orders
+	void drawHud();				///< every draw (drawOverlay): the sight, the line of help
+	void end();						///< the world closes: the RTS camera back
+	Bool active() const { return m_mode != OFF; }
+
+	static Bool input(const GameMessage *msg);	///< gxWorldUnitInput (GameClient.cpp): TRUE takes the message
+	static Bool eye(Coord3D *eye, Coord3D *dir, Real *fov);	///< gxCameraEye (View.h)
+
+private:
+	void setMode(Mode mode, Object *unit);
+	Object *unit() const;
+	void steer(Real dt);
+	void say(const wchar_t *text);
+
+	Mode m_mode = OFF;
+	ObjectID m_unit = INVALID_ID;
+	Real m_yaw = 0.0f, m_pitch = 0.0f;		///< the view's direction (radians; yaw from +x, pitch up)
+	Real m_fov = 0.0f;										///< eased towards the mode's (zoom: narrower)
+	Real m_distance = 1.0f;								///< the third person's distance, by the wheel
+	Bool m_zoom = FALSE, m_firing = FALSE;
+	Bool m_moving = FALSE;
+	Int m_moveKeys = 0;										///< the WASD held at the last order
+	UnsignedInt m_lastMoveOrder = 0, m_lastFireOrder = 0;
+	ObjectID m_fireTarget = INVALID_ID;
+	Coord3D m_firePoint = { 0.0f, 0.0f, 0.0f };
+	Bool m_hidUnit = FALSE;
+	DisplayString *m_help = nullptr;
+
+	static GXUnitView *s_current;
+};

@@ -495,3 +495,9 @@ public:
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern View *TheTacticalView;		///< the main tactical interface to the game world
+
+/// GeneralsX @feature ZeroHourEarth 27/11/2026: World Exploration's unit camera (first / third person, GXUnitView.cpp).
+/// Asked on every draw of the tactical view after its own camera is built: TRUE puts the 3D camera at eye looking along
+/// dir with this horizontal field of view (radians) instead - the RTS camera's state (position, zoom, pitch) stays as it
+/// is underneath. Render only: nothing in the simulation reads it. nullptr (the default) changes nothing.
+extern Bool (*gxCameraEye)(Coord3D *eye, Coord3D *dir, Real *horizontalFov);

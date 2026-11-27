@@ -147,6 +147,10 @@ Bool LookAtTranslator::canScrollAtScreenEdge() const
 	if (!TheMouse->isCursorCaptured())
 		return false;
 
+	// GeneralsX @feature ZeroHourEarth 27/11/2026: the unit camera (View.h) turns by the cursor at the screen's edge
+	if (gxCameraEye != nullptr)
+		return false;
+
 	if (TheDisplay->getWindowed())
 	{
 		if ((m_screenEdgeScrollMode & ScreenEdgeScrollMode_EnabledInWindowedApp) == 0)
