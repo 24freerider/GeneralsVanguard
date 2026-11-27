@@ -108,7 +108,7 @@ static GameWindow *s_cArmy = nullptr;				///< YOUR ARMY: USA / CHINA / GLA
 static GameWindow *s_cEnemy = nullptr;				///< ENEMY: GLA / CHINA / USA / MIXED
 static GameWindow *s_cDifficulty = nullptr;		///< EASY / NORMAL / HARD
 static GameWindow *s_cStart = nullptr;				///< START: BASE + $5000 / SQUAD + $2000
-static GameWindow *s_cRegion = nullptr;			///< REGION: 10 / 15 / 25 KM
+static GameWindow *s_cRegion = nullptr;			///< REGION: 10 / 15 / 25 / 50 KM
 static GameWindow *s_cCounter = nullptr;			///< COUNTERATTACKS: ON / OFF
 static GameWindow *s_cCapLabel = nullptr;
 static GameWindow *s_cCapSlider = nullptr;		///< the enemy's units at once, in steps of kCapStep
@@ -485,7 +485,9 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 			else if (control == s_cStart) { s_settings.conquestStart = 1 - s_settings.conquestStart; showSettings(); }
 			else if (control == s_cRegion)
 			{
-				s_settings.conquestRegionKm = s_settings.conquestRegionKm < 15 ? 15 : s_settings.conquestRegionKm < 25 ? 25 : 10;
+				// ZeroHourEarth 27/11/2026: 50 km (the owner) - 48 towns, the map's picture 2048 px
+				s_settings.conquestRegionKm = s_settings.conquestRegionKm < 15 ? 15 : s_settings.conquestRegionKm < 25 ? 25 :
+					s_settings.conquestRegionKm < 50 ? 50 : 10;
 				showSettings();
 			}
 			else if (control == s_cCounter) { s_settings.conquestCounter = !s_settings.conquestCounter; showSettings(); }

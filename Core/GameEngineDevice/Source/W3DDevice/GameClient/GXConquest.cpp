@@ -1848,7 +1848,9 @@ void GXConquest::update()
 	// the district map's picture, once the towns are in (a server of protocol 7)
 	if (m_regionHave && !m_pictureAsked && m_host->conquestServerProtocol() >= 7) {
 		std::string body;
-		const unsigned short km = (unsigned short)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15), size = 1024;
+		// a region past 25 km: 2048 px, so a town is as sharp as at 25 km (16 MB of texture instead of 4)
+		const unsigned short km = (unsigned short)(m_settings.conquestRegionKm > 0 ? m_settings.conquestRegionKm : 15),
+			size = km > 25 ? 2048 : 1024;
 		body.append((const char *)&km, 2);
 		body.append((const char *)&size, 2);
 		m_picture.rid = m_host->conquestSend(M_REGIONMAP, body);
