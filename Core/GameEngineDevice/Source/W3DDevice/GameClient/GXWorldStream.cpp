@@ -2724,6 +2724,8 @@ void GXWorldStream::applyHaze()
 	const Real unitsPerMetre = MAP_XY_FACTOR / (m_mpc > 0.0f ? m_mpc : 2.5f);
 	GXHorizon::setHaze(on, m_hazeRgb, m_settings.hazeVisibilityMetres() * unitsPerMetre);
 	if (on) wsLog("haze %d%%: all haze at %.0f km, colour %06X", m_settings.hazeStrength, m_settings.hazeVisibilityMetres() / 1000.0f, m_hazeRgb);
+	// the cloud deck (ZeroHourEarth 27/11/2026), lit by this world's sun
+	GXHorizon::setClouds(m_active ? m_settings.clouds : 0, m_horizonLook, unitsPerMetre);
 }
 
 /** Ask for a level's grid round the window's middle when there is none, when the window has moved more than

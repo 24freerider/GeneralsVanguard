@@ -2666,6 +2666,7 @@ void W3DView::draw()
 	{
 		skipRender = true;
 		GXHorizon::drawFarView(*m_3DCamera);
+		GXHorizon::drawClouds(*m_3DCamera);		// ZeroHourEarth 27/11/2026: the cloud deck over the far land
 	}
 
 	if (!skipRender)
@@ -2696,6 +2697,9 @@ void W3DView::draw()
 			GXHorizon::drawAfterScene(*m_3DCamera);
 		if (gxFarView > 0.0f)
 			GXHorizon::drawFarViewOver(*m_3DCamera, gxFarView);
+		// ZeroHourEarth 27/11/2026: the cloud deck, over the scene and the far land
+		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+			GXHorizon::drawClouds(*m_3DCamera);
 		GxShadowMapArmedCamera = nullptr;	// never left armed past the pass (a scene that did not fire it starts no frame)
 		GxShadowMapArmedScene = nullptr;
 		if (gxShadowFrame)

@@ -78,8 +78,18 @@ namespace GXHorizon
 	/// smoothly: the scene, then drawFarViewOver with that much of the far land.
 	Real farViewAmount(Real heightAboveGround);
 	Real farViewLast();							///< the amount this frame's view used (0 off the world); the clouds follow it
-	/// The cloud passage: while the far view fades, a cloud layer over the screen (thickest halfway). 2D, after the 3D
-	/// view, under the HUD (GXWorldStream::drawOverlay). ZHE_CLOUDS=0: none.
+	/// THE CLOUDS (ZeroHourEarth 27/11/2026, the owner: clouds up high, "as realistic as possible"): a deck of cumulus
+	/// ~1.75 km over the ground (7000 units up, 600 m thick; overcast: a flatter, thinner, closed deck), made of
+	/// horizontal slices of one cloud field (the higher a slice, the less of the field it holds: flat bases, domed tops),
+	/// each lit by the map's sun through the cloud above it toward the sun (bright tops, grey bases), moved by a wind and
+	/// worn at the edges by a second, slower field (they change shape); their shadows on the far land. The textures are
+	/// made on a thread of their own. cover: 0 clear (none), 1 few, 2 scattered, 3 overcast (TIME & LOOK).
+	void setClouds(Int cover, const Look &look, Real unitsPerMetre);
+	/// The deck, after the tactical view's scene and the far land (W3DView::drawView): under it, at the far depth (only
+	/// where nothing was drawn); in or over it, over everything. ZHE_CLOUDS=0: none.
+	void drawClouds(CameraClass &camera);
+	/// Inside a cloud: its white over the screen (how much: where the eye is in the cloud field). 2D, after the 3D view,
+	/// under the HUD (GXWorldStream::drawOverlay).
 	void drawCloudPassage();
 	void drawFarViewOver(CameraClass &camera, Real amount);
 	/// Instead of the scene: the haze's colour, the depth cleared, the levels (the camera applied first).

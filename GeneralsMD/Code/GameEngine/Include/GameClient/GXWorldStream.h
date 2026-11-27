@@ -79,6 +79,9 @@ struct GXWorldSettings
 	Int timeOfDay;				///< 0: the base map's own; else a TimeOfDay (1 morning, 2 afternoon, 3 evening, 4 night), set at the start
 	Bool haze;						///< the air's haze over everything far: the world and the horizon fade into it with distance
 	Int hazeStrength;			///< 0..100: how thick (hazeVisibilityMetres)
+	/// the cloud deck ~1.75 km up (GXHorizon::setClouds): 0 clear, 1 few, 2 scattered, 3 overcast
+	enum Clouds { CLOUDS_CLEAR = 0, CLOUDS_FEW = 1, CLOUDS_SCATTERED = 2, CLOUDS_OVERCAST = 3 };
+	Int clouds;
 	Bool traffic;					///< civilian cars drive the roads round the camera (needs roads)
 	Bool ambience;				///< the sounds of the place round the camera: water, meadow, dogs, owls at night, wind up high
 	/// the zombie run: EASY / NORMAL / HARD - the start money, the areas' quota and how soon the harder zombies come
@@ -100,7 +103,7 @@ struct GXWorldSettings
 	Int conquestEnemyCap;	///< the enemy's units in the game at once (50..1000)
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
-		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65),
+		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65), clouds(CLOUDS_SCATTERED),
 		traffic(TRUE), ambience(TRUE), zombieDifficulty(Z_NORMAL), zombieAreaMetres(1000), nukeFree(FALSE),
 		conquestMode(FALSE), conquestArmy(ARMY_USA), conquestEnemy(ENEMY_GLA), conquestDifficulty(Z_NORMAL),
 		conquestStart(START_BASE), conquestRegionKm(15), conquestCounter(TRUE), conquestEnemyCap(200) {}

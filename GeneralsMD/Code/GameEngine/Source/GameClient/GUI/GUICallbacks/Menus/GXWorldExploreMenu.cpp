@@ -94,6 +94,7 @@ static GameWindow *s_darkSlider = nullptr;		///< 0..100 % darker
 static GameWindow *s_haze = nullptr;					///< HAZE: ON / OFF
 static GameWindow *s_hazeLabel = nullptr;
 static GameWindow *s_hazeSlider = nullptr;		///< 0..100: thin .. thick
+static GameWindow *s_clouds = nullptr;				///< cycles CLEAR / FEW / SCATTERED / OVERCAST
 // (HUMVEE) the zombie run
 static GameWindow *s_zombie = nullptr;				///< ZOMBIE MODE: OFF / ON (turning it on turns the Humvee mode on)
 static GameWindow *s_zombieNote = nullptr;
@@ -187,6 +188,13 @@ static void showSettings()
 	setToggle(s_haze, L"HAZE", s_settings.haze);
 	if (s_hazeSlider != nullptr)
 		s_hazeSlider->winEnable(s_settings.haze);
+	if (s_clouds != nullptr)
+	{
+		static const WideChar *const names[] = { L"CLEAR", L"FEW", L"SCATTERED", L"OVERCAST" };
+		UnicodeString text;
+		text.format(L"CLOUDS: %ls", names[s_settings.clouds >= 0 && s_settings.clouds <= 3 ? s_settings.clouds : 2]);
+		GadgetButtonSetText(s_clouds, text);
+	}
 	// ZOMBIE MODE
 	setToggle(s_zombie, L"ZOMBIE MODE", s_settings.zombieMode && vehicle);
 	if (s_zombieNote != nullptr)
@@ -249,7 +257,7 @@ static void showSliderLabels()
 	if (s_darkLabel != nullptr)
 	{
 		UnicodeString text;
-		text.format(L"Darkness: %d%% (a night-blue veil; the HUD stays bright)", s_settings.darkness);
+		text.format(L"Darkness: %d%% (the HUD stays bright)", s_settings.darkness);
 		GadgetStaticTextSetText(s_darkLabel, text);
 	}
 	if (s_hazeLabel != nullptr)
@@ -364,6 +372,9 @@ static void settingsFromEnvironment()
 		s_settings.nukeFree = v[0] == '1';
 	if ((v = getenv("ZHE_ZAREA")) != nullptr && atoi(v) >= 100)
 		s_settings.zombieAreaMetres = atoi(v);
+	// ZHE_CLOUDCOVER=clear|few|scattered|overcast (ZHE_CLOUDS=0 turns the clouds off in the renderer itself)
+	if ((v = getenv("ZHE_CLOUDCOVER")) != nullptr && v[0] != '\0')
+		s_settings.clouds = v[0] == 'c' || v[0] == '0' ? 0 : v[0] == 'f' || v[0] == '1' ? 1 : v[0] == 'o' || v[0] == '3' ? 3 : 2;
 	// ZHE_HAZE=off|<0..100>: the haze off, or on at that strength
 	if ((v = getenv("ZHE_HAZE")) != nullptr && v[0] != '\0')
 	{
@@ -510,6 +521,11 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 			else if (control == s_worldView)
 			{
 				s_settings.worldView = (s_settings.worldView + 1) % 3;
+				showSettings();
+			}
+			else if (control == s_clouds)
+			{
+				s_settings.clouds = (s_settings.clouds + 1) % 4;
 				showSettings();
 			}
 			else if (control == s_timeOfDay)
@@ -670,7 +686,9 @@ static void openScreen()
 		L"The air's haze: far land, buildings and the horizon fade into it, so the end of the streamed area does not show.");
 	s_hazeLabel = CodeGuiRetailLabel(p, col2, at(1), half, row, "GXWorldExplore:HazeLabel", L"");
 	s_hazeSlider = CodeGuiHSlider(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:HazeStrength", 0, 100);
-	s_darkLabel = CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, "GXWorldExplore:DarkLabel", L"");
+	s_darkLabel = CodeGuiRetailLabel(p, pad, at(3), half, row, "GXWorldExplore:DarkLabel", L"");
+	s_clouds = CodeGuiRetailButton(p, col2, at(3), half, row, "GXWorldExplore:Clouds", L"CLOUDS",
+		L"The clouds about 1.75 km up: you fly through them when you zoom far out, and their shadows lie on the land.");
 	s_darkSlider = CodeGuiHSlider(p, pad, at(4), w - 2 * pad, row, "GXWorldExplore:Dark", 0, 100);
 
 	// DEVELOPER
@@ -712,7 +730,7 @@ static void closeScreen()
 	s_screen = s_entry = s_list = s_status = s_search = s_start = s_back = nullptr;
 	s_grid = s_mode = s_follow = s_layerBuildings = s_layerRoads = s_layerTrees = s_debugOverlay = s_wireframe = nullptr;
 	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = s_keyDriving = s_horizon = nullptr;
-	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = nullptr;
+	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = s_clouds = nullptr;
 	s_zDifficulty = s_zArea = s_nukePrice = nullptr;
 	s_conquest = s_cArmy = s_cEnemy = s_cDifficulty = s_cStart = s_cRegion = s_cCounter = s_cCapLabel = s_cCapSlider = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
