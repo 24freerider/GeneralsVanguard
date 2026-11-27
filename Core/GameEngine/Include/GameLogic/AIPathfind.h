@@ -55,7 +55,10 @@ class PF27Kernel;	// GeneralsX PF27, AI/PF27Kernel.inl
 #undef RETAIL_COMPATIBLE_PATHFINDING_ALLOCATION
 #endif
 
-  typedef UnsignedShort zoneStorageType;
+  // ZeroHourEarth 27/11/2026: 16 -> 32 bits (the cell keeps 24 of them, PathfindCell::m_zone). World Exploration's
+  // window of 6.4 / 8 km needs ~70,000 - 150,000 raw zones; 16 bits held 65,000 and merged the rest into one id.
+  // Every map under the old cap gets the same ids as before.
+  typedef UnsignedInt zoneStorageType;
 
 
 //----------------------------------------------------------------------------------------------------------
@@ -391,6 +394,8 @@ inline UnsignedShort gxPathCost16(UnsignedInt cost)
 #endif
 }
 
+enum { PATHFIND_ZONE_FIELD_MAX = (1 << 24) - 1 };	///< ZeroHourEarth: the largest zone a cell holds (m_zone : 24)
+
 class PathfindCell
 {
 	friend class PF27Kernel;	// GeneralsX PF27 trace: reads m_info
@@ -555,7 +560,9 @@ private:
 	// GeneralsX: 14 -> 16 bits: labelling hands out ids up to maxZones (24,000, AIPathfind.cpp) and
 	// a 14-bit field silently cut 16,384..23,999 to other zones; a 32-start map measured 15,876 before any building.
 	// Identical for every id below 16,384 (every shipped map: max 10,453 measured). The cell grows by up to 2 bytes.
-	zoneStorageType m_zone : 16;              ///< Zone. Each zone is a set of adjacent terrain type.  If from & to in the same zone, you can successfully pathfind.  If not,
+	// ZeroHourEarth 27/11/2026: 16 -> 24 bits (PATHFIND_ZONE_FIELD_MAX). An UnsignedInt field now, so it shares the
+	// 32 bits of the three flags above: the cell does not grow.
+	zoneStorageType m_zone : 24;              ///< Zone. Each zone is a set of adjacent terrain type.  If from & to in the same zone, you can successfully pathfind.  If not,
 	                                          /// you still may be able to if you can cross multiple terrain types.
 	UnsignedShort m_aircraftGoal : 1;         ///< This is an aircraft goal cell.
 	UnsignedShort m_pinched : 1;              ///< This cell is surrounded by obstacle cells.
@@ -730,7 +737,7 @@ private:
 	Bool					*m_passableBlocks;
 	ICoord2D			m_zoneBlockExtent;				///< Zone block extents. Not the same scale as the pathfind extents.
 
-	UnsignedShort m_maxZone;								///< Max zone used.
+	zoneStorageType m_maxZone;							///< Max zone used. (ZeroHourEarth: 32 bits, with the zones)
 	UnsignedInt		m_nextFrameToCalculateZones;		///< When should I recalculate, next?.
 	// GeneralsX: UnsignedShort -> UnsignedInt: allocateZones doubles it past m_maxZone,
 	// and with the 65,000-zone cap a short wrapped 32,768 * 2 to 0 and the doubling loop never ended.

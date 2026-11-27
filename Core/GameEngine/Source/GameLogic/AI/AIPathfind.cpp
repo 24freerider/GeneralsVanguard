@@ -3271,7 +3271,13 @@ public:
 	void initFrom(const zoneStorageType *zoneArray, Int n)
 	{
 		m_group.resize(n); m_parent.clear(); m_value.clear();
-		m_groupOfValue.assign(65536, -1); // every zoneStorageType value
+		// ZeroHourEarth 27/11/2026: every value the array holds (was 65,536: every 16-bit zone); zone tables hold zones
+		// below their own size, but a wider zone type would make a fixed table 2^32 entries
+		Int top = n;
+		for (Int i=0; i<n; i++) {
+			if ((Int)zoneArray[i] >= top) top = (Int)zoneArray[i] + 1;
+		}
+		m_groupOfValue.assign((size_t)top, -1);
 		for (Int i=0; i<n; i++) {
 			Int v = zoneArray[i];
 			if (m_groupOfValue[v] < 0) {
@@ -3746,7 +3752,13 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	// every zone table are UnsignedShort), and a 32-start map measured 20,262 zones before any building, so 32 bases would pass
 	// 24,000 and merge every later zone into one id (wrong paths). 65,000 + the bridge layers' ids (<= LAYER_LAST) stays under
 	// 65,535. A map under 24,000 takes the same path with the same ids. collapsedZones moved to the heap (below).
-	const Int maxZones=65000;
+	Int xCount = (globalBounds.hi.x-globalBounds.lo.x+1+ZONE_BLOCK_SIZE-1)/ZONE_BLOCK_SIZE;
+	Int yCount = (globalBounds.hi.y-globalBounds.lo.y+1+ZONE_BLOCK_SIZE-1)/ZONE_BLOCK_SIZE;
+
+	// ZeroHourEarth 27/11/2026: the cap grows with the map past 65,000 (zones are 24 bits in a cell now): 3 a zone block
+	// (World Exploration's 4 km window measured up to 1.5 a block), never below the old 65,000 - so every map that fit
+	// before gets the same ids - and the bridge layers' ids still fit the field above it
+	const Int maxZones = MIN((Int)PATHFIND_ZONE_FIELD_MAX - (Int)LAYER_LAST - 1, MAX(65000, xCount * yCount * 3));
 	// GeneralsX: Exact relabel structure in place of the scanned array.
 	ZoneRelabel zoneEquivalency;
 	zoneEquivalency.initIdentity(maxZones);
@@ -3754,9 +3766,6 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	for (i=0; i<=LAYER_LAST; i++) {
 		layers[i].setZone(0);
 	}
-
-	Int xCount = (globalBounds.hi.x-globalBounds.lo.x+1+ZONE_BLOCK_SIZE-1)/ZONE_BLOCK_SIZE;
-	Int yCount = (globalBounds.hi.y-globalBounds.lo.y+1+ZONE_BLOCK_SIZE-1)/ZONE_BLOCK_SIZE;
 
 	Int xBlock, yBlock;
 	for (xBlock = 0; xBlock<xCount; xBlock++) {
@@ -3828,13 +3837,14 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 		if (totalZones > s_gxZonesHigh)
 		{
 			s_gxZonesHigh = totalZones;
-			fprintf(stderr, "[GXZONES] raw=%d cap=%d field_max=%d\n", totalZones, maxZones, 65535);
+			fprintf(stderr, "[GXZONES] raw=%d cap=%d field_max=%d\n", totalZones, maxZones, (Int)PATHFIND_ZONE_FIELD_MAX);
 		}
 	}
 
 	// Collapse the zones into a 1,2,3... sequence, removing collapsed zones.
 	m_maxZone = 1;
 	std::vector<Int> collapsedZones((size_t)maxZones);	// heap: 65,000 Ints is 254 KB, too much for a stack
+	static_assert(sizeof(PathfindCell) <= sizeof(void*) + 16, "ZeroHourEarth: the 24-bit zone must not grow the cell");
 	collapsedZones[0] = 0;
 	for (i=1; i<totalZones; i++) {
 		Int zone = zoneEquivalency.get(i);

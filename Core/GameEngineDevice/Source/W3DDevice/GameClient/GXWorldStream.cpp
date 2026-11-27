@@ -221,7 +221,9 @@ const double kPathDelay = 0.5;
 // on a worker thread
 const double kApplyBudgetMs = 2.5;
 const double kCreateBudgetMs = 2.0;
-const Int kMaxWindow = 25;
+// ZeroHourEarth 27/11/2026: 25 -> 51 (8 km). 41 (6.4 km) and 51 need the pathfinder's 24-bit zones (AIPathfind.h);
+// a shift there costs about 2.7x / 4x the 4 km window's
+const Int kMaxWindow = 51;
 // the zombie run: a shift of 6 chunks (~1 km), and none while more than kZombieFightCount zombies are within
 // kZombieFightRadius of the camera (unless it is at the window's very edge)
 const Int kZombieShiftStep = 6;

@@ -118,7 +118,8 @@ static GameWindow *s_wireframe = nullptr;
 static const Int kCapStep = 50;
 static const Int kCapMin = 50, kCapMax = 3000;
 static const Int kConquestCapMax = 1000;
-static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25 };		// 25: the 4 km world (GXWorldStream.cpp, THE BIG WINDOW)
+// 25: the 4 km world (GXWorldStream.cpp, THE BIG WINDOW); 41 / 51: 6.4 / 8 km (ZeroHourEarth 27/11/2026)
+static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25, 41, 51 };
 static const WideChar *const kTabNames[TAB_COUNT] = { L"WORLD", L"HUMVEE", L"CONQUEST", L"TIME & LOOK", L"DEVELOPER" };
 
 static void closeScreen();
