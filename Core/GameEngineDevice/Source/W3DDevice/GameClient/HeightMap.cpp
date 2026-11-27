@@ -51,6 +51,13 @@
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
 
 #include <stdlib.h>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+#include "W3DDevice/GameClient/GXParallel.h"	// ZeroHourEarth: updateBlock's big block on the engine's pool
+#include "GameLogic/PolygonTrigger.h"	// ZeroHourEarth: g_gxStreamWaterLookup (World Exploration's water)
+#include <vector>
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
 #include <WWMath/tri.h>
@@ -88,6 +95,7 @@
 #include "WW3D2/scene.h"
 #include "W3DDevice/GameClient/W3DPoly.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
+#include "W3DDevice/GameClient/GXHorizon.h"	// GeneralsX @feature ZeroHourEarth: renderHorizonEdge
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 #include "GameClient/GXWaterRA3.h"	// GeneralsX: RA3 water: the shore tiles' tint pass, late in Render
@@ -182,6 +190,63 @@ Bool HeightMapRenderObjClass::isVBTileCulled(Int x, Int y, CameraClass *camera)
 {
 	if (!camera || !m_vbTileBounds || ShaderClass::Is_Backface_Culling_Inverted())
 		return false;
+	return camera->Cull_Box(vbTileBox(x, y));
+}
+
+/** ZeroHourEarth: the VB tiles' world transform - base, moved back by the vertices' shift (m_gxVBShiftX/Y). */
+Matrix3D HeightMapRenderObjClass::gxTileWorld(const Matrix3D &base) const
+{
+	Matrix3D world(base);
+	if (m_gxVBShiftX != 0.0f || m_gxVBShiftY != 0.0f)
+		world.Adjust_Translation(Vector3(-m_gxVBShiftX, -m_gxVBShiftY, 0.0f));
+	return world;
+}
+
+/** ZeroHourEarth 21/11/2026: the World Exploration window shifted by (dX, dY) cells and the height map slid with it.
+The drawn ground slides too, the way updateCenter slides the draw window over a big map: the ring origin moves by the
+same cells, so every VB cell still shows the ground it holds; that ground is now dX cells further back, which the
+vertices' shift takes (they stay as written, the tiles are drawn moved back). The caller marks the cells that came in
+and the seam's (streamTerrainRegionChanged); they are written next frame with the new shift. Only when the whole map is
+drawn (World Exploration's window): the draw window then never slides on its own. */
+Bool HeightMapRenderObjClass::streamShiftDrawn(Int dX, Int dY)
+{
+	if (m_map == nullptr || m_vertexBufferTiles == nullptr || m_needFullUpdate)
+		return FALSE;		// nothing drawn yet, or a whole rebuild is due anyway
+	if (m_x < m_map->getXExtent() || m_y < m_map->getYExtent())
+		return FALSE;
+	const Int wx = m_x - 1, wy = m_y - 1;
+	if (wx <= 0 || wy <= 0 || abs(dX) >= wx || abs(dY) >= wy)
+		return FALSE;
+	// a float vertex 10^6 units out is still exact to 1/16 unit; past that, start again from 0 (a whole rebuild)
+	constexpr Real kRebase = 1.0e6f;
+	const Real sx = m_gxVBShiftX + dX * MAP_XY_FACTOR, sy = m_gxVBShiftY + dY * MAP_XY_FACTOR;
+	if (fabs(sx) > kRebase || fabs(sy) > kRebase) {
+		m_gxVBShiftX = m_gxVBShiftY = 0.0f;
+		m_originX = m_originY = 0;
+		return FALSE;
+	}
+	m_gxVBShiftX = sx;
+	m_gxVBShiftY = sy;
+	m_originX = ((m_originX + dX) % wx + wx) % wx;
+	m_originY = ((m_originY + dY) % wy + wy) % wy;
+	// the extra blend tiles (map positions) slide with the ground; the strip's own are found when it is written
+	Int kept = 0;
+	for (Int k = 0; k < m_numExtraBlendTiles; ++k) {
+		const Int x = (m_extraBlendTilePositions[k] & 0xffff) - dX, y = (m_extraBlendTilePositions[k] >> 16) - dY;
+		if (x < 0 || y < 0 || x >= m_map->getXExtent() || y >= m_map->getYExtent())
+			continue;
+		m_extraBlendTilePositions[kept++] = x | (y << 16);
+	}
+	m_numExtraBlendTiles = kept;
+	m_extraBlendLight.clear();		// indexed like the positions
+	Invalidate_Cached_Bounding_Volumes();
+	streamShiftCommon(dX, dY);
+	return TRUE;
+}
+
+/** GeneralsX: the VB tile's world box (worked out again only after its vertices changed). */
+const AABoxClass &HeightMapRenderObjClass::vbTileBox(Int x, Int y)
+{
 	VBTileBounds &b = m_vbTileBounds[y*m_numVBTilesX+x];
 	if (b.dirty)
 	{
@@ -205,7 +270,13 @@ Bool HeightMapRenderObjClass::isVBTileCulled(Int x, Int y, CameraClass *camera)
 		b.box.Init_Min_Max(lo, hi);
 		b.dirty = false;
 	}
-	return camera->Cull_Box(b.box);
+	// ZeroHourEarth: the backup holds the vertices as written; the tile is drawn moved back by the shift
+	if (m_gxVBShiftX == 0.0f && m_gxVBShiftY == 0.0f)
+		return b.box;
+	m_gxShiftedBox = b.box;
+	m_gxShiftedBox.Center.X -= m_gxVBShiftX;
+	m_gxShiftedBox.Center.Y -= m_gxVBShiftY;
+	return m_gxShiftedBox;
 }
 
 //=============================================================================
@@ -238,7 +309,7 @@ UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX
 		if (!pLight->isEnabled()) {
 			continue; // he is turned off.
 		}
-		Vector3 lightDirection(vbMirror->x, vbMirror->y, vbMirror->z);
+		Vector3 lightDirection(vbMirror->x - m_gxVBShiftX, vbMirror->y - m_gxVBShiftY, vbMirror->z);	// ZeroHourEarth: where it is drawn
 		Real factor = 1.0f;
 		switch(pLight->Get_Type()) {
 		case LightClass::POINT:
@@ -348,6 +419,24 @@ mapped into this VB.
 //=============================================================================
 Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *data, Int x0, Int y0, Int x1, Int y1, Int originX, Int originY, WorldHeightMap *pMap, RefRenderObjListIterator *pLightsIterator)
 {
+	REF_PTR_SET(m_map, pMap);	//update our heightmap pointer in case it changed since last call.
+	if (!(m_vertexBufferTiles && pMap))
+		return -1;
+	// GeneralsX @feature ZeroHourEarth: the cells are worked out by fillVBCells (also run on threads, see updateBlock),
+	// with the scene's lights copied out once
+	std::vector<GXTerrainLight> lights;
+	gatherTerrainLights(pLightsIterator, lights);
+	DX8VertexBufferClass::WriteLockClass lockVtxBuffer(pVB);
+	fillVBCells(data, (VERTEX_FORMAT*)lockVtxBuffer.Get_Vertex_Array(), x0, y0, x1, y1, originX, originY, pMap,
+		lights.empty() ? nullptr : lights.data(), (Int)lights.size());
+	return 0; //success.
+}
+
+/** GeneralsX @feature ZeroHourEarth: updateVB's work - the cells [x0, x1) x [y0, y1) of a VB tile into its backup
+`data` and, when given, the locked VB `vbHardware`. Reads the map, the global lights and `lights` only, and writes
+only those cells of `data` / `vbHardware`: tiles may be done on several threads at once. */
+void HeightMapRenderObjClass::fillVBCells(VERTEX_FORMAT *data, VERTEX_FORMAT *vbHardware, Int x0, Int y0, Int x1, Int y1, Int originX, Int originY, WorldHeightMap *pMap, const GXTerrainLight *lights, Int numLights)
+{
 	const Real heightScale = pMap ? pMap->getHeightScale() : MAP_HEIGHT_SCALE;	// GeneralsX @feature the map's own height scale
 	Int i,j;
 	Vector3 lightRay[MAX_GLOBAL_LIGHTS];
@@ -357,8 +446,6 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 	constexpr const Int vertsPerRow=(VERTEX_BUFFER_TILE_LENGTH)*4;	//vertices per row of VB
 	constexpr const Int cellOffset = 1;
 
-	REF_PTR_SET(m_map, pMap);	//update our heightmap pointer in case it changed since last call.
-	if (m_vertexBufferTiles && pMap)
 	{
 #ifdef RTS_DEBUG
 		assert(x0 >= originX && y0 >= originY && x1>x0 && y1>y0 && x1<=originX+VERTEX_BUFFER_TILE_LENGTH && y1<=originY+VERTEX_BUFFER_TILE_LENGTH);
@@ -370,8 +457,6 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 			lightRay[lightIndex].Set(-lightPos.x, -lightPos.y, -lightPos.z);
 		}
 
-		DX8VertexBufferClass::WriteLockClass lockVtxBuffer(pVB);
-		VERTEX_FORMAT *vbHardware = (VERTEX_FORMAT*)lockVtxBuffer.Get_Vertex_Array();
 		VERTEX_FORMAT *vBase = data;
 		// Note that we are building the vertex buffer data in the memory buffer, data.
 		// At the bottom, we will copy the final vertex data for one cell into the
@@ -431,7 +516,7 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				vb->v1=V[0];
 				vb->u2=UA[0];
 				vb->v2=VA[0];
-				doTheLight(vb, lightRay, &normalAtTexel, pLightsIterator, alpha[0]);
+				doTheLightArray(vb, lightRay, &normalAtTexel, lights, numLights,alpha[0]);
 				vb++;
 
 				//top-right sample
@@ -453,7 +538,7 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				vb->v1=V[1];
 				vb->u2=UA[1];
 				vb->v2=VA[1];
-				doTheLight(vb, lightRay, &normalAtTexel, pLightsIterator, alpha[1]);
+				doTheLightArray(vb, lightRay, &normalAtTexel, lights, numLights,alpha[1]);
 				vb++;
 
 				//bottom-right sample
@@ -479,7 +564,7 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				vb->v1=V[2];
 				vb->u2=UA[2];
 				vb->v2=VA[2];
-				doTheLight(vb, lightRay, &normalAtTexel, pLightsIterator, alpha[2]);
+				doTheLightArray(vb, lightRay, &normalAtTexel, lights, numLights,alpha[2]);
 				vb++;
 
 				//bottom-left sample
@@ -510,7 +595,7 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 				vb->v1=V[3];
 				vb->u2=UA[3];
 				vb->v2=VA[3];
-				doTheLight(vb, lightRay, &normalAtTexel, pLightsIterator, alpha[3]);
+				doTheLightArray(vb, lightRay, &normalAtTexel, lights, numLights,alpha[3]);
 				vb++;
 
 				VERTEX_FORMAT *pCurVertices = vb-4;
@@ -572,17 +657,26 @@ Int HeightMapRenderObjClass::updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *
 					}
 				}
 
+				// ZeroHourEarth: written at their place + the shift (the tiles are drawn moved back by it; 0 off World
+				// Exploration). After the lights, which work where the vertex is drawn.
+				if (m_gxVBShiftX != 0.0f || m_gxVBShiftY != 0.0f) {
+					for (Int q = 0; q < 4; ++q) {
+						pCurVertices[q].x += m_gxVBShiftX;
+						pCurVertices[q].y += m_gxVBShiftY;
+					}
+				}
+
 				// Note - We have been building the vertex buffer in the memory location.
 				// Now copy the set of vertices into the hardware buffer.
 				// We don't copy the whole vertex buffer because we often update only
 				// a couple of rows and its a lot faster to just copy the ones that change.
-				Int offset = pCurVertices - vBase;
-				memcpy(vbHardware+offset, pCurVertices, 4*sizeof(VERTEX_FORMAT));
+				if (vbHardware != nullptr) {
+					Int offset = pCurVertices - vBase;
+					memcpy(vbHardware+offset, pCurVertices, 4*sizeof(VERTEX_FORMAT));
+				}
 			}
 		}
-		return 0; //success.
 	}
-	return -1;
 }
 
 //=============================================================================
@@ -989,6 +1083,20 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
 {
 	if (blendLightMode() != 3)
 		m_extraBlendLight.clear();	// heights moved: relight the extra blend tiles (renderExtraBlendTiles)
+	static const Bool s_gxTrace = getenv("ZHE_TRACE") != nullptr;		// ZeroHourEarth: where a big partial update goes
+	const std::chrono::steady_clock::time_point gxT0 = std::chrono::steady_clock::now();
+	struct GxPartialTrace {
+		Bool on; std::chrono::steady_clock::time_point t0, tBlock, tBlend; IRegion2D r;
+		~GxPartialTrace() {
+			if (!on) return;
+			const std::chrono::steady_clock::time_point t3 = std::chrono::steady_clock::now();
+			const double all = std::chrono::duration<double, std::milli>(t3 - t0).count();
+			if (all < 5.0) return;
+			fprintf(stderr, "[WORLD] partial terrain %d..%d x %d..%d: %.1f ms (vertices %.1f, 3-way blends %.1f, shores and the rest %.1f)\n",
+				r.lo.x, r.hi.x, r.lo.y, r.hi.y, all, std::chrono::duration<double, std::milli>(tBlock - t0).count(),
+				std::chrono::duration<double, std::milli>(tBlend - tBlock).count(), std::chrono::duration<double, std::milli>(t3 - tBlend).count());
+		}
+	} gxTrace = { s_gxTrace, gxT0, gxT0, gxT0, partialRange };
 
 	// Adjust range into the current drawn map range.
 	Int minX = partialRange.lo.x - htMap->getDrawOrgX();
@@ -1024,6 +1132,7 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
 			}
 	}
 
+	gxTrace.tBlock = std::chrono::steady_clock::now();
 	if (!m_extraBlendTilePositions)
 	{	//Need to allocate memory
 		m_extraBlendTilePositions = NEW Int[DEFAULT_MAX_MAP_EXTRABLEND_TILES];
@@ -1070,7 +1179,11 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
 				m_numExtraBlendTiles++;
 			}
 		}
-	updateShorelineTiles(partialRange.lo.x,partialRange.lo.y,partialRange.hi.x,partialRange.hi.y,htMap);
+	gxTrace.tBlend = std::chrono::steady_clock::now();
+	// ZeroHourEarth 21/11/2026: World Exploration finds its soft shores itself, under its water areas only
+	// (streamWaterChanged / streamWaterAdded); this scan of every cell took ~190 ms for the strip a shift brings in
+	if (g_gxStreamWaterLookup == nullptr)
+		updateShorelineTiles(partialRange.lo.x,partialRange.lo.y,partialRange.hi.x,partialRange.hi.y,htMap);
 
 	updateViewImpassableAreas(TRUE, minX, maxX, minY, maxY);
 }
@@ -1099,6 +1212,74 @@ Int HeightMapRenderObjClass::updateBlock(Int x0, Int y0, Int x1, Int y1,  WorldH
 
 	Int i,j;
 	Int originX,originY;
+
+	// GeneralsX @feature ZeroHourEarth 20/11/2026: a big block (the whole 4 km window after a shift: ~2,500 tiles, ten
+	// million vertices, ~0.3 s on one thread) is worked out on threads into the tiles' backups - fillVBCells reads only
+	// and each tile writes only its own - and then copied into the vertex buffers here, on the game thread, which alone
+	// locks them. A small block goes the old way.
+	if (pMap && m_vertexBufferTiles)
+	{
+		struct TileJob { Int i, j, xMin, yMin, xMax, yMax; };
+		std::vector<TileJob> jobs;
+		for (j=0; j<m_numVBTilesY; j++)
+		{
+			originY=j*VERTEX_BUFFER_TILE_LENGTH;
+			const Int yMin = std::max(originY, y0), yMax = std::min(originY+VERTEX_BUFFER_TILE_LENGTH, y1);
+			if (yMin >= yMax) continue;
+			for (i=0; i<m_numVBTilesX; i++)
+			{
+				originX=i*VERTEX_BUFFER_TILE_LENGTH;
+				const Int xMin = std::max(originX, x0), xMax = std::min(originX+VERTEX_BUFFER_TILE_LENGTH, x1);
+				if (xMin >= xMax) continue;
+				TileJob job = { i, j, xMin, yMin, xMax, yMax };
+				jobs.push_back(job);
+			}
+		}
+		const Int threads = (Int)jobs.size() < 64 ? 1 : gxParallelWorkers() + 1;	// the engine's pool and this thread
+		if (threads > 1)
+		{
+			REF_PTR_SET(m_map, pMap);
+			std::vector<GXTerrainLight> lights;
+			gatherTerrainLights(pLightsIterator, lights);
+			const GXTerrainLight *lightData = lights.empty() ? nullptr : lights.data();
+			const Int numLights = (Int)lights.size();
+			// every tile's vertex buffer locked here, on the game thread (the threads only write into what the locks hand
+			// out): the cells go into the backup and the buffer in one pass
+			std::vector<DX8VertexBufferClass::WriteLockClass *> locks(jobs.size(), nullptr);
+			std::vector<VERTEX_FORMAT *> hardware(jobs.size(), nullptr);
+			for (size_t k = 0; k < jobs.size(); ++k)
+			{
+				locks[k] = new DX8VertexBufferClass::WriteLockClass(getVertexBufferTile(jobs[k].i, jobs[k].j));
+				hardware[k] = (VERTEX_FORMAT*)locks[k]->Get_Vertex_Array();
+			}
+			auto work = [&](int begin, int end) {
+				for (Int k = begin; k < end; ++k)
+				{
+					const TileJob &t = jobs[k];
+					fillVBCells(getVertexBufferBackup(t.i, t.j), hardware[k], t.xMin, t.yMin, t.xMax, t.yMax,
+						t.i*VERTEX_BUFFER_TILE_LENGTH, t.j*VERTEX_BUFFER_TILE_LENGTH, pMap, lightData, numLights);
+				}
+			};
+			const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+			gxParallelForEach((int)jobs.size(), 4, work);	// the engine's persistent pool (GXParallel.h)
+			const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+			for (size_t k = 0; k < jobs.size(); ++k)
+			{
+				delete locks[k];		// unlocked, on the game thread
+				const TileJob &t = jobs[k];
+				if (m_vbTileBounds) m_vbTileBounds[t.j*m_numVBTilesX+t.i].dirty = true;
+			}
+			static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+			if (s_trace) {
+				const std::chrono::steady_clock::time_point t2 = std::chrono::steady_clock::now();
+				fprintf(stderr, "[WORLD] terrain rebuilt: %d tile(s) on %d thread(s): worked out %.1f ms, into the buffers %.1f ms\n",
+					(Int)jobs.size(), threads, std::chrono::duration<double, std::milli>(t1 - t0).count(),
+					std::chrono::duration<double, std::milli>(t2 - t1).count());
+			}
+			return 0;
+		}
+	}
+
 	//step through each vertex buffer that needs updating
 	for (j=0; j<m_numVBTilesY; j++)
 	{
@@ -1319,6 +1500,7 @@ void HeightMapRenderObjClass::setTerrainDrawSize(Int width, Int height)
 	m_map->setDrawOrg(newOrgX,newOrgY);
 	m_originX = 0;
 	m_originY = 0;
+	m_gxVBShiftX = m_gxVBShiftY = 0.0f;	// ZeroHourEarth: the tiles are written again whole
 	if (m_shroud)
 		m_shroud->reset();
 	//delete m_shroud;
@@ -1698,8 +1880,8 @@ static Bool check(const FrustumClass & frustum, WorldHeightMap *pMap, Int x, Int
 	if (x >= visMinX && y >= visMinY && x <=visMaxX && y <= visMaxY) {
 		return(true);
 	}
-	Int height = pMap->getHeight(x, y);
-	Vector3 loc((x-pMap->getBorderSizeInline())*MAP_XY_FACTOR, (y-pMap->getBorderSizeInline())*MAP_XY_FACTOR, height*pMap->getHeightScale());
+	Real height = pMap->getHeight(x, y);
+	Vector3 loc((x-pMap->getBorderSizeInline())*MAP_XY_FACTOR, (y-pMap->getBorderSizeInline())*MAP_XY_FACTOR, height*MAP_HEIGHT_SCALE);
 	if (CollisionMath::Overlap_Test(frustum,loc) == CollisionMath::INSIDE) {
 		if (x<visMinX) visMinX=x;
 		if (x>visMaxX) visMaxX=x;
@@ -1801,6 +1983,9 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 		if (m_needFullUpdate)
 		{
 			m_needFullUpdate = false;
+			// ZeroHourEarth: every tile is written again - from the plain ring and no shift (streamShiftDrawn)
+			m_originX = m_originY = 0;
+			m_gxVBShiftX = m_gxVBShiftY = 0.0f;
 			updateBlock(0, 0, m_x-1, m_y-1, m_map, pLightsIterator);
 		}
 
@@ -1829,13 +2014,14 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 		rayLocation = camera_location;
 		// determine the location of the screen coordinate in camera-model space
 		const ViewportClass &viewport = camera->Get_Viewport();
-		Int i, j, minHt;
+		Int i, j;
+		Real minHt = K_HEIGHT_SAMPLE_CEILING;
 
 		Real intersectionZ;
-		minHt = m_map->getMaxHeightValue();
+		
 		for (j=0; j<m_y; j+=4) {
 			for (i=0; i<m_x; i+=4) {
-				Short cur = m_map->getDisplayHeight(i,j);
+				Real cur = m_map->getDisplayHeight(i,j);
 				if (cur<minHt) minHt = cur;
 			}
 		}
@@ -2081,7 +2267,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	DX8Wrapper::Set_Texture(1,nullptr);
 	ShaderClass::Invalidate();
 
-	DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,gxTileWorld(Transform));	// ZeroHourEarth: the VB tiles' shift (0 off World Exploration)
 
 	//Apply the shader and material
 
@@ -2167,6 +2353,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 			DX8Wrapper::Set_DX8_Render_State(D3DRS_COLORWRITEENABLE,D3DCOLORWRITEENABLE_BLUE|D3DCOLORWRITEENABLE_GREEN|D3DCOLORWRITEENABLE_RED);
 	}
 
+	// GeneralsX @feature ZeroHourEarth: the scene's fog (World Exploration's haze) on the ground's own passes too -
+	// base, shores, blends, roads, scorch marks - up to the shroud, which darkens what is already fogged
+	if (!doMultiPassWireFrame && DX8Wrapper::Get_Fog_Enable())
+		ShaderClass::Set_Force_Fog(true);
+
 	Int pass;
  	for (pass=0; pass<devicePasses; pass++) {
 #ifdef TIMING_TESTS
@@ -2212,6 +2403,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 
 			}
 	}
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);	// ZeroHourEarth: the passes below draw their own buffers, unshifted
 
 	if (!doMultiPassWireFrame)
 	{
@@ -2286,6 +2478,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 			gxWaterRA3TintEnd();
 		}
 
+		// GeneralsX @feature ZeroHourEarth: the drawn ground's last stretch melts into the horizon's colours (GXHorizon)
+		if (!ShaderClass::Is_Backface_Culling_Inverted())
+			renderHorizonEdge(&rinfo.Camera);
+		ShaderClass::Set_Force_Fog(false);
+
 		if (m_shroud && rinfo.Additional_Pass_Count())
 		{
 			rinfo.Peek_Additional_Pass(0)->Install_Materials();
@@ -2305,6 +2502,7 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	m_bibBuffer->renderBibs();
 
 	// We do some custom blending, so tell the shader class to reset everything.
+	ShaderClass::Set_Force_Fog(false);
 	DX8Wrapper::Set_Texture(0,nullptr);
 	DX8Wrapper::Set_Texture(1,nullptr);
 	m_stageTwoTexture->restore();
@@ -2313,12 +2511,66 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 
 }
 
+//=============================================================================
+// GeneralsX @feature ZeroHourEarth 20/11/2026 HeightMapRenderObjClass::renderHorizonEdge
+//=============================================================================
+/** World Exploration: the drawn ground's outer band once more, in the horizon's colour for each place there, more of
+it the nearer the edge (GXHorizon::edgeFadeBegin sets the stages), so the ground runs into the far land without a
+seam. Only the tiles that reach into the band are drawn. */
+void HeightMapRenderObjClass::renderHorizonEdge(CameraClass *pCamera)
+{
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	static UnsignedInt s_calls = 0;
+	const Bool trace = s_trace && (s_calls++ % 600) == 0;
+	if (trace)
+		fprintf(stderr, "[WORLD] horizon edge: wanted %d, tiles %dx%d, bounds %p, fog %d\n", (Int)GXHorizon::edgeFadeWanted(),
+			m_numVBTilesX, m_numVBTilesY, (void *)m_vbTileBounds, (Int)DX8Wrapper::Get_Fog_Enable());
+	if (!GXHorizon::edgeFadeWanted() || m_vbTileBounds == nullptr || Is_Hidden() != 0)
+		return;
+	// the drawn ground's rectangle: every tile's box (a tile wrapping round the sliding origin is as wide as the window
+	// and changes nothing)
+	Real x0 = 1.0e30f, y0 = 1.0e30f, x1 = -1.0e30f, y1 = -1.0e30f;
+	for (Int j = 0; j < m_numVBTilesY; j++)
+		for (Int i = 0; i < m_numVBTilesX; i++)
+		{
+			const AABoxClass &box = vbTileBox(i, j);
+			x0 = std::min(x0, box.Center.X - box.Extent.X); x1 = std::max(x1, box.Center.X + box.Extent.X);
+			y0 = std::min(y0, box.Center.Y - box.Extent.Y); y1 = std::max(y1, box.Center.Y + box.Extent.Y);
+		}
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	Real band = 0.0f;
+	if (!GXHorizon::edgeFadeBegin(*pCamera, x0, y0, x1, y1, band))
+		return;
+	DX8Wrapper::Set_Index_Buffer(m_indexBuffer,0);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,gxTileWorld(Matrix3D(true)));	// ZeroHourEarth: the VB tiles' shift
+	Int drawn = 0;
+	for (Int j = 0; j < m_numVBTilesY; j++)
+		for (Int i = 0; i < m_numVBTilesX; i++)
+		{
+			const AABoxClass &box = vbTileBox(i, j);
+			// wholly inside the band's inner edge: nothing of the fade there
+			if (box.Center.X - box.Extent.X > x0 + band && box.Center.X + box.Extent.X < x1 - band &&
+					box.Center.Y - box.Extent.Y > y0 + band && box.Center.Y + box.Extent.Y < y1 - band)
+				continue;
+			if (isVBTileCulled(i, j, pCamera))
+				continue;
+			DX8Wrapper::Set_Vertex_Buffer(getVertexBufferTile(i, j));
+			DX8Wrapper::Draw_Triangles(0, HEIGHTMAP_POLYGON_NUM, 0, HEIGHTMAP_VERTEX_NUM);
+			++drawn;
+		}
+	GXHorizon::edgeFadeEnd();
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Matrix3D(true));
+	if (trace)
+		fprintf(stderr, "[WORLD] horizon edge: ground %.0f,%.0f .. %.0f,%.0f, band %.0f, %d tile(s) drawn\n", x0, y0, x1, y1, band, drawn);
+}
+
 
 
 ///Performs additional terrain rendering pass, blending in the black shroud texture.
 void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 {
-	DX8Wrapper::Set_Transform(D3DTS_WORLD,Matrix3D(true));
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,gxTileWorld(Matrix3D(true)));	// ZeroHourEarth: the VB tiles' shift
 
 	//Apply the shader and material
 
@@ -2349,6 +2601,7 @@ void HeightMapRenderObjClass::renderTerrainPass(CameraClass *pCamera)
 				DX8Wrapper::Draw_Triangles(0, HEIGHTMAP_POLYGON_NUM, 0, HEIGHTMAP_VERTEX_NUM);
 			}
 		}
+	DX8Wrapper::Set_Transform(D3DTS_WORLD,Matrix3D(true));	// ZeroHourEarth: as this pass always left it
 }
 
 //=============================================================================
@@ -2394,7 +2647,7 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
 
 		if (!vb || !ib) return;
 
-		const UnsignedByte* data = m_map->getDataPtr();
+		const HeightSample* data = m_map->getDataPtr();
 
 		//Loop over visible terrain and extract all the tiles that need extra blend
 		Int drawEdgeY=m_map->getDrawOrgY()+m_map->getDrawHeight()-1;

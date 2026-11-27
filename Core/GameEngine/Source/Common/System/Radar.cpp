@@ -55,6 +55,11 @@
 #include "GameLogic/Module/StealthUpdate.h"
 #include "GameClient/SaveLoadFeedback.h"	// notePreventedLoadCrash
 
+#include "GameClient/View.h"	// GeneralsX @feature ZeroHourEarth: the stream view follows TheTacticalView
+
+#include <algorithm>
+#include <vector>
+
 
 // GLOBALS ////////////////////////////////////////////////////////////////////////////////////////
 Radar *TheRadar = nullptr;  ///< the radar global singleton
@@ -374,6 +379,55 @@ void Radar::newMap( TerrainLogic *terrain )
 }
 
 //-------------------------------------------------------------------------------------------------
+void Radar::refreshTerrainRange( TerrainLogic *terrain )
+{
+	if( terrain == nullptr )
+		return;
+	terrain->getExtent( &m_mapExtent );
+	m_xSample = m_mapExtent.width() / static_cast<float>(RADAR_CELL_WIDTH);
+	m_ySample = m_mapExtent.height() / static_cast<float>(RADAR_CELL_HEIGHT);
+
+	std::vector<Real> ground;
+	ground.reserve( (RADAR_CELL_WIDTH / 2) * (RADAR_CELL_HEIGHT / 2) );
+	Real waterSum = 0.0f;
+	Int waterSamples = 0;
+	for( Int y = 0; y < RADAR_CELL_HEIGHT; y += 2 )
+	{
+		for( Int x = 0; x < RADAR_CELL_WIDTH; x += 2 )
+		{
+			Real z, waterZ;
+			if( terrain->isUnderwater( x * m_xSample, y * m_ySample, &waterZ, &z ) )
+			{
+				waterSum += z;
+				waterSamples++;
+			}
+			else
+				ground.push_back( z );
+		}
+	}
+	if( !ground.empty() )
+	{
+		std::sort( ground.begin(), ground.end() );
+		const size_t n = ground.size();
+		Real sum = 0.0f;
+		for( size_t i = 0; i < n; ++i )
+			sum += ground[ i ];
+		m_terrainAverageZ = sum / (Real)n;
+		m_mapExtent.lo.z = ground[ n * 2 / 100 ];
+		m_mapExtent.hi.z = ground[ (n * 98) / 100 < n ? (n * 98) / 100 : n - 1 ];
+		// a flat window still shades: a few metres either side of the middle
+		const Real minSpan = 40.0f;
+		if( m_mapExtent.hi.z - m_mapExtent.lo.z < minSpan )
+		{
+			const Real mid = 0.5f * (m_mapExtent.hi.z + m_mapExtent.lo.z);
+			m_mapExtent.lo.z = mid - 0.5f * minSpan;
+			m_mapExtent.hi.z = mid + 0.5f * minSpan;
+		}
+	}
+	m_waterAverageZ = waterSamples > 0 ? waterSum / (Real)waterSamples : m_terrainAverageZ;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Add an object to the radar list.  The object will be sorted in the list to be grouped
 	* using it's radar priority */
 //-------------------------------------------------------------------------------------------------
@@ -609,6 +663,16 @@ Bool Radar::localPixelToRadar( const ICoord2D *pixel, ICoord2D *radar )
 	// get the scaled width and height
 	Int scaledWidth = lr.x - ul.x;
 	Int scaledHeight = lr.y - ul.y;
+
+	// GeneralsX @feature ZeroHourEarth: the stream view - the window shows part of an enlarged, slid map image
+	if( m_gxStreamZoom > 1.0f )
+	{
+		if( pixel->x < 0 || pixel->x > size.x || pixel->y < 0 || pixel->y > size.y || scaledWidth <= 0 || scaledHeight <= 0 )
+			return FALSE;
+		radar->x = (pixel->x - ul.x) * RADAR_CELL_WIDTH / scaledWidth;
+		radar->y = (lr.y - pixel->y) * RADAR_CELL_HEIGHT / scaledHeight;
+		return TRUE;
+	}
 
 	// if the pixel is outsize of the adjusted radar area there are no logical coords
 	if( pixel->x < ul.x || pixel->x > lr.x ||
@@ -859,6 +923,24 @@ void Radar::findDrawPositions( Int startX, Int startY, Int width, Int height,
 	ul->y += startY;
 	lr->x += startX;
 	lr->y += startY;
+
+	// GeneralsX @feature ZeroHourEarth: the stream view - the map image enlarged and slid so the point the camera looks
+	// at is in the middle of the radar window, kept inside the map (the caller clips to the window)
+	if( m_gxStreamZoom > 1.0f && TheTacticalView != nullptr && m_mapExtent.width() > 0.0f && m_mapExtent.height() > 0.0f )
+	{
+		const Real sw = (lr->x - ul->x) * m_gxStreamZoom, sh = (lr->y - ul->y) * m_gxStreamZoom;
+		const Coord3D &look = TheTacticalView->getPosition();
+		const Real half = 0.5f / m_gxStreamZoom;
+		Real fx = (look.x - m_mapExtent.lo.x) / m_mapExtent.width();
+		Real fy = (look.y - m_mapExtent.lo.y) / m_mapExtent.height();
+		fx = fx < half ? half : (fx > 1.0f - half ? 1.0f - half : fx);
+		fy = fy < half ? half : (fy > 1.0f - half ? 1.0f - half : fy);
+		const Real cx = startX + 0.5f * width, cy = startY + 0.5f * height;
+		ul->x = REAL_TO_INT_FLOOR( cx - fx * sw );
+		ul->y = REAL_TO_INT_FLOOR( cy - (1.0f - fy) * sh );
+		lr->x = REAL_TO_INT_FLOOR( ul->x + sw );
+		lr->y = REAL_TO_INT_FLOOR( ul->y + sh );
+	}
 
 }
 

@@ -71,6 +71,7 @@
 #include "GameLogic/ScriptEngine.h"
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameClient/GameWindowTransitions.h"
+#include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION
 #include "GameClient/ChallengeGenerals.h"
 
 #include "GameNetwork/GameSpy/PeerDefs.h"
@@ -766,6 +767,9 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 
 	initialHide();
 
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION: one more button in the main column
+	GXWorldExploreMenuInit( parentMainMenu, buttonSinglePlayer );
+
 	showSelectiveButtons(SHOW_NONE);
 	// Set up the version number
 #if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
@@ -889,6 +893,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void MainMenuShutdown( WindowLayout *layout, void *userData )
 {
+	GXWorldExploreMenuShutdown();	// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION
 	if (!startGame)
 		isShuttingDown = TRUE;
 	if (fallbackCreditLabel)
@@ -1051,6 +1056,8 @@ void ResolutionDialogUpdate()
 void DownloadMenuUpdate( WindowLayout *layout, void *userData );
 void MainMenuUpdate( WindowLayout *layout, void *userData )
 {
+	GXWorldExploreMenuUpdate();	// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION
+
 	// GeneralsX: Drain the deferred sign-in refusal here, one frame after
 	// the Yes/No box asked for it, so that box is gone before this one is created. See
 	// gxShowSignInRefusal for what opening it inline did to the modal stack.
@@ -1646,6 +1653,10 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				launchChallengeMenu = FALSE;
 			}
 
+
+			// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION (GXWorldExploreMenu.cpp)
+			if( GXWorldExploreMenuSelected( control ) )
+				break;
 
 			if( controlID == buttonSinglePlayerID )
 			{

@@ -58,6 +58,9 @@
 #include "WW3D2/dx8caps.h"
 #include "WWMath/vector2i.h"
 
+#include <algorithm>
+#include <vector>
+
 
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -286,6 +289,15 @@ IRegion2D *gxRadarViewBoxClip = nullptr;
 // does (the legacy look); FALSE = the dimmed out-of-bounds border image (draw). Written by the Zero Hour HUD every frame of a
 // match (GXSpectatorHud.inl underWindows); FALSE until then, and always in the base game, which has no such switch.
 Bool gxRadarRetailMargins = FALSE;
+
+// GeneralsX @feature ZeroHourEarth 20/11/2026: World Exploration's own units the radar does not show - parked off the
+// window, or on it but outside the part the stream view shows - as dots in the player's colour, the ones outside held on
+// the radar's edge. Set by GXWorldStream for a World Exploration game (nullptr otherwise): fills `pos` (world units,
+// window coordinates) and `always` (TRUE: parked, drawn wherever it falls; FALSE: drawn only when off the shown part).
+Int (*gxRadarStreamDots)(Coord3D *pos, Bool *always, Int max) = nullptr;
+// ZeroHourEarth 22/11/2026: the zombie run's areas as frames on the radar (x0 y0 x1 y1 in world units, window
+// coordinates, four a rectangle; its colour): the locked one red, the cleared ones green. nullptr outside World Exploration.
+Int (*gxRadarStreamAreas)(Real *rects, Color *colors, Int max) = nullptr;
 
 void W3DRadar::drawViewBox( Int pixelX, Int pixelY, Int width, Int height )
 {
@@ -1113,6 +1125,12 @@ void W3DRadar::buildTerrainTexture( TerrainLogic *terrain )
 	void *pBits = surface->Lock(&pitch);
 	const unsigned int bytesPerPixel = Get_Bytes_Per_Pixel(surfaceDesc.Format);
 
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: a pixel's own terrain colour (its ground's colour for its height) is the
+	// same whichever neighbour averages it in: worked out once, the first time, and summed in the same order as before -
+	// the same texture, with a ninth of the lookups (World Exploration rebuilds the radar at every shift: 8 ms)
+	std::vector<RGBColor> gxTerrainColor((size_t)m_textureWidth * m_textureHeight);
+	std::vector<UnsignedByte> gxHaveColor((size_t)m_textureWidth * m_textureHeight, 0);
+
 	for( y = 0; y < m_textureHeight; y++ )
 	{
 
@@ -1227,10 +1245,12 @@ void W3DRadar::buildTerrainTexture( TerrainLogic *terrain )
 							if( i >= 0 && i < m_textureWidth )
 							{
 
-								// the the world point we are concerned with
+								// the the world point we are concerned with (a pixel whose colour is known needs it no more:
+								// a bridge's colour does not use it)
 								radarPoint.x = i;
 								radarPoint.y = j;
-								radarToWorld( &radarPoint, &worldPoint );
+								if( workingBridge || !gxHaveColor[ (size_t)j * m_textureWidth + i ] )
+									radarToWorld( &radarPoint, &worldPoint );
 
 								// get the color we're going to use here
 								if( workingBridge )
@@ -1263,13 +1283,25 @@ void W3DRadar::buildTerrainTexture( TerrainLogic *terrain )
 								}
 								else
 								{
+									const size_t at = (size_t)j * m_textureWidth + i;
+									if( gxHaveColor[ at ] )
+									{
+										color = gxTerrainColor[ at ];
+									}
+									else
+									{
 
-									// get the color at this point
-									TheTerrainVisual->getTerrainColorAt( worldPoint.x, worldPoint.y, &color );
+										// get the color at this point
+										TheTerrainVisual->getTerrainColorAt( worldPoint.x, worldPoint.y, &color );
 
-									// interpolate the color for height
-									interpolateColorForHeight( &color, worldPoint.z, getTerrainAverageZ(),
-																						 m_mapExtent.hi.z, m_mapExtent.lo.z );
+										// interpolate the color for height
+										interpolateColorForHeight( &color, worldPoint.z, getTerrainAverageZ(),
+																							 m_mapExtent.hi.z, m_mapExtent.lo.z );
+
+										gxTerrainColor[ at ] = color;
+										gxHaveColor[ at ] = 1;
+
+									}
 
 								}
 
@@ -1575,12 +1607,25 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 	Int scaledWidth = lr.x - ul.x;
 	Int scaledHeight = lr.y - ul.y;
 
+	// GeneralsX @feature ZeroHourEarth: the stream view - an enlarged map image slid under the window, so everything
+	// below is clipped to the window, and there are no margins to fill
+	const Bool streamView = isStreamView();
+	const Bool wasClipping = TheDisplay->isClippingEnabled();
+	if( streamView )
+	{
+		IRegion2D clip;
+		clip.lo.x = pixelX; clip.lo.y = pixelY;
+		clip.hi.x = pixelX + width; clip.hi.y = pixelY + height;
+		TheDisplay->setClipRegion( &clip );
+	}
+
 	// draw black border areas where we need map
 	// GeneralsX: ...unless the border image can fill them: the map's own out-of-bounds terrain,
 	// dimmed, at the map image's scale.
 	// The thin line still marks where the playable map ends.
 	// GeneralsX: Not in the legacy look: there the radar is retail's again, black margins included
-	const Bool border = !gxRadarRetailMargins && m_borderImage != nullptr && (scaledWidth < width - 1 || scaledHeight < height - 1);
+	//
+	const Bool border = !streamView && !gxRadarRetailMargins && m_borderImage != nullptr && (scaledWidth < width - 1 || scaledHeight < height - 1);
 	if( border )
 	{
 		if( m_borderW != width || m_borderH != height )
@@ -1589,7 +1634,11 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 	}
 	Color fillColor = GameMakeColor( 0, 0, 0, 255 );
 	Color lineColor = GameMakeColor( 50, 50, 50, 255 );
-	if( m_mapExtent.width()/width >= m_mapExtent.height()/height )
+	if( streamView )
+	{
+		// no margins: the map image covers the window
+	}
+	else if( m_mapExtent.width()/width >= m_mapExtent.height()/height )
 	{
 
 		// draw horizontal bars at top and bottom
@@ -1641,6 +1690,70 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 	// draw any icons
 	drawIcons( ul.x, ul.y, scaledWidth, scaledHeight );
 
+	// ZeroHourEarth: the zombie run's areas as frames (gxRadarStreamAreas); the clipping keeps them on the radar
+	if( streamView && gxRadarStreamAreas != nullptr )
+	{
+		static Real rects[64 * 4];
+		static Color colors[64];
+		const Int n = gxRadarStreamAreas( rects, colors, 64 );
+		const Real cellW = m_mapExtent.width() / static_cast<float>(RADAR_CELL_WIDTH);
+		const Real cellH = m_mapExtent.height() / static_cast<float>(RADAR_CELL_HEIGHT);
+		for( Int i = 0; i < n; ++i )
+		{
+			ICoord2D c0, c1, p0, p1;
+			c0.x = REAL_TO_INT_FLOOR( rects[i * 4 + 0] / cellW );
+			c0.y = REAL_TO_INT_FLOOR( rects[i * 4 + 1] / cellH );
+			c1.x = REAL_TO_INT_FLOOR( rects[i * 4 + 2] / cellW );
+			c1.y = REAL_TO_INT_FLOOR( rects[i * 4 + 3] / cellH );
+			radarToPixel( &c0, &p0, ul.x, ul.y, scaledWidth, scaledHeight );
+			radarToPixel( &c1, &p1, ul.x, ul.y, scaledWidth, scaledHeight );
+			// ZeroHourEarth 23/11/2026: the lines are not clipped by the display - a frame off the radar (a conquest town
+			// kilometres away) was drawn over the battlefield. Cut it to the radar's square; an edge outside it is left out.
+			const Int rx0 = pixelX, ry0 = pixelY, rx1 = pixelX + width - 1, ry1 = pixelY + height - 1;
+			const Int lx = p0.x < p1.x ? p0.x : p1.x, hx = p0.x < p1.x ? p1.x : p0.x;
+			const Int ly = p0.y < p1.y ? p0.y : p1.y, hy = p0.y < p1.y ? p1.y : p0.y;
+			if( hx < rx0 || lx > rx1 || hy < ry0 || ly > ry1 )
+				continue;
+			const Int cx0 = lx < rx0 ? rx0 : lx, cx1 = hx > rx1 ? rx1 : hx;
+			const Int cy0 = ly < ry0 ? ry0 : ly, cy1 = hy > ry1 ? ry1 : hy;
+			const Real w = 2.0f;
+			if( ly >= ry0 ) TheDisplay->drawLine( cx0, ly, cx1, ly, w, colors[i] );
+			if( hy <= ry1 ) TheDisplay->drawLine( cx0, hy, cx1, hy, w, colors[i] );
+			if( lx >= rx0 ) TheDisplay->drawLine( lx, cy0, lx, cy1, w, colors[i] );
+			if( hx <= rx1 ) TheDisplay->drawLine( hx, cy0, hx, cy1, w, colors[i] );
+		}
+	}
+
+	// GeneralsX @feature ZeroHourEarth: the player's units off the shown part, held on its edge (gxRadarStreamDots)
+	if( streamView && gxRadarStreamDots != nullptr && ThePlayerList != nullptr && ThePlayerList->getLocalPlayer() != nullptr )
+	{
+		static Coord3D pos[256];
+		static Bool always[256];
+		const Int n = gxRadarStreamDots( pos, always, 256 );
+		const Color own = ThePlayerList->getLocalPlayer()->getPlayerColor();
+		const Color dark = GameMakeColor( 0, 0, 0, 255 );
+		const Int x0 = pixelX + 4, y0 = pixelY + 4, x1 = pixelX + width - 5, y1 = pixelY + height - 5;
+		std::vector<Int> drawn;		// one dot a radar pixel cell: a group reads as one
+		for( Int i = 0; i < n; ++i )
+		{
+			ICoord2D cell, at;
+			cell.x = REAL_TO_INT_FLOOR( pos[i].x / (m_mapExtent.width() / static_cast<float>(RADAR_CELL_WIDTH)) );
+			cell.y = REAL_TO_INT_FLOOR( pos[i].y / (m_mapExtent.height() / static_cast<float>(RADAR_CELL_HEIGHT)) );
+			radarToPixel( &cell, &at, ul.x, ul.y, scaledWidth, scaledHeight );
+			const Bool outside = at.x < x0 || at.y < y0 || at.x > x1 || at.y > y1;
+			if( !outside && !always[i] )
+				continue;
+			at.x = at.x < x0 ? x0 : at.x > x1 ? x1 : at.x;
+			at.y = at.y < y0 ? y0 : at.y > y1 ? y1 : at.y;
+			const Int key = (at.x / 5) * 4096 + (at.y / 5);
+			if( std::find( drawn.begin(), drawn.end(), key ) != drawn.end() )
+				continue;
+			drawn.push_back( key );
+			TheDisplay->drawFillRect( at.x - 3, at.y - 3, 7, 7, dark );
+			TheDisplay->drawFillRect( at.x - 2, at.y - 2, 5, 5, own );
+		}
+	}
+
 	// draw any radar events
 	drawEvents( ul.x, ul.y, scaledWidth, scaledHeight );
 
@@ -1651,6 +1764,9 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 
 	// draw the view region on top of the radar reconstructing if necessary
 	drawViewBox( ul.x, ul.y, scaledWidth, scaledHeight );
+
+	if( streamView )
+		TheDisplay->enableClipping( wasClipping );
 
 }
 

@@ -1439,6 +1439,33 @@ GameWindow *CodeGuiTextEntryLike( GameWindow *tmpl, const char *tmplName, const 
 }
 
 //-------------------------------------------------------------------------------------------------
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 One more push button that is indistinguishable from
+	* the authored button `tmpl`: same art, font, text colours and windowtransitions.ini animation,
+	* created under tmpl's own parent. CodeGuiCheckboxLike's mechanism, for the main menu's WORLD
+	* EXPLORATION entry, so it sits in the stock column with no .wnd change. */
+//-------------------------------------------------------------------------------------------------
+GameWindow *CodeGuiButtonLike( GameWindow *tmpl, const char *tmplName, const char *idName,
+															 Int x, Int y, Int width, Int height, const WideChar *label )
+{
+	if( tmpl == nullptr )
+		return nullptr;
+
+	GameWindow *btn = CodeGuiButton( tmpl->winGetParent(), x, y, width, height, idName, label );
+	if( btn == nullptr )
+		return nullptr;
+
+	codeGuiAdoptLook( btn, tmpl );
+
+	// same depth as the template (see CodeGuiCheckboxLike)
+	TheWindowManager->unlinkChildWindow( btn );
+	TheWindowManager->insertWindowAheadOf( btn, tmpl );
+
+	if( TheTransitionHandler != nullptr && tmplName != nullptr && idName != nullptr )
+		TheTransitionHandler->mirrorWindowTransitions( AsciiString( tmplName ), AsciiString( idName ) );
+	return btn;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** The smallest face this will ever step a row down to. Below this the glyphs stop being readable,
 	* and a row whose text is too small to read is no better than one whose text overflows. */
 //-------------------------------------------------------------------------------------------------

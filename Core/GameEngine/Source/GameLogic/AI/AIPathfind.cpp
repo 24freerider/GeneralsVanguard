@@ -29,6 +29,8 @@
 
 #include <algorithm>
 #include <chrono>	// GeneralsX: A* search probe only - see the GXPathSearchProbe block below.
+#include "Common/GXParallel.h"	// GeneralsX @feature ZeroHourEarth: gxClassifyTerrainRegion on the engine's pool
+#include <vector>
 
 #include "GameLogic/AIPathfind.h"
 
@@ -3738,6 +3740,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 #endif
 #endif
 
+	const std::chrono::steady_clock::time_point gxT0 = std::chrono::steady_clock::now();
 	m_maxZone = 1;	// we start using zone 0 as a flag.
 	// GeneralsX: 24,000 -> 65,000: the zone field is 16 bits now (AIPathfind.h m_zone, m_maxZone and
 	// every zone table are UnsignedShort), and a 32-start map measured 20,262 zones before any building, so 32 bases would pass
@@ -3815,6 +3818,9 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	}
 
 	Int totalZones = m_maxZone;
+	// ZHE_TRACE: where calculateZones' time goes (a line per call on a big map)
+	static const Bool s_gxZoneTrace = getenv("ZHE_TRACE") != nullptr;
+	const std::chrono::steady_clock::time_point gxT1 = std::chrono::steady_clock::now();
 	// GeneralsX: [GXZONES]: the raw zone count against the labelling cap, each time it sets a new
 	// high for this process (a 32-start map runs close to it; past maxZones zones are merged into the last id).
 	{
@@ -3841,8 +3847,10 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	}
 
 	// Now map the zones in the map back into the collapsed zones.
-	for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
-		for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: column by column (map[i] is a column, contiguous in j): each cell on its
+	// own, so the order changes nothing; row by row it was a cache miss a cell on a big map (1600 x 1600: ~10 ms).
+	for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
+		for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
 			PathfindCell &cell = map[i][j];
 			cell.setZone(collapsedZones[cell.getZone()]);
 		}
@@ -3871,6 +3879,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 
 	allocateZones();
 
+	const std::chrono::steady_clock::time_point gxT2 = std::chrono::steady_clock::now();
 	for (xBlock=0; xBlock<xCount; xBlock++) {
 		for (yBlock=0; yBlock<yCount; yBlock++) {
 			IRegion2D bounds;
@@ -3890,6 +3899,7 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 		}
 	}
 
+	const std::chrono::steady_clock::time_point gxT3 = std::chrono::steady_clock::now();
 	// Determine water/ground equivalent zones, and ground/cliff equivalent zones.
 	for (i=0; i<m_zonesAllocated; i++) {
 		m_groundCliffZones[i] = i;
@@ -3909,8 +3919,12 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	crusherRelabel.initIdentity(m_maxZone);
 	hierarchicalRelabel.initIdentity(m_maxZone);
 
-	for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
-		for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: column by column (map[i] is contiguous in j; row by row was a cache miss a
+	// cell). The same tables in any order: each merge is a pair of neighbouring cells (the zones were fixed above and are
+	// not changed here), and a merged set always keeps its LOWEST zone (resolveZones), so every class and its label are
+	// the same whatever order the pairs come in.
+	for( i=globalBounds.lo.x; i<=globalBounds.hi.x; i++ ) {
+		for( j=globalBounds.lo.y; j<=globalBounds.hi.y; j++ ) {
 			PathfindCell &r_thisCell = map[i][j];
 
 			if ( (r_thisCell.getConnectLayer() > LAYER_GROUND) &&
@@ -4048,6 +4062,13 @@ void PathfindZoneManager::calculateZones( PathfindCell **map, PathfindLayer laye
 	flattenZones(m_groundRubbleZones, m_hierarchicalZones, m_maxZone);
 	flattenZones(m_terrainZones, m_hierarchicalZones, m_maxZone);
 	flattenZones(m_crusherZones, m_hierarchicalZones, m_maxZone);
+	if (s_gxZoneTrace && (Int)xCount * yCount > 10000) {
+		auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+			return std::chrono::duration<double, std::milli>(b - a).count();
+		};
+		fprintf(stderr, "[WORLD] zones: first pass %.1f, collapse %.1f, blocks %.1f, merge %.1f ms (%d zones)\n",
+			ms(gxT0, gxT1), ms(gxT1, gxT2), ms(gxT2, gxT3), ms(gxT3, std::chrono::steady_clock::now()), m_maxZone);
+	}
 
 #ifdef DEBUG_QPF
 #if defined(DEBUG_LOGGING)
@@ -4117,9 +4138,17 @@ void PathfindZoneManager::updateZonesForModify(PathfindCell **map, PathfindLayer
 	bounds.hi.y++;
 	bounds.hi.updateMin(globalBounds.hi);
 
+	// GeneralsX: only the blocks the bounds can touch (every other one was skipped below by the empty intersection, after
+	// a loop over all of them - 25,600 on the 1600-cell World Exploration map, for each building placed)
+	Int xFirst = (bounds.lo.x - globalBounds.lo.x) / ZONE_BLOCK_SIZE, yFirst = (bounds.lo.y - globalBounds.lo.y) / ZONE_BLOCK_SIZE;
+	Int xLast = (bounds.hi.x - globalBounds.lo.x) / ZONE_BLOCK_SIZE, yLast = (bounds.hi.y - globalBounds.lo.y) / ZONE_BLOCK_SIZE;
+	if (xFirst < 0) xFirst = 0;
+	if (yFirst < 0) yFirst = 0;
+	if (xLast > m_zoneBlockExtent.x - 1) xLast = m_zoneBlockExtent.x - 1;
+	if (yLast > m_zoneBlockExtent.y - 1) yLast = m_zoneBlockExtent.y - 1;
 	Int xBlock, yBlock;
-	for (xBlock = 0; xBlock<m_zoneBlockExtent.x; xBlock++) {
-		for (yBlock=0; yBlock<m_zoneBlockExtent.y; yBlock++) {
+	for (xBlock = xFirst; xBlock<=xLast; xBlock++) {
+		for (yBlock=yFirst; yBlock<=yLast; yBlock++) {
 			IRegion2D blockBounds;
 			blockBounds.lo.x = globalBounds.lo.x + xBlock*ZONE_BLOCK_SIZE;
 			blockBounds.lo.y = globalBounds.lo.y + yBlock*ZONE_BLOCK_SIZE;
@@ -5420,7 +5449,8 @@ void Pathfinder::classifyFence( Object *obj, Bool insert )
 #if !(RTS_GENERALS && RETAIL_COMPATIBLE_PATHFINDING)
 	if (didAnything) {
 		m_zoneManager.markZonesDirty();
-		m_zoneManager.updateZonesForModify(m_map, m_layers, cellBounds, m_extent);
+		if (!m_gxDeferZones)	// GeneralsX @feature ZeroHourEarth: rebuildAfterWorldShift does one zone pass after all footprints
+			m_zoneManager.updateZonesForModify(m_map, m_layers, cellBounds, m_extent);
 	}
 #endif
 }
@@ -5685,7 +5715,8 @@ void Pathfinder::internal_classifyObjectFootprint( Object *obj, Bool insert )
 	cellBounds.hi.x = REAL_TO_INT_CEIL(bounds.hi.x/PATHFIND_CELL_SIZE_F)+1;
 	cellBounds.hi.y = REAL_TO_INT_CEIL(bounds.hi.y/PATHFIND_CELL_SIZE_F)+1;
 #else
-	m_zoneManager.updateZonesForModify(m_map, m_layers, cellBounds, m_extent);
+	if (!m_gxDeferZones)	// GeneralsX @feature ZeroHourEarth: rebuildAfterWorldShift does one zone pass after all footprints
+		m_zoneManager.updateZonesForModify(m_map, m_layers, cellBounds, m_extent);
 
 	cellBounds.lo.x -= 2;
 	cellBounds.lo.y -= 2;
@@ -5979,6 +6010,299 @@ void Pathfinder::classifyMap()
 void Pathfinder::forceMapRecalculation()
 {
 	classifyMap();
+}
+
+/**
+ * GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration (GXWorldStream.cpp) slid the height map under the
+ * objects and moved the objects with it. classifyMap() alone keeps a cell an obstacle if it was one, which is now
+ * the wrong cell; so every cell is reset first, the terrain is classified, and each object's footprint is put
+ * back at its new place - what newMap() does for a map that has just been loaded.
+ */
+void Pathfinder::rebuildAfterWorldShift()
+{
+	if (m_map == nullptr || !m_isMapReady) {
+		return;
+	}
+	const Int W = m_extent.hi.x - m_extent.lo.x + 1, H = m_extent.hi.y - m_extent.lo.y + 1;
+	if (W <= 0 || H <= 0) {
+		return;
+	}
+	// ZHE_TRACE: where the time goes (a line per rebuild)
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+		return std::chrono::duration<double, std::milli>(b - a).count();
+	};
+	for (Int i = m_extent.lo.x; i <= m_extent.hi.x; i++) {		// a column is contiguous: down it
+		for (Int j = m_extent.lo.y; j <= m_extent.hi.y; j++) {
+			m_map[i][j].reset();
+		}
+	}
+	const std::chrono::steady_clock::time_point tReset = std::chrono::steady_clock::now();
+	// the terrain classes: from the cache, classifying only what changed (classifyMap's own rules, region by region)
+	if (m_gxTerrainW != W || m_gxTerrainH != H || (Int)m_gxTerrain.size() != W * H) {
+		m_gxTerrainW = W;
+		m_gxTerrainH = H;
+		m_gxTerrain.assign((size_t)W * H, 0);
+		m_gxTerrainDirty.clear();
+		gxClassifyTerrainRegion(m_extent);
+	} else {
+		for (size_t k = 0; k < m_gxTerrainDirty.size(); ++k) {
+			IRegion2D r = m_gxTerrainDirty[k];
+			if (r.lo.x > r.hi.x) {
+				r = m_extent;
+			}
+			gxClassifyTerrainRegion(r);
+		}
+	}
+	m_gxTerrainDirty.clear();
+	const std::chrono::steady_clock::time_point tClassify = std::chrono::steady_clock::now();
+	for (Int i = m_extent.lo.x; i <= m_extent.hi.x; i++) {
+		const UnsignedByte *column = &m_gxTerrain[(size_t)(i - m_extent.lo.x) * H];
+		for (Int j = m_extent.lo.y; j <= m_extent.hi.y; j++) {
+			const UnsignedByte t = column[j - m_extent.lo.y];
+			PathfindCell &cell = m_map[i][j];
+			cell.setType((PathfindCell::CellType)(t & 7));
+			cell.setPinched((t & 8) != 0);
+		}
+	}
+	for (Int i = 0; i < LAYER_LAST; i++) {
+		if (!m_layers[i].isUnused()) {
+			m_layers[i].classifyCells();
+		}
+	}
+	if (!m_layers[LAYER_WALL].isUnused()) {
+		m_layers[LAYER_WALL].classifyWallCells(m_wallPieces, m_numWallPieces);
+	}
+	// GeneralsX @feature ZeroHourEarth 20/11/2026: the footprints first, then ONE zone pass over the map with them in it.
+	// It was the other way round, and each footprint then mended the zones around itself (updateZonesForModify, which
+	// walked every zone block of the map per object): thousands of buildings in the big window made that most of the cost.
+	const std::chrono::steady_clock::time_point tCells = std::chrono::steady_clock::now();
+	m_gxDeferZones = true;
+	Int objects = 0;
+	for (Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject()) {
+		classifyObjectFootprint(obj, true);
+		++objects;
+	}
+	m_gxDeferZones = false;
+	const std::chrono::steady_clock::time_point tFootprints = std::chrono::steady_clock::now();
+	m_zoneManager.calculateZones(m_map, m_layers, m_extent);
+	if (s_trace) {
+		const std::chrono::steady_clock::time_point tZones = std::chrono::steady_clock::now();
+		fprintf(stderr, "[WORLD] pathfinder rebuilt %dx%d: reset %.1f, classify %.1f, cells+layers %.1f, footprints %.1f (%d objects), "
+			"zones %.1f ms\n", W, H, ms(t0, tReset), ms(tReset, tClassify), ms(tClassify, tCells), ms(tCells, tFootprints), objects,
+			ms(tFootprints, tZones));
+	}
+}
+
+Bool Pathfinder::gxUpdateTerrainRegion(const IRegion2D &cells)
+{
+	if (m_map == nullptr || !m_isMapReady) {
+		return FALSE;
+	}
+	const Int W = m_extent.hi.x - m_extent.lo.x + 1, H = m_extent.hi.y - m_extent.lo.y + 1;
+	if (W <= 0 || H <= 0 || m_gxTerrainW != W || m_gxTerrainH != H || (Int)m_gxTerrain.size() != W * H) {
+		return FALSE;
+	}
+	// the margin invalidateTerrainCache gives: the pinching of the cells around looks two cells into the new ground
+	IRegion2D r;
+	r.lo.x = cells.lo.x - 3; r.hi.x = cells.hi.x + 3;
+	r.lo.y = cells.lo.y - 3; r.hi.y = cells.hi.y + 3;
+	r.intersectWith(m_extent);
+	if (r.lo.x > r.hi.x || r.lo.y > r.hi.y) {
+		return TRUE;
+	}
+	gxClassifyTerrainRegion(r);
+	IRegion2D changed;
+	changed.lo.x = r.hi.x + 1; changed.lo.y = r.hi.y + 1; changed.hi.x = r.lo.x - 1; changed.hi.y = r.lo.y - 1;
+	for (Int i = r.lo.x; i <= r.hi.x; i++) {
+		const UnsignedByte *column = &m_gxTerrain[(size_t)(i - m_extent.lo.x) * H];
+		for (Int j = r.lo.y; j <= r.hi.y; j++) {
+			PathfindCell &cell = m_map[i][j];
+			const PathfindCell::CellType old = cell.getType();
+			// only what the terrain decides; obstacles, rubble, bridge ends and walls keep what their objects made
+			if (old != PathfindCell::CELL_CLEAR && old != PathfindCell::CELL_WATER && old != PathfindCell::CELL_CLIFF) {
+				continue;
+			}
+			const UnsignedByte t = column[j - m_extent.lo.y];
+			const PathfindCell::CellType type = (PathfindCell::CellType)(t & 7);
+			const Bool pinched = (t & 8) != 0;
+			if (type == old && cell.getPinched() == pinched) {
+				continue;
+			}
+			cell.setType(type);
+			cell.setPinched(pinched);
+			cell.setZone(PathfindZoneManager::UNINITIALIZED_ZONE);
+			if (i < changed.lo.x) changed.lo.x = i;
+			if (j < changed.lo.y) changed.lo.y = j;
+			if (i > changed.hi.x) changed.hi.x = i;
+			if (j > changed.hi.y) changed.hi.y = j;
+		}
+	}
+	if (changed.lo.x <= changed.hi.x) {
+		// as a building placed: the zones are mended from the neighbours now, and worked out again soon
+		m_zoneManager.markZonesDirty();
+		m_zoneManager.updateZonesForModify(m_map, m_layers, changed, m_extent);
+	}
+	return TRUE;
+}
+
+/** classifyMap()'s terrain rules for the cells of `cells` (clamped to the map), into m_gxTerrain: every cell water or
+cliff by its corners, then clear cells next to a cliff become cliff, then clear cells next to that are pinched. The
+neighbours two cells out decide a cell, so they are classified along (and thrown away). */
+void Pathfinder::gxClassifyTerrainRegion(const IRegion2D &cells)
+{
+	const Int W = m_gxTerrainW, H = m_gxTerrainH;
+	struct L { static Int hi(Int a, Int b) { return a > b ? a : b; } static Int lo(Int a, Int b) { return a < b ? a : b; } };
+	IRegion2D r;
+	r.lo.x = L::hi(cells.lo.x, m_extent.lo.x); r.hi.x = L::lo(cells.hi.x, m_extent.hi.x);
+	r.lo.y = L::hi(cells.lo.y, m_extent.lo.y); r.hi.y = L::lo(cells.hi.y, m_extent.hi.y);
+	if (r.lo.x > r.hi.x || r.lo.y > r.hi.y) return;
+	// working area: two cells around
+	const Int x0 = L::hi(r.lo.x - 2, m_extent.lo.x), x1 = L::lo(r.hi.x + 2, m_extent.hi.x);
+	const Int y0 = L::hi(r.lo.y - 2, m_extent.lo.y), y1 = L::lo(r.hi.y + 2, m_extent.hi.y);
+	const Int w = x1 - x0 + 1, h = y1 - y0 + 1;
+	std::vector<UnsignedByte> type((size_t)w * h), pinched((size_t)w * h, 0);
+	// each cell by its corners (classifyMapCell: the terrain's cliff flags, its heights and the water lookup, all read
+	// only while the game thread waits here) - split over threads for a big region: the strip a shift of the 4 km window
+	// brings in is a million cells, ~180 ms on one thread
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: classifyMapCell's rules with each corner's water lookup done ONCE - a
+	// corner is shared by four cells, and the lookup (the chunk's water areas, then the water's and the ground's heights)
+	// was most of the cost. A corner (a, b) is at (a * S, b * S): classifyMapCell's j * S + S is the same float for these
+	// whole numbers, so every cell comes out as it did: water if any corner is under water, else cliff if the terrain
+	// marks its top-left corner, else clear.
+	const Int cw = w + 1, ch = h + 1;
+	std::vector<UnsignedByte> under((size_t)cw * ch);
+	auto corners = [&](Int from, Int to) {
+		for (Int a = from; a < to; a++) {
+			const Real x = (Real)(x0 + a) * PATHFIND_CELL_SIZE_F;
+			for (Int b = 0; b < ch; b++) {
+				under[(size_t)a * ch + b] = TheTerrainLogic->isUnderwater(x, (Real)(y0 + b) * PATHFIND_CELL_SIZE_F) ? 1 : 0;
+			}
+		}
+	};
+	auto columns = [&](Int from, Int to) {
+		for (Int i = from; i < to; i++) {
+			const Int a = i - x0;
+			const UnsignedByte *left = &under[(size_t)a * ch], *right = &under[(size_t)(a + 1) * ch];
+			const Real x = (Real)i * PATHFIND_CELL_SIZE_F;
+			for (Int j = y0; j <= y1; j++) {
+				const Int b = j - y0;
+				UnsignedByte t = (UnsignedByte)PathfindCell::CELL_CLEAR;
+				if (left[b] | left[b + 1] | right[b] | right[b + 1]) t = (UnsignedByte)PathfindCell::CELL_WATER;
+				else if (TheTerrainLogic->isCliffCell(x, (Real)j * PATHFIND_CELL_SIZE_F)) t = (UnsignedByte)PathfindCell::CELL_CLIFF;
+				type[(size_t)a * h + b] = t;
+			}
+		}
+	};
+	// on the engine's persistent pool (GXParallel.h: each column writes only its own slots, so the order of the chunks
+	// does not matter); a small region runs on this thread
+	if ((size_t)w * h < 65536) {
+		corners(0, cw);
+		columns(x0, x1 + 1);
+	} else {
+		auto cornerColumns = [&](int begin, int end) { corners(begin, end); };
+		gxParallelForEach(cw, 16, cornerColumns);
+		auto byColumn = [&](int begin, int end) { columns(x0 + begin, x0 + end); };
+		gxParallelForEach(w, 16, byColumn);
+	}
+	// ZHE_PFCHECK=1 (a test aid): every cell again by classifyMapCell itself, the differences counted
+	static const Bool s_check = getenv("ZHE_PFCHECK") != nullptr && getenv("ZHE_PFCHECK")[0] == '1';
+	if (s_check) {
+		Int diff = 0;
+		PathfindCell probe;
+		for (Int i = x0; i <= x1; i++) {
+			for (Int j = y0; j <= y1; j++) {
+				classifyMapCell(i, j, &probe);
+				if ((UnsignedByte)probe.getType() != type[(size_t)(i - x0) * h + (j - y0)]) ++diff;
+			}
+		}
+		fprintf(stderr, "[WORLD] pathfinder terrain check: %d x %d cells, %d different\n", w, h, diff);
+	}
+	const Int cliff = PathfindCell::CELL_CLIFF, clear = PathfindCell::CELL_CLEAR;
+	for (Int pass = 0; pass < 2; ++pass) {
+		for (Int i = 0; i < w; i++) {
+			for (Int j = 0; j < h; j++) {
+				if (!(type[(size_t)i * h + j] & cliff)) continue;
+				for (Int k = i - 1; k <= i + 1; k++) {
+					if (k < 0 || k >= w) continue;
+					for (Int l = j - 1; l <= j + 1; l++) {
+						if (l < 0 || l >= h) continue;
+						if (type[(size_t)k * h + l] == clear) pinched[(size_t)k * h + l] = 1;
+					}
+				}
+			}
+		}
+		if (pass == 0) {
+			for (size_t k = 0; k < type.size(); ++k) {
+				if (pinched[k] && type[k] == clear) type[k] = (UnsignedByte)cliff;
+			}
+		}
+	}
+	for (Int i = r.lo.x; i <= r.hi.x; i++) {
+		for (Int j = r.lo.y; j <= r.hi.y; j++) {
+			const size_t k = (size_t)(i - x0) * h + (j - y0);
+			m_gxTerrain[(size_t)(i - m_extent.lo.x) * H + (j - m_extent.lo.y)] = (UnsignedByte)(type[k] | (pinched[k] ? 8 : 0));
+		}
+	}
+	(void)W;
+}
+
+void Pathfinder::shiftTerrainCache(Int dxCells, Int dyCells)
+{
+	const Int W = m_gxTerrainW, H = m_gxTerrainH;
+	if (W <= 0 || H <= 0 || (Int)m_gxTerrain.size() != W * H) return;
+	if (dxCells <= -W || dxCells >= W || dyCells <= -H || dyCells >= H) {
+		invalidateTerrainCache(nullptr);
+		return;
+	}
+	std::vector<UnsignedByte> moved((size_t)W * H, 0);
+	for (Int i = 0; i < W; i++) {
+		const Int si = i + dxCells;
+		if (si < 0 || si >= W) continue;
+		for (Int j = 0; j < H; j++) {
+			const Int sj = j + dyCells;
+			if (sj < 0 || sj >= H) continue;
+			moved[(size_t)i * H + j] = m_gxTerrain[(size_t)si * H + sj];
+		}
+	}
+	m_gxTerrain.swap(moved);
+	// what came in, and three cells of what it borders (their pinching looks two cells into the new ground)
+	const Int margin = 3;
+	if (dxCells != 0) {
+		IRegion2D r;
+		r.lo.y = m_extent.lo.y; r.hi.y = m_extent.hi.y;
+		if (dxCells > 0) { r.lo.x = m_extent.hi.x - dxCells + 1 - margin; r.hi.x = m_extent.hi.x; }
+		else { r.lo.x = m_extent.lo.x; r.hi.x = m_extent.lo.x - dxCells - 1 + margin; }
+		m_gxTerrainDirty.push_back(r);
+	}
+	if (dyCells != 0) {
+		IRegion2D r;
+		r.lo.x = m_extent.lo.x; r.hi.x = m_extent.hi.x;
+		if (dyCells > 0) { r.lo.y = m_extent.hi.y - dyCells + 1 - margin; r.hi.y = m_extent.hi.y; }
+		else { r.lo.y = m_extent.lo.y; r.hi.y = m_extent.lo.y - dyCells - 1 + margin; }
+		m_gxTerrainDirty.push_back(r);
+	}
+}
+
+void Pathfinder::releaseBridgeLayer(PathfindLayerEnum layer)
+{
+	if (layer > LAYER_GROUND && layer < LAYER_WALL) {
+		m_layers[layer].reset();
+		m_zoneManager.markZonesDirty();
+	}
+}
+
+void Pathfinder::invalidateTerrainCache(const IRegion2D *cells)
+{
+	IRegion2D r;
+	if (cells == nullptr) {
+		r.lo.x = 1; r.hi.x = 0; r.lo.y = 1; r.hi.y = 0;		// everything
+	} else {
+		r.lo.x = cells->lo.x - 3; r.hi.x = cells->hi.x + 3;
+		r.lo.y = cells->lo.y - 3; r.hi.y = cells->hi.y + 3;
+	}
+	m_gxTerrainDirty.push_back(r);
 }
 
 /**

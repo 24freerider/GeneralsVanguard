@@ -40,6 +40,10 @@ class Object;
 class SpecialPowerTemplate;
 struct FieldParse;
 
+/// ZeroHourEarth 22/11/2026: asked before an OCL special power fires at a location; FALSE refuses it (nothing fires,
+/// the power stays ready). Set by World Exploration's zombie run (the nuke's price), nullptr otherwise.
+extern Bool (*g_gxSpecialPowerGate)( Object *owner, const SpecialPowerTemplate *power );
+
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------

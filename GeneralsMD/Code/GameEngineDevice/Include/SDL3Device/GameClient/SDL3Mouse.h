@@ -59,6 +59,7 @@ public:
 	virtual void draw(void) override;
 	virtual void setCursor(MouseCursor cursor);
 	virtual void setVisibility(Bool visible);
+	virtual void setPosition(Int x, Int y) override;	///< GeneralsX: moves the system cursor too (game pixels)
 	virtual void loseFocus();
 	virtual void regainFocus();
 

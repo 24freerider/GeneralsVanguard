@@ -31,6 +31,7 @@
 #include "windows.h"
 #include "stdlib.h"
 #include <memory>	// GeneralsX: std::unique_ptr (ParseBlendTileData)
+#include <unordered_map>	// GeneralsX @feature ZeroHourEarth: streamBlendGround's table of known blends
 #include "Common/STLTypedefs.h"
 
 #include "Common/DataChunk.h"
@@ -53,6 +54,11 @@
 #include "W3DDevice/GameClient/W3DShadow.h"
 
 #include "Common/file.h"
+
+#include <cstdio>		// GeneralsX: the stream's checks (fprintf), named rather than left to the PCH (Linux / macOS)
+#include <cstdlib>		// getenv
+#include <cstring>		// memmove, memcmp
+#include <vector>
 
 
 #define K_OBSOLETE_HEIGHT_MAP_VERSION 8
@@ -894,10 +900,127 @@ static Bool heightMapSizeFits(Int width, Int height, Int dataSize, Int bytesLeft
 	return (Int64)width * (Int64)height == (Int64)dataSize;
 }
 
-/** GeneralsX: Every boundary is a playable extent, and PartitionManager::init and Pathfinder::newMap multiply x by y in
-	Int unbounded (2^20 x 2^12 wrapped to zero cells). Only a POSITIVE coordinate can grow a grid, so zero and negative
-	values (campaign maps have them) are accepted. A positive one may reach twice the height map (real maps: 1.22x, 1.46x),
-	keeping every grid within four times the height map, which heightMapSizeFits() bounds. */
+/** GeneralsX @feature ZeroHourEarth Version 5 of HeightMapData has two layouts after the boundaries:
+	GeneralsX's (0.9.74+):  Int k (1..MAP_HEIGHT_SCALE_K_MAX), Int dataSize, dataSize bytes
+	Zero Hour Earth's:      Int dataSize, Int format, Real zScale, Real zOffset, dataSize 16-bit or float samples
+	The first Int tells them apart: a k is at most MAP_HEIGHT_SCALE_K_MAX, and GeneralsX refuses a version 5 map
+	with that few samples, so a dataSize there is always more. Versions 1 to 4: Int dataSize, dataSize bytes. */
+void WorldHeightMap::readHeightHeader(DataChunkInput &file, DataChunkInfo *info, Int &dataSize, Int &heightScaleK, Bool &zheLayout)
+{
+	heightScaleK = 1;
+	zheLayout = FALSE;
+	if (info->version < K_HEIGHT_MAP_VERSION_5) {
+		dataSize = file.readInt();
+		return;
+	}
+	const Int first = file.readInt();
+	if (first >= 1 && first <= MAP_HEIGHT_SCALE_K_MAX) {
+		heightScaleK = first;
+		dataSize = file.readInt();
+		// as GeneralsX: a version 5 map has more samples than any k
+		if (dataSize <= MAP_HEIGHT_SCALE_K_MAX) {
+			throw ERROR_CORRUPT_FILE_FORMAT;
+		}
+		return;
+	}
+	if (first <= MAP_HEIGHT_SCALE_K_MAX) {
+		throw ERROR_CORRUPT_FILE_FORMAT;	// zero or negative: neither a k nor a size
+	}
+	zheLayout = TRUE;
+	dataSize = first;
+}
+
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 The samples of a HeightMapData chunk, as floats in units of
+	MAP_HEIGHT_SCALE whatever the file holds.
+
+	Versions 1 to 4, and GeneralsX's layout of version 5: dataSize bytes, one per sample. A byte b becomes the
+	float b * k (k = 1 for versions 1 to 4), so the terrain is exactly what it was.
+
+	Zero Hour Earth's layout of version 5 (its generator, for true-scale terrain): after dataSize come
+	    Int format, Real zScale, Real zOffset, then dataSize samples
+	format K_HEIGHT_FORMAT_U16: 16-bit unsigned, world z = zOffset + sample * zScale (the writer picks the scale
+	from the map's own relief, so all 65536 steps are used); K_HEIGHT_FORMAT_F32: floats, world z = sample.
+
+	The caller has already required dataSize == width * height and dataSize <= the bytes left in the chunk; the
+	wider samples are checked against the chunk here, before anything is allocated. */
+HeightSample *WorldHeightMap::readHeightSamples(DataChunkInput &file, DataChunkInfo *info, Int dataSize, Int heightScaleK, Bool zheLayout)
+{
+	if (dataSize <= 0) {
+		throw ERROR_CORRUPT_FILE_FORMAT;
+	}
+	if (!zheLayout) {
+		std::vector<UnsignedByte> bytes(dataSize);
+		file.readArrayOfBytes((char *)bytes.data(), dataSize);
+		HeightSample *data = MSGNEW("WorldHeightMap_readHeightSamples") HeightSample[dataSize];
+		const HeightSample k = (HeightSample)heightScaleK;
+		for (Int i = 0; i < dataSize; ++i) {
+			data[i] = (HeightSample)bytes[i] * k;
+		}
+		return data;
+	}
+
+	const Int format = file.readInt();
+	const Real zScale = file.readReal();
+	const Real zOffset = file.readReal();
+	const Int64 sampleBytes = (format == K_HEIGHT_FORMAT_U16) ? 2 : (format == K_HEIGHT_FORMAT_F32) ? 4 : 0;
+	if (sampleBytes == 0 || (Int64)dataSize * sampleBytes > (Int64)file.getChunkDataSizeLeft()) {
+		throw ERROR_CORRUPT_FILE_FORMAT;
+	}
+	HeightSample *data = MSGNEW("WorldHeightMap_readHeightSamples") HeightSample[dataSize];
+	const Real toSample = 1.0f / MAP_HEIGHT_SCALE;
+	if (format == K_HEIGHT_FORMAT_U16) {
+		std::vector<UnsignedShort> raw(dataSize);
+		file.readArrayOfBytes((char *)raw.data(), dataSize * (Int)sizeof(UnsignedShort));
+		for (Int i = 0; i < dataSize; ++i) {
+			data[i] = (zOffset + (Real)raw[i] * zScale) * toSample;
+		}
+	} else {
+		file.readArrayOfBytes((char *)data, dataSize * (Int)sizeof(Real));
+		for (Int i = 0; i < dataSize; ++i) {
+			data[i] *= toSample;
+		}
+	}
+	// A damaged or hostile file must not put NaN or an absurd height into the terrain: the pathfinder, the
+	// partition manager and the renderer all do arithmetic on these.
+	for (Int i = 0; i < dataSize; ++i) {
+		if (!(data[i] > -1.0e7f && data[i] < 1.0e7f)) {
+			data[i] = 0.0f;
+		}
+	}
+	return data;
+}
+
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 Exact bounds of the samples (see getMinSample). */
+void WorldHeightMap::recomputeSampleRange()
+{
+	if (m_data == nullptr || m_dataSize <= 0) {
+		m_minSample = m_maxSample = 0.0f;
+		return;
+	}
+	// m_dataSize may still describe a version-1 map before it was halved; width * height is what is in use.
+	const Int64 used = (Int64)m_width * (Int64)m_height;
+	const Int count = (used > 0 && used < (Int64)m_dataSize) ? (Int)used : m_dataSize;
+	HeightSample lo = m_data[0], hi = m_data[0];
+	for (Int i = 1; i < count; ++i) {
+		const HeightSample v = m_data[i];
+		if (v < lo) lo = v;
+		if (v > hi) hi = v;
+	}
+	m_minSample = lo;
+	m_maxSample = hi;
+}
+
+/** GeneralsX: Every boundary is a playable extent (W3DTerrainLogic::getExtent and
+	getMaximumPathfindExtent take boundary * MAP_XY_FACTOR), which PartitionManager::init and Pathfinder::newMap turn
+	into cell grids by multiplying x by y in Int, with no bound of any kind: 2^20 x 2^12 wrapped the partition grid to
+	zero cells, which its init loop then filled for 2^32 cells. Only a POSITIVE coordinate can grow a grid: the
+	pathfinder takes the largest x and the largest y over every boundary starting from 0, setActiveBoundary never
+	activates a boundary with a zero side, and PartitionManager::init widens an extent under one unit to one - so
+	negative and zero values (the 2003 campaign maps carry them in unused slots, down to -108) are accepted as before.
+	A positive coordinate may reach twice the height map: a scan of 2,638 real maps (shipped, base Generals, overlay,
+	user and 2,457 community maps) found x up to 1.22 x the width and y up to 1.46 x the height, so every one still
+	loads, and every grid built from a boundary stays within four times the height map, which heightMapSizeFits()
+	bounds by the file. */
 static Bool boundariesFitHeightMap(const std::vector<ICoord2D> &boundaries, Int width, Int height)
 {
 	for (size_t i = 0; i < boundaries.size(); ++i) {
@@ -962,29 +1085,19 @@ Bool WorldHeightMap::ParseHeightMapData(DataChunkInput &file, DataChunkInfo *inf
 		m_boundaries[0].y = m_height - 2 * m_borderSize;
 	}
 
-	// GeneralsX @feature Version 5 stores the height scale multiplier k here, before dataSize, so a reader without
-	// version 5 takes k for dataSize and refuses the map instead of loading its terrain flat.
-	m_heightScaleK = 1;
-	if (info->version >= K_HEIGHT_MAP_VERSION_5) {
-		m_heightScaleK = file.readInt();
-		if (m_heightScaleK < 1 || m_heightScaleK > MAP_HEIGHT_SCALE_K_MAX) {
-			throw ERROR_CORRUPT_FILE_FORMAT;
-		}
-	}
-	m_heightScale = MAP_HEIGHT_SCALE * (Real)m_heightScaleK;
-
-	m_dataSize = file.readInt();
+	// GeneralsX @feature Version 5 stores GeneralsX's height scale multiplier k here, before dataSize, or (Zero Hour
+	// Earth's layout) dataSize itself; readHeightHeader tells them apart. The samples come back with k folded in,
+	// so from here on the map has k = 1.
+	Bool zheLayout = FALSE;
+	readHeightHeader(file, info, m_dataSize, m_heightScaleK, zheLayout);
 	if (!heightMapSizeFits(m_width, m_height, m_dataSize, (Int)file.getChunkDataSizeLeft(),
 			info->version == K_HEIGHT_MAP_VERSION_1 ? 3 : 2)
 		|| !boundariesFitHeightMap(m_boundaries, m_width, m_height)) {
 		throw ERROR_CORRUPT_FILE_FORMAT	;
 	}
-	// GeneralsX @feature A version 5 map has more samples than any k: a reader without version 5 then never finds its
-	// k equal to width * height, so it always refuses the map.
-	if (info->version >= K_HEIGHT_MAP_VERSION_5 && m_dataSize <= MAP_HEIGHT_SCALE_K_MAX) {
-		throw ERROR_CORRUPT_FILE_FORMAT;
-	}
-	m_data = MSGNEW("WorldHeightMap_ParseHeightMapData") UnsignedByte[m_dataSize];
+	m_data = readHeightSamples(file, info, m_dataSize, m_heightScaleK, zheLayout);
+	m_heightScaleK = 1;
+	m_heightScale = MAP_HEIGHT_SCALE;
 
 	Int numBytesX = (m_width+7)/8;	//how many bytes to fit all bitflags
 	Int numBytesY = m_height;
@@ -995,7 +1108,7 @@ Bool WorldHeightMap::ParseHeightMapData(DataChunkInput &file, DataChunkInfo *inf
   fillSeismicZVelocities( 0 );
 
 
-	file.readArrayOfBytes((char *)m_data, m_dataSize);
+	// (the samples were read by readHeightSamples above)
 	// Resize me.
 	if (info->version == K_HEIGHT_MAP_VERSION_1) {
 		Int newWidth = (m_width+1)/2;
@@ -1008,6 +1121,7 @@ Bool WorldHeightMap::ParseHeightMapData(DataChunkInput &file, DataChunkInfo *inf
 		}
 	}
 	DEBUG_ASSERTCRASH(file.atEndOfChunk(), ("Unexpected data left over."));
+	recomputeSampleRange();
 	return true;
 }
 
@@ -1076,30 +1190,17 @@ Bool WorldHeightMap::ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, vo
 		m_boundaries[0].y = m_height - 2 * m_borderSize;
 	}
 
-	// GeneralsX @feature Version 5 stores the height scale multiplier k here, before dataSize, so a reader without
-	// version 5 takes k for dataSize and refuses the map instead of loading its terrain flat.
-	m_heightScaleK = 1;
-	if (info->version >= K_HEIGHT_MAP_VERSION_5) {
-		m_heightScaleK = file.readInt();
-		if (m_heightScaleK < 1 || m_heightScaleK > MAP_HEIGHT_SCALE_K_MAX) {
-			throw ERROR_CORRUPT_FILE_FORMAT;
-		}
-	}
-	m_heightScale = MAP_HEIGHT_SCALE * (Real)m_heightScaleK;
-
-	m_dataSize = file.readInt();
+	// GeneralsX @feature k or (Zero Hour Earth) dataSize first, as in ParseHeightMapData; k is folded into the samples.
+	Bool zheLayout = FALSE;
+	readHeightHeader(file, info, m_dataSize, m_heightScaleK, zheLayout);
 	if (!heightMapSizeFits(m_width, m_height, m_dataSize, (Int)file.getChunkDataSizeLeft(),
 			info->version == K_HEIGHT_MAP_VERSION_1 ? 3 : 2)
 		|| !boundariesFitHeightMap(m_boundaries, m_width, m_height)) {
 		throw ERROR_CORRUPT_FILE_FORMAT	;
 	}
-	// GeneralsX @feature A version 5 map has more samples than any k: a reader without version 5 then never finds its
-	// k equal to width * height, so it always refuses the map.
-	if (info->version >= K_HEIGHT_MAP_VERSION_5 && m_dataSize <= MAP_HEIGHT_SCALE_K_MAX) {
-		throw ERROR_CORRUPT_FILE_FORMAT;
-	}
-	m_data = MSGNEW("WorldHeightMap_ParseSizeOnly") UnsignedByte[m_dataSize];
-	file.readArrayOfBytes((char *)m_data, m_dataSize);
+	m_data = readHeightSamples(file, info, m_dataSize, m_heightScaleK, zheLayout);
+	m_heightScaleK = 1;
+	m_heightScale = MAP_HEIGHT_SCALE;
 	// Resize me.
 	if (info->version == K_HEIGHT_MAP_VERSION_1) {
 		Int newWidth = (m_width+1)/2;
@@ -1113,6 +1214,7 @@ Bool WorldHeightMap::ParseSizeOnly(DataChunkInput &file, DataChunkInfo *info, vo
 		m_width = newWidth;
 		m_height = newHeight;
 	}
+	recomputeSampleRange();
 	return true;
 }
 
@@ -2018,10 +2120,11 @@ Bool WorldHeightMap::getUVForTileIndex(Int ndx, Short tileNdx, float U[4], float
 		}
 		// check for excessive heights.
 		if (ndx < this->m_dataSize - m_width - 1) {
-			Int h0 = m_data[ndx];
-			Int h1 = m_data[ndx+1];
-			Int h2 = m_data[ndx+m_width+1];
-			Int h3 = m_data[ndx+m_width];
+			// GeneralsX @feature ZeroHourEarth 13/11/2026 float samples; this stretch test only needs whole steps
+			Int h0 = (Int)m_data[ndx];
+			Int h1 = (Int)m_data[ndx+1];
+			Int h2 = (Int)m_data[ndx+m_width+1];
+			Int h3 = (Int)m_data[ndx+m_width];
 			Int minH, maxH;
 			minH = maxH = h0;
 			if (minH>h1) minH = h1;
@@ -2352,12 +2455,13 @@ void WorldHeightMap::getAlphaUVData(Int xIndex, Int yIndex, float U[4], float V[
 	}
 	if (stretchedForCliff) {
 		// If we had to stretch for clif, check heights.
-		Int p0=getHeight(xIndex, yIndex);
-		Int p1=getHeight(xIndex+1, yIndex);
-		Int p2=getHeight(xIndex+1, yIndex+1);
-		Int p3=getHeight(xIndex, yIndex+1);
-		Int dz1 = abs(p0-p2);
-		Int dz2 = abs(p1-p3);
+		// GeneralsX @feature ZeroHourEarth 13/11/2026 float samples (was Int: fractions decide the diagonal too)
+		Real p0=getHeight(xIndex, yIndex);
+		Real p1=getHeight(xIndex+1, yIndex);
+		Real p2=getHeight(xIndex+1, yIndex+1);
+		Real p3=getHeight(xIndex, yIndex+1);
+		Real dz1 = fabs(p0-p2);
+		Real dz2 = fabs(p1-p3);
 		needFlip = dz1>dz2;
 	}
 #ifdef FLIP_TRIANGLES
@@ -2524,8 +2628,10 @@ void WorldHeightMap::initCliffFlagsFromHeights()
 {
 	Int xIndex, yIndex;
 
-	for (xIndex=0; xIndex<m_width-1; xIndex++) {
-		for (yIndex=0; yIndex<m_height-1; yIndex++) {
+	// GeneralsX @perf ZeroHourEarth 25/11/2026: row by row (the heights are stored a row after a row; column by column was
+	// a cache miss a cell - most of a World Exploration shift's 16 ms slide). Each cell's flag is its own: the same flags.
+	for (yIndex=0; yIndex<m_height-1; yIndex++) {
+		for (xIndex=0; xIndex<m_width-1; xIndex++) {
 			setCellCliffFlagFromHeights(xIndex, yIndex);
 		}
 	}
@@ -2552,6 +2658,320 @@ void WorldHeightMap::setCellCliffFlagFromHeights(Int xIndex, Int yIndex)
 
 }
 
+// GeneralsX @feature ZeroHourEarth 13/11/2026 The streaming window - see WorldHeightMap.h.
+//=============================================================================
+Int WorldHeightMap::streamFindTextureClass(const char *name) const
+{
+	for (Int i = 0; i < m_numTextureClasses; i++) {
+		if (m_textureClasses[i].firstTile >= 0 && m_textureClasses[i].name.compareNoCase(name) == 0) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/** One per-cell array of the map, slid by (dx, dy) in place. Rows and columns are walked in the order that
+never reads a cell already overwritten; cells with no source take the nearest cell that has one. */
+template <typename T>
+static void streamScrollArray(T *a, Int width, Int height, Int dx, Int dy)
+{
+	if (a == nullptr || (dx == 0 && dy == 0)) {
+		return;
+	}
+	const Int yStart = dy >= 0 ? 0 : height - 1;
+	const Int yEnd = dy >= 0 ? height : -1;
+	const Int yStep = dy >= 0 ? 1 : -1;
+	for (Int y = yStart; y != yEnd; y += yStep) {
+		Int sy = y + dy;
+		if (sy < 0) sy = 0;
+		if (sy > height - 1) sy = height - 1;
+		// a clamped source row that lies "behind" y in walk order has already been overwritten with the very
+		// value wanted (the nearest valid row), so copying from it is still right
+		T *dst = a + (size_t)y * width;
+		const T *src = a + (size_t)sy * width;
+		// GeneralsX @perf ZeroHourEarth 25/11/2026: the row's body in one memmove, its far end filled with the nearest
+		// source cell - what the cell-by-cell walk gave (the edge cell is taken before the move can reach it, as the walk
+		// read it before overwriting it), also within one row (dy == 0)
+		if (dx >= 0) {
+			const T edge = src[width - 1];
+			const Int body = width - dx > 0 ? width - dx : 0;
+			if (body > 0) memmove(dst, src + dx, (size_t)body * sizeof(T));
+			for (Int x = body; x < width; x++) dst[x] = edge;
+		} else {
+			const T edge = src[0];
+			const Int body = width + dx > 0 ? width + dx : 0;
+			if (body > 0) memmove(dst + (width - body), src, (size_t)body * sizeof(T));
+			for (Int x = 0; x < width - body; x++) dst[x] = edge;
+		}
+	}
+}
+
+/** streamScrollArray as it was, cell by cell (ZHE_SCROLLCHECK=1 compares the two). */
+template <typename T>
+static void streamScrollArrayByCell(T *a, Int width, Int height, Int dx, Int dy)
+{
+	const Int yStart = dy >= 0 ? 0 : height - 1, yEnd = dy >= 0 ? height : -1, yStep = dy >= 0 ? 1 : -1;
+	for (Int y = yStart; y != yEnd; y += yStep) {
+		Int sy = y + dy;
+		if (sy < 0) sy = 0;
+		if (sy > height - 1) sy = height - 1;
+		T *dst = a + (size_t)y * width;
+		const T *src = a + (size_t)sy * width;
+		if (dx >= 0) {
+			for (Int x = 0; x < width; x++) { Int sx = x + dx; if (sx > width - 1) sx = width - 1; dst[x] = src[sx]; }
+		} else {
+			for (Int x = width - 1; x >= 0; x--) { Int sx = x + dx; if (sx < 0) sx = 0; dst[x] = src[sx]; }
+		}
+	}
+}
+
+void WorldHeightMap::streamScroll(Int dx, Int dy)
+{
+	if (m_data == nullptr || (dx == 0 && dy == 0)) {
+		return;
+	}
+	static const Bool s_check = getenv("ZHE_SCROLLCHECK") != nullptr && getenv("ZHE_SCROLLCHECK")[0] == '1';
+	if (s_check) {
+		std::vector<HeightSample> mine(m_data, m_data + (size_t)m_width * m_height), old = mine;
+		streamScrollArray(mine.data(), m_width, m_height, dx, dy);
+		streamScrollArrayByCell(old.data(), m_width, m_height, dx, dy);
+		Int diff = 0;
+		for (size_t k = 0; k < mine.size(); ++k) if (memcmp(&mine[k], &old[k], sizeof(HeightSample)) != 0) ++diff;
+		fprintf(stderr, "[WORLD] scroll check (%d,%d): %d of %d heights different\n", dx, dy, diff, (Int)mine.size());
+	}
+	streamScrollArray(m_data, m_width, m_height, dx, dy);
+	streamScrollArray(m_tileNdxes, m_width, m_height, dx, dy);
+	streamScrollArray(m_blendTileNdxes, m_width, m_height, dx, dy);
+	streamScrollArray(m_extraBlendTileNdxes, m_width, m_height, dx, dy);
+	streamScrollArray(m_cliffInfoNdxes, m_width, m_height, dx, dy);
+	// The flip and cliff flags are bit-packed: rebuilt rather than slid. Streamed ground is never flipped.
+	clearFlipStates();
+	if (m_cellCliffState != nullptr) {
+		initCliffFlagsFromHeights();
+	}
+	recomputeSampleRange();
+}
+
+void WorldHeightMap::streamWriteHeights(Int x0, Int y0, Int w, Int h, const Real *worldZ)
+{
+	if (m_data == nullptr || worldZ == nullptr) {
+		return;
+	}
+	const Real toSample = 1.0f / MAP_HEIGHT_SCALE;
+	for (Int j = 0; j < h; j++) {
+		const Int y = y0 + j;
+		if (y < 0 || y >= m_height) continue;
+		for (Int i = 0; i < w; i++) {
+			const Int x = x0 + i;
+			if (x < 0 || x >= m_width) continue;
+			Real z = worldZ[j * w + i];
+			if (!(z > -1.0e7f && z < 1.0e7f)) z = 0.0f;	// never NaN into the terrain
+			const HeightSample v = z * toSample;
+			m_data[y * m_width + x] = v;
+			if (v < m_minSample) m_minSample = v;
+			if (v > m_maxSample) m_maxSample = v;
+		}
+	}
+}
+
+void WorldHeightMap::streamWriteGround(Int x0, Int y0, Int w, Int h, const UnsignedByte *cls, const Int *classToTexture, Int numClasses)
+{
+	if (m_tileNdxes == nullptr || cls == nullptr || classToTexture == nullptr) {
+		return;
+	}
+	for (Int j = 0; j < h; j++) {
+		const Int y = y0 + j;
+		if (y < 0 || y >= m_height) continue;
+		for (Int i = 0; i < w; i++) {
+			const Int x = x0 + i;
+			if (x < 0 || x >= m_width) continue;
+			const Int c = cls[j * w + i];
+			const Int tex = c < numClasses ? classToTexture[c] : -1;
+			if (tex < 0 || tex >= m_numTextureClasses) continue;
+			const TXTextureClass &tc = m_textureClasses[tex];
+			if (tc.firstTile < 0 || tc.width <= 0) continue;
+			// The tile of a texture class at a cell, as World Builder lays a texture out: the class is a
+			// width x width grid of tiles, each tile covers 2 x 2 cells.
+			const Int tile = tc.firstTile + ((x >> 1) % tc.width) + tc.width * ((y >> 1) % tc.width);
+			const Int ndx = y * m_width + x;
+			m_tileNdxes[ndx] = (Short)((tile << 2) + 2 * (y & 1) + (x & 1));
+			m_blendTileNdxes[ndx] = 0;
+			m_extraBlendTileNdxes[ndx] = 0;
+			m_cliffInfoNdxes[ndx] = 0;
+		}
+	}
+}
+
+Int WorldHeightMap::streamTextureClassOfCell(Int x, Int y) const
+{
+	if (x < 0 || y < 0 || x >= m_width || y >= m_height || m_tileNdxes == nullptr) {
+		return -1;
+	}
+	const Int tile = m_tileNdxes[y * m_width + x] >> 2;
+	for (Int c = 0; c < m_numTextureClasses; c++) {
+		const TXTextureClass &tc = m_textureClasses[c];
+		if (tile >= tc.firstTile && tile < tc.firstTile + tc.numTiles) {
+			return c;
+		}
+	}
+	return -1;
+}
+
+/** World Builder's automatic blend (WorldHeightMapEdit::blendToThisClass / blendSpecificTiles), for streamed ground:
+per cell, the neighbouring texture of the highest priority above its own is blended over it - from the one side it
+touches (a straight soft edge), from a corner (a diagonal one), or from two sides at a corner (a long diagonal); a cell
+that the other texture touches on three sides, or on two opposite ones, becomes that texture. */
+Int WorldHeightMap::streamBlendGround(Int x0, Int y0, Int x1, Int y1, const Int *priority, Int numClasses)
+{
+	if (m_tileNdxes == nullptr || m_blendTileNdxes == nullptr || priority == nullptr) {
+		return 0;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > m_width - 1) x1 = m_width - 1;
+	if (y1 > m_height - 1) y1 = m_height - 1;
+	if (x0 > x1 || y0 > y1) {
+		return 0;
+	}
+	const Int w = x1 - x0 + 3, h = y1 - y0 + 3;		// the block and a ring of neighbours
+	std::vector<Int> cls((size_t)(w * h), -1);
+	for (Int j = 0; j < h; j++) {
+		for (Int i = 0; i < w; i++) {
+			cls[(size_t)(j * w + i)] = streamTextureClassOfCell(x0 - 1 + i, y0 - 1 + j);
+		}
+	}
+	auto classAt = [&](Int x, Int y) -> Int { return cls[(size_t)((y - y0 + 1) * w + (x - x0 + 1))]; };
+	auto prio = [&](Int c) -> Int { return c >= 0 && c < numClasses ? priority[c] : -1; };
+	auto tileOf = [&](Int x, Int y, Int c) -> Int {
+		const TXTextureClass &tc = m_textureClasses[c];
+		const Int tile = tc.firstTile + ((x >> 1) % tc.width) + tc.width * ((y >> 1) % tc.width);
+		return (tile << 2) + 2 * (y & 1) + (x & 1);
+	};
+	// the blend descriptions in use, so equal ones are shared (the table holds NUM_BLEND_TILES). GeneralsX
+	// @feature ZeroHourEarth 20/11/2026: kept between calls and only topped up with the descriptions added since (the
+	// table only grows while the world streams; a smaller table or another map builds it again) - it was built from the
+	// whole table for every chunk, ~0.45 ms each: 110 ms of a 4 km window's shift
+	static const WorldHeightMap *s_knownOwner = nullptr;
+	static Int s_knownCount = 0;
+	static std::unordered_map<unsigned long long, Int> s_known;
+	if (s_knownOwner != this || m_numBlendedTiles < s_knownCount) {
+		s_known.clear();
+		s_knownCount = 1;
+		s_knownOwner = this;
+	}
+	for (Int k = s_knownCount < 1 ? 1 : s_knownCount; k < m_numBlendedTiles; k++) {
+		const TBlendTileInfo &b = m_blendedTiles[k];
+		const unsigned long long key = ((unsigned long long)(UnsignedInt)b.blendNdx << 32) | ((UnsignedInt)b.horiz << 0) |
+			((UnsignedInt)b.vert << 1) | ((UnsignedInt)b.rightDiagonal << 2) | ((UnsignedInt)b.leftDiagonal << 3) |
+			((UnsignedInt)b.longDiagonal << 4) | ((UnsignedInt)b.inverted << 8) | ((UnsignedInt)(b.customBlendEdgeClass + 1) << 16);
+		s_known.insert(std::make_pair(key, k));
+	}
+	if (m_numBlendedTiles < 1) {
+		m_numBlendedTiles = 1;		// 0 means "no blend"
+	}
+	std::unordered_map<unsigned long long, Int> &known = s_known;
+	Int blended = 0;
+	for (Int y = y0; y <= y1; y++) {
+		for (Int x = x0; x <= x1; x++) {
+			const Int ndx = y * m_width + x;
+			m_blendTileNdxes[ndx] = 0;
+			m_extraBlendTileNdxes[ndx] = 0;
+			const Int own = classAt(x, y);
+			if (own < 0) continue;
+			// the neighbour texture of the highest priority above our own
+			Int best = -1;
+			for (Int j = -1; j <= 1; j++) {
+				for (Int i = -1; i <= 1; i++) {
+					if (i == 0 && j == 0) continue;
+					const Int c = classAt(x + i, y + j);
+					if (c >= 0 && c != own && prio(c) > prio(own) && (best < 0 || prio(c) > prio(best))) best = c;
+				}
+			}
+			if (best < 0) continue;
+			const Bool left = classAt(x - 1, y) == best, right = classAt(x + 1, y) == best;
+			const Bool bottom = classAt(x, y - 1) == best, top = classAt(x, y + 1) == best;
+			const Int sides = (Int)left + (Int)right + (Int)bottom + (Int)top;
+			if (sides >= 3 || (left && right) || (top && bottom)) {
+				m_tileNdxes[ndx] = (Short)tileOf(x, y, best);		// squeezed in: it becomes the other texture
+				continue;
+			}
+			TBlendTileInfo info;
+			memset(&info, 0, sizeof(info));
+			info.blendNdx = tileOf(x, y, best);
+			info.customBlendEdgeClass = -1;
+			Int sx = x, sy = y;
+			Bool longDiagonal = false;
+			if (sides == 1) {
+				sx = left ? x - 1 : right ? x + 1 : x;
+				sy = bottom ? y - 1 : top ? y + 1 : y;
+			} else if (sides == 2) {
+				// two sides at a corner: the long diagonal, from the opposite corner as World Builder does it
+				longDiagonal = true;
+				if (top) sy--;
+				if (bottom) sy++;
+				if (left) sx++;
+				if (right) sx--;
+			} else {
+				// a corner only
+				for (Int j = -1; j <= 1 && sx == x; j += 2) {
+					for (Int i = -1; i <= 1; i += 2) {
+						if (classAt(x + i, y + j) == best) { sx = x + i; sy = y + j; break; }
+					}
+				}
+			}
+			if (sy == y) {
+				info.horiz = true;
+				info.inverted = (sx < x);
+			} else if (sx == x) {
+				info.vert = true;
+				info.inverted = (sy < y);
+			} else {
+				if (sx > x) info.rightDiagonal = true; else info.leftDiagonal = true;
+				info.inverted = (sy < y);
+				if (longDiagonal) {
+					info.longDiagonal = true;
+					info.inverted = !info.inverted;
+					info.rightDiagonal = !info.rightDiagonal;
+					info.leftDiagonal = !info.leftDiagonal;
+				}
+			}
+			const unsigned long long key = ((unsigned long long)(UnsignedInt)info.blendNdx << 32) | ((UnsignedInt)info.horiz << 0) |
+				((UnsignedInt)info.vert << 1) | ((UnsignedInt)info.rightDiagonal << 2) | ((UnsignedInt)info.leftDiagonal << 3) |
+				((UnsignedInt)info.longDiagonal << 4) | ((UnsignedInt)info.inverted << 8) | ((UnsignedInt)(info.customBlendEdgeClass + 1) << 16);
+			Int slot;
+			std::unordered_map<unsigned long long, Int>::iterator it = known.find(key);
+			if (it != known.end()) {
+				slot = it->second;
+			} else {
+				if (m_numBlendedTiles >= NUM_BLEND_TILES) continue;		// the table is full: a hard edge
+				slot = m_numBlendedTiles++;
+				m_blendedTiles[slot] = info;
+				known.insert(std::make_pair(key, slot));
+			}
+			m_blendTileNdxes[ndx] = (Short)slot;
+			blended++;
+		}
+	}
+	s_knownCount = m_numBlendedTiles;
+	return blended;
+}
+
+void WorldHeightMap::streamRecomputeCliffs(Int x0, Int y0, Int x1, Int y1)
+{
+	if (m_cellCliffState == nullptr) {
+		return;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > m_width - 2) x1 = m_width - 2;
+	if (y1 > m_height - 2) y1 = m_height - 2;
+	for (Int y = y0; y <= y1; y++) {
+		for (Int x = x0; x <= x1; x++) {
+			setCellCliffFlagFromHeights(x, y);
+		}
+	}
+}
+
 /** Gets global texture class. */
 Int WorldHeightMap::getTextureClassFromNdx(Int tileNdx)
 {
@@ -2573,6 +2993,28 @@ Int WorldHeightMap::getTextureClassFromNdx(Int tileNdx)
 TXTextureClass WorldHeightMap::getTextureFromIndex( Int textureIndex )
 {
 	return m_textureClasses[textureIndex];
+}
+
+Bool WorldHeightMap::streamTextureClassColor(Int textureClass, Real rgb[3])
+{
+	rgb[0] = rgb[1] = rgb[2] = 0.0f;
+	if (textureClass < 0 || textureClass >= m_numTextureClasses) return FALSE;
+	const TXTextureClass &tc = m_textureClasses[textureClass];
+	if (tc.firstTile < 0 || tc.width <= 0) return FALSE;
+	Int count = 0;
+	for (Int t = 0; t < tc.width * tc.width; t++) {
+		TileData *pTile = getSourceTile((UnsignedInt)(tc.firstTile + t));
+		if (pTile == nullptr) continue;
+		const UnsignedByte *pData = pTile->getRGBDataForWidth(1);	// microsoft bgra
+		if (pData == nullptr) continue;
+		rgb[0] += pData[2] / 255.0f;
+		rgb[1] += pData[1] / 255.0f;
+		rgb[2] += pData[0] / 255.0f;
+		++count;
+	}
+	if (count == 0) return FALSE;
+	rgb[0] /= count; rgb[1] /= count; rgb[2] /= count;
+	return TRUE;
 }
 
 void WorldHeightMap::getTerrainColorAt(Real x, Real y, RGBColor *pColor)

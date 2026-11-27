@@ -517,6 +517,7 @@ private:
 	// and this is render pacing rather than saved state. One stamp covers every slot and barrel.
 	UnsignedInt										m_lastRecoilLogicFrame;
 	Bool													m_needRecalcBoneParticleSystems;
+	UnsignedInt										m_gxUiTraceFrame;	///< ZeroHourEarth: [UIANIM] (ZHE_UITRACE) last logged logic frame
 	Real													m_gxPlacedPhase;	///< GeneralsX: the phase m_renderObject was last placed at: a draw's; 1 after a logic move (render interpolation)
 	Bool													m_fullyObscuredByShroud;
 	Bool													m_shadowEnabled;	///< cached state of shadow.  Used to determine if shadows should be enabled via options screen.

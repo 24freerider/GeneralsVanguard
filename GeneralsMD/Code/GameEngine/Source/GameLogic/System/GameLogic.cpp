@@ -113,6 +113,7 @@
 #include "GameLogic/VictoryConditions.h"
 #include "GameLogic/Weapon.h"
 #include "GameLogic/GhostObject.h"
+#include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration
 
 #include "Common/DataChunk.h"
 #include "GameLogic/Scripts.h"
@@ -493,6 +494,11 @@ void GameLogic::init()
 //-------------------------------------------------------------------------------------------------
 void GameLogic::reset()
 {
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: the game is being torn down. While its
+	// objects still exist, note which of them the player destroyed (they stay destroyed), then drop the session.
+	if (TheWorldStream != nullptr)
+		TheWorldStream->onGameEnded();
+
 	gxCheatResetRevealState();	// GeneralsX: a load restores it from its save block, or finds it cleared
 	gxCheatLedger().reset();	// GeneralsX: the Debug menu's Spawned list is per match and not saved
 	gxPowerMarkersReset();		// GeneralsX: the Powers tab's off-map markers (display only) go with the match
@@ -3048,6 +3054,11 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		}
 	}
 
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: the base map is loaded; put the streamed
+	// world into it (terrain, town, the player's vehicle) before the load screen lifts. GXWorldStream.cpp.
+	if (!loadingSaveGame && TheWorldStream != nullptr)
+		TheWorldStream->onMapLoaded();
+
 	updateLoadProgress(LOAD_PROGRESS_END);
 
 	if(isInMultiplayerGame() && TheNetwork)
@@ -4600,6 +4611,11 @@ void GameLogic::update()
 	#endif
 	}
 
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: take chunks that arrived, slide the window
+	// when the player left its middle chunk. Before anything else this frame, so the whole tick sees one world.
+	if (TheWorldStream != nullptr)
+		TheWorldStream->logicUpdate();
+
 	// send the current time to the GameClient
 	UnsignedInt now = getFrame();
 	TheGameClient->setFrame(now);
@@ -4657,6 +4673,10 @@ void GameLogic::update()
 #else
 	Bool generateForSolo = isSoloGameOrReplay && ((m_frame % REPLAY_CRC_INTERVAL) == 0);
 #endif // DEBUG_CRC
+	// GeneralsX @feature ZeroHourEarth 20/11/2026 World Exploration: no replay CRC. Its world comes from the world server
+	// and cannot be replayed, and the CRC walks every object (~4,000 there): a 15-20 ms tick every 200 frames.
+	if (TheWorldStream != nullptr && TheWorldStream->isActive())
+		generateForSolo = FALSE;
 
 	// Per-frame local CRC, printed but never sent, so two peers' logs can be diffed offline for the first differing
 	// frame. The network CRC interval stays at 100: it is host-to-client only, and a mismatched interval makes peers emit

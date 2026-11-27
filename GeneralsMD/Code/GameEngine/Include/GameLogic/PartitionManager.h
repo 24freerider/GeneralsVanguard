@@ -1376,6 +1376,7 @@ private:
 	// without being marked dirty (isPosDifferent ignores moves of <= 0.005 per call, and those add up), since the last
 	// reset. Only ever grows. visitObjectsNearToFar's early stop widens its bound by it.
 	Real						m_maxDrift;
+	std::vector<UnsignedByte>	m_gxExplored;	///< GeneralsX @feature ZeroHourEarth: per cell, explored after the last world slide (gxShiftShroud)
 
 protected:
 
@@ -1688,6 +1689,13 @@ public:
 		Resets the shroud for the given player with passive shroud (can re-explore).
 		*/
 	void shroudMapForPlayer( Int playerIndex );
+
+	/** GeneralsX @feature ZeroHourEarth 14/11/2026 World Exploration slid the world by (dx, dy) world units
+		(GXWorldStream shiftWorld): what the player had explored (fogged or clear) moves with the ground, and where nothing
+		explored came in the cells are shrouded again. gxReapplyShroud applies the same once more a few frames later: the
+		looks of the objects move with them only then, and a cell let go by an old look must not stay fogged. */
+	void gxShiftShroud( Int playerIndex, Real dx, Real dy );
+	void gxReapplyShroud( Int playerIndex );
 
 	/** this doesn't change the actual shroud values in logic, just pushes them
 		back out to the display... this should generally only be used when the local

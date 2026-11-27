@@ -148,7 +148,20 @@ public:
 	Int GetVertices(VertexFormatXYZDUV1 *destination_vb, Int numToCopy);
 	Int GetIndices(UnsignedShort *destination_ib, Int numToCopy, Int offset);
 	void updateSegLighting();
+	/// GeneralsX @feature ZeroHourEarth: forget (without freeing) the vertex / index copies, after a shallow copy took them.
+	void detachBuffers() { m_vb = nullptr; m_numVertex = 0; m_ib = nullptr; m_numIndex = 0; }
+	/// GeneralsX @feature ZeroHourEarth: move the piece and its draw data (the streamed window slid under it).
+	void translate(Real dx, Real dy);
 } ;
+
+class TerrainRoadType;
+/// GeneralsX @feature ZeroHourEarth 13/11/2026 One straight piece of a streamed road (World Exploration), in world
+/// units of the current window. Pieces of one road share their end points exactly, so the buffer links them.
+struct W3DRoadStreamSegment
+{
+	Real x1, y1, x2, y2;
+	TerrainRoadType *type;	///< Roads.ini entry: texture, width (its getters are not const)
+};
 
 class RoadType {
 public:
@@ -220,6 +233,14 @@ public:
 	void updateLighting();
 	/// Notifies that the camera moved.
 	void updateCenter();
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 Replace every road with these streamed pieces (World Exploration).
+	/// The same pipeline as loadRoads() (links, tees, curves, joins), with no limit on the number of segments.
+	/// They are kept: a device reset (loadRoads) builds them again instead of the base map's (empty) road list.
+	void loadStreamRoads(const W3DRoadStreamSegment *segments, Int count);
+	void clearStreamRoads();		///< back to the map's own roads (World Exploration ended)
+	/// The window slid: every streamed road moves by (dx, dy) as it is, without the rebuild (which may follow later).
+	void translateStreamRoads(Real dx, Real dy);
+	Int getNumRoadSegments() const { return m_numRoads; }
 
 protected:
 	RoadType *m_roadTypes;	///<Roads texture
@@ -254,6 +275,14 @@ protected:
 
 	Bool m_updateBuffers; ///< If true, update the vertex buffers.
 	RoadBuildScratch *m_build;	///< The build's indexes; set only inside buildRoadSegments.
+	// GeneralsX @feature ZeroHourEarth World Exploration's roads (GXWorldStream.cpp). While set, addMapObjects reads
+	// them instead of the map objects, and the draw buffers may reach the 16-bit index ceiling (roadVertexCap).
+	std::vector<W3DRoadStreamSegment> m_streamSegments;
+	enum { STREAM_ROAD_VERTEX_CAP = 65535 - 4, STREAM_ROAD_INDEX_CAP = 65535 - 4, STREAM_ROAD_SEGMENTS_MAX = 1 << 20 };
+	void buildStreamRoads();
+	void addStreamSegments();
+	Int roadVertexCap() const;
+	Int roadIndexCap() const;
 
 	void addMapObjects();
 	void addMapObject(RoadSegment *pRoad, Int slot, Bool updateTheCounts);

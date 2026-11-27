@@ -301,6 +301,8 @@ Real View::getPrefTerrainDrawDistanceScale( const OptionPreferences &prefs )
 	return TheGlobalData->m_terrainDrawDistanceScale;
 }
 
+Bool (*gxCameraEye)(Coord3D *eye, Coord3D *dir, Real *horizontalFov) = nullptr;		// View.h
+
 void View::reset()
 {
 	// Only fixing the reported bug.  Who knows what side effects resetting the rest could have.

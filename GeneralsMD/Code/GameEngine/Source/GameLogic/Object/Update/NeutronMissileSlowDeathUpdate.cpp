@@ -45,6 +45,8 @@
 #include "GameLogic/Module/ToppleUpdate.h"
 #include "GameLogic/TerrainLogic.h"
 
+GXNukeDetonatedFn g_gxNukeDetonated = nullptr;	// GeneralsX @feature ZeroHourEarth (NeutronMissileSlowDeathUpdate.h)
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -84,6 +86,7 @@ NeutronMissileSlowDeathBehaviorModuleData::NeutronMissileSlowDeathBehaviorModule
 	{
 		{ "ScorchMarkSize", INI::parseReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_scorchSize ) },
 		{ "FXList",					INI::parseFXList, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_fxList ) },
+		{ "GXFXScale",			INI::parseReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_gxFXScale ) },	// ZeroHourEarth
 
 		{ "Blast1Enabled", INI::parseBool, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_blastInfo[ NEUTRON_BLAST_1 ].enabled ) },
 		{ "Blast1Delay", INI::parseDurationReal, nullptr, offsetof( NeutronMissileSlowDeathBehaviorModuleData, m_blastInfo[ NEUTRON_BLAST_1 ].delay ) },
@@ -244,7 +247,10 @@ UpdateSleepTime NeutronMissileSlowDeathBehavior::update()
 		// record the frame
 		m_activationFrame = currFrame;
 
+		// ZeroHourEarth: the visuals at the module's scale (GXFXScale, 1 unless an INI asks), the rest of the game at 1
+		g_gxFXScale = modData->m_gxFXScale > 0.0f ? modData->m_gxFXScale : 1.0f;
 		FXList::doFXPos( modData->m_fxList, &pos );
+		g_gxFXScale = 1.0f;
 	}
 
 	// see if it's time for any explosions
@@ -265,6 +271,23 @@ UpdateSleepTime NeutronMissileSlowDeathBehavior::update()
 
 			// mark this blast as complete now
 			m_completedBlasts[ i ] = TRUE;
+
+			// GeneralsX @feature ZeroHourEarth 14/11/2026: the first blast that does damage leaves a crater (World Exploration)
+			if( g_gxNukeDetonated != nullptr && modData->m_blastInfo[ i ].maxDamage > 0.0f )
+			{
+				Bool first = TRUE;
+				for( Int k = 0; k < i; ++k )
+				{
+					if( modData->m_blastInfo[ k ].enabled && modData->m_blastInfo[ k ].maxDamage > 0.0f )
+						first = FALSE;
+				}
+				if( first )
+				{
+					Coord3D ground = *getObject()->getPosition();
+					ground.z = TheTerrainLogic->getGroundHeight( ground.x, ground.y );
+					g_gxNukeDetonated( &ground, modData->m_blastInfo[ i ].outerRadius );
+				}
+			}
 
 		}
 

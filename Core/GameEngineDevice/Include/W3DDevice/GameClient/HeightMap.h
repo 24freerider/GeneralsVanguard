@@ -86,8 +86,16 @@ public:
 	virtual void setTerrainDrawSize(Int width, Int height) override; ///< Resize the visible terrain area. Always defaults to oversize dimensions when oversize is set.
 
 	virtual int updateBlock(Int x0, Int y0, Int x1, Int y1, WorldHeightMap *pMap, RefRenderObjListIterator *pLightsIterator) override;
+	virtual Bool streamShiftDrawn(Int dX, Int dY) override;	///< ZeroHourEarth: see BaseHeightMapRenderObjClass
 
 protected:
+	// ZeroHourEarth 21/11/2026: the VB tiles' vertices are written at their position + this shift (world units), and the
+	// tiles are drawn moved back by it. A World Exploration shift slides the ring origin and adds to it, so the ground that
+	// stays keeps its vertices and only the cells that came in are written. 0 on every other map.
+	Real m_gxVBShiftX = 0.0f;
+	Real m_gxVBShiftY = 0.0f;
+	AABoxClass m_gxShiftedBox;	///< vbTileBox's answer when the shift is not 0
+	Matrix3D gxTileWorld(const Matrix3D &base) const;	///< base moved back by the shift: the world transform of the VB tiles
 	Int *m_extraBlendTilePositions;	///<array holding x,y tile positions of all extra blend tiles. (used for 3 textures per tile).
 	Int m_numExtraBlendTiles;		///<number of blend tiles in m_extraBlendTilePositions.
 	Int	m_numVisibleExtraBlendTiles; ///<number rendered last frame.
@@ -120,6 +128,8 @@ protected:
 	DX8VertexBufferClass *getVertexBufferTile(Int x, Int y);
 	VERTEX_FORMAT *getVertexBufferBackup(Int x, Int y);
 	Bool isVBTileCulled(Int x, Int y, CameraClass *camera);
+	const AABoxClass &vbTileBox(Int x, Int y);		///< GeneralsX: the tile's world box (m_vbTileBounds must exist)
+	void renderHorizonEdge(CameraClass *pCamera);	///< GeneralsX @feature ZeroHourEarth: the ground's edge into the horizon
 	UnsignedInt doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX_FORMAT *vbMirror, Vector3*light, Vector3*normal, W3DDynamicLight *pLights[], Int numLights);
 	Int getXWithOrigin(Int x);
 	Int getYWithOrigin(Int x);
@@ -128,6 +138,8 @@ protected:
 	Int updateVBForLightOptimized(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *data, Int x0, Int y0, Int x1, Int y1, Int originX, Int originY, W3DDynamicLight *pLights[], Int numLights);
 	///update vertex buffer vertices inside given rectangle
 	Int updateVB(DX8VertexBufferClass	*pVB, VERTEX_FORMAT *data, Int x0, Int y0, Int x1, Int y1, Int originX, Int originY, WorldHeightMap *pMap, RefRenderObjListIterator *pLightsIterator);
+	///GeneralsX @feature ZeroHourEarth: updateVB's cells, without the lock (the VB copy only when vbHardware is given)
+	void fillVBCells(VERTEX_FORMAT *data, VERTEX_FORMAT *vbHardware, Int x0, Int y0, Int x1, Int y1, Int originX, Int originY, WorldHeightMap *pMap, const GXTerrainLight *lights, Int numLights);
 	///update vertex buffers associated with the given rectangle
 	void initDestAlphaLUT();	///<initialize water depth LUT stored in m_destAlphaTexture
 	void renderTerrainPass(CameraClass *pCamera);	///< renders additional terrain pass.

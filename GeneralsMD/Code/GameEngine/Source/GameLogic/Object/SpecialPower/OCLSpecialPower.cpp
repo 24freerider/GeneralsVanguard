@@ -158,6 +158,10 @@ void OCLSpecialPower::doSpecialPowerAtLocation( const Coord3D *loc, Real angle, 
 	if( loc == nullptr )
 		return;
 
+	// ZeroHourEarth 22/11/2026: World Exploration may refuse it (the zombie run's nuke costs money; GXWorldStream)
+	if( g_gxSpecialPowerGate != nullptr && !g_gxSpecialPowerGate( getObject(), getSpecialPowerTemplate() ) )
+		return;
+
 	// get the module data
 	const OCLSpecialPowerModuleData *modData = getOCLSpecialPowerModuleData();
 

@@ -2239,6 +2239,17 @@ const WaterHandle* TerrainLogic::getWaterHandle( Real x, Real y )
 	iLoc.y = REAL_TO_INT_FLOOR( y + 0.5f );
 	iLoc.z = 0;
 
+	// GeneralsX @feature ZeroHourEarth: the streamed world keeps its water per chunk
+	if( g_gxStreamWaterLookup != nullptr )
+	{
+		PolygonTrigger *pTrig = g_gxStreamWaterLookup( x, y, TRUE );
+		if( pTrig != nullptr )
+		{
+			waterZ = pTrig->getPoint( 0 )->z;
+			waterHandle = pTrig->getWaterHandle();
+		}
+	}
+	else
 	// Look for water areas in the polygon triggers
 	for( PolygonTrigger *pTrig = PolygonTrigger::getFirstPolygonTrigger();
 			 pTrig;

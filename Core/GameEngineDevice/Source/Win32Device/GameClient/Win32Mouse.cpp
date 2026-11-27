@@ -262,6 +262,26 @@ void Win32Mouse::translateEvent( UnsignedInt eventIndex, MouseIO *result )
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 //-------------------------------------------------------------------------------------------------
+/** GeneralsX @feature ZeroHourEarth 27/11/2026: the cursor put at game pixels (x, y) - the system cursor too (World
+Exploration's mouselook brings it back to the middle every frame). The pillarbox's scaling the other way round. */
+//-------------------------------------------------------------------------------------------------
+void Win32Mouse::setPosition( Int x, Int y )
+{
+	Mouse::setPosition( x, y );
+	POINT p;
+	p.x = x;
+	p.y = y;
+	Int pbX = 0, pbY = 0, pbW = 0, pbH = 0;
+	if (TheDisplay && TheDisplay->getViewportRect(pbX, pbY, pbW, pbH) && pbW > 0 && pbH > 0 && TheDisplay->getWidth() > 0 && TheDisplay->getHeight() > 0)
+	{
+		p.x = pbX + (LONG)((Real)x * (Real)pbW / (Real)TheDisplay->getWidth());
+		p.y = pbY + (LONG)((Real)y * (Real)pbH / (Real)TheDisplay->getHeight());
+	}
+	ClientToScreen( ApplicationHWnd, &p );
+	SetCursorPos( p.x, p.y );
+}
+
+//-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 Win32Mouse::Win32Mouse()
 {

@@ -38,6 +38,7 @@
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
 #include "Common/GameStateMap.h"
+#include "GameClient/GXWorldStream.h"
 #include "Common/LatchRestore.h"
 #include "Common/MapObject.h"
 #include "Common/PlayerList.h"
@@ -568,6 +569,12 @@ AsciiString GameState::findNextSaveFilename( UnicodeString desc )
 SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 													SaveFileType saveType, SnapshotType which )
 {
+
+	// GeneralsX @feature ZeroHourEarth 23/11/2026: a World Exploration game is never saved - the save would hold its
+	// objects but not the streamed world (its place, its ground, the server's session), so loading it gave a flat
+	// empty map. Every way to a save (the menu, a quick save, the debug menu) stops here.
+	if( TheWorldStream != nullptr && TheWorldStream->isActive() )
+		return SaveResult( SC_ERROR );
 
 	// if there is no filename, this is a new file being created, find an appropriate filename
 	if( filename.isEmpty() )

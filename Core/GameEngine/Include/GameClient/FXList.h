@@ -223,3 +223,8 @@ private:
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern FXListStore *TheFXListStore;
+
+/// ZeroHourEarth 22/11/2026: the scale the particle systems of the FX lists played now are made at (size, speed,
+/// offset and spread; 1 = as authored). Set round one FXList::doFXPos only - World Exploration's bigger nuke
+/// (NeutronMissileSlowDeathBehavior's GXFXScale) - and put back to 1 straight after.
+extern Real g_gxFXScale;

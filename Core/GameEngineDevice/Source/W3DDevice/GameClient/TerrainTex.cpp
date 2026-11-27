@@ -797,6 +797,13 @@ Bool GXGround_MultBegin(TextureClass *cloud, TextureClass *noise)
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ALPHATESTENABLE, FALSE);
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZWRITEENABLE, FALSE);
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+	// GeneralsX @feature ZeroHourEarth: under World Exploration's haze the multiply fades toward what changes nothing
+	// (MULT doubles: grey; MULT_LITE: white), so the haze the base pass got stays the haze's colour. MultEnd invalidates
+	// the shader, which sets the fog's colour again.
+	if (DX8Wrapper::Get_Fog_Enable()) {
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_FOGENABLE, TRUE);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_FOGCOLOR, lite ? 0x00FFFFFF : 0x00808080);
+	}
 	if (FAILED(device->SetPixelShader(ps))) {
 		s_gxgDevFailed = true;
 		g_gxGroundEngaged = s_gxgOn && !s_gxgBakeFailed && !s_gxgDevFailed;	// GXGroundSteps.h: the governor's availability

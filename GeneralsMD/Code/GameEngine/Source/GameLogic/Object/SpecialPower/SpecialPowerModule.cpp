@@ -55,6 +55,7 @@
 #include "GameClient/ControlBar.h"
 
 
+Bool (*g_gxSpecialPowerGate)( Object *owner, const SpecialPowerTemplate *power ) = nullptr;	// ZeroHourEarth: SpecialPowerModule.h
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------

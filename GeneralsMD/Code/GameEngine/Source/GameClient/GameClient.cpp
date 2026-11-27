@@ -148,6 +148,34 @@ extern GameMessageTranslator *gxNewSpectatorHudOrderGate();
 extern Bool gxSkyScriptOff();
 extern void gxSetSkyScriptOff(Bool off);
 
+// GeneralsX @feature ZeroHourEarth 24/11/2026: World Exploration's district map (GXConquestMap.cpp, in the device
+// library) takes the mouse while it is up, and its key. Set by the conquest while it runs; nullptr passes everything.
+Bool (*gxWorldMapInput)(const GameMessage *msg) = nullptr;
+// ZeroHourEarth 27/11/2026: playing as one unit (GXUnitView.cpp, V): its keys and buttons, asked before the map's
+Bool (*gxWorldUnitInput)(const GameMessage *msg) = nullptr;
+// ZeroHourEarth 25/11/2026: World Exploration's held keys (GXWorldKeyDown: Ctrl+F9, Page Up / Down, the arrows that
+// drive the Humvee) from the raw key messages - the same on every system (it read Win32's GetAsyncKeyState, so on
+// Linux and macOS no key of it worked). A key the window system took (typing in a text box) is not seen here.
+static Bool s_gxKeyHeld[256];
+Bool gxWorldKeyHeld(Int key) { return key >= 0 && key < 256 && s_gxKeyHeld[key]; }
+void gxWorldKeysReleased() { memset(s_gxKeyHeld, 0, sizeof(s_gxKeyHeld)); }
+namespace
+{
+class GXWorldMapTranslator : public GameMessageTranslator
+{
+public:
+	virtual GameMessageDisposition translateGameMessage(const GameMessage *msg) override
+	{
+		if (msg != nullptr && (msg->getType() == GameMessage::MSG_RAW_KEY_DOWN || msg->getType() == GameMessage::MSG_RAW_KEY_UP)) {
+			const Int key = msg->getArgument(0)->integer;
+			if (key >= 0 && key < 256) s_gxKeyHeld[key] = msg->getType() == GameMessage::MSG_RAW_KEY_DOWN;
+		}
+		if (gxWorldUnitInput != nullptr && msg != nullptr && gxWorldUnitInput(msg)) return DESTROY_MESSAGE;
+		return gxWorldMapInput != nullptr && msg != nullptr && gxWorldMapInput(msg) ? DESTROY_MESSAGE : KEEP_MESSAGE;
+	}
+};
+}
+
 // GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
 #define DRAWABLE_HASH_SIZE	8192
 
@@ -401,6 +429,8 @@ void GameClient::init()
 		// that reached the world after the hotkeys (26), the orders after every translator that makes one (995). Each keeps every message.
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( gxNewReplayInputTranslator( 0 ),     9 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") WindowTranslator,     10 );
+		// GeneralsX @feature ZeroHourEarth: the district map, after the windows (the control bar keeps its clicks)
+		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") GXWorldMapTranslator,     11 );
 	// GeneralsX: The replay strip draws over the spectator HUD, so it takes the mouse first: the same
 	// priority as the HUD below, attached ahead of it (equal priorities keep attach order). After the windows, so chat still wins.
 	m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( gxNewReplayStripTranslator(),     11 );

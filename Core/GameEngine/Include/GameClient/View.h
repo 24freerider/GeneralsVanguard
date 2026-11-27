@@ -184,6 +184,15 @@ public:
 	virtual void forceRedraw() = 0;
 	virtual void onHeightMapChanged() {}
 	virtual void onBridgeChanged() {}
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration's camera. Free: no settling of the height above
+	/// the ground and no pivot-to-ground (the camera stays exactly where it is put). Area constraints off: the camera
+	/// may leave the map (the streamed window moves under it instead).
+	virtual void setFreeCamera( Bool on ) {}
+	virtual Bool isFreeCamera() const { return FALSE; }
+	virtual void setCameraAreaConstraintsEnabled( Bool on ) {}
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed world's edge where it is not downloaded yet: the look-at
+	/// point slows down as it nears it and stops there (nullptr = no limit; also forgets the last position, for a jump).
+	virtual void setStreamLimit( const Region2D *limit ) {}
 
 	virtual void lookAt( const Coord3D *o );														///< Center the view on the given coordinate
 	virtual void initHeightForMap() {};														///< Init the camera height for the map at the current position.
@@ -486,3 +495,9 @@ public:
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern View *TheTacticalView;		///< the main tactical interface to the game world
+
+/// GeneralsX @feature ZeroHourEarth 27/11/2026: World Exploration's unit camera (first / third person, GXUnitView.cpp).
+/// Asked on every draw of the tactical view after its own camera is built: TRUE puts the 3D camera at eye looking along
+/// dir with this horizontal field of view (radians) instead - the RTS camera's state (position, zoom, pitch) stays as it
+/// is underneath. Render only: nothing in the simulation reads it. nullptr (the default) changes nothing.
+extern Bool (*gxCameraEye)(Coord3D *eye, Coord3D *dir, Real *horizontalFov);
