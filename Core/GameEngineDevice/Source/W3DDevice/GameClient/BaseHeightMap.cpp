@@ -2892,7 +2892,27 @@ Bool BaseHeightMapRenderObjClass::streamTerrainRegionChanged(Int x0, Int y0, Int
 	} else if (m_numDirtyRegions < MAX_DIRTY_REGIONS) {
 		m_dirtyRegions[m_numDirtyRegions++] = cells;
 	} else {
-		return FALSE;
+		// ZeroHourEarth 27/11/2026: every slot taken - the rectangle it enlarges least takes it (as terrainHeightChanged
+		// does), unless that one would grow past a quarter of the map: then the whole rebuild (FALSE), as before
+		Int best = -1;
+		long long bestGrowth = 0;
+		for (Int i = 0; i < m_numDirtyRegions; i++) {
+			const IRegion2D &r = m_dirtyRegions[i];
+			const long long gw = (r.hi.x > cells.hi.x ? r.hi.x : cells.hi.x) - (r.lo.x < cells.lo.x ? r.lo.x : cells.lo.x) + 1;
+			const long long gh = (r.hi.y > cells.hi.y ? r.hi.y : cells.hi.y) - (r.lo.y < cells.lo.y ? r.lo.y : cells.lo.y) + 1;
+			const long long growth = gw * gh - (long long)(r.hi.x - r.lo.x + 1) * (r.hi.y - r.lo.y + 1);
+			if (best < 0 || growth < bestGrowth) { best = i; bestGrowth = growth; }
+		}
+		IRegion2D &r = m_dirtyRegions[best];
+		IRegion2D u = r;
+		if (cells.lo.x < u.lo.x) u.lo.x = cells.lo.x;
+		if (cells.lo.y < u.lo.y) u.lo.y = cells.lo.y;
+		if (cells.hi.x > u.hi.x) u.hi.x = cells.hi.x;
+		if (cells.hi.y > u.hi.y) u.hi.y = cells.hi.y;
+		if ((long long)(u.hi.x - u.lo.x + 1) * (u.hi.y - u.lo.y + 1) * 4 > (long long)w * h) {
+			return FALSE;
+		}
+		r = u;
 	}
 	if (TheTacticalView) {
 		TheTacticalView->onHeightMapChanged();

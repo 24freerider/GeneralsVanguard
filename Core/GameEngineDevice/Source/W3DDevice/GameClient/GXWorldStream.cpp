@@ -2257,7 +2257,9 @@ void GXWorldStream::terrainChanged(Bool rebuildPaths)
 		// one frame in the big window); a shift, the world's start or more chunks than there are dirty rectangles: all of
 		// it. ZHE_PARTIALTERRAIN=0: always all of it, as before (a test aid)
 		static const Bool s_partialOff = getenv("ZHE_PARTIALTERRAIN") != nullptr && getenv("ZHE_PARTIALTERRAIN")[0] == '0';
-		Bool all = m_terrainAll || (!m_terrainCells.empty() && (s_partialOff || m_terrainCells.size() > 8));
+		// (27/11/2026: past 8 chunks the whole of it - now each chunk is offered; streamTerrainRegionChanged merges them
+		// into its 32 rectangles and says FALSE only when that would cover a quarter of the map: then the whole)
+		Bool all = m_terrainAll || (!m_terrainCells.empty() && (s_partialOff || m_terrainCells.size() > 64));
 		for (size_t k = 0; k < m_terrainCells.size() && !all; ++k) {
 			const IRegion2D &r = m_terrainCells[k];
 			if (!TheTerrainRenderObject->streamTerrainRegionChanged(r.lo.x, r.lo.y, r.hi.x, r.hi.y)) all = TRUE;
@@ -6160,7 +6162,7 @@ void GXWorldStream::logicUpdateBody()
 	if (late || paths || m_terrainDirty) {
 		// ZeroHourEarth 27/11/2026: late chunks only (no shift, no pathfinder): their drawn terrain gathered for up to
 		// kTerrainBatch s or 6 chunks (a whole rebuild past 8), one rebuild instead of one a chunk while the window fills
-		const Bool lateOnly = !paths && !m_terrainAll && m_terrainCells.size() < 6;
+		const Bool lateOnly = !paths && !m_terrainAll && m_terrainCells.size() < 16;
 		if (m_terrainBatchSince <= 0.0) m_terrainBatchSince = now;
 		if (!lateOnly || now - m_terrainBatchSince >= kTerrainBatch) {
 			terrainChanged(paths);

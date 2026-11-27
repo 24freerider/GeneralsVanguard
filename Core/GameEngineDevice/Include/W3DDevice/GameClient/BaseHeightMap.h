@@ -358,7 +358,9 @@ protected:
 	Vector3 m_depthFade;	///<depth based fall off values for r,g,b
 	Bool m_disableTextures;
 	Bool m_needFullUpdate; ///< True if lighting changed, and we need to update all instead of what moved.
-	enum { MAX_DIRTY_REGIONS = 8 };
+	// ZeroHourEarth 27/11/2026: 8 -> 32. After a World Exploration jump the window fills with a few chunks a frame all
+	// round the middle; past 8 rectangles the whole drawn terrain was rebuilt (2500 tiles, ~85 ms) about once a second
+	enum { MAX_DIRTY_REGIONS = 32 };
 	IRegion2D m_dirtyRegions[MAX_DIRTY_REGIONS]; ///< Cells lowered since the client last rebuilt them, padded, in the bordered map coordinates of setRawHeight: one rectangle per patch, so two far-apart foundations never become one map-wide rectangle.
 	Int m_numDirtyRegions;
 	Int m_partialUpdateCells; ///< Cells the last doPartialUpdate handed to updateBlock, clipped to the draw window (0 when off-window).
