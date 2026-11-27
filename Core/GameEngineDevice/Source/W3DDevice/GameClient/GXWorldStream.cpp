@@ -176,16 +176,17 @@ const unsigned int kProtocol = 10;				// 3: the zombie layer flag, POPULATION; 4
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 // 27/11/2026: level 0 every 16 cells (40 m) on 255 samples (the most a 16-bit index reaches), was 32 on 129
-const Int kHorizonStep[3] = { 16, 128, 512 };				// 40 m, 320 m, 1.28 km
-const Int kHorizonSamples[3] = { 255, 129, 65 };			// ~5 km, ~20 km, ~41 km each way
-// the satellite picture of each level (protocol 10), px a side: ~5 m, ~20 m, ~80 m a pixel (32 + 16 + 4 MB of
-// textures with their mips); iPad: half (8 + 4 + 1 MB... a quarter of the memory)
+// (27/11/2026, the owner: "to infinity": levels 3 and 4 - past ~650 km the Earth's curve hides all of it)
+const Int kHorizonStep[GXHorizon::LEVELS] = { 16, 128, 512, 2048, 8192 };		// 40 m, 320 m, 1.28 km, 5.1 km, 20.5 km
+const Int kHorizonSamples[GXHorizon::LEVELS] = { 255, 129, 65, 65, 65 };		// ~5, ~20, ~41, ~164, ~655 km each way
+// the satellite picture of each level (protocol 10), px a side: ~5 m, ~20 m, ~80 m, ~320 m, ~1.3 km a pixel (32 + 32 +
+// 5 + 5 + 5 MB of textures with their mips); iPad: half a side (a quarter of the memory)
 #if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-const Int kSatelliteSize[3] = { 1024, 1024, 512 };
+const Int kSatelliteSize[GXHorizon::LEVELS] = { 1024, 1024, 512, 512, 512 };
 #else
-const Int kSatelliteSize[3] = { 2048, 2048, 1024 };
+const Int kSatelliteSize[GXHorizon::LEVELS] = { 2048, 2048, 1024, 1024, 1024 };
 #endif
-const Int kHorizonRecentre[3] = { 8, 24, 64 };
+const Int kHorizonRecentre[GXHorizon::LEVELS] = { 8, 24, 64, 256, 1024 };
 const double kHorizonRetry = 30.0;			// s: an incomplete grid (land cover still coming) or one never answered is asked again
 const char *const kVehicle = "AmericaVehicleHumvee";
 const char *const kScout = "AmericaVehicleDozer";		// the RTS / free camera mode's unit
@@ -6609,6 +6610,7 @@ void GXWorldStream::drawOverlay()
 		const UnsignedInt alpha = (UnsignedInt)(d * 178 / 100);
 		TheDisplay->drawFillRect(0, 0, TheDisplay->getWidth(), TheDisplay->getHeight(), (alpha << 24) | 0x00060A1C);
 	}
+	if (m_active) GXHorizon::drawCloudPassage();		// (under the HUD's text: drawn first)
 	if (m_active) drawZombieHud();
 	if (m_active) m_conquest.drawHud(m_settings.debugOverlay);
 	if (m_active) m_unitView.drawHud();

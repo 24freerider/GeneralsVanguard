@@ -164,7 +164,7 @@ static void showSettings()
 	if (s_layerTrees != nullptr)
 		GadgetButtonSetText(s_layerTrees, UnicodeString(s_settings.treeMode == GXWorldSettings::TREES_OFF ? L"TREES: OFF" :
 			s_settings.treeMode == GXWorldSettings::TREES_UNLIMITED ? L"TREES: UNLIMITED" : L"TREES: OPTIMIZED"));
-	setToggle(s_horizon, L"HORIZON (40 KM)", s_settings.horizon);
+	setToggle(s_horizon, L"HORIZON (650 KM)", s_settings.horizon);
 	setToggle(s_traffic, L"TRAFFIC", s_settings.traffic && s_settings.roads);
 	if (s_traffic != nullptr) s_traffic->winEnable(s_settings.roads);
 	setToggle(s_ambience, L"AMBIENT SOUNDS", s_settings.ambience);

@@ -45,6 +45,9 @@
 #include "WW3D2/surfaceclass.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/W3DScene.h"
+#include "GameClient/Display.h"			// the cloud passage (drawCloudPassage)
+#include "GameClient/Image.h"
+#include "GameClient/View.h"
 #include "d3dx8math.h"
 
 #include <chrono>
@@ -984,6 +987,115 @@ void drawAfterScene(CameraClass &camera)
 // height, and from kFarViewFull up alone. (The owner, again: gentler - 7500..9000 smoothstep -> 6000..10500 smootherstep,
 // flat at both ends: it starts and ends without a visible edge.)
 static const Real kFarFadeFrom = 6000.0f, kFarViewFull = 10500.0f;
+static Real s_farLast = 0.0f;		// farViewAmount's last answer (the clouds of the passage follow it)
+
+Real farViewLast()
+{
+	return s_active ? s_farLast : 0.0f;
+}
+
+// ------------------------------------------------------------------------------------------------ the cloud passage
+// THE CLOUD PASSAGE (27/11/2026, the owner: "through the clouds, the smoothest"): while the far view fades in or out,
+// the screen goes through a cloud layer - thickest halfway (where the scene gives way to the satellite picture), clear
+// at both ends; two layers of a cloud texture made here (tileable fbm noise, white, its alpha the cloud), moving with
+// the camera and growing with the height, so rising reads as flying up through them. 2D, after the 3D view.
+static Image *s_cloudImage = nullptr;
+static TextureClass *s_cloudTex = nullptr;
+static const Int kCloudTex = 512;
+
+static Real cloudNoise(const std::vector<Real> &lattice, Int period, Real x, Real y)
+{
+	const Int x0 = (Int)floorf(x), y0 = (Int)floorf(y);
+	const Real fx = x - x0, fy = y - y0;
+	const Real sx = fx * fx * (3.0f - 2.0f * fx), sy = fy * fy * (3.0f - 2.0f * fy);
+	auto at = [&](Int i, Int j) { return lattice[(size_t)(((j % period) + period) % period) * period + (((i % period) + period) % period)]; };
+	const Real a = at(x0, y0), b = at(x0 + 1, y0), c = at(x0, y0 + 1), d = at(x0 + 1, y0 + 1);
+	return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+}
+
+static Bool makeClouds()
+{
+	if (s_cloudImage != nullptr) return TRUE;
+	// fbm of value noise, every octave tiling the texture (its lattice period divides it)
+	std::vector<Real> field((size_t)kCloudTex * kCloudTex, 0.0f);
+	UnsignedInt seed = 0x9E3779B9u;
+	Real amp = 0.5f, total = 0.0f;
+	for (Int octave = 0, period = 4; octave < 6; ++octave, period *= 2, amp *= 0.5f) {
+		std::vector<Real> lattice((size_t)period * period);
+		for (size_t k = 0; k < lattice.size(); ++k) { seed = seed * 1664525u + 1013904223u; lattice[k] = (Real)(seed >> 8) / 16777216.0f; }
+		const Real scale = (Real)period / (Real)kCloudTex;
+		for (Int y = 0; y < kCloudTex; ++y)
+			for (Int x = 0; x < kCloudTex; ++x)
+				field[(size_t)y * kCloudTex + x] += amp * cloudNoise(lattice, period, x * scale, y * scale);
+		total += amp;
+	}
+	s_cloudTex = MSGNEW("TextureClass") TextureClass(kCloudTex, kCloudTex, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1);
+	SurfaceClass *surf = s_cloudTex != nullptr ? s_cloudTex->Get_Surface_Level() : nullptr;
+	if (surf == nullptr) { REF_PTR_RELEASE(s_cloudTex); return FALSE; }
+	int pitch = 0;
+	unsigned char *bits = (unsigned char *)surf->Lock(&pitch);
+	if (bits != nullptr) {
+		for (Int y = 0; y < kCloudTex; ++y) {
+			UnsignedInt *row = (UnsignedInt *)(bits + (size_t)y * pitch);
+			for (Int x = 0; x < kCloudTex; ++x) {
+				const Real n = field[(size_t)y * kCloudTex + x] / total;
+				Real a = clamp01((n - 0.38f) / 0.30f);
+				a = a * a * (3.0f - 2.0f * a);
+				const UnsignedInt shade = (UnsignedInt)(205.0f + 50.0f * clamp01((n - 0.35f) / 0.4f));
+				row[x] = ((UnsignedInt)(a * 255.0f + 0.5f) << 24) | (shade << 16) | (shade << 8) | (shade > 250 ? 255 : shade + 5);
+			}
+		}
+		surf->Unlock();
+	}
+	REF_PTR_RELEASE(surf);
+	if (bits == nullptr) { REF_PTR_RELEASE(s_cloudTex); return FALSE; }
+	s_cloudImage = newInstance(Image);
+	// half a texel in from each edge: the filter never reaches past it (clamped there, a tile's edge showed as a seam)
+	const Real half = 0.5f / kCloudTex;
+	Region2D uv;
+	uv.lo.x = half; uv.lo.y = half; uv.hi.x = 1.0f - half; uv.hi.y = 1.0f - half;
+	s_cloudImage->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+	s_cloudImage->setRawTextureData(s_cloudTex);
+	s_cloudImage->setUV(&uv);
+	s_cloudImage->setTextureWidth(kCloudTex);
+	s_cloudImage->setTextureHeight(kCloudTex);
+	ICoord2D size;
+	size.x = size.y = kCloudTex;
+	s_cloudImage->setImageSize(&size);
+	return TRUE;
+}
+
+void drawCloudPassage()
+{
+	static const Bool s_off = getenv("ZHE_CLOUDS") != nullptr && getenv("ZHE_CLOUDS")[0] == '0';
+	const Real t = farViewLast();
+	if (s_off || t <= 0.001f || t >= 0.999f || TheDisplay == nullptr || TheTacticalView == nullptr) return;
+	if (!makeClouds()) return;
+	// thickest halfway, none at the ends (sin^0.6: it closes in early and opens late - the swap stays hidden)
+	const Real cover = powf(sinf(t * 3.14159265f), 0.6f);
+	const Int W = (Int)TheDisplay->getWidth(), H = (Int)TheDisplay->getHeight();
+	// the white of the cloud's inside, under the layers
+	TheDisplay->drawFillRect(0, 0, W, H, ((UnsignedInt)(cover * 0.55f * 255.0f) << 24) | 0x00E6EBF0u);
+	const Coord3D cam = TheTacticalView->getPosition();
+	for (Int layer = 0; layer < 2; ++layer) {
+		// a layer's tile grows as the camera rises (t): the clouds come at the eye and pass it
+		const Real size = (Real)H * (layer == 0 ? 0.9f : 1.6f) * (0.55f + 1.6f * t);
+		const Real par = layer == 0 ? 0.06f : 0.11f;
+		Real ox = fmodf(cam.x * par + (layer == 0 ? 0.0f : size * 0.37f), size);
+		Real oy = fmodf(-cam.y * par + (layer == 0 ? 0.0f : size * 0.61f), size);
+		if (ox < 0.0f) ox += size;
+		if (oy < 0.0f) oy += size;
+		// growing about the screen's middle
+		const Real cx = W * 0.5f, cy = H * 0.5f;
+		const Real startX = cx - ceilf((cx + ox) / size) * size - ox, startY = cy - ceilf((cy + oy) / size) * size - oy;
+		const UnsignedInt alpha = (UnsignedInt)(clamp01(cover * (layer == 0 ? 0.95f : 0.8f)) * 255.0f);
+		// tile edges on whole pixels, each tile ending where the next begins (an overlap doubled the alpha: a line)
+		for (Real y = startY; y < H; y += size)
+			for (Real x = startX; x < W; x += size)
+				TheDisplay->drawImage(s_cloudImage, (Int)floorf(x), (Int)floorf(y), (Int)floorf(x + size), (Int)floorf(y + size),
+					(alpha << 24) | 0x00FFFFFFu);
+	}
+}
 
 Real farViewAmount(Real heightAboveGround)
 {
@@ -1011,6 +1123,7 @@ Real farViewAmount(Real heightAboveGround)
 		static const char *s_force = getenv("ZHE_FARFADE");		// a test aid: this much of it at any height (0..1)
 		if (s_force != nullptr && s_active) t = clamp01((Real)atof(s_force));
 	}
+	s_farLast = t;
 	const Int state = t <= 0.0f ? 0 : t >= 1.0f ? 2 : 1;
 	if (state != s_state) {
 		s_state = state;

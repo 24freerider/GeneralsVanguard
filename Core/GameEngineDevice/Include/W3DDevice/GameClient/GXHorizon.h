@@ -38,7 +38,9 @@ class CameraClass;
 namespace GXHorizon
 {
 	/// 0: 80 m a cell, ~5 km each way; 1: 320 m, ~20 km; 2: 1.3 km, ~40 km - each round a hole where the finer one lies
-	enum { LEVELS = 3 };
+	/// (27/11/2026, the owner: "to infinity" - 3: 5.1 km a cell, ~165 km; 4: 20 km, ~650 km: past them the Earth's curve
+	/// - the land drops d^2/2R - hides everything anyway, even from the 13,000 of the Debug menu's ceiling)
+	enum { LEVELS = 5 };
 
 	/// How a grid is coloured and placed; taken with the grid (the mesh is made from a copy, on the worker).
 	struct Look
@@ -75,6 +77,10 @@ namespace GXHorizon
 	/// satellite picture over it). 0 below 6000 world units, 1 from 10500 (~2.6 km) - drawFarView alone - and between,
 	/// smoothly: the scene, then drawFarViewOver with that much of the far land.
 	Real farViewAmount(Real heightAboveGround);
+	Real farViewLast();							///< the amount this frame's view used (0 off the world); the clouds follow it
+	/// The cloud passage: while the far view fades, a cloud layer over the screen (thickest halfway). 2D, after the 3D
+	/// view, under the HUD (GXWorldStream::drawOverlay). ZHE_CLOUDS=0: none.
+	void drawCloudPassage();
 	void drawFarViewOver(CameraClass &camera, Real amount);
 	/// Instead of the scene: the haze's colour, the depth cleared, the levels (the camera applied first).
 	void drawFarView(CameraClass &camera);
