@@ -40,6 +40,34 @@ else()
     string(APPEND CMAKE_C_FLAGS_RELEASE " -g")
 endif()
 
+# GeneralsX: (security-hygiene-0991) Release binaries stop naming the build machine's folders
+# (the 0.9.80 downloads carried the build machines' folder names): __FILE__ and the debug
+# info name sources relative to the source root, and Apple's debug map (the OSO entries) names objects the same way.
+# ON in the shipping presets. A build you debug in place: run lldb/gdb from the source root, or configure with OFF.
+option(GX_STRIP_BUILD_PATHS "Keep build-machine folder names out of binaries (shipping presets)" OFF)
+if(GX_STRIP_BUILD_PATHS)
+    if(MSVC)
+        # The PDB's folder (the exe's debug directory) becomes its bare name. cl.exe documents no __FILE__ remap: try
+        # /pathmap and keep it only if this cl accepts it.
+        add_link_options("/PDBALTPATH:%_PDB%")
+        file(TO_NATIVE_PATH "${CMAKE_SOURCE_DIR}" _gx_native_src)
+        include(CheckCXXCompilerFlag)
+        # The probe only asks whether cl accepts /pathmap, so it takes CMake's own forward-slash path: the check re-parses its
+        # flag as CMake code, and the native path's backslashes (C:\dev\...) fail there as invalid escapes (\d). The real
+        # option below keeps the native path, which is what cl matches against.
+        check_cxx_compiler_flag("/pathmap:${CMAKE_SOURCE_DIR}=." GX_CL_PATHMAP)
+        if(GX_CL_PATHMAP)
+            add_compile_options("/pathmap:${_gx_native_src}=.")
+        endif()
+    else()
+        # Two maps, so a build folder outside the source tree is covered too; inside it either map leaves no path.
+        add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=build" "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+        if(APPLE)
+            add_link_options("LINKER:-oso_prefix,${CMAKE_SOURCE_DIR}/")
+        endif()
+    endif()
+endif()
+
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)  # Ensures only ISO features are used
 

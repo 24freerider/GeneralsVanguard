@@ -4228,7 +4228,10 @@ void W3DModelDraw::reactToTransformChange( const Matrix3D* oldMtx,
 		m_gxPlacedPhase = 1.0f;	// GeneralsX: render interpolation (gxNeedsPoseCarry)
 	}
 
-	if (m_trackRenderObject)
+	// GeneralsX: a drawable with no Object - a placement ghost following the mouse (the Debug menu's Spawn of a vehicle,
+	// InGameUI::gxPlaceFree) - lays no track: it is not driving, and obj was dereferenced unguarded below (SIGSEGV, Mini
+	// run pwpal-034426: setOrientation in placeBuildAvailable). Stock placed only structures, which carry no tracks.
+	if (m_trackRenderObject && getDrawable()->getObject() != nullptr)
 	{
 		Object *obj = getDrawable()->getObject();
 		const Coord3D* pos = getDrawable()->getPosition();

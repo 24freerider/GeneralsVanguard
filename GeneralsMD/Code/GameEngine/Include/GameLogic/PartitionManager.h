@@ -175,6 +175,16 @@ struct CollideLocAndNormal
 	Coord3D normal;
 };
 
+/// GeneralsX lever 2 P1a: the four Cos/Sin values the box test takes of one exact angle (PartitionManager.cpp collideTrig).
+/// Keyed on the angle's bits, so a stale entry is a miss, never a wrong value. Never saved, never in a CRC.
+struct CollideTrigMemo
+{
+	UnsignedInt angleBits;
+	Bool valid;
+	Real c, s, cNeg, sNeg;	///< Cos(a), Sin(a), Cos(-a), Sin(-a)
+	CollideTrigMemo() : angleBits(0), valid(false), c(0.0f), s(0.0f), cNeg(0.0f), sNeg(0.0f) { }
+};
+
 //=====================================
 /**
 	PartitionContactList is a utility class used by the Partition Manager
@@ -409,7 +419,8 @@ private:
 	DirtyStatus									m_dirtyStatus;
 	UnsignedInt64								m_contactVisit;					///< GeneralsX perf60-4: the addPossibleCollisions call that last visited it
 	UnsignedInt64								m_contactListed;				///< GeneralsX perf60-4: the PartitionManager::update in which it last listed its contacts
-	ObjectShroudStatus					m_shroudedness[MAX_PLAYER_COUNT];
+	mutable CollideTrigMemo			m_collideTrig;					///< GeneralsX lever 2 P1a: the box test's Cos/Sin of this object's last tested angle
+	ObjectShroudStatus				m_shroudedness[MAX_PLAYER_COUNT];
 	ObjectShroudStatus					m_shroudednessPrevious[MAX_PLAYER_COUNT];	///<previous frames value of m_shroudedness
 	Bool												m_everSeenByPlayer[MAX_PLAYER_COUNT];		///<whether this object has ever been seen by a given player.
 	const PartitionCell					*m_lastCell;							///< The last cell I thought my center was in.

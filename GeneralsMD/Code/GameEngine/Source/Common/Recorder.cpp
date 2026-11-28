@@ -24,6 +24,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include <cstdlib>	// _Exit (loadQueuedReplay, headless map-not-found)
 #include "Common/Recorder.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
@@ -1679,6 +1680,11 @@ void RecorderClass::loadQueuedReplay()
 	if (TheMapCache == nullptr || TheMapCache->findMap(gameInfo.getMap()) == nullptr)
 	{
 		DEBUG_LOG(("Replay '%s' requires unavailable map '%s'", filename.str(), gameInfo.getMap().str()));
+		// GeneralsX: always on - the dialog is the only other sign, and a harness (no one to click it) saw a launch that never started
+		fprintf(stderr, "[GXREPLAY] map not found: %s (replay %s)\n", gameInfo.getMap().str(), filename.str());
+		fflush(stderr);
+		if (TheGlobalData->m_headless)
+			_Exit(1);	// nobody will answer the dialog: fail fast instead of idling in the shell
 		showQueuedReplayMapNotFound();
 		return;
 	}

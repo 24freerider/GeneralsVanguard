@@ -1899,6 +1899,10 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 
 #else // !TARGET_OS_IPHONE
 
+#include <map>
+#include <mutex>
+#include <string>
+
 ////////////////////////////////////////////////////////////////////////////////////
 //
 //	Locate_Font_FontConfig
@@ -1920,6 +1924,23 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 	if ( config == nullptr ) {
 		return nullptr;
 	}
+
+	// GeneralsX: one match per font NAME. The pattern below is the name alone, so every size and weight of a name gets the
+	// same file, yet FcFontMatch (a compare against every installed font) ran for each new one: the first match frame
+	// creates 9 HUD font sizes and spent 11-13 ms of its draw here (Mini). The answer
+	// cannot change during a run (the config above is loaded once), so a miss is remembered too.
+	static std::mutex cacheLock;
+	static std::map<std::string, std::string> cache;
+	std::lock_guard<std::mutex> hold( cacheLock );
+	const std::map<std::string, std::string>::const_iterator hit = cache.find( font_name );
+	if ( hit != cache.end() ) {
+		if ( hit->second.empty() ) {
+			return nullptr;
+		}
+		FreetypeFontPath = hit->second.c_str();
+		return FreetypeFontPath;
+	}
+	std::string &cached = cache[ font_name ];
 
 	//
 	//	Create a pattern for the requested font
@@ -1950,6 +1971,7 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 		if ( FcPatternGetString( font, FC_FILE, 0, &file_path ) == FcResultMatch ) {
 			FreetypeFontPath = (const char*)file_path;
 			font_path = FreetypeFontPath;
+			cached = font_path;
 		}
 
 		FcPatternDestroy( font );

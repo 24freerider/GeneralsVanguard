@@ -1431,9 +1431,9 @@
   ],
   "homepage": "https://libtiff.gitlab.io/libtiff/",
   "source": "tiff",
-  "source_version": "4.5.1+git230720-4ubuntu2.5",
+  "source_version": "4.5.1+git230720-4ubuntu2.6",
   "text": "d73e31b03a0d",
-  "version": "4.5.1+git230720-4ubuntu2.5"
+  "version": "4.5.1+git230720-4ubuntu2.6"
  },
  "libtwolame0": {
   "files": [
@@ -1836,9 +1836,9 @@
   ],
   "homepage": "https://www.x.org/",
   "source": "libxi",
-  "source_version": "2:1.8.1-1build1",
+  "source_version": "2:1.8.1-1ubuntu0.1",
   "text": "c812f9c54513",
-  "version": "2:1.8.1-1build1"
+  "version": "2:1.8.1-1ubuntu0.1"
  },
  "libxinerama1": {
   "files": [

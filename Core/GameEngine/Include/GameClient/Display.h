@@ -69,7 +69,9 @@ public:
 		DRAW_IMAGE_SOLID,
 		DRAW_IMAGE_GRAYSCALE,		//draw image without blending and ignoring alpha
 		DRAW_IMAGE_ALPHA,		//alpha blend the image into frame buffer
-		DRAW_IMAGE_ADDITIVE	//additive blend the image into frame buffer
+		DRAW_IMAGE_ADDITIVE,	//additive blend the image into frame buffer
+		DRAW_IMAGE_ALPHA_NEAREST	// GeneralsX: DRAW_IMAGE_ALPHA sampled with the point filter - pixel art magnified by a whole number,
+														// every texel a crisp block. The game's W3DDisplay honours it; any other Display draws it as DRAW_IMAGE_ALPHA.
 	};
 
 	typedef void (DebugDisplayCallback)( DebugDisplayInterface *debugDisplay, void *userData, FILE *fp );
@@ -184,6 +186,9 @@ public:
 #endif
 	virtual void preloadModelAssets( AsciiString model ) = 0;	///< preload model asset
 	virtual void preloadTextureAssets( AsciiString texture ) = 0;	///< preload texture asset
+	// GeneralsX: load an image's texture the way drawImage asks for it, so a later first draw finds it cached
+	// (the first-frame warm-up in ControlBar.cpp).
+	virtual void gxWarmImageTexture( const Image *image ) {}
 	// GeneralsX: A2: compile every graphics pipeline the renderer has recorded, now. The first
 	// call starts it; every call returns how many compiles are still pending (0 = nothing to wait for, or no
 	// warm-up on this renderer). LoadScreen::update waits on it at 100%.

@@ -24,6 +24,11 @@
 ;
 ; The payload URL and hash are passed in by the build, never edited by hand:
 ;   iscc /DPayloadUrl=https://... /DPayloadSha256=<64 hex> /DPayloadSize=<bytes> GeneralsX.iss
+;
+; OFFLINE. The same pinned payload may
+; be placed by hand instead of downloaded: next to this exe under its published name (the download
+; page's offline package), or anywhere with /PAYLOAD=<path>. It is checked against the SAME compiled
+; SHA-256 and nothing touches the network. See UseLocalPayload.
 
 #ifndef PayloadUrl
   #define PayloadUrl "https://dl.wh1ter0se.dev/GeneralsX-win64.zip"
@@ -34,9 +39,31 @@
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
+; The evergreen resolver (ResolveCurrentPayload). Overridable only together with TestAppId, so a test build can point every
+; address it has at a refused port and behave exactly as a PC with no network; a build with the shipped identity cannot.
+#if defined(TestSetupTxtUrl) && !defined(TestAppId)
+  #error TestSetupTxtUrl is for test builds only: it needs TestAppId
+#endif
+#if defined(TestAppId)
+  #if UpperCase(TestAppId) == "8F3C1D42-6A21-4B7E-9F0C-2E5A7D9B4C11"
+    #error TestAppId is the shipped AppId: a test build must not take over a real install
+  #endif
+#endif
+#ifdef TestSetupTxtUrl
+  #define SetupTxtUrl TestSetupTxtUrl
+#else
+  #define SetupTxtUrl "https://dl.wh1ter0se.dev/gxsetup.txt"
+#endif
 
 [Setup]
+; A TEST build (build-setup.ps1 -TestAppId <guid>) runs on machines that carry a real install: its own
+; AppId, so it never takes over that install's folder or Add/Remove entry, and no shortcuts made or removed.
+#ifdef TestAppId
+  #define AppIdValue "{{" + TestAppId + "}"
+AppId={#AppIdValue}
+#else
 AppId={{8F3C1D42-6A21-4B7E-9F0C-2E5A7D9B4C11}
+#endif
 AppName=Generals Vanguard
 AppVersion={#AppVersion}
 AppPublisher=Generals Vanguard
@@ -45,7 +72,11 @@ AppPublisherURL=https://wh1ter0se.dev
 ; is left at its default (yes), so running this over an install in Programs\GeneralsX keeps that folder.
 ; Moving it is a separate step of its own. The Start Menu folder is only a name, so it always takes
 ; the new one (UsePreviousGroup=no) and [InstallDelete] removes the old-named shortcuts.
+#ifdef TestAppId
+DefaultDirName={localappdata}\Programs\GeneralsVanguardTest-{#TestAppId}
+#else
 DefaultDirName={localappdata}\Programs\GeneralsVanguard
+#endif
 DefaultGroupName=Generals Vanguard
 UsePreviousGroup=no
 DisableProgramGroupPage=yes
@@ -103,11 +134,13 @@ Type: files; Name: "{app}\relay-settings.ini"
 Type: files; Name: "{app}\install-windows-share.ps1"
 Type: files; Name: "{app}\GeneralsX-Setup.cmd"
 Type: files; Name: "{app}\upd.txt"
+#ifndef TestAppId
 ; The shortcuts every release before the rename made, so a reinstall over one leaves a single set.
 ; The desktop one goes only when the new one is made in its place.
 Type: files; Name: "{autoprograms}\GeneralsX\GeneralsX.lnk"
 Type: dirifempty; Name: "{autoprograms}\GeneralsX"
 Type: files; Name: "{userdesktop}\GeneralsX.lnk"; Tasks: desktopicon
+#endif
 
 ; GPL-3 + EA's additional terms (LICENSE.md: "Any propagation or conveyance of this program must include this
 ; copyright notice and these terms"): this setup exe carries the licence too, not only the payload it fetches.
@@ -130,9 +163,11 @@ Source: "..\..\..\..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"
 ; replays, settings and GeneralsX identity, and an older engine's Options.ini is shared with retail
 ; and with Generals Online. Deleting either would take things the player did not ask to lose.
 
+#ifndef TestAppId
 [Icons]
 Name: "{group}\Generals Vanguard"; Filename: "{app}\GeneralsXLauncher.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\Generals Vanguard"; Filename: "{app}\GeneralsXLauncher.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+#endif
 
 [Run]
 Filename: "{app}\GeneralsXLauncher.exe"; Description: "Start Generals Vanguard"; Flags: nowait postinstall skipifsilent
@@ -146,6 +181,8 @@ function GetTickCount(): DWORD;
 // Re-read just before the uninstaller walks into a folder (SweepOwned), not trusted from the listing.
 function GetFileAttributesW(lpFileName: String): DWORD;
   external 'GetFileAttributesW@kernel32.dll stdcall';
+function SetFileAttributesW(lpFileName: String; dwFileAttributes: DWORD): BOOL;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
 
 // ------------------------------------------------------------------------------------------------
 // What GeneralsX owns in {app}
@@ -168,6 +205,7 @@ const
 
 var
   DownloadPage: TDownloadWizardPage;
+  OfflinePage: TOutputProgressWizardPage;
   GameDirPage: TInputDirWizardPage;
   DetectedGameDir: String;
   LastTickCount: DWORD;
@@ -756,6 +794,8 @@ begin
     'Downloading Generals Vanguard',
     'The engine and its data are being fetched from dl.wh1ter0se.dev.',
     @OnDownloadProgress);
+  OfflinePage := CreateOutputProgressPage('Installing from the offline package',
+    'The offline package is being checked. Nothing is downloaded.');
 end;
 
 // ------------------------------------------------------------------------------------------------
@@ -782,7 +822,7 @@ var
 begin
   Result := False;
   try
-    DownloadTemporaryFile('https://dl.wh1ter0se.dev/gxsetup.txt', 'gxsetup.txt', '', nil);
+    DownloadTemporaryFile('{#SetupTxtUrl}', 'gxsetup.txt', '', nil);
   except
     Exit; // offline, blocked, or not yet published - the pinned build installs as before
   end;
@@ -839,6 +879,78 @@ begin
       end;
     end;
   end;
+end;
+
+// ------------------------------------------------------------------------------------------------
+// Offline install: the pinned payload, placed by hand.
+//
+// GeneralsX: A LAN party whose PCs are never on the internet
+// downloaded this exe and could not install. The payload can arrive by hand instead: next to this exe
+// under the name it is published under (the download page's offline package), or anywhere named by
+// /PAYLOAD=<path>. It is copied to {tmp}\payload.zip - where the download lands, so every step after
+// this is the online path unchanged - and hashed THERE, against the same compiled pin
+// DownloadTemporaryFile enforces, so the bytes checked are the bytes unpacked. No gxsetup.txt, no
+// download: the network is not touched. A file that is present but wrong is refused, never replaced
+// by a download the player did not ask for.
+//
+// Returns '' when there is no local payload (the online path runs), 'ok' when {tmp}\payload.zip is
+// now the pinned payload, otherwise the message to refuse with.
+function UseLocalPayload(): String;
+var
+  Src, Dst, Got: String;
+begin
+  Result := '';
+  Src := ExpandConstant('{param:PAYLOAD|}');
+  if Src = '' then
+  begin
+    Src := AddBackslash(ExpandConstant('{src}')) + UrlBaseName('{#PayloadUrl}');
+    if not FileExists(Src) then
+      Exit;
+  end
+  else if not FileExists(Src) then
+  begin
+    Result := 'There is no file at' + #13#10 + Src + #13#10 + '(the /PAYLOAD= path).';
+    Exit;
+  end;
+
+  Log('gxsetup: offline - checking the local payload ' + Src);
+  Dst := ExpandConstant('{tmp}\payload.zip');
+  Got := '';
+  OfflinePage.SetText('Checking the offline package:', Src);
+  OfflinePage.Show;
+  try
+    SetFileAttributesW(Dst, $80);	// FILE_ATTRIBUTE_NORMAL: a copy of a read-only file (a DVD) is read-only too
+    DeleteFile(Dst);
+    if FileCopy(Src, Dst, False) then
+    try
+      SetFileAttributesW(Dst, $80);
+      Got := LowerCase(GetSHA256OfFile(Dst));
+    except
+      Log('gxsetup: offline - could not hash the copy: ' + GetExceptionMessage);
+    end;
+  finally
+    OfflinePage.Hide;
+  end;
+
+  if Got = LowerCase('{#PayloadSha256}') then
+  begin
+    Result := 'ok';
+    Log('gxsetup: offline - the local payload matches the pinned sha256; nothing is downloaded');
+    Exit;
+  end;
+  SetFileAttributesW(Dst, $80);
+  DeleteFile(Dst);
+  Log('gxsetup: offline - refused ' + Src + ': sha256 ' + Got + ', pinned {#PayloadSha256}');
+  Result := Src + #13#10#13#10 + 'is not the offline package this installer was made for (it could not ' +
+    'be read, or its checksum differs), so nothing was installed.' + #13#10#13#10 + 'Download the offline ' +
+    'package again from the page this installer came from, or delete that file to install over the internet.';
+end;
+
+// Said under every failed download: an offline PC sees only a network error, and the way out is a file.
+function OfflineHint(): String;
+begin
+  Result := #13#10#13#10 + 'No internet on this PC? Get the offline package (' + UrlBaseName('{#PayloadUrl}') +
+    ') from the same page as this installer, put it in the same folder as this installer, and run it again.';
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -911,6 +1023,20 @@ begin
       Result := False;
       Exit;
     end;
+    // Offline first: a payload placed by hand is installed with no network at all - see UseLocalPayload.
+    Refusal := UseLocalPayload();
+    if Refusal = 'ok' then
+    begin
+      AppliedPayloadName := UrlBaseName('{#PayloadUrl}');
+      AppliedPayloadSha := '{#PayloadSha256}';
+      Exit;
+    end;
+    if Refusal <> '' then
+    begin
+      SuppressibleMsgBox(Refusal, mbCriticalError, MB_OK, IDOK);
+      Result := False;
+      Exit;
+    end;
     // Evergreen: prefer what the CDN says is current; the compiled pin is the fallback. See
     // ResolveCurrentPayload above for the trust argument.
     PayloadUrl := '{#PayloadUrl}';
@@ -947,7 +1073,7 @@ begin
             AppliedPayloadName := UrlBaseName('{#PayloadUrl}');
             AppliedPayloadSha := '{#PayloadSha256}';
           except
-            SuppressibleMsgBox(AddPeriod(GetExceptionMessage), mbCriticalError, MB_OK, IDOK);
+            SuppressibleMsgBox(AddPeriod(GetExceptionMessage) + OfflineHint(), mbCriticalError, MB_OK, IDOK);
             Result := False;
           end;
         end
@@ -955,7 +1081,7 @@ begin
         begin
           // A hash mismatch lands here too, and it is NOT a network error - say so, because the
           // two send somebody to completely different places.
-          SuppressibleMsgBox(AddPeriod(GetExceptionMessage), mbCriticalError, MB_OK, IDOK);
+          SuppressibleMsgBox(AddPeriod(GetExceptionMessage) + OfflineHint(), mbCriticalError, MB_OK, IDOK);
           Result := False;
         end;
       end;

@@ -604,6 +604,7 @@ void Network::GetCommandsFromCommandList() {
 				if ((msg->getType() >= GameMessage::MSG_GX_CHEAT_GIVE_MONEY && msg->getType() <= GameMessage::MSG_GX_CHEAT_DELETE_OBJECTS)
 #if RTS_ZEROHOUR
 						|| msg->getType() == GameMessage::MSG_GX_CHEAT_FIRE_POWER	// GeneralsX: the Debug menu's Powers tab
+						|| msg->getType() == GameMessage::MSG_GX_CHEAT_REVEAL_STEALTH	// GeneralsX: Reveal / Hide stealth
 #endif
 					)
 					gxSealAdminOrder(msg, (Int)m_conMgr->getLocalPlayerID());

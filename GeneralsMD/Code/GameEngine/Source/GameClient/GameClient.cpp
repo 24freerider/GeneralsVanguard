@@ -127,6 +127,7 @@
 #include "GameLogic/Module/SpecialPowerModule.h"	// GX_TEST_PRO_RULES_TRIGGER: is the Carpet Bomb ready
 #include "Common/GXCheatPalette.h"			// GX_TEST_CHEAT_SCRIPT's ledger probe
 #include "Common/SpecialPower.h"				// GX_TEST_CHEAT_SCRIPT's power steps
+#include "GameLogic/GXCheatPower.h"			// GX_TEST_CHEAT_SCRIPT: the Powers tab's carrier for a side (gxPowerCarriers)
 #if defined(GX_TEST_INSTRUMENTS)
 #include "GameLogic/Module/AIUpdate.h"		// GX_TEST_ENTERQ's probe
 #include "GameLogic/Module/BodyModule.h"
@@ -2086,6 +2087,34 @@ static void gxTestRevealScript()
 // (this peer's Player) or obs (the ReplayObserver).
 // The Debug menu's Powers / Spawned tabs: pwten pwnuke pwpara pwart pwspec pwscud pwcarp fire that power at the map centre
 // AS the target (nt = Neutral); unspawn removes every ledger row this peer made; ledger prints the rows and what is left.
+// pwlaspc / pwvanpc: the Laser general's / the vanilla Particle Cannon row; uplink / plants spawn a finished Laser uplink /
+// three power plants for the target.
+// kells / stshow / sthide / stprobe: Reveal stealth's test; srebs / sting / look its picture run (11/2026, below).
+// GeneralsX: a point in player's base: its first structure (lowest id), moved `toward` the map centre.
+static Bool gxTestBasePoint(const Player *player, Real toward, Coord3D &out)
+{
+	const Object *base = nullptr;
+	for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject())
+		if (o->getControllingPlayer() == player && o->isKindOf(KINDOF_STRUCTURE) && (base == nullptr || o->getID() < base->getID()))
+			base = o;
+	if (base == nullptr || TheTerrainLogic == nullptr)
+		return FALSE;
+	Region3D extent;
+	TheTerrainLogic->getExtent(&extent);
+	Coord3D to;
+	to.set((extent.lo.x + extent.hi.x) / 2, (extent.lo.y + extent.hi.y) / 2, 0);
+	to.sub(*base->getPosition());
+	to.z = 0;
+	const Real len = to.length();
+	out = *base->getPosition();
+	if (len > 1.0f)
+	{
+		to.scale(toward / len);
+		out.add(to);
+	}
+	return TRUE;
+}
+
 static void gxTestCheatScript()
 {
 	static UnsignedInt s_frame[16];
@@ -2258,7 +2287,11 @@ static void gxTestCheatScript()
 			{ "artx", "SuperweaponArtilleryBarrage", nullptr, "SCIENCE_ArtilleryBarrage3" },
 			{ "moab", "SuperweaponDaisyCutter", nullptr, "SCIENCE_MOAB" },
 			{ "gamma", "SuperweaponAnthraxBomb", "Chem_GLACommandCenter", nullptr },
-			{ "demo", "SuperweaponScudStorm", "Demo_GLAScudStorm", nullptr } };
+			{ "demo", "SuperweaponScudStorm", "Demo_GLAScudStorm", nullptr },
+			// GeneralsX: the particle cannons: the Laser general's row as the Powers tab lists it ("@" =
+			// gxPowerCarriers' pick for that side, so the test follows the tab), and the vanilla row (the control).
+			{ "laspc", "SuperweaponParticleUplinkCannon", "@AmericaLaserGeneral", nullptr },
+			{ "vanpc", "SuperweaponParticleUplinkCannon", "AmericaParticleCannonUplink", nullptr } };
 		const SpecialPowerTemplate *sp = nullptr;
 		const ThingTemplate *carrier = nullptr;
 		Int level = 0;		// the level science's name id (GXWireId.h); 0 = the player's own
@@ -2267,7 +2300,19 @@ static void gxTestCheatScript()
 			if (strcmp(order + 2, s_code[i][0]) == 0 && TheSpecialPowerStore != nullptr)
 			{
 				sp = TheSpecialPowerStore->findSpecialPowerTemplate(s_code[i][1]);
-				carrier = s_code[i][2] != nullptr ? TheThingFactory->findTemplate(s_code[i][2]) : nullptr;
+				// "@<side>" is no template: looked up below, never by name (findTemplate asserts on a miss)
+				carrier = (s_code[i][2] != nullptr && s_code[i][2][0] != '@') ? TheThingFactory->findTemplate(s_code[i][2]) : nullptr;
+				if (s_code[i][2] != nullptr && s_code[i][2][0] == '@')
+				{
+					std::vector<GXPowerCarrier> carriers;
+					gxPowerCarriers(carriers, DebugMenuDozerBuilds);		// what the Powers tab lists (buildPowerCatalog)
+					for (size_t k = 0; k < carriers.size(); ++k)
+						if (carriers[k].power == sp && carriers[k].side.compare(s_code[i][2] + 1) == 0)
+							carrier = carriers[k].carrier;
+					if (carrier != nullptr)
+						fprintf(stderr, "[GXCHEATSCRIPT] step %d: the Powers tab's %s carrier for %s is %s\n", step, s_code[i][1],
+							s_code[i][2] + 1, carrier->getName().str());
+				}
 				level = (s_code[i][3] != nullptr) ? (Int)gxWireIdForName(s_code[i][3]) : 0;	// no lookup: it would mint a NameKey here alone
 				variant = s_code[i][2] != nullptr || s_code[i][3] != nullptr || order[1] == 'x';
 				if (s_code[i][2] != nullptr && carrier == nullptr)
@@ -2313,8 +2358,106 @@ static void gxTestCheatScript()
 		name.format("player%s", s_target[step]);
 		target = ThePlayerList->findPlayerWithNameKey(NAMEKEY(name));
 	}
+	// GeneralsX: REVEAL STEALTH (MSG_GX_CHEAT_REVEAL_STEALTH): stshow / sthide order it for the target;
+	// kells spawns 7 Jarmen Kells (innate stealth) for the target at its own first structure; stprobe prints, for the target's
+	// living stealth objects, how many are stealthed and detected and, per other active player, how many that player's first
+	// armed unit may attack (Object::getAbleToAttackSpecificObject, the engine's own test) - all simulation state, alike on
+	// every peer - then, display only, how many of them this peer's drawables hide (its stealth look).
+	if (target != nullptr && strcmp(order, "stprobe") == 0)
+	{
+		std::vector<const Object *> victims;
+		Int stealthed = 0, detected = 0, hidden = 0;
+		for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject())
+		{
+			if (o->isEffectivelyDead() || o->getControllingPlayer() != target || o->getStealth() == nullptr)
+				continue;
+			victims.push_back(o);
+			stealthed += o->testStatus(OBJECT_STATUS_STEALTHED) ? 1 : 0;
+			detected += o->testStatus(OBJECT_STATUS_DETECTED) ? 1 : 0;
+			hidden += (o->getDrawable() != nullptr && o->getDrawable()->getStealthLook() == STEALTHLOOK_INVISIBLE) ? 1 : 0;
+		}
+		AsciiString line, part;
+		line.format("[GXCHEATSCRIPT] step %d frame %u stealth p%d n=%d stealthed=%d detected=%d", step, (unsigned)frame,
+			(Int)target->getPlayerIndex(), (Int)victims.size(), stealthed, detected);
+		for (Int i = 1; i < ThePlayerList->getPlayerCount(); ++i)
+		{
+			const Player *p = ThePlayerList->getNthPlayer(i);
+			if (p == nullptr || p == target || !p->isPlayerActive())
+				continue;
+			// The gun: p's first Humvee (the arm spawns 7 for A), else p's first MOBILE, uncontained armed unit. Measured: the first
+			// armed object can be a GLA worker, which answers INVALID_SHOT to everything (no damage weapon), and an immobile or
+			// contained source answers INVALID_SHOT out of range (WeaponSet::getAbleToUseWeaponAgainstTarget) - neither says
+			// anything about stealth. anyGun: the first armed object at all, printed when no mobile gun is found.
+			const Object *gun = nullptr, *humvee = nullptr, *anyGun = nullptr;
+			for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject())
+			{
+				if (o->getControllingPlayer() != p || o->isEffectivelyDead() || !o->isAbleToAttack())
+					continue;
+				if (anyGun == nullptr || o->getID() < anyGun->getID())
+					anyGun = o;
+				if (o->isKindOf(KINDOF_IMMOBILE) || o->isKindOf(KINDOF_STRUCTURE) || o->getContainedBy() != nullptr)
+					continue;
+				if (gun == nullptr || o->getID() < gun->getID())
+					gun = o;
+				if (kind[HUMVEE] != nullptr && o->getTemplate()->getTemplateID() == kind[HUMVEE]->getTemplateID()
+						&& (humvee == nullptr || o->getID() < humvee->getID()))
+					humvee = o;
+			}
+			if (humvee != nullptr)
+				gun = humvee;
+			Int hit = 0;
+			AsciiString codes;		// each victim's CanAttackResult (0 not possible, 1 invalid shot, 2 after moving, 3 possible)
+			for (size_t v = 0; gun != nullptr && v < victims.size(); ++v)
+			{
+				// POSSIBLE or POSSIBLE_AFTER_MOVING, as PartitionFilterPossibleToAttack counts.
+				const CanAttackResult r = gun->getAbleToAttackSpecificObject(ATTACK_NEW_TARGET, victims[v], CMD_FROM_PLAYER);
+				hit += (r == ATTACKRESULT_POSSIBLE || r == ATTACKRESULT_POSSIBLE_AFTER_MOVING) ? 1 : 0;
+				AsciiString c;
+				c.format("%d", (Int)r);
+				codes.concat(c);
+			}
+			if (gun != nullptr)
+				part.format(" p%d:hit=%d(%s:%s)", i, hit, gun->getTemplate()->getName().str(), codes.str());
+			else
+				part.format(" p%d:hit=-(%s)", i, anyGun != nullptr ? anyGun->getTemplate()->getName().str() : "none");
+			line.concat(part);
+		}
+		fprintf(stderr, "%s | here: local p%d hidden=%d\n", line.str(), (Int)local->getPlayerIndex(), hidden);
+		fflush(stderr);
+		return;
+	}
+	// The picture run's camera: look at the target's base, 250 toward the map centre (where kells / srebs / sting stand).
+	if (target != nullptr && strcmp(order, "look") == 0)
+	{
+		Coord3D at;
+		if (TheTacticalView != nullptr && gxTestBasePoint(target, 250.0f, at))
+			TheTacticalView->lookAt(&at);
+		fprintf(stderr, "[GXCHEATSCRIPT] step %d frame %u look at player %d's base\n", step, (unsigned)frame, (Int)target->getPlayerIndex());
+		fflush(stderr);
+		return;
+	}
+	if (target != nullptr && (strcmp(order, "stshow") == 0 || strcmp(order, "sthide") == 0))
+	{
+		GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_GX_CHEAT_REVEAL_STEALTH);
+		msg->appendIntegerArgument(target->getPlayerIndex());
+		msg->appendBooleanArgument(order[2] == 's');
+		fprintf(stderr, "[GXCHEATSCRIPT] step %d frame %u sent %s (%d) at player %d\n", step, (unsigned)frame,
+			order, (Int)GameMessage::MSG_GX_CHEAT_REVEAL_STEALTH, (Int)target->getPlayerIndex());
+		fflush(stderr);
+		return;
+	}
+	// GeneralsX: uplink: one finished Laser-general Particle Cannon (the template its dozer builds);
+	// plants: three power plants, for the 10 power the uplink draws (an unpowered one fires nothing).
+	const Bool building = strcmp(order, "uplink") == 0 || strcmp(order, "plants") == 0 || strcmp(order, "sting") == 0;
 	const ThingTemplate *spawnWhat = (strcmp(order, "spawn") == 0) ? kind[HUMVEE]
-		: (strcmp(order, "cars") == 0) ? kind[CAR] : (strcmp(order, "rangers") == 0) ? kind[RANGER] : nullptr;
+		: (strcmp(order, "cars") == 0) ? kind[CAR] : (strcmp(order, "rangers") == 0) ? kind[RANGER]
+		: (strcmp(order, "uplink") == 0) ? TheThingFactory->findTemplate("Lazr_AmericaParticleCannonUplink")
+		: (strcmp(order, "plants") == 0) ? TheThingFactory->findTemplate("AmericaPowerPlant")
+		: (strcmp(order, "kells") == 0) ? TheThingFactory->findTemplate("GLAInfantryJarmenKell")
+		: (strcmp(order, "srebs") == 0) ? TheThingFactory->findTemplate("Slth_GLAInfantryRebel")
+		: (strcmp(order, "sting") == 0) ? TheThingFactory->findTemplate("Slth_GLAStingerSite") : nullptr;
+	// At the target's own base (kells 150 from its first structure toward the map centre, srebs 250, sting 350), not the centre.
+	const Real atBase = (strcmp(order, "kells") == 0) ? 150.0f : (strcmp(order, "srebs") == 0) ? 250.0f : (strcmp(order, "sting") == 0) ? 350.0f : 0.0f;
 	GameMessage::Type type = GameMessage::MSG_INVALID;
 	if (spawnWhat != nullptr) type = GameMessage::MSG_GX_CHEAT_SPAWN_UNIT;
 	else if (strcmp(order, "kill") == 0) type = GameMessage::MSG_GX_CHEAT_KILL_PLAYER;
@@ -2334,10 +2477,15 @@ static void gxTestCheatScript()
 		TheTerrainLogic->getExtent(&extent);
 		Coord3D centre;
 		centre.set((extent.lo.x + extent.hi.x) / 2, (extent.lo.y + extent.hi.y) / 2, 0);
+		// The stealth set stands in the target's own base: far from the others' units (the probe's guns), so nobody's weapon
+		// reveals it or kills it between the probes.
+		Coord3D at;
+		if (atBase > 0.0f && gxTestBasePoint(target, atBase, at))
+			centre = at;
 		msg->appendIntegerArgument((Int)spawnWhat->getTemplateID());
 		msg->appendLocationArgument(centre);
-		msg->appendIntegerArgument(7);
-		msg->appendIntegerArgument((Int)LEVEL_VETERAN);
+		msg->appendIntegerArgument(!building ? 7 : (order[0] == 'p' ? 3 : 1));
+		msg->appendIntegerArgument(!building ? (Int)LEVEL_VETERAN : (Int)LEVEL_REGULAR);
 	}
 	else if (type == GameMessage::MSG_GX_CHEAT_GIVE_MONEY)
 		msg->appendIntegerArgument(1000);

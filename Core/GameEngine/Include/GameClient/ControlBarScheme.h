@@ -270,6 +270,7 @@ public:
 	ControlBarScheme *newControlBarScheme( AsciiString name );	///< create a new control bar scheme and return it.
 
 	void preloadAssets( TimeOfDay timeOfDay );									///< preload the assets
+	void gxWarmCurrentScheme();	///< GeneralsX: load the textures the current scheme draws (ControlBar.cpp, first-frame warm-up)
 
 private:
 	ControlBarScheme *m_currentScheme;													///< the current scheme that everythign uses

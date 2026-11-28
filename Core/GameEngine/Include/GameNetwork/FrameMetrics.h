@@ -98,6 +98,17 @@ protected:
 	// display rather than sit there as a frozen worst-case forever - see getWorstPeerLatency.
 	time_t m_peerLastSampleTime[MAX_SLOTS];
 
+	// GeneralsX: the history rings' allocated lengths. A map.ini GameData override (INI_LOAD_CREATE_OVERRIDES) can raise
+	// NetworkLatencyHistoryLength or NetworkFPSHistoryLength to 1024 after the rings were sized at 200 / 30, and indexing with
+	// the live value wrote past them. Every index and divisor now uses latencyLen() / fpsLen(): the live value, as before,
+	// but never more than the allocation - so an override below it still applies, and one above it is capped there.
+	Int m_latencyHistoryLen;
+	Int m_fpsHistoryLen;
+	Int latencyLen() const;
+	Int fpsLen() const;
+	// The newest frame doPerFrameMetrics stamped: an ack MAX_FRAMES_AHEAD or more frames older reads a newer frame's stamp.
+	UnsignedInt m_newestStampedFrame;
+
 	// packet arrival cushion variables.
 	// Keeps track of the cushion for the incoming commands.
 	UnsignedInt m_cushionIndex;															///< The next index to use for the cushion list.

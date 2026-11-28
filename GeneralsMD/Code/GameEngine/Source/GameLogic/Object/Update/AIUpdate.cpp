@@ -1540,6 +1540,13 @@ Real AIUpdateInterface::calculateMaxBlockedSpeed(Object *other) const
 
 
 //-------------------------------------------------------------------------------------------------
+#if defined(GX_TEST_INSTRUMENTS)
+// lever 2 P1c, both paths (PartitionManager.cpp GX_COLL_CHECK): blockedBy calls that reached the old otherAngle line, that computed
+// it lazily, and whose lazy value differed in bits from the eager one (must stay 0; the eager value is then used).
+UnsignedInt64 g_gxOtherAngleAt = 0, g_gxOtherAngleUsed = 0, g_gxOtherAngleBad = 0;
+extern Bool gxCollCheck();
+extern Bool gxCollBreakAngle();
+#endif
 Bool AIUpdateInterface::blockedBy(Object *other)
 /* Returns TRUE if we are blocked from moving by the other object.*/
 {
@@ -1609,7 +1616,10 @@ Bool AIUpdateInterface::blockedBy(Object *other)
 	}
 
 	Real collisionAngle = ThePartitionManager->getRelativeAngle2D( obj, &otherPos );
-	Real otherAngle = ThePartitionManager->getRelativeAngle2D( other, &pos );
+#if defined(GX_TEST_INSTRUMENTS)
+	++g_gxOtherAngleAt;
+	const Real gxEagerOtherAngle = gxCollCheck() ? ThePartitionManager->getRelativeAngle2D( other, &pos ) : 0.0f;
+#endif
 	//DEBUG_LOG(("Collision angle %.2f, %.2f, %s, %x %s", collisionAngle*180/PI, otherAngle*180/PI, obj->getTemplate()->getName().str(), obj, other->getTemplate()->getName().str()));
 	Real angleLimit = PI/4; // 45 degrees.
 	if (collisionAngle>PI/2 || collisionAngle<-PI/2) {
@@ -1618,7 +1628,34 @@ Bool AIUpdateInterface::blockedBy(Object *other)
 	if (!otherMoving) angleLimit *= 0.75f;
 	if (collisionAngle>angleLimit || collisionAngle<-angleLimit) {
 		if (dotProduct<=0.0f) return FALSE;  // we are not moving in the same direction.
-		if (otherMoving && (otherAngle>angleLimit || otherAngle<-angleLimit) ) {
+		// GeneralsX lever 2 P1c: otherAngle is read only here, so it is computed only here. getRelativeAngle2D is pure (other's
+		// direction-vector cache was already filled by theirDir above) and its inputs are unchanged since the old spot.
+		Real otherAngle = 0.0f;
+		if (otherMoving)
+		{
+			otherAngle = ThePartitionManager->getRelativeAngle2D( other, &pos );
+#if defined(GX_TEST_INSTRUMENTS)
+			++g_gxOtherAngleUsed;
+			if (gxCollBreakAngle())
+				otherAngle = 0.0f;	// fail arm: off-angle pairs now read as head-on
+			if (gxCollCheck() && memcmp(&otherAngle, &gxEagerOtherAngle, sizeof(otherAngle)) != 0)
+			{
+				++g_gxOtherAngleBad;
+				otherAngle = gxEagerOtherAngle;
+			}
+#endif
+		}
+		Bool otherOffAngle = otherMoving && (otherAngle>angleLimit || otherAngle<-angleLimit);
+#if defined(GX_TEST_INSTRUMENTS)
+		// the decision itself, with the eager value, whatever gated the lazy computation above
+		const Bool gxEagerOffAngle = otherMoving && (gxEagerOtherAngle>angleLimit || gxEagerOtherAngle<-angleLimit);
+		if (gxCollCheck() && gxEagerOffAngle != otherOffAngle)
+		{
+			++g_gxOtherAngleBad;
+			otherOffAngle = gxEagerOffAngle;
+		}
+#endif
+		if (otherOffAngle) {
 			// See if we're running into each other.
 			Coord3D ourDir = *obj->getUnitDirectionVector2D();
 			Coord3D theirDir = *other->getUnitDirectionVector2D();

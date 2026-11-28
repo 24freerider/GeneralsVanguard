@@ -38,6 +38,7 @@
 //   GX_STRESS_UNIT / GX_STRESS_FRAME   read too (the launcher sets them for the stress option): the camera finds the armies by
 //                           their template, after their spawn frame
 //   GX_BENCH_HUD=0          no readout and no results card: the off arm that measures what the overlay costs
+//   GX_BENCH_ARMY=mixed     scene 3's Battle: no stress option; every seat gets its faction's mixed army (GXBenchmarkArmy.h)
 // The file is "gxbench=1" then key=value lines (writeResult). Status: "complete", "timeout", or "stopped" (Esc, or the player left
 // the match). A missing file means the engine never got that far - the launcher says so and reads the log for why.
 //
@@ -52,6 +53,16 @@
 //   * a readout and a results card (GXBenchmarkHud.inl, drawn from InGameUI::postWindowDraw while the HUD is hidden).
 //   * Esc (ToggleQuitMenu -> gxBenchmarkEsc) stops the run with what was measured; the card stays CARD_SECONDS, Esc closes it.
 //     The result file is written BEFORE the card, so a card the -lanframes backstop cuts short loses nothing.
+//
+// SCENE 3's BATTLE. The
+// stress option takes ONE template for every seat and is lobby-agreed simulation (GXStress.h, digested), so the mixed armies
+// come from here instead, as the Debug menu's own synchronised spawn orders (MSG_GX_CHEAT_SPAWN_UNIT), which a match with one
+// human takes (gxCheatSenderOk), and only there: a match with a second human is never sent one (gxCheatsAllowed). They are SENT
+// on logic frame gxBenchArmySendFrame (60 at 60 Hz) and land one run-ahead (60) later on every machine - see that function:
+// later, the run-ahead follows the machine's render rate and the battle would not be the same one. A battle that did not set up
+// whole (a refused order, a missing template, the wrong landing frame) ends the run at once as "invalid": never a score.
+// Read from simulation state only (the players, their sides and alliances, the map's extent, the templates), so the orders are
+// the same on every run. The army is then the objects those orders made: one id range, frame 120's command dispatch.
 //
 // THE NUMBERS are GXBenchmarkStats.h's, tested standalone by scripts/test/bench-stats-test.sh: every drawn frame's interval
 // (W3DDisplay, after End_Render - the frame really reached the screen) and the logic ticks per wall second.
@@ -70,11 +81,16 @@
 #include "Common/FramePacer.h"
 #include "Common/GameCommon.h"
 #include "Common/GameEngine.h"
+#include "Common/GXCheatPalette.h"	// gxCheatLedger: where the spawn orders' objects landed
+#include "Common/MessageStream.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/SpecialPower.h"
+#include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "GameClient/Display.h"
 #include "GameClient/GUICallbacks.h"
+#include "GameClient/GXBenchmarkArmy.h"
 #include "GameClient/GXBenchmarkStats.h"
 #include "GameClient/GXPerfReport.h"	// gxPerfMonoNs: the same clock as the PERF rows
 #include "GameClient/GXReplayDiag.h"	// gxReplayDiagPutDeviceFacts: the privacy-screened cpu / gpu / os facts
@@ -82,6 +98,8 @@
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameNetwork/NetworkInterface.h"	// TheNetwork->getRunAhead: the orders' landing frame
 #include "GameLogic/TerrainLogic.h"
 #include "gitinfo.h"
 
@@ -109,6 +127,21 @@ struct BenchState
 	UnsignedInt frames = 0;
 	long long maxNs = 0;
 	Bool hudOn = TRUE;
+
+	// scene 3's mixed armies (GX_BENCH_ARMY=mixed)
+	Bool army = FALSE;
+	Bool armySent = FALSE;
+	Bool powersSent = FALSE;
+	Int powerOrders = 0;
+	Bool armyLanded = FALSE;
+	Int armyOrders = 0, armyAsked = 0, armyWanted = 0;	///< orders sent, units asked, and what the seats' armies should total
+	Int powerSeats = 0;		///< seats that should fire a power
+	Int firstPlayer = -1, firstTemplate = -1;	///< the first spawn order's owner and template: its first object starts the army
+	struct Sent { Int player, templateId, count; };
+	std::vector<Sent> sent;		///< every spawn order, in the order sent: the landing checks the ledger's rows against it
+	std::string problem;	///< why the battle did not set up (scene.problem), empty when it did
+	UnsignedInt armyLo = 0, armyHi = 0;		///< the objects the spawn orders made: ids [lo, hi)
+	Int sideOf[ MAX_PLAYER_COUNT ] = {};	///< a seat's side, 0 or 1, by player index
 
 	Bool everInGame = FALSE;
 	Bool hudHidden = FALSE;
@@ -194,6 +227,13 @@ void readEnv()
 	b.frames = (UnsignedInt)envNumber( "GX_BENCH_FRAMES", 60LL * LOGICFRAMES_PER_SECOND );
 	b.maxNs = envNumber( "GX_BENCH_MAXMS", 600000 ) * 1000000LL;
 	b.hudOn = envNumber( "GX_BENCH_HUD", 1 ) != 0;
+	b.army = envText( "GX_BENCH_ARMY", "" ) == "mixed";
+	if( b.army )
+	{
+		b.unit = "mixed";
+		b.spawnFrame = (UnsignedInt)( gxBenchArmySendFrame( LOGICFRAMES_PER_SECOND ) + LOGICFRAMES_PER_SECOND );	// where they land
+		b.from = (UnsignedInt)envNumber( "GX_BENCH_FROM", (long long)b.spawnFrame + LOGICFRAMES_PER_SECOND );
+	}
 	if( b.frames < 1 )
 		b.frames = 1;
 	b.phase = BENCH_WAIT;
@@ -205,16 +245,24 @@ void readEnv()
 enum { FRONT_SAMPLE_FRAMES = LOGICFRAMES_PER_SECOND };
 const Real CAMERA_MIN_RADIUS = 120.0f;
 
+/// One of the benchmark's armies: scene 3, an object the spawn orders made; else the stress option's template.
+Bool isArmy( const Object *o )
+{
+	const BenchState &b = s_bench;
+	if( b.army )
+		return b.armyLanded && (UnsignedInt)o->getID() >= b.armyLo && (UnsignedInt)o->getID() < b.armyHi;
+	const ThingTemplate *t = o->getTemplate();
+	return t != NULL && strcmp( t->getName().str(), b.unit.c_str() ) == 0;
+}
+
 /// The median distance of the live stress units from (x, y), and how many there are (-1 with none). The object list in list order,
 /// read only: the same answer after the same logic frame on every run. Median, so a straggler cannot drag the camera out.
 Real frontRadius( Real x, Real y, Int *count )
 {
-	const BenchState &b = s_bench;
 	std::vector<Real> d;
 	for( Object *o = TheGameLogic->getFirstObject(); o != NULL; o = o->getNextObject() )
 	{
-		const ThingTemplate *t = o->getTemplate();
-		if( t == NULL || o->isEffectivelyDead() || strcmp( t->getName().str(), b.unit.c_str() ) != 0 )
+		if( o->isEffectivelyDead() || !isArmy( o ) )
 			continue;
 		d.push_back( (Real)hypot( o->getPosition()->x - x, o->getPosition()->y - y ) );
 	}
@@ -234,8 +282,7 @@ void findRing()
 	Int n = 0;
 	for( Object *o = TheGameLogic->getFirstObject(); o != NULL; o = o->getNextObject() )
 	{
-		const ThingTemplate *t = o->getTemplate();
-		if( t == NULL || o->isEffectivelyDead() || strcmp( t->getName().str(), b.unit.c_str() ) != 0 )
+		if( o->isEffectivelyDead() || !isArmy( o ) )
 			continue;
 		sx += o->getPosition()->x;
 		sy += o->getPosition()->y;
@@ -281,6 +328,289 @@ void sampleFront( UnsignedInt frame )
 	if( n >= 4 )
 		b.rNext = ( r < CAMERA_MIN_RADIUS ) ? CAMERA_MIN_RADIUS : r;
 	b.sampleFrame = frame;
+	if( b.army )
+	{
+		// The battle's course, once a logic second: how much of each side still stands, and the whole object count. Measures
+		// whether the fight lasts the window on a headless peer, which films nothing.
+		Int side[ 2 ] = { 0, 0 }, objects = 0, engaged = 0;
+		for( Object *o = TheGameLogic->getFirstObject(); o != NULL; o = o->getNextObject() )
+		{
+			++objects;
+			if( o->isEffectivelyDead() || !isArmy( o ) || o->getControllingPlayer() == NULL )
+				continue;
+			const Int idx = o->getControllingPlayer()->getPlayerIndex();
+			if( idx >= 0 && idx < MAX_PLAYER_COUNT )
+				++side[ b.sideOf[ idx ] ? 1 : 0 ];
+			const AIUpdateInterface *ai = o->getAI();
+			if( ai != NULL && ai->isAttacking() )
+				++engaged;
+		}
+		fprintf( stderr, "[GXBENCH] battle: f=%u live=%d side0=%d side1=%d engaged=%d front=%.0f objects=%d\n", (unsigned)frame, n,
+			side[ 0 ], side[ 1 ], engaged, r, objects );
+		fflush( stderr );
+	}
+}
+
+/// Scene 3's seats, their sides and the battle's centre - from simulation state only, so the same on every run and every frame
+/// it is read on (the players, their alliances, the map).
+struct BenchSeats
+{
+	std::vector<Player *> seats;
+	std::vector<Int> side, index;
+	Int perSide[ 2 ];
+	Real cx, cy;
+};
+
+Bool benchSeats( BenchSeats *o )
+{
+	BenchState &b = s_bench;
+	o->perSide[ 0 ] = o->perSide[ 1 ] = 0;
+	if( ThePlayerList == NULL || TheTerrainLogic == NULL )
+		return FALSE;
+	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+	{
+		// Every seat of the lobby, defeated or not: a seat already out of the game still counts in what the
+		// battle must total, and its spawns go to the Neutral player - which the landing's census then refuses.
+		Player *pl = ThePlayerList->getNthPlayer( i );
+		if( pl != NULL && pl->isPlayableSide() && !pl->isPlayerObserver() )
+			o->seats.push_back( pl );
+	}
+	if( o->seats.empty() )
+		return FALSE;
+	// The sides: allied with the first seat, or not. The launcher's teams alternate seats, so each side is half of them.
+	o->side.resize( o->seats.size() );
+	o->index.resize( o->seats.size() );
+	for( size_t k = 0; k < o->seats.size(); ++k )
+	{
+		o->side[ k ] = ( k == 0 || o->seats[ k ]->getRelationship( o->seats[ 0 ]->getDefaultTeam() ) == ALLIES ) ? 0 : 1;
+		o->index[ k ] = o->perSide[ o->side[ k ] ]++;
+		const Int idx = o->seats[ k ]->getPlayerIndex();
+		if( idx >= 0 && idx < MAX_PLAYER_COUNT )
+			b.sideOf[ idx ] = o->side[ k ];
+	}
+	Region3D ext;
+	TheTerrainLogic->getExtent( &ext );
+	o->cx = ( ext.lo.x + ext.hi.x ) * 0.5f;
+	o->cy = ( ext.lo.y + ext.hi.y ) * 0.5f;
+	return TRUE;
+}
+
+/// May scene 3 send its orders on this frame? Only in the sandbox (one human: in a match with another, an observer with the
+/// benchmark's variables set would otherwise spawn armies into it), on the frame they must go on, while the run-ahead is still the
+/// starting one (= the tick rate, so they land one second later on every machine).
+Bool mayOrder( const char *what, UnsignedInt frame, Int want )
+{
+	const char *why = NULL;
+	if( !GameLogic::gxCheatsAllowed() )
+		why = "not a one-human match";
+	else if( frame != (UnsignedInt)want )
+		why = "not the frame they must go on";
+	else if( TheNetwork == NULL || TheNetwork->getRunAhead() != (UnsignedInt)LOGICFRAMES_PER_SECOND )
+		why = "the run-ahead is not the starting one";
+	if( why == NULL )
+		return TRUE;
+	fprintf( stderr, "[GXBENCH] %s: NOT sent at f=%u (must be f=%d): %s\n", what, (unsigned)frame, (int)want, why );
+	fflush( stderr );
+	if( s_bench.problem.empty() )
+		s_bench.problem = std::string( what ) + " not sent: " + why;
+	return FALSE;
+}
+
+/// Scene 3's explosions: each seat's power (gxBenchPowerFor) at the middle of the enemy block opposite, on
+/// gxBenchPowerSendFrame only, as the Debug menu's Powers tab sends it.
+void sendPowers( UnsignedInt frame )
+{
+	BenchState &b = s_bench;
+	b.powersSent = TRUE;
+	BenchSeats st;
+	if( !mayOrder( "powers", frame, gxBenchPowerSendFrame( LOGICFRAMES_PER_SECOND ) ) )
+		return;
+	if( TheSpecialPowerStore == NULL || TheMessageStream == NULL || !benchSeats( &st ) )
+	{
+		b.problem = "powers: no seats";
+		return;
+	}
+	b.powerSeats = (Int)st.seats.size();
+	for( size_t k = 0; k < st.seats.size(); ++k )
+	{
+		const char *name = gxBenchPowerFor( st.seats[ k ]->getSide().str() );
+		const SpecialPowerTemplate *sp = name != NULL ? TheSpecialPowerStore->findSpecialPowerTemplate( AsciiString( name ) ) : NULL;
+		const Int enemy = st.side[ k ] ? 0 : 1;
+		if( sp == NULL || st.perSide[ enemy ] == 0 )
+		{
+			fprintf( stderr, "[GXBENCH] powers: player %d (%s) fires none (%s)\n", st.seats[ k ]->getPlayerIndex(), st.seats[ k ]->getSide().str(),
+				name != NULL ? name : "no power for this side" );
+			continue;
+		}
+		float dx = 0.0f, dy = 0.0f;
+		gxBenchArmyCell( st.perSide[ enemy ], enemy, st.index[ k ] % st.perSide[ enemy ], 1, 0, &dx, &dy );
+		Coord3D at;
+		at.x = st.cx + dx;
+		at.y = st.cy + dy;
+		at.z = 0.0f;
+		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_GX_CHEAT_FIRE_POWER );
+		if( msg == NULL )
+			continue;
+		msg->appendIntegerArgument( st.seats[ k ]->getPlayerIndex() );
+		msg->appendIntegerArgument( (Int)sp->getID() );
+		msg->appendLocationArgument( at );
+		msg->appendIntegerArgument( 0 );	// the player's own general's version
+		msg->appendIntegerArgument( 0 );	// and level
+		++b.powerOrders;
+	}
+	fprintf( stderr, "[GXBENCH] powers: sent %d at f=%u\n", b.powerOrders, (unsigned)frame );
+	fflush( stderr );
+}
+
+/// Scene 3: the mixed armies, as spawn orders, on gxBenchArmySendFrame only - one order per army row per seat, at the
+/// row's cell of the battlefield (GXBenchmarkArmy.h) round the map's centre.
+void sendArmy( UnsignedInt frame )
+{
+	BenchState &b = s_bench;
+	b.armySent = TRUE;
+	BenchSeats st;
+	if( !mayOrder( "army", frame, gxBenchArmySendFrame( LOGICFRAMES_PER_SECOND ) ) )
+		return;
+	if( TheThingFactory == NULL || TheMessageStream == NULL || !benchSeats( &st ) )
+	{
+		b.problem = "army: no seats";
+		return;
+	}
+	b.armyWanted = (Int)st.seats.size() * GX_BENCH_ARMY_SIZE;
+	const std::vector<Player *> &seats = st.seats;
+	const std::vector<Int> &side = st.side, &index = st.index;
+	const Int *perSide = st.perSide;
+	const Real cx = st.cx, cy = st.cy;
+	for( size_t k = 0; k < seats.size(); ++k )
+	{
+		Int n = 0;
+		const GXBenchArmyRow *rows = gxBenchArmyFor( seats[ k ]->getSide().str(), &n );
+		if( rows == NULL )
+		{
+			fprintf( stderr, "[GXBENCH] army: player %d (%s) has no army - skipped\n", seats[ k ]->getPlayerIndex(), seats[ k ]->getSide().str() );
+			continue;
+		}
+		for( Int i = 0; i < n; ++i )
+		{
+			const ThingTemplate *t = TheThingFactory->findTemplate( AsciiString( rows[ i ].name ), FALSE );
+			if( t == NULL )
+			{
+				fprintf( stderr, "[GXBENCH] army: no template %s - skipped\n", rows[ i ].name );
+				continue;
+			}
+			float dx = 0.0f, dy = 0.0f;
+			gxBenchArmyCell( perSide[ side[ k ] ], side[ k ], index[ k ], rows[ i ].row, rows[ i ].col, &dx, &dy );
+			Coord3D at;
+			at.x = cx + dx;
+			at.y = cy + dy;
+			at.z = 0.0f;	// the handler puts it on the ground
+			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_GX_CHEAT_SPAWN_UNIT );
+			if( msg == NULL )
+				continue;
+			msg->appendIntegerArgument( seats[ k ]->getPlayerIndex() );
+			msg->appendIntegerArgument( (Int)t->getTemplateID() );
+			msg->appendLocationArgument( at );
+			msg->appendIntegerArgument( rows[ i ].count );
+			msg->appendIntegerArgument( (Int)LEVEL_REGULAR );
+			if( b.armyOrders == 0 )
+			{
+				b.firstPlayer = seats[ k ]->getPlayerIndex();
+				b.firstTemplate = (Int)t->getTemplateID();
+			}
+			const BenchState::Sent one = { seats[ k ]->getPlayerIndex(), (Int)t->getTemplateID(), rows[ i ].count };
+			b.sent.push_back( one );
+			++b.armyOrders;
+			b.armyAsked += rows[ i ].count;
+		}
+	}
+	fprintf( stderr, "[GXBENCH] army: sent %d orders, %d units, for %d seats (%d v %d) at f=%u round %.0f,%.0f\n", b.armyOrders,
+		b.armyAsked, (int)seats.size(), perSide[ 0 ], perSide[ 1 ], (unsigned)frame, cx, cy );
+	fflush( stderr );
+}
+
+/// Scene 3: where the orders landed - the first update after their frame. The ids run from the first spawn order's first object
+/// (its owner and template, at or after the counter read on that frame before the logic stepped it - so nothing a map script made
+/// on that frame before the dispatch) to the last spawn order's end (the ledger's newest row: the powers landed a frame earlier).
+/// The ledger keeps only its newest rows, so the count is the serials it handed out: every order the simulation applied made one
+/// row, a refused one none. Returns FALSE when the battle did not set up whole.
+Bool armyLanded( UnsignedInt frame )
+{
+	BenchState &b = s_bench;
+	b.armyLanded = TRUE;
+	const GXCheatLedger &l = gxCheatLedger();
+	const Bool onFrame = b.armyLo != 0 && !l.rows.empty() && l.rows.back().frame == b.spawnFrame && l.rows.back().kind == GX_LEDGER_SPAWN;
+	b.armyHi = onFrame ? l.rows.back().endId : b.armyLo;	// else nothing of ours landed where it must: no army, and the log says why
+	UnsignedInt first = b.armyHi;
+	for( Object *o = TheGameLogic->getFirstObject(); onFrame && o != NULL; o = o->getNextObject() )
+	{
+		const UnsignedInt id = (UnsignedInt)o->getID();
+		if( id >= b.armyLo && id < first && o->getTemplate() != NULL && (Int)o->getTemplate()->getTemplateID() == b.firstTemplate
+			&& o->getControllingPlayer() != NULL && o->getControllingPlayer()->getPlayerIndex() == b.firstPlayer )
+			first = id;
+	}
+	const UnsignedInt before = first - b.armyLo;	// objects made on the spawn frame before the dispatch (map scripts): not the army
+	b.armyLo = first;
+	// What the range holds: the armies' templates, and anything else (what their creation spawned - a Stinger Site's soldiers -
+	// or, were a map script to make one on that frame before the dispatch, a stranger). Logged, so a run shows it.
+	Int inRange = 0, other = 0, unowned = 0;
+	std::string others;
+	for( Object *o = TheGameLogic->getFirstObject(); o != NULL; o = o->getNextObject() )
+	{
+		if( (UnsignedInt)o->getID() < b.armyLo || (UnsignedInt)o->getID() >= b.armyHi )
+			continue;
+		++inRange;
+		// A spawn aimed at a seat already out of the game goes to the Neutral player (gxCheatTarget): not this scene's battle.
+		const Player *owner = o->getControllingPlayer();
+		const Int oi = owner != NULL ? owner->getPlayerIndex() : -1;
+		if( oi <= 0 || oi >= MAX_PLAYER_COUNT || !owner->isPlayableSide() || owner->isPlayerObserver() )
+			++unowned;
+		const ThingTemplate *t = o->getTemplate();
+		if( t != NULL && !gxBenchArmyHas( t->getName().str() ) )
+		{
+			++other;
+			if( others.size() < 160 && others.find( t->getName().str() ) == std::string::npos )
+				others += std::string( others.empty() ? "" : "," ) + t->getName().str();
+		}
+	}
+	const Int applied = l.nextSerial - 1, sent = b.armyOrders + b.powerOrders;
+	// Every spawn row the ledger still holds (its newest 100) against the order it answers: the same template and owner, and
+	// every unit asked made (a row is added for a short spawn too, and the armies' own sub-objects - turrets,
+	// technical chassis - would hide it in the object count). A spawn only falls short when the object factory runs out, and
+	// then every later order of the same dispatch does too, so the newest rows are the ones that show it.
+	Int shortRows = 0, checked = 0;
+	{
+		Int j = (Int)b.sent.size();
+		for( Int r = (Int)l.rows.size() - 1; r >= 0 && j > 0; --r )
+		{
+			const GXCheatLedgerRow &row = l.rows[ r ];
+			if( row.kind != GX_LEDGER_SPAWN || row.frame != b.spawnFrame )
+				break;
+			const BenchState::Sent &want = b.sent[ --j ];
+			++checked;
+			if( row.what != want.templateId || row.count != want.count || row.aimedAt != want.player || row.owner != want.player )
+				++shortRows;
+		}
+	}
+	if( b.problem.empty() && !onFrame )
+		b.problem = "the armies did not land on their frame";
+	else if( b.problem.empty() && ( b.armyAsked != b.armyWanted || b.powerOrders != b.powerSeats ) )
+		b.problem = "an army or a power has no template in this game's data";
+	else if( b.problem.empty() && applied != sent )
+		b.problem = "the game refused an order";
+	else if( b.problem.empty() && shortRows > 0 )
+		b.problem = "an army order landed short or as somebody else's";
+	else if( b.problem.empty() && ( first == b.armyHi || inRange < b.armyAsked ) )
+		b.problem = "the armies did not all arrive as their seats' own";	// the first order's object not found, or fewer than ordered
+	else if( b.problem.empty() && unowned > 0 )
+		b.problem = "a seat was out of the game, so its army went to nobody";
+	fprintf( stderr, "[GXBENCH] army: landed f=%u applied=%d of %d sent (orders %d, powers %d) units=%d of %d rows checked=%d short=%d "
+		"ids=%u..%u (%u before it) objects=%d unowned=%d other=%d%s%s%s (seen f=%u)\n", l.rows.empty() ? 0u : (unsigned)l.rows.back().frame,
+		applied, sent, b.armyOrders, b.powerOrders, b.armyAsked, b.armyWanted, checked, shortRows, (unsigned)b.armyLo, (unsigned)b.armyHi,
+		(unsigned)before, inRange, unowned, other, others.empty() ? "" : " (", others.c_str(), others.empty() ? "" : ")", (unsigned)frame );
+	if( !b.problem.empty() )
+		fprintf( stderr, "[GXBENCH] army: the battle did not set up - %s: this run is invalid\n", b.problem.c_str() );
+	fflush( stderr );
+	return b.problem.empty();
 }
 
 /// The shot at this moment of the window (GXBenchmarkShots.h), round the armies' centre and their front as it closes in
@@ -444,6 +774,8 @@ void writeResult( const char *status, const GXBenchSummary &s )
 	kvInt( o, "scene.seats", countSeats() );
 	kvInt( o, "scene.armyUnits", b.armyUnits );
 	kv( o, "scene.unit", b.unit.c_str() );
+	if( !b.problem.empty() )
+		kv( o, "scene.problem", b.problem.c_str() );
 	// Each camera shot's average fps (0 = the window never reached it). New keys: the launcher's reader ignores keys it does not know.
 	for( int i = 0; i < GX_BENCH_SHOTS; ++i )
 	{
@@ -550,9 +882,11 @@ void gxBenchmarkUpdate()
 	// GameClient.cpp): another human in this network match and you playing. The launcher's benchmark - all AI, watched from an
 	// observer seat - is allowed. Switched off, not finished: no result, no quit, the HUD and the input left alone in somebody's
 	// real match.
-	if( !gxProbeMaySeeOthers() )
+	// And only in a match with one human (the launcher's own, watched from its observer seat): a real match's observer with the
+	// variables set keeps their HUD, their input and their match - scene 3 could not send its orders there anyway.
+	if( !gxProbeMaySeeOthers() || !GameLogic::gxCheatsAllowed() )
 	{
-		fprintf( stderr, "[GXBENCH] off at f=%u: another human is in this network match and you are playing\n", (unsigned)frame );
+		fprintf( stderr, "[GXBENCH] off at f=%u: another human is in this network match\n", (unsigned)frame );
 		fflush( stderr );
 		b.phase = BENCH_OFF;
 		return;
@@ -565,6 +899,20 @@ void gxBenchmarkUpdate()
 		if( TheInGameUI != NULL && !TheInGameUI->isHudOverlayHidden() )
 			TheInGameUI->toggleHudOverlay();
 		b.hudHidden = TRUE;
+	}
+	if( b.army )
+	{
+		if( !b.powersSent && frame >= (UnsignedInt)gxBenchPowerSendFrame( LOGICFRAMES_PER_SECOND ) )
+			sendPowers( frame );
+		if( !b.armySent && frame >= (UnsignedInt)gxBenchArmySendFrame( LOGICFRAMES_PER_SECOND ) )
+			sendArmy( frame );
+		if( frame == b.spawnFrame && b.armyLo == 0 && TheGameLogic != NULL )
+			b.armyLo = (UnsignedInt)TheGameLogic->getObjectIDCounter();	// before this frame's dispatch: the client runs first
+		if( !b.armyLanded && frame > b.spawnFrame && !armyLanded( frame ) )
+		{
+			finish( "invalid" );	// before the window: no score from a battle that is not the scene
+			return;
+		}
 	}
 	if( !b.ringKnown && frame > b.spawnFrame )
 		findRing();

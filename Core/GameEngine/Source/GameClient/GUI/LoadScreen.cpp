@@ -87,6 +87,7 @@
 #include "GameClient/Mouse.h"
 #include "GameClient/Shell.h"
 #include "GameClient/VideoPlayer.h"
+#include <chrono>	// GeneralsX: [GXWARM] epoch_ms
 #include "GameClient/WindowLayout.h"
 #include "GameClient/WindowVideoManager.h"
 #include "GameClient/ChallengeGenerals.h"
@@ -181,16 +182,38 @@ void LoadScreenSetRowSplitter( LoadScreenRowSplitter splitter )
 }
 
 void LoadScreenSplitRows( GameWindow *parent, const char * const *idFormats, Int columnCount,
-													const char * const *titleNames, Int titleCount, Int usedRows )
+													const char * const *titleNames, Int titleCount, Int usedRows, Bool floorFace )
 {
 	if( s_loadScreenRowSplitter == nullptr || parent == nullptr || idFormats == nullptr )
 		return;
-	s_loadScreenRowSplitter( parent, idFormats, columnCount, titleNames, titleCount, usedRows );
+	s_loadScreenRowSplitter( parent, idFormats, columnCount, titleNames, titleCount, usedRows, floorFace );
 }
 
 //-----------------------------------------------------------------------------
 // LoadScreen Class
 //-----------------------------------------------------------------------------
+
+// GeneralsX: wall-clock ms in the [GXWARM] load lines, so a run's driver can measure from the moment it launched the app.
+static long long gxEpochMs()
+{
+	return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// GeneralsX: this load is the shell map's - the startup screen, and the backdrop each return to the menus loads.
+static Bool gxWarmInShell()
+{
+	return TheGameLogic != nullptr && TheGameLogic->isInShellGame();
+}
+
+// GeneralsX: the shell map's load does not hold for the warm-up (waitForPipelineWarmup): the compile runs on behind the
+// menus and a match load holds for what is left. GX_WARM_HOLD_SHELL=1 holds there as before (a test instrument: the A/B's
+// control arm).
+static Bool gxWarmSkipsHold()
+{
+	static const Bool s_holdShell = getenv("GX_WARM_HOLD_SHELL") != nullptr && strcmp(getenv("GX_WARM_HOLD_SHELL"), "1") == 0;
+	return !s_holdShell && gxWarmInShell();
+}
+
 
 LoadScreen::LoadScreen()
 {
@@ -201,6 +224,7 @@ LoadScreen::LoadScreen()
 		TheGXCrashContextRefresh( GX_CRASH_REFRESH_LOAD );
 	m_loadScreen = nullptr;
 	m_gxWarmWaited = FALSE;
+	m_gxWarmBegun = FALSE;
 	m_gxWarmText = nullptr;
 }
 
@@ -222,8 +246,16 @@ void LoadScreen::update( Int percent )
 		return;	//don't bother with any of this if the player is exiting game.
 
 	// GeneralsX: A2: the first call of a session starts the pipeline warm-up, so it compiles
-	// while the map loads; later calls only read the pending count.
-	TheDisplay->warmPipelines();
+	// while the map loads - and, when that first load is the shell map, behind the menus; later calls only read the pending count.
+	const UnsignedInt gxPending = TheDisplay->warmPipelines();
+	// What was still compiling as this load began: at a match load, what the menus left.
+	// Not the transfer screen's (m_gxWarmWaited from its constructor): a file transfer, not a load.
+	if (!m_gxWarmBegun && !m_gxWarmWaited)
+	{
+		m_gxWarmBegun = TRUE;
+		fprintf(stderr, "[GXWARM] load-begin pending=%u shell=%d skip=%d epoch_ms=%lld\n", gxPending, gxWarmInShell() ? 1 : 0,
+			gxWarmSkipsHold() ? 1 : 0, gxEpochMs());
+	}
 
 	TheWindowManager->update();
 	TheDisplay->update();
@@ -362,16 +394,17 @@ static void gxWarmProgress( GameWindow *text, UnsignedInt pendingAtEntry, Unsign
 }
 
 // GeneralsX: A2: hold the load screen until every recorded graphics pipeline is compiled, so no
-// first draw in the match compiles one (13 of the 16 stops over 100 ms).
+// first draw in the match compiles one (13 of the 16 stops over 100 ms). Not the shell map's load (gxWarmSkipsHold).
 // Before GameLogic reports the load complete, so a slow compile is load time, never a lockstep stop. Each pass is
 // update(101) - the subclass's own barrier pass, the one GameLogic's barrier makes: network keep-alive, the LAN start
 // resend, a redraw. Capped at 20 s, well inside the 60 s progress barrier a peer waits in.
 void LoadScreen::waitForPipelineWarmup()
 {
 	const UnsignedInt pendingAtEntry = TheDisplay->warmPipelines();
-	if (pendingAtEntry == 0)
+	if (pendingAtEntry == 0 || gxWarmSkipsHold())
 	{
-		fprintf(stderr, "[GXWARM] load-end pending=0 wait_ms=0\n");
+		fprintf(stderr, "[GXWARM] load-end pending=%u wait_ms=0 left=%u message_ms=-1 shell=%d epoch_ms=%lld\n", pendingAtEntry,
+			pendingAtEntry, gxWarmInShell() ? 1 : 0, gxEpochMs());
 		gxWarmShot(this, FALSE);
 		return;
 	}
@@ -413,8 +446,8 @@ void LoadScreen::waitForPipelineWarmup()
 	}
 	else
 		gxWarmShot(this, FALSE);	// a hold too short to say anything
-	fprintf(stderr, "[GXWARM] load-end pending=%u wait_ms=%u left=%u message_ms=%d\n", pendingAtEntry, timeGetTime() - start,
-		pending, messageMs);
+	fprintf(stderr, "[GXWARM] load-end pending=%u wait_ms=%u left=%u message_ms=%d shell=%d epoch_ms=%lld\n", pendingAtEntry,
+		timeGetTime() - start, pending, messageMs, gxWarmInShell() ? 1 : 0, gxEpochMs());
 }
 
 
@@ -1476,7 +1509,7 @@ void ShellGameLoadScreen::init( GameInfo *game )
 	GadgetProgressBarSetProgress(m_progressBar, 0 );
 	m_progressBar->winHide(TRUE);
 
-	// GeneralsX: the startup screen, so with the shell map on this is where a first launch holds, and on macOS every launch.
+	// GeneralsX: the startup screen does not hold for the warm-up (gxWarmSkipsHold); a replay's or a saved game's load does.
 	m_gxWarmText = gxWarmTextTopLeft( m_loadScreen );
 
 	if(m_loadScreen && firstLoad && TheGameLODManager && TheGameLODManager->didMemPass())
@@ -1789,7 +1822,7 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 			"MultiplayerLoadScreen.wnd:StaticTextProgressTitle",
 		};
 		LoadScreenSplitRows( m_loadScreen, mpColumns, (Int)( sizeof( mpColumns ) / sizeof( mpColumns[ 0 ] ) ),
-												 mpTitles, (Int)( sizeof( mpTitles ) / sizeof( mpTitles[ 0 ] ) ), netSlot );
+												 mpTitles, (Int)( sizeof( mpTitles ) / sizeof( mpTitles[ 0 ] ) ), netSlot, TRUE );
 	}
 
 	if(m_mapPreview)
@@ -2383,8 +2416,8 @@ void MapTransferLoadScreen::init( GameInfo *game )
 	// This one never did.
 	//
 	// TRUE = created, not fitted, as MultiplayerLoadScreen::init does: fitted, every slot was squeezed into the authored
-	// band whatever the player count, and two players got rows a few pixels tall with a face to match.
-	// LoadScreenSplitRows below places the FILLED rows once their count is known: up to the
+	// band whatever the player count, and two players got rows a few pixels tall with a face to match (wh1ter0se's
+	// 2560x1440 picture, 24/11). LoadScreenSplitRows below places the FILLED rows once their count is known: up to the
 	// authored eight the rows are EA's, untouched; past that, two groups side by side.
 	//
 	// LoadScreenEnsureRows is a null check when no builder is registered, so the Generals twin -

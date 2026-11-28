@@ -470,7 +470,7 @@ static Int gxPipsAll( void )
 // GeneralsX: GX_PIPS_HEIGHT=<px> (only with GX_PIPS_ALL): the render height the pip picker sees, so a 1080p panel
 // can draw the 1440p / 4K art for a picture. Only the variant choice is forced; the art, size and position are the
 // real draw. Off when unset.
-static Int gxPipPickHeight( void )
+Int gxPipPickHeight( void )	// not static: GXImageVariant.h declares it for the Debug menu
 {
 	static Int s_h = -1;
 	if (s_h < 0)

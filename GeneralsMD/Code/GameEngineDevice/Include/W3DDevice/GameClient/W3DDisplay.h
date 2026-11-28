@@ -141,6 +141,7 @@ public:
 #endif
 	virtual void preloadModelAssets( AsciiString model ) override;			///< preload model asset
 	virtual void preloadTextureAssets( AsciiString texture ) override;	///< preload texture asset
+	virtual void gxWarmImageTexture( const Image *image ) override;
 	virtual UnsignedInt warmPipelines() override;	///< GeneralsX A2: see Display::warmPipelines
 
 	/// @todo Need a scene abstraction

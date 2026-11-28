@@ -642,6 +642,11 @@ public:
 		// building (GameLogic/GXCheatPower.h). Same gate as every cheat above. Zero Hour only, pinned below.
 		MSG_GX_CHEAT_FIRE_POWER = 1957,
 
+		// GeneralsX: REVEAL STEALTH - (Int targetPlayerIndex, Bool reveal). While on, the target detects every stealthed
+		// object on the map as a detector covering it would (GameLogic/GXCheatPower.h gxStealthRevealUpdate). Same gate as
+		// every cheat above. Zero Hour only, pinned below.
+		MSG_GX_CHEAT_REVEAL_STEALTH = 1958,
+
 		// GeneralsX: WAYPOINT ENTER - (ObjectID container). Waypoint mode (Alt by default) + a
 		// click on a container the selection can board. Each selected unit that can board it appends it to its OWN
 		// enter queue (AIUpdateInterface::gxQueueEnter); when the unit's current enter ends by itself - the transport
@@ -753,6 +758,7 @@ static_assert(GameMessage::MSG_GX_CHEAT_KILL_OBJECTS  == 1954, "GX cheat wire va
 static_assert(GameMessage::MSG_GX_CHEAT_SPAWN_UNIT    == 1955, "GX cheat wire value moved");
 static_assert(GameMessage::MSG_GX_CHEAT_DELETE_OBJECTS== 1956, "GX cheat wire value moved");
 static_assert(GameMessage::MSG_GX_CHEAT_FIRE_POWER    == 1957, "GX cheat wire value moved");
+static_assert(GameMessage::MSG_GX_CHEAT_REVEAL_STEALTH== 1958, "GX cheat wire value moved");
 static_assert(GameMessage::MSG_GX_QUEUE_ENTER         == 1960, "GX queue-enter wire value moved");
 static_assert(GameMessage::MSG_GX_VOTEKICK_START      == 1961, "GX vote-kick wire value moved");
 static_assert(GameMessage::MSG_GX_VOTEKICK_CAST       == 1962, "GX vote-kick wire value moved");

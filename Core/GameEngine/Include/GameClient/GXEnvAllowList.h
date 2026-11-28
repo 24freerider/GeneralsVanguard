@@ -69,6 +69,8 @@ inline const char *const *gxEnvAllowListTable(size_t &count)
 		"GX_BENCH_OUT", "GX_BENCH_FROM", "GX_BENCH_FRAMES", "GX_BENCH_LABEL", "GX_BENCH_MAXMS", "GX_STARTS",
 		// and the benchmark overlay's off arm (GX_BENCH_HUD=0: no readout, no card), which measures what the overlay costs
 		"GX_BENCH_HUD",
+		// and scene 3's Battle: the mixed armies the benchmark sends as spawn orders (GXBenchmarkArmy.h)
+		"GX_BENCH_ARMY",
 	};
 	count = sizeof(kAllowed) / sizeof(kAllowed[0]);
 	return kAllowed;

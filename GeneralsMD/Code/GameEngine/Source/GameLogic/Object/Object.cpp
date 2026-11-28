@@ -232,6 +232,10 @@ Object::Object( const ThingTemplate *tt, const ObjectStatusMaskType &objectStatu
 	// most overridden version of tt, so this is okay.
 	tt = (const ThingTemplate *) tt->getFinalOverride();
 
+	// GeneralsX: before any return or throw below, so the destructor's -1 always has its +1 (a throw leaves a +1, which only
+	// costs a skipped search; ThingFactory::gxMayHaveObjectEquivalentTo)
+	ThingFactory::gxNoteLiveObject( tt->getTemplateID(), 1 );
+
 	Int i, modIdx;
 	AsciiString modName;
 
@@ -708,6 +712,9 @@ Object::~Object()
 	// The script engine will remove it from the cache if necessary. The script engine needs to take
 	// a crack at this in case it is the current "This Object" pointer.
 	TheScriptEngine->notifyOfObjectDestruction(this);
+
+	// GeneralsX: last, after unRegisterObject: no search can meet this object any more (ThingFactory::gxNoteLiveObject)
+	ThingFactory::gxNoteLiveObject( getTemplate()->getTemplateID(), -1 );
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -6,9 +6,21 @@ param(
   [Parameter(Mandatory=$true)][string]$PayloadUrl,
   [Parameter(Mandatory=$true)][string]$PayloadSha256,
   [string]$AppVersion = "0.1.0",
-  [string]$OutDir = "C:\dev\setup-out"
+  [string]$OutDir = "C:\dev\setup-out",
+  # A test build for a machine that carries a real install: its own AppId, no shortcuts (GeneralsX.iss, TestAppId).
+  # Single-use: a fresh GUID per test run, so no earlier install of it exists for UsePreviousAppDir to reuse.
+  [string]$TestAppId = "",
+  # The evergreen resolver's URL, for a test build only (GeneralsX.iss refuses it without TestAppId).
+  [string]$TestSetupTxtUrl = ""
 )
 $ErrorActionPreference = "Stop"
+# Test arguments are checked before anything is touched, and a test build never lands where the shipped one does.
+if ($TestAppId) {
+  if ($TestAppId -notmatch '^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$') { throw "TestAppId must be a bare GUID" }
+  if ($TestAppId -eq '8F3C1D42-6A21-4B7E-9F0C-2E5A7D9B4C11') { throw "TestAppId is the shipped AppId" }
+  if (-not $PSBoundParameters.ContainsKey('OutDir')) { $OutDir = "C:\dev\setup-out-test" }
+}
+if ($TestSetupTxtUrl -and -not $TestAppId) { throw "TestSetupTxtUrl needs TestAppId: a build with the shipped identity keeps the real resolver" }
 
 # Locate ISCC without guessing a single path: try the common install dirs, then the uninstall registry.
 $cands = @(
@@ -32,7 +44,10 @@ Write-Host "ISCC: $iscc"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Get-ChildItem $OutDir -Filter *.exe -ErrorAction SilentlyContinue | Remove-Item -Force
 
-& $iscc "/DPayloadUrl=$PayloadUrl" "/DPayloadSha256=$PayloadSha256" "/DAppVersion=$AppVersion" "/O$OutDir" $Iss
+$defs = @("/DPayloadUrl=$PayloadUrl", "/DPayloadSha256=$PayloadSha256", "/DAppVersion=$AppVersion")
+if ($TestAppId) { $defs += "/DTestAppId=$TestAppId" }
+if ($TestSetupTxtUrl) { $defs += "/DTestSetupTxtUrl=$TestSetupTxtUrl" }
+& $iscc @defs "/O$OutDir" $Iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
 
 $exe = Join-Path $OutDir "GeneralsVanguard-Setup.exe"

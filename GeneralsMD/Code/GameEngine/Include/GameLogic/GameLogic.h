@@ -397,6 +397,7 @@ private:
 	bool onGxCheatSpawnUnit(GameMessage *msg);
 	bool onGxCheatDeleteObjects(GameMessage *msg);
 	bool onGxCheatFirePower(GameMessage *msg);	///< GeneralsX: the Debug menu's Powers tab (ZH only)
+	bool onGxCheatRevealStealth(GameMessage *msg);	///< GeneralsX: the Debug menu's Reveal / Hide stealth (ZH only)
 
 	bool onEnter(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);
 	bool onGxQueueEnter(GameMessage *msg, AIGroupPtr &currentlySelectedGroup);	///< GeneralsX: WAYPOINT ENTER

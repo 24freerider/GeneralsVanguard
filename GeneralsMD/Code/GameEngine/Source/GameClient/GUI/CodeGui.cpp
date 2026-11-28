@@ -2721,7 +2721,7 @@ static void codeGuiPlaceOnScreen( GameWindow *win, Int sx, Int sy )
 	* band's whole height: spaced out (at most half again, same face) while R is short of it, compressed (face stepped down) past it. */
 //-------------------------------------------------------------------------------------------------
 static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const *idFormats, Int columnCount,
-																					const char * const *titleNames, Int titleCount, Int usedRows )
+																					const char * const *titleNames, Int titleCount, Int usedRows, Bool floorFace )
 {
 	if( TheWindowManager == nullptr || parent == nullptr || idFormats == nullptr || columnCount <= 0 )
 		return;
@@ -2805,6 +2805,7 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 		// still has to fit its narrowed width - a long army name wrapped and was clipped otherwise -
 		// so each cell is fitted, then the whole column takes the smallest face any cell needed: one size per column.
 		GameFont *columnFont = nullptr;
+		GameFont *rowFont = nullptr;		// the face the row height leaves (codeGuiRowFitFont), before any width fit
 		for( Int i = 0; i < usedRows; ++i )
 		{
 			GameWindow *win = codeGuiFindRow( parent, idFormats[ c ], i );
@@ -2817,6 +2818,8 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 			if( BitIsSet( win->winGetStyle(), GWS_STATIC_TEXT ) )
 			{
 				codeGuiRowFitFont( win, nh );
+				if( rowFont == nullptr )
+					rowFont = win->winGetFont();
 				// A cell that fits at no size has no say in the column's face (one eleven-W name would
 				// have put every name at the floor); it takes the column's face below and overruns alone, as before.
 				const Bool fitted = CodeGuiFitTextWidth( win, textRoom );
@@ -2825,11 +2828,30 @@ static void codeGuiLoadScreenRowSplitter( GameWindow *parent, const char * const
 					columnFont = font;
 			}
 		}
+		// No column more than two points under the face its rows were given (FOLLOWUP_0982-debug-ui-800x600 item 5: at 12
+		// players, 800x600, the Army column took the face its longest name needed and read small beside Player Name). A
+		// cell still too wide at that face ends in "...", as the lobby fits a name (GadgetStaticTextSetUntrustedLine). The
+		// in-game loading screen only (floorFace): its cells are written once; the map-transfer screen rewrites its status
+		// cells after this, and a later text would wrap at the larger face.
+		Bool ellipsize = FALSE;
+		if( floorFace && columnFont != nullptr && rowFont != nullptr && columnFont->pointSize < rowFont->pointSize - 2 )
+		{
+			GameFont *floorFont = TheWindowManager->winFindFont( rowFont->nameString, rowFont->pointSize - 2, rowFont->bold );
+			if( floorFont != nullptr )
+			{
+				columnFont = floorFont;
+				ellipsize = TRUE;
+			}
+		}
 		for( Int i = 0; columnFont != nullptr && i < usedRows; ++i )
 		{
 			GameWindow *win = codeGuiFindRow( parent, idFormats[ c ], i );
-			if( win != nullptr && BitIsSet( win->winGetStyle(), GWS_STATIC_TEXT ) && win->winGetFont() != columnFont )
+			if( win == nullptr || !BitIsSet( win->winGetStyle(), GWS_STATIC_TEXT ) )
+				continue;
+			if( win->winGetFont() != columnFont )
 				win->winSetFont( columnFont );
+			if( ellipsize )
+				GadgetStaticTextSetUntrustedLine( win, GadgetStaticTextGetText( win ) );
 		}
 	}
 

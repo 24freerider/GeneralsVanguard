@@ -64,11 +64,13 @@ Int LoadScreenEnsureRows( GameWindow *parent, const char *idFormat, Int rowCount
 // it filled: up to the authored row count nothing moves; past it the columns become two side-by-side groups, each with
 // its own header row, the rows sharing the authored band. Same hook arrangement as the row builder above: registered by
 // the game that has CodeGui, a no-op in the twin. Columns must be created with placedByCaller = TRUE (positioned here).
+// floorFace (the in-game loading screen only): no column's face more than two points under its rows', a cell too wide ending
+// in "..." - for text that is written once. The map-transfer screen rewrites its status cells after the split, so not there.
 typedef void (*LoadScreenRowSplitter)( GameWindow *parent, const char * const *idFormats, Int columnCount,
-																			 const char * const *titleNames, Int titleCount, Int usedRows );
+																			 const char * const *titleNames, Int titleCount, Int usedRows, Bool floorFace );
 void LoadScreenSetRowSplitter( LoadScreenRowSplitter splitter );
 void LoadScreenSplitRows( GameWindow *parent, const char * const *idFormats, Int columnCount,
-													const char * const *titleNames, Int titleCount, Int usedRows );
+													const char * const *titleNames, Int titleCount, Int usedRows, Bool floorFace = FALSE );
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // Class LoadScreen is the parent class for each other kind of load screen
@@ -93,6 +95,7 @@ protected:
 	void setLoadScreen( GameWindow *g ) { m_loadScreen = g; }
 	GameWindow *m_loadScreen;		///< The GameWindow that is our loadscreen
 	Bool m_gxWarmWaited;				///< GeneralsX A2: this screen already held for the pipeline warm-up (LoadScreen::update)
+	Bool m_gxWarmBegun;				///< GeneralsX: this screen already said what was pending as it began ([GXWARM] load-begin)
 	GameWindow *m_gxWarmText;		///< GeneralsX A2: this screen's own static text that says what the hold is (null: says nothing)
 
 private:

@@ -153,10 +153,17 @@ void ScriptActions::init()
 //-------------------------------------------------------------------------------------------------
 /** Reset */
 //-------------------------------------------------------------------------------------------------
+#if defined(GX_TEST_INSTRUMENTS)
+static void gxNearestEndGame();
+#endif
+
 void ScriptActions::reset()
 {
 	m_suppressNewWindows = FALSE;
 	closeWindows(FALSE); // Close victory or defeat windows.
+#if defined(GX_TEST_INSTRUMENTS)
+	gxNearestEndGame();
+#endif
 
 }
 
@@ -6002,6 +6009,100 @@ void ScriptActions::doTeamUseCommandButtonOnNearestBuildingClass( const AsciiStr
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX: lever 1 of. filters holds PartitionFilterThing(type, true), so
+// the search can only return a live Object equivalent to type; with none alive it walks every cell of the map to find
+// nothing, once per template of the AI's object list (the bomb truck's "Tanks" has 43). Skipped, it returns null, as the
+// walk would. What the walk would have done besides: stamp done flags with a fresh gcoIterFlag (only ever compared with a
+// later walk's own, larger value) and call the filters ahead of the PartitionFilterThing, which have no side effects.
+//-------------------------------------------------------------------------------------------------
+#if defined(GX_TEST_INSTRUMENTS)
+// GX_NEAREST_CHECK=1 runs every skipped search anyway and returns what it found, so a CHECK run plays exactly as the old code did;
+// each skipped search that found something prints [GXNEAREST] MISMATCH at once, and mismatch= counts them in the summary (after an
+// action's searches every 600 frames, and a final one when the match ends, ScriptActions::reset). GX_NEAREST_BREAK=1 skips every
+// template, found or not: alone it is the behaviour fail arm, with CHECK the checker's (mismatches wherever a target exists). What
+// skipping does to later state is the replay comparison's to prove: a CHECK run never skips.
+static UnsignedInt64 s_gxNearestCalls, s_gxNearestWalked, s_gxNearestFound, s_gxNearestSkipped, s_gxNearestMismatch;
+static UnsignedInt s_gxNearestNextReport = 0;
+static std::vector<AsciiString> s_gxNearestLists;
+
+static Bool gxNearestEnv( const char *name )
+{
+	const char *v = getenv( name );
+	return v != nullptr && atoi( v ) != 0;
+}
+
+static void gxNearestNoteCall( const AsciiString& objectType, size_t types )
+{
+	++s_gxNearestCalls;
+	if( std::find( s_gxNearestLists.begin(), s_gxNearestLists.end(), objectType ) == s_gxNearestLists.end() )
+	{
+		s_gxNearestLists.push_back( objectType );
+		fprintf( stderr, "[GXNEAREST] f=%u list=%s types=%u\n", TheGameLogic->getFrame(), objectType.str(), (UnsignedInt)types );
+	}
+}
+
+static void gxNearestSummary( const char *what )
+{
+	fprintf( stderr, "[GXNEAREST] %s f=%u calls=%llu skipped=%llu walked=%llu found=%llu mismatch=%llu check=%d break=%d\n", what,
+		TheGameLogic ? TheGameLogic->getFrame() : 0, (unsigned long long)s_gxNearestCalls, (unsigned long long)s_gxNearestSkipped,
+		(unsigned long long)s_gxNearestWalked, (unsigned long long)s_gxNearestFound, (unsigned long long)s_gxNearestMismatch,
+		gxNearestEnv( "GX_NEAREST_CHECK" ) ? 1 : 0, gxNearestEnv( "GX_NEAREST_BREAK" ) ? 1 : 0 );
+}
+
+static void gxNearestReport()	// after an action's searches, so a summary includes them
+{
+	const UnsignedInt frame = TheGameLogic->getFrame();
+	if( frame >= s_gxNearestNextReport )
+	{
+		s_gxNearestNextReport = frame - frame % 600 + 600;
+		gxNearestSummary( "summary" );
+	}
+}
+
+static void gxNearestEndGame()	// ScriptActions::reset: a match ends (or the next begins) - the last word on it, then start over
+{
+	if( s_gxNearestCalls != 0 )
+		gxNearestSummary( "final" );
+	s_gxNearestCalls = s_gxNearestWalked = s_gxNearestFound = s_gxNearestSkipped = s_gxNearestMismatch = 0;
+	s_gxNearestNextReport = 0;
+	std::vector<AsciiString>().swap( s_gxNearestLists );	// nothing left for a debug leak report
+}
+#endif
+
+static Object *gxClosestObjectOfType( const ThingTemplate *type, const Coord3D *pos, PartitionFilter **filters, Real *closestDist )
+{
+#if defined(GX_TEST_INSTRUMENTS)
+	static const Bool s_check = gxNearestEnv( "GX_NEAREST_CHECK" );
+	static const Bool s_break = gxNearestEnv( "GX_NEAREST_BREAK" );
+	if( s_break || !TheThingFactory->gxMayHaveObjectEquivalentTo( type ) )
+	{
+		++s_gxNearestSkipped;
+		if( s_check )
+		{
+			Object *walked = ThePartitionManager->getClosestObject( pos, REALLY_FAR, FROM_CENTER_2D, filters, closestDist );
+			if( walked )
+			{
+				++s_gxNearestMismatch;
+				fprintf( stderr, "[GXNEAREST] MISMATCH f=%u type=%s found=%u (%s)\n", TheGameLogic->getFrame(), type->getName().str(),
+					(UnsignedInt)walked->getID(), walked->getTemplate()->getName().str() );
+			}
+			return walked;	// the old code's answer
+		}
+		return nullptr;
+	}
+	++s_gxNearestWalked;
+	Object *obj = ThePartitionManager->getClosestObject( pos, REALLY_FAR, FROM_CENTER_2D, filters, closestDist );
+	if( obj )
+		++s_gxNearestFound;
+	return obj;
+#else
+	if( !TheThingFactory->gxMayHaveObjectEquivalentTo( type ) )
+		return nullptr;
+	return ThePartitionManager->getClosestObject( pos, REALLY_FAR, FROM_CENTER_2D, filters, closestDist );
+#endif
+}
+
+//-------------------------------------------------------------------------------------------------
 /** doTeamUseCommandButtonOnNearestObjectType */
 //-------------------------------------------------------------------------------------------------
 void ScriptActions::doTeamUseCommandButtonOnNearestObjectType( const AsciiString& teamName, const AsciiString& commandAbility, const AsciiString& objectType )
@@ -6049,7 +6150,13 @@ void ScriptActions::doTeamUseCommandButtonOnNearestObjectType( const AsciiString
 		Coord3D pos;
 		theGroup->getCenter(&pos);
 
-		bestObj = ThePartitionManager->getClosestObject(&pos, REALLY_FAR, FROM_CENTER_2D, filters);
+#if defined(GX_TEST_INSTRUMENTS)
+		gxNearestNoteCall( objectType, 1 );
+#endif
+		bestObj = gxClosestObjectOfType( thingTemplate, &pos, filters, nullptr );
+#if defined(GX_TEST_INSTRUMENTS)
+		gxNearestReport();
+#endif
 #if RETAIL_COMPATIBLE_CRC
 		if (!bestObj)
 			return;
@@ -6069,6 +6176,9 @@ void ScriptActions::doTeamUseCommandButtonOnNearestObjectType( const AsciiString
 			Real closestDist;
 			Real dist;
 
+#if defined(GX_TEST_INSTRUMENTS)
+			gxNearestNoteCall( objectType, objectTypes->getListSize() );
+#endif
 			for( size_t typeIndex = 0; typeIndex < objectTypes->getListSize(); typeIndex++ )
 			{
 				AsciiString thisTypeName = objectTypes->getNthInList( typeIndex );
@@ -6078,7 +6188,7 @@ void ScriptActions::doTeamUseCommandButtonOnNearestObjectType( const AsciiString
 					PartitionFilterThing f2( thisType, true );
 					PartitionFilter *filters[] = { &f1, &f2, &f3, &f4, nullptr };
 
-					Object *obj = ThePartitionManager->getClosestObject(&pos, REALLY_FAR, FROM_CENTER_2D, filters, &dist );
+					Object *obj = gxClosestObjectOfType( thisType, &pos, filters, &dist );
 					if( obj )
 					{
 						if( !bestObj || dist < closestDist )
@@ -6089,6 +6199,9 @@ void ScriptActions::doTeamUseCommandButtonOnNearestObjectType( const AsciiString
 					}
 				}
 			}
+#if defined(GX_TEST_INSTRUMENTS)
+			gxNearestReport();
+#endif
 		}
 	}
 

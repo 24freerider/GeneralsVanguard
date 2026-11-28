@@ -176,6 +176,10 @@
         "GX_LOGIC_60HZ": {
           "type": "BOOL",
           "value": "ON"
+        },
+        "GX_STRIP_BUILD_PATHS": {
+          "type": "BOOL",
+          "value": "ON"
         }
       },
       "vendor": {
@@ -241,6 +245,10 @@
         "GX_LOGIC_60HZ": {
           "type": "BOOL",
           "value": "ON"
+        },
+        "GX_STRIP_BUILD_PATHS": {
+          "type": "BOOL",
+          "value": "ON"
         }
       }
     },
@@ -269,6 +277,10 @@
         "RTS_BUILD_OPTION_FFMPEG": "ON",
         "RTS_BUILD_OPTION_SAGE_PATCH": "ON",
         "GX_LOGIC_60HZ": {
+          "type": "BOOL",
+          "value": "ON"
+        },
+        "GX_STRIP_BUILD_PATHS": {
           "type": "BOOL",
           "value": "ON"
         }
@@ -313,6 +325,10 @@
         "Vulkan_MoltenVK_LIBRARY": "$env{VULKAN_SDK}/lib/MoltenVK.xcframework/ios-arm64/libMoltenVK.a",
         "Vulkan_MoltenVK_INCLUDE_DIR": "$env{VULKAN_SDK}/include",
         "GX_LOGIC_60HZ": {
+          "type": "BOOL",
+          "value": "ON"
+        },
+        "GX_STRIP_BUILD_PATHS": {
           "type": "BOOL",
           "value": "ON"
         }

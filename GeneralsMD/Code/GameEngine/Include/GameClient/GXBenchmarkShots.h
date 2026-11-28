@@ -35,8 +35,9 @@ enum { GX_BENCH_SHOTS = 4 };
 
 /// The scene version these shots film, written into the result file as scene.version: the launcher stamps a history row with the
 /// ENGINE's version, so a launcher newer than its engine cannot label an old one-lap run as this one.
-/// Keep equal to gxio::bench::SCENE_VERSION; 1 was the one lap at the player's own camera height (no key written).
-enum { GX_BENCH_SCENE_VERSION = 2 };
+/// Keep equal to gxio::bench::SCENE_VERSION; 1 was the one lap at the player's own camera height (no key written), 2 these shots
+/// over the stress option's one-tank armies, 3 Battle's mixed armies (GXBenchmarkArmy.h).
+enum { GX_BENCH_SCENE_VERSION = 3 };
 
 /// The label the launcher sent ("bench-v<N>-<scene>-<seats>", gxio::bench::label), echoed with the scene version this engine
 /// actually films: a launcher that asked for another scene then refuses the file as a different run instead of filing these

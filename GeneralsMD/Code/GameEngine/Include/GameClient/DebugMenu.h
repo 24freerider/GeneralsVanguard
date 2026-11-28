@@ -39,16 +39,23 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Lib/BaseType.h"
 
+class ThingTemplate;
+
 void DebugMenuOpen  ( void );		///< build (if needed) and show the overlay
 void DebugMenuClose ( void );		///< destroy it; safe to call from inside its own button handler
 void DebugMenuToggle( void );		///< open if closed, close if open — for the floating button
 Bool DebugMenuIsOpen( void );
 void DebugMenuForgetTarget( void );	///< GeneralsX: a new match starts with no remembered cheat target (GameClient::reset)
-/// GeneralsX: does the Powers tab hold the cursor (an armed power)? The spectator HUD then lets a map click and Esc reach it.
-Bool DebugMenuPowerArmed( void );
-/// GeneralsX: the spectator HUD hands a battlefield left press on: TRUE while a power is armed, and the press is then the Powers
-/// tab's - its shot, or swallowed if an Esc / right-click earlier in the same batch cancelled it. Call once per press.
-Bool DebugMenuPowerTakesPress( void );
+/// GeneralsX: does the Debug menu hold the cursor - an armed power, or Spawn's ghost (click-to-place)? The spectator HUD then
+/// lets a map click and Esc reach it.
+Bool DebugMenuHoldsCursor( void );
+/// GeneralsX: the spectator HUD hands a battlefield left press on: TRUE while the Debug menu holds the cursor, and the press
+/// is then its own - the shot or the spawn, or swallowed if an Esc / right-click earlier in the same batch cancelled it. Call
+/// once per press.
+Bool DebugMenuTakesPress( void );
+/// GeneralsX: does a dozer build it (a DOZER_CONSTRUCT command button names it)? The Powers tab's choice between two
+/// templates of one general that carry the same power (gxPowerCarriers' preferred).
+Bool DebugMenuDozerBuilds( const ThingTemplate *t );
 
 /// Refresh the live readouts. Driven by the overlay's own draw func so the screen is self-contained,
 /// but exposed so a per-frame owner (GameClient::update) can drive it too. Idempotent and throttled.

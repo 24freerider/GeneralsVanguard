@@ -495,7 +495,8 @@ void GameLogic::reset()
 {
 	gxCheatResetRevealState();	// GeneralsX: a load restores it from its save block, or finds it cleared
 	gxCheatLedger().reset();	// GeneralsX: the Debug menu's Spawned list is per match and not saved
-	gxPowerMarkersReset();		// GeneralsX: the Powers tab's off-map markers (display only) go with the match
+	gxPowerMarkersReset();		// GeneralsX: the Powers tab's off-map markers (display only) and Scud volleys go with the match; a load restores the volleys from their save block
+	gxStealthRevealReset();		// GeneralsX: nobody has Reveal stealth on; a load restores it from CHUNK_GXCheatPower
 
 	m_thingTemplateBuildableOverrides.clear();
 	m_controlBarOverrides.clear();
@@ -4835,8 +4836,11 @@ void GameLogic::update()
 	// GeneralsX: IN-MATCH VOTE KICK: the countdown and the electorate (a player who left or was defeated
 	// this frame), after this frame's orders - on every peer and in a replay alike. One compare while no vote runs.
 	gxVoteKickUpdate();
-	// GeneralsX: the Powers tab's off-map markers follow their missiles (display only; nothing here is read by the logic).
+	// GeneralsX: the Powers tab's off-map Scud Storms fire their next missile (simulation, every peer alike), then the
+	// off-map markers follow their missiles (display only; nothing there is read by the logic).
+	gxPowerVolleysUpdate();
 	gxPowerMarkersUpdate();
+	gxStealthRevealUpdate();	// GeneralsX: Reveal stealth's whole-map detector (simulation, every peer alike)
 #if defined(GX_TEST_INSTRUMENTS)
 	gxTestEnterQueueFrame();	// GeneralsX: WAYPOINT ENTER @frame actions (GX_TEST_ENTERQ_SIM), after this frame's orders
 #endif

@@ -33,6 +33,7 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <stdlib.h>
+#include <float.h>	// FLT_MAX (GeneralsX S3)
 #if defined(__APPLE__)
 #include <TargetConditionals.h>	// TARGET_OS_IPHONE exists only after this: GX_COLLECTPAR's platform default
 #endif
@@ -41,6 +42,7 @@
 #include "Lib/BaseType.h"
 #include "Common/GameUtility.h"
 #include "Common/GlobalData.h"
+#include "Common/OptionPreferences.h"	// GeneralsX S3: GXInfantryLight
 #include "GameClient/GXNoShroud.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
@@ -119,6 +121,24 @@ extern void DoParticles(RenderInfoClass & rinfo);
 	ShaderClass::DETAILCOLOR_DISABLE, ShaderClass::DETAILALPHA_DISABLE) )
 static ShaderClass PlayerColorShader(SC_PLAYER_COLOR);
 
+// GeneralsX: S3: a GXInfantryLight / GX_INFANTRY_LIGHT value -> its scale, or 0 (= retail) unless the
+// WHOLE string is one finite positive number. strtod follows the C locale the engine runs in; under a comma locale "1.5" fails
+// closed (retail), never to a wrong scale.
+static Real gxParseInfantryLight(const char *s)
+{
+	if (s == nullptr)
+		return 0.0f;
+	char *end = nullptr;
+	const double v = strtod(s, &end);
+	if (end == s)
+		return 0.0f;
+	while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
+		++end;
+	if (*end != '\0' || !(v > 0.0) || !(v <= (double)FLT_MAX))	// junk after the number, <= 0, NaN, +inf, beyond a Real
+		return 0.0f;
+	return (Real)v;
+}
+
 //=============================================================================
 // RTS3DScene::RTS3DScene
 //=============================================================================
@@ -135,6 +155,17 @@ RTS3DScene::RTS3DScene()
 	m_defaultLightEnvAmbient.Set(0,0,0);
 	m_defaultLightEnvValid = FALSE;
 	m_enabledDynamicLightsValid = FALSE;
+	// GeneralsX: S3 infantry lighting: retail multiplies the lights infantry get by
+	// InfantryLight*Scale (100/200, GameData) and caps each at full white, so most of a soldier the camera sees is saturated and
+	// reads flat. Options.ini GXInfantryLight = <scale> (> 0) uses that scale instead - 1.0 = lit exactly like vehicles; absent or 0
+	// = retail. GX_INFANTRY_LIGHT=<scale> overrides it (A/B arms). Read once here: OptionPreferences re-reads Options.ini on every
+	// construction. Render-only: this file is outside the SimID digest (resources/gitinfo/simdigest_exclusions.txt).
+	// Both are parsed whole: "1garbage", "1,5", "" and anything not a finite positive number mean retail.
+	m_gxInfantryLightScale = gxParseInfantryLight(OptionPreferences().getAsciiString("GXInfantryLight", AsciiString::TheEmptyString).str());
+	if (const char *env = getenv("GX_INFANTRY_LIGHT"))
+		m_gxInfantryLightScale = gxParseInfantryLight(env);
+	fprintf(stderr, "[GXINFLIGHT] scale=%.3f (%s)\n", m_gxInfantryLightScale,
+		m_gxInfantryLightScale > 0.0f ? "GXInfantryLight override" : "retail InfantryLight*Scale");
 	Int i=0;
 	for (; i<LightEnvironmentClass::MAX_LIGHTS; i++)
 	{
@@ -1658,6 +1689,8 @@ void RTS3DScene::updateFixedLightEnvironments(RenderInfoClass & rinfo)
 	Real infantryLightScale;
 	if( TheGlobalData->m_scriptOverrideInfantryLightScale != -1.0f )
 		infantryLightScale = TheGlobalData->m_scriptOverrideInfantryLightScale;
+	else if (m_gxInfantryLightScale > 0.0f)	// GeneralsX: S3: see the constructor; a map script still wins
+		infantryLightScale = m_gxInfantryLightScale;
 	else
 		infantryLightScale = TheGlobalData->m_infantryLightScale[TheGlobalData->m_timeOfDay];
 

@@ -205,6 +205,7 @@ static void drawCard( const GXBenchHudView &v )
 {
 	const Bool stopped = strcmp( v.status, "stopped" ) == 0;
 	const Bool timeout = strcmp( v.status, "timeout" ) == 0;
+	const Bool invalid = strcmp( v.status, "invalid" ) == 0;	// scene 3's battle did not set up whole (GXBenchmark.inl)
 	const Real k = stopped ? 1.0f : easeOut( v.cardAge / 0.22f );
 	const Int SW = TheDisplay->getWidth(), SH = TheDisplay->getHeight();
 	fill( 0, 0, SW, SH, GameMakeColor( 4, 13, 30, (Int)( 140 * k ) ) );
@@ -215,7 +216,7 @@ static void drawCard( const GXBenchHudView &v )
 
 	// Heights first, so the card is centred on what it holds.
 	const Int gTitle = S( 8 ), gNote = S( 6 ), gBlock = S( 24 ), rowH = max( th( SHOT ), th( 12 ) ), rowGap = S( 8 );
-	const Bool note = stopped || timeout;
+	const Bool note = stopped || timeout || invalid;
 	Int h = P + th( TITLE ) + gTitle + th( SUB );
 	if( note )
 		h += gNote + th( SUB );
@@ -236,8 +237,9 @@ static void drawCard( const GXBenchHudView &v )
 
 	const Int x0 = r.x + P, x1 = r.x + r.w - P;
 	Int y = r.y + P;
-	const wchar_t *title = stopped ? L"BENCHMARK STOPPED" : ( timeout ? L"BENCHMARK TIMED OUT" : L"BENCHMARK COMPLETE" );
-	put( txt( "bc.title", 0, TITLE, TRUE, stopped ? 1 : ( timeout ? 2 : 0 ), [title]() { return UnicodeString( title ); } ), x0, y,
+	const wchar_t *title = stopped ? L"BENCHMARK STOPPED"
+		: ( timeout ? L"BENCHMARK TIMED OUT" : ( invalid ? L"BENCHMARK COULD NOT START" : L"BENCHMARK COMPLETE" ) );
+	put( txt( "bc.title", 0, TITLE, TRUE, stopped ? 1 : ( timeout ? 2 : ( invalid ? 3 : 0 ) ), [title]() { return UnicodeString( title ); } ), x0, y,
 		withAlpha( white(), k ) );
 	y += th( TITLE ) + gTitle;
 
@@ -254,9 +256,12 @@ static void drawCard( const GXBenchHudView &v )
 	{
 		y += gNote;
 		const Int sim = v.simulatedSeconds, win = v.windowSeconds;
-		put( txt( "bc.note", 0, SUB, TRUE, ( (long long)timeout << 40 ) ^ ( (long long)sim << 20 ) ^ win, [timeout, sim, win]() {
+		put( txt( "bc.note", 0, SUB, TRUE, ( (long long)invalid << 41 ) ^ ( (long long)timeout << 40 ) ^ ( (long long)sim << 20 ) ^ win,
+			[timeout, invalid, sim, win]() {
 			UnicodeString u;
-			if( timeout )
+			if( invalid )
+				u = L"THE BATTLE DID NOT SET UP ON THIS GAME BUILD. THIS RUN IS NOT SAVED.";
+			else if( timeout )
 				u.format( L"OUT OF TIME %d:%02d INTO THE %d:%02d BATTLE", sim / 60, sim % 60, win / 60, win % 60 );
 			else
 				u.format( L"STOPPED %d:%02d INTO THE %d:%02d BATTLE. A STOPPED RUN IS NOT SAVED.", sim / 60, sim % 60, win / 60, win % 60 );
@@ -268,7 +273,10 @@ static void drawCard( const GXBenchHudView &v )
 
 	if( !measured )
 	{
-		put( fixed( "bc.none", 13, TRUE, L"Stopped before the measured battle began, so nothing was measured." ), x0, y, withAlpha( label(), k ) );
+		if( invalid )
+			put( fixed( "bc.none.invalid", 13, TRUE, L"The armies did not all arrive, so nothing was measured." ), x0, y, withAlpha( label(), k ) );
+		else
+			put( fixed( "bc.none", 13, TRUE, L"Stopped before the measured battle began, so nothing was measured." ), x0, y, withAlpha( label(), k ) );
 		y += th( 13 );
 	}
 	else

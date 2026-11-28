@@ -3043,6 +3043,28 @@ static void gxLogicFrameCall(IDirect3DDevice8 *dev, void *ctx)
 	GxNative::TestSetLogicFrame(dev, unsigned(reinterpret_cast<uintptr_t>(ctx)));
 }
 
+// GeneralsX: when the pipeline warm-up started (W3DDisplay::warmPipelines' first call); 0 = not started.
+static UnsignedInt s_gxWarmStartMs = 0;
+
+// GeneralsX: the shell map's load no longer holds for the warm-up (LoadScreen.cpp gxWarmShellLoad), so its queue drains
+// behind the menus: say once when it has ("[GXWARM] drained", ms since the warm-up's start), whoever waited or not. Reads
+// the queue at most every 100 ms, and only from the warm-up's start to that line.
+static void gxWarmDrainedPoll(Display *display)
+{
+	static Bool s_said = FALSE;
+	static UnsignedInt s_lastMs = 0;
+	if (s_gxWarmStartMs == 0 || s_said)
+		return;
+	const UnsignedInt now = timeGetTime();
+	if (now - s_lastMs < 100)
+		return;
+	s_lastMs = now;
+	if (display->warmPipelines() != 0)
+		return;
+	s_said = TRUE;
+	fprintf(stderr, "[GXWARM] drained ms=%u\n", now - s_gxWarmStartMs);
+}
+
 void W3DDisplay::draw()
 {
 	//USE_PERF_TIMER(W3DDisplay_draw)
@@ -3132,6 +3154,8 @@ void W3DDisplay::draw()
 
 	if (TheGlobalData->m_headless)
 		return;
+
+	gxWarmDrainedPoll(this);	// GeneralsX: [GXWARM] drained
 
 	// GeneralsX: [GXGFX] frame marks (GameClient/GXGfxProbe.h). Deliberately AFTER the
 	// headless return: a -headless peer runs none of them. With GX_GFX and GX_HITCH unset each mark is one branch
@@ -4652,7 +4676,26 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 
 	}
 
-	if (!m_isBatching)
+	if (mode == DRAW_IMAGE_ALPHA_NEAREST && tex != nullptr && m_2DRender != nullptr)
+	{
+		// GeneralsX: this one draw samples with the point filter (pixel art magnified by a whole number, every texel a crisp
+		// block). The texture is bound and applied FIRST, so the bind inside Render() finds it unchanged and does not re-apply
+		// its own (bilinear) filter over the sampler state set here; the quad renders on its own, batching or not; then the
+		// texture's OWN filter is re-applied, so the atlas it shares with other sprites is bilinear again for the next caller.
+		// The TextureClass is never modified, and there is no exit between the point state and the restore.
+		DX8Wrapper::Set_Texture(0, tex);
+		DX8Wrapper::Apply_Render_State_Changes();
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MINFILTER, D3DTEXF_POINT);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MAGFILTER, D3DTEXF_POINT);
+		if (m_isBatching)
+			onFlush();
+		else
+			m_2DRender->Render();
+		tex->Get_Filter().Apply(0);
+		if (!m_isBatching)
+			m_2DRender->Enable_Grayscale(false);
+	}
+	else if (!m_isBatching)
 	{
 		m_2DRender->Render();
 		m_2DRender->Enable_Grayscale(false);
@@ -4966,7 +5009,11 @@ UnsignedInt W3DDisplay::warmPipelines()
 	if (s_off != nullptr && strcmp(s_off, "0") == 0)
 		return 0;
 	static WarmFn s_warm = (WarmFn)dlsym(RTLD_DEFAULT, "GXDXVK_WarmPipelines");
-	return s_warm != nullptr ? s_warm() : 0;
+	if (s_warm == nullptr)
+		return 0;
+	if (s_gxWarmStartMs == 0)
+		s_gxWarmStartMs = timeGetTime() | 1;
+	return s_warm();
 #endif
 }
 
@@ -4979,6 +5026,18 @@ void W3DDisplay::preloadTextureAssets( AsciiString texture )
 		theTexture->Release_Ref();//release reference
 	}
 
+}
+
+// GeneralsX: drawImage's own lookup (one mip level; a raw-texture image owns its texture), so the texture this creates is the
+// one the first draw would have loaded from disk. The asset manager's cache keeps it, as it keeps every drawn texture.
+void W3DDisplay::gxWarmImageTexture( const Image *image )
+{
+	if( m_assetManager == nullptr || image == nullptr || BitIsSet( image->getStatus(), IMAGE_STATUS_RAW_TEXTURE )
+		|| image->getFilename().isEmpty() )
+		return;
+	TextureClass *tex = m_assetManager->Get_Texture( image->getFilename().str(), MIP_LEVELS_1 );
+	if( tex != nullptr )
+		tex->Release_Ref();
 }
 
 //-------------------------------------------------------------------------------------------------

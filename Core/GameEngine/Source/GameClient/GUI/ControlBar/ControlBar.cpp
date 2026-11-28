@@ -3565,6 +3565,42 @@ void ControlBar::showRallyPoint(const Coord3D* loc)
 	}
 }
 
+// GeneralsX: the first frame of a match drew its HUD art straight from disk: 21-23 ms of its 73 ms draw went to first-use
+// texture loads (Mini, 4 of 4 sampled starts). GameLogic::startNewGame picks the local
+// player's scheme after the load screen is gone but while the map is still loading, so the textures of that scheme and of the
+// images of every window not hidden (what winRepaint draws) load there, through drawImage's own lookup. A hidden window's
+// subtree is skipped: walking it too loaded the main menu's art and the disconnect dialog's 2048x2048 page, 90 ms for 10
+// textures no first frame draws (they load when shown, as before). A texture already cached costs one hash lookup.
+static void gxWarmWindowImages( GameWindow *window, Int &windows )
+{
+	for( ; window != nullptr; window = window->winGetNext() )
+	{
+		if( window->winIsHidden() )
+			continue;
+		++windows;
+		for( Int i = 0; i < MAX_DRAW_DATA; ++i )
+		{
+			TheDisplay->gxWarmImageTexture( window->winGetEnabledImage( i ) );
+			TheDisplay->gxWarmImageTexture( window->winGetDisabledImage( i ) );
+			TheDisplay->gxWarmImageTexture( window->winGetHiliteImage( i ) );
+		}
+		gxWarmWindowImages( window->winGetChild(), windows );
+	}
+}
+
+static void gxWarmFirstFrame( ControlBarSchemeManager *schemes )
+{
+	if( TheGlobalData->m_headless || TheDisplay == nullptr || TheWindowManager == nullptr || TheGameLogic == nullptr
+		|| !TheGameLogic->isLoadingMap() || TheGameLogic->isInShellGame() )
+		return;
+	const UnsignedInt start = timeGetTime();
+	Int windows = 0;
+	gxWarmWindowImages( TheWindowManager->winGetWindowList(), windows );
+	if( schemes != nullptr )
+		schemes->gxWarmCurrentScheme();
+	fprintf( stderr, "[GXWARM] first-frame windows=%d ms=%u\n", windows, timeGetTime() - start );
+}
+
 // ------------------------------------------------------------------------------------------------
 /** Show a rally point marker at the world location specified.  If no location is specified
 	* any marker that we might have visible is hidden */
@@ -3612,6 +3648,7 @@ void ControlBar::setControlBarSchemeByPlayer(Player *p)
 		}
 	}
 	switchControlBarStage(CONTROL_BAR_STAGE_DEFAULT);
+	gxWarmFirstFrame( m_controlBarSchemeManager );	// GeneralsX: once the scheme and its context have set the windows' images
 }
 
 void ControlBar::setControlBarSchemeByPlayerTemplate( const PlayerTemplate *pt)

@@ -38,7 +38,10 @@
 //   carrier through its real module when they have one (its countdown restarts). Without one it comes in from OFF THE
 //   MAP: a hidden launcher at the map edge farthest from the target fires the carrier's own
 //   missiles, one per shot of its OCL, at the weapon's own scatter pattern around the target, owned by the player (kills
-//   are theirs: the launcher outlives the flight), with a marker on every aim point until its missile lands.
+//   are theirs: the launcher outlives the flight), with a marker on every aim point until its missile lands. The Scud
+//   Storm's (its OCL attacks with the building's weapon) ripples as the real one does: the launcher
+//   fires a real copy of that weapon by its own PreAttackDelay, DelayBetweenShots and random ScatterTarget order
+//   (gxPowerVolleysUpdate); a silo's single missile leaves at once, as the silo's does.
 // * The particle cannons (a beam the building drives) fire only through the player's OWN building, through its real
 //   module, and are refused when they have none.
 //   Its Spawned-list row tracks nothing: the missiles or the beam come later and belong to the building (their producer),
@@ -57,6 +60,7 @@
 #include <vector>
 
 class Player;
+class Snapshot;
 class SpecialPowerTemplate;
 class ThingTemplate;
 struct Coord3D;
@@ -102,18 +106,37 @@ const GXPowerShot &gxLastPowerShot();
 void gxPowerLevels( const SpecialPowerTemplate *sp, const ThingTemplate *carrier, std::vector<ScienceType> &out );
 
 /// One building template that carries a power the palette can fire, per (side, power): the first in ThingFactory
-/// order that is not a cinematic, Boss or Generals' Challenge copy. The Powers tab lists every general's from this.
+/// order that is not a cinematic, Boss or Generals' Challenge copy - or, when preferred is given, the first it says yes
+/// for if the first does not (the Powers tab: the one a dozer builds). The Powers tab lists every general's from this.
 struct GXPowerCarrier
 {
 	AsciiString side;											///< the template's side ("AmericaAirForceGeneral", "GLA" ...)
 	const SpecialPowerTemplate *power;
 	const ThingTemplate *carrier;
 };
-void gxPowerCarriers( std::vector<GXPowerCarrier> &out );
+void gxPowerCarriers( std::vector<GXPowerCarrier> &out, Bool (*preferred)( const ThingTemplate * ) = nullptr );
 
-/// The off-map shot's markers: kept up to date once per logic frame, and dropped at a match's end.
+/// The off-map Scud Storms' volleys (simulation): each fires its next missile when its weapon is ready, once per logic
+/// frame on every peer, after the frame's orders. Saved in CHUNK_GXCheatPower (TheGXCheatPowerState).
+void gxPowerVolleysUpdate( void );
+extern Snapshot *TheGXCheatPowerState;
+
+/// The off-map shot's markers: kept up to date once per logic frame, and dropped at a match's end - with the volleys.
 void gxPowerMarkersUpdate( void );
 void gxPowerMarkersReset( void );
+
+/// REVEAL STEALTH (MSG_GX_CHEAT_REVEAL_STEALTH, wh1ter0se 1e90): while a player's flag is on, every stealthed object on the map
+/// that is not that player's ally is detected, as a detector of theirs covering the whole map would detect it - the same
+/// objects StealthDetectorUpdate picks (garrisoned stealth riders too), the same detection (a disguise drops, as it does
+/// for a real detector). Detection is one status bit per object in this engine, so - as with a real detector - every
+/// other enemy of the owner sees what it detects too. Simulation state: the flags are saved in CHUNK_GXCheatPower and
+/// emptied by GameLogic::reset; a replay rebuilds them from the orders.
+/// gxSetStealthRevealed: TRUE when the flag changed (an order that changes nothing is not announced).
+Bool gxSetStealthRevealed( Player *player, Bool reveal );
+/// The whole-map detector's ping, once per logic frame on every peer after the frame's orders (it acts every
+/// GX_STEALTH_REVEAL_RATE frames; a Reveal acts at once). After Hide, detection lapses within that many frames.
+void gxStealthRevealUpdate( void );
+void gxStealthRevealReset( void );
 
 /// The side of the first template that carries sp in a way the palette can fire (a cinematic or Boss template only when
 /// nothing else does), or "" when none: the Powers tab groups icons by it ("America...", "China...", "GLA...").

@@ -202,6 +202,13 @@ Bool SpectreGunshipUpdate::initiateIntentToDoSpecialPower(const SpecialPowerTemp
 		UnsignedInt now = TheGameLogic->getFrame();
 		m_specialPowerModule->setReadyFrame( now );
    	m_initialTargetPosition.set( *targetPos );
+#if !RETAIL_COMPATIBLE_CRC
+		// GeneralsX: A gunship a script fires (the skirmish AI's, a mission's) kept its constructor's
+		// (0,0,0) here, so its gattling aim crawled from the map's (0,0) corner to the target, leaving a row of strafe smoke on
+		// the ground across the map, and its howitzer waited for the aim to arrive.
+		m_overrideTargetDestination.set( *targetPos );
+		m_gattlingTargetPosition.set( *targetPos );
+#endif
 		setLogicalStatus( GUNSHIP_STATUS_INSERTING );
 	}
 

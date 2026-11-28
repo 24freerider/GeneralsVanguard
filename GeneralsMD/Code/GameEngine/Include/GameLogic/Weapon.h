@@ -693,6 +693,11 @@ public:
 	void createLaser( const Object *sourceObj, const Object *victimObj, const Coord3D *victimPos );
 
 	const WeaponTemplate* getTemplate() const { return m_template; }
+	/// GeneralsX: the ScatterTarget points not yet fired this clip (indexes into getScatterTargetsVector), in the order
+	/// privateFireWeapon keeps them - the Debug menu's off-map Scud Storm reads which point a shot took (its markers).
+	const std::vector<Int> &gxScatterTargetsUnused() const { return m_scatterTargetsUnused; }
+	/// GeneralsX: loadPostProcess for a Weapon no WeaponSet owns (the Debug menu's off-map Scud Storm volleys, after a load).
+	void gxLoadPostProcess() { loadPostProcess(); }
 	WeaponSlotType getWeaponSlot() const { return m_wslot; }
 	AsciiString getName() const { return m_template->getName(); }
 	UnsignedInt getLastShotFrame() const { return m_lastFireFrame; }						///< frame a shot was last fired on

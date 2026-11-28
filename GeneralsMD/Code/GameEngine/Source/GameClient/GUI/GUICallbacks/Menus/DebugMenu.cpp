@@ -91,6 +91,7 @@
 #include "GameLogic/GXCheatPower.h"	// GeneralsX: which powers a player can fire from the Powers tab
 #include "GameClient/GadgetComboBox.h"	// GeneralsX: the Spawn / Powers target drop-downs
 #include "GameClient/Image.h"						// GeneralsX: the rank chevrons on the Spawn tab (TheMappedImageCollection)
+#include "GameClient/GXImageVariant.h"			// GeneralsX: which chevron set (retail / @133 / @200) the render height picks
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
@@ -248,6 +249,8 @@ static GameWindow *s_cheatTargetInfo	= nullptr;
 static GameWindow *s_entryCashAmount	= nullptr;
 static GameWindow *s_buttonSetCash		= nullptr;
 static GameWindow *s_buttonUnreveal		= nullptr;
+static GameWindow *s_buttonRevealStealth	= nullptr;
+static GameWindow *s_buttonHideStealth	= nullptr;
 static GameWindow *s_buttonForceRadar	= nullptr;
 static GameWindow *s_buttonKillPlayer	= nullptr;
 static GameWindow *s_buttonKillUnits	= nullptr;
@@ -420,7 +423,15 @@ static UnicodeString							 s_armedLabel;
 static Bool												 s_eatLeft			= FALSE;	///< swallow the rest of the click the shot took
 static Bool												 s_eatRight			= FALSE;	///< swallow the release of the cancelling right-click
 static Bool												 s_eatEscUp			= FALSE;	///< swallow the key-up of the cancelling Esc
-static Bool												 s_pressHanded	= FALSE;	///< the spectator HUD passed this left press on (DebugMenuPowerTakesPress)
+static Bool												 s_pressHanded	= FALSE;	///< the spectator HUD passed this left press on (DebugMenuTakesPress)
+// GeneralsX: Spawn's click-to-place: what the cursor's ghost will spawn, decided when Spawn was pressed - the
+// menu (and its target list) is closed by the time the click comes.
+static const ThingTemplate				*s_spawnArmed		= nullptr;
+static Int												 s_spawnArmedTarget = -1;
+static Int												 s_spawnArmedCount	= 0;
+static Int												 s_spawnArmedVet		= 0;
+static UnsignedInt								 s_spawnArmedSelection = 0;	///< InGameUI's selection revision when it armed
+static UnicodeString							 s_spawnArmedLabel;
 
 // Spawned tab (GeneralsX, wh1ter0se ec4a): the match's cheat ledger (Common/GXCheatPalette.h), live.
 static GameWindow *s_listSpawned						= nullptr;
@@ -433,6 +444,8 @@ static std::vector<UnicodeString>	s_spawnedRowText;		///< what the rows say now,
 
 // Players tab - a grid of labels, because CodeGuiListbox hard-codes one column.
 static GameWindow *s_plCell[ DBG_PL_COLS ][ DBG_PL_ROWS ] = { { nullptr } };
+static Bool s_plColDirty[ DBG_PL_COLS ] = { FALSE };		///< a cell's text changed: refit the column's face (debugPlayersFitColumns)
+static Int s_plPointSize = 0;														///< the table's own face, what a column steps down from
 static Int				 s_plRowsShown												= 0;
 static GameWindow *s_plRefusal													= nullptr;	///< over the first row, shown only while the table is withheld
 // Rows that fit, then scroll: s_plVisible is however many fit the pane (worked out when the tab is built); the rest scroll
@@ -1673,13 +1686,10 @@ static const WideChar *cheatTargetInactiveWord( const Player *p )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** Open a cheat order and append argument 0, the target player index.
-	*
-	* One place owns the argument-0 contract so a new cheat cannot get it wrong. Returns null and
-	* explains itself in the result line if the order may not be sent; the caller then appends the
-	* rest of ITS arguments, in the exact order and count the handler checks with gxCheatArgsOk(). */
+/** May a cheat order of this type be sent now, and at which target player? FALSE explains itself in the result line.
+	* Spawn's click-to-place asks this when it arms (the menu still open: its target list is the answer) and sends later. */
 //-------------------------------------------------------------------------------------------------
-static GameMessage *beginCheatOrder( GameMessage::Type type, Int &targetOut )
+static Bool cheatOrderTarget( GameMessage::Type type, Int &targetOut )
 {
 	targetOut = -1;
 
@@ -1689,14 +1699,14 @@ static GameMessage *beginCheatOrder( GameMessage::Type type, Int &targetOut )
 		UnicodeString msg;
 		msg.format( L"Refused: %s.", refusal );
 		setCheatResult( msg );
-		return nullptr;
+		return FALSE;
 	}
 
 	const Int target = selectedCheatTarget();
 	if( target <= 0 )
 	{
 		setCheatResult( L"Pick a target player first." );
-		return nullptr;
+		return FALSE;
 	}
 	// GeneralsX: An observer or a defeated player aims at nobody by default (refreshCheatTargets): with no row picked,
 	// the fallback to themselves would make Spawn civilians they never asked for.
@@ -1708,7 +1718,7 @@ static GameMessage *beginCheatOrder( GameMessage::Type type, Int &targetOut )
 		if( sel < 0 && local != nullptr && !local->isPlayerActive() )
 		{
 			setCheatResult( L"Pick a target player on the Cheats tab first." );
-			return nullptr;
+			return FALSE;
 		}
 	}
 
@@ -1723,7 +1733,7 @@ static GameMessage *beginCheatOrder( GameMessage::Type type, Int &targetOut )
 			refused.format( L"Refused: %s is observing - observers share one player and cannot own units. Pick a player on the Cheats tab.",
 											cheatTargetName( target ).str() );
 			setCheatResult( refused );
-			return nullptr;
+			return FALSE;
 		}
 	}
 	if( type != GameMessage::MSG_GX_CHEAT_REVEAL_MAP && type != GameMessage::MSG_GX_CHEAT_SPAWN_UNIT )
@@ -1736,16 +1746,31 @@ static GameMessage *beginCheatOrder( GameMessage::Type type, Int &targetOut )
 											cheatTargetName( target ).str(), inactive,
 											( p != nullptr && !p->isPlayerObserver() ) ? L" and Spawn (as civilians)" : L"" );
 			setCheatResult( refused );
-			return nullptr;
+			return FALSE;
 		}
 	}
+	targetOut = target;
+	return TRUE;
+}
 
+//-------------------------------------------------------------------------------------------------
+/** Open a cheat order and append argument 0, the target player index.
+	*
+	* One place owns the argument-0 contract so a new cheat cannot get it wrong. Returns null and
+	* explains itself in the result line if the order may not be sent; the caller then appends the
+	* rest of ITS arguments, in the exact order and count the handler checks with gxCheatArgsOk(). */
+//-------------------------------------------------------------------------------------------------
+static GameMessage *beginCheatOrder( GameMessage::Type type, Int &targetOut )
+{
+	if( !cheatOrderTarget( type, targetOut ) )
+		return nullptr;
 	GameMessage *msg = TheMessageStream->appendMessage( type );
 	if( msg == nullptr )
+	{
+		targetOut = -1;
 		return nullptr;
-
-	msg->appendIntegerArgument( target );
-	targetOut = target;
+	}
+	msg->appendIntegerArgument( targetOut );
 	return msg;
 }
 
@@ -1840,6 +1865,25 @@ static void gxRevealMap( Bool reveal )
 
 	DEBUG_LOG(( "DebugMenu: sent REVEAL_MAP %d for player %d", (Int)reveal, target ));
 	setCheatOrderSent( reveal ? L"reveal map" : L"re-shroud map", target );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Reveal stealth / Hide stealth for the TARGET player (MSG_GX_CHEAT_REVEAL_STEALTH; GameLogic/GXCheatPower.h).
+	* Two explicit buttons for gxRevealMap's reason: the flag lives in the simulation and two idempotent orders cannot
+	* drift. A defeated or observing target is refused (beginCheatOrder), as the simulation refuses it: an observer
+	* already sees every stealthed unit. */
+//-------------------------------------------------------------------------------------------------
+static void gxRevealStealth( Bool reveal )
+{
+	Int target = -1;
+	GameMessage *msg = beginCheatOrder( GameMessage::MSG_GX_CHEAT_REVEAL_STEALTH, target );
+	if( msg == nullptr )
+		return;
+
+	msg->appendBooleanArgument( reveal );
+
+	DEBUG_LOG(( "DebugMenu: sent REVEAL_STEALTH %d for player %d", (Int)reveal, target ));
+	setCheatOrderSent( reveal ? L"reveal stealth" : L"hide stealth", target );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2035,6 +2079,22 @@ static void refreshSpawnCountLabel( void )
 }
 
 //-------------------------------------------------------------------------------------------------
+/** The Veterancy slot's own draw: its enabled image (the rank chevrons refreshSpawnVetLabel set) over the whole window with
+	* DRAW_IMAGE_ALPHA_NEAREST - the point filter, so a whole-number magnification of the pixel art keeps every texel a crisp
+	* block. The default window draw samples bilinear, which is the blur the stretched chevrons had. */
+//-------------------------------------------------------------------------------------------------
+static void spawnVetChevronDraw( GameWindow *window, WinInstanceData *instData )
+{
+	const Image *image = window->winGetEnabledImage( 0 );
+	if( image == nullptr || TheDisplay == nullptr )
+		return;
+	Int x = 0, y = 0, w = 0, h = 0;
+	window->winGetScreenPosition( &x, &y );
+	window->winGetSize( &w, &h );
+	TheDisplay->drawImage( image, x, y, x + w, y + h, 0xFFFFFFFF, Display::DRAW_IMAGE_ALPHA_NEAREST );
+}
+
+//-------------------------------------------------------------------------------------------------
 static void refreshSpawnVetLabel( void )
 {
 	if( s_spawnVetValue == nullptr )
@@ -2046,8 +2106,11 @@ static void refreshSpawnVetLabel( void )
 	const Bool inRange = ( s_spawnVet >= (Int)LEVEL_FIRST && s_spawnVet <= (Int)LEVEL_LAST );
 	const char *name = inRange ? TheVeterancyNames[ s_spawnVet ] : "?";
 
-	// The chevrons the game draws over a unit of that rank (Drawable::s_veterancyImage reads the same names): none for
-	// Regular (level 0), one to three for Veteran / Elite / Heroic. The name stays as the tooltip.
+	// The chevrons the game draws over a unit of that rank (Drawable::drawVeterancy): none for Regular (level 0), one to three
+	// for Veteran / Elite / Heroic. The name stays as the tooltip. The SAME art as the world: above 1080p the
+	// hand-drawn SCVeterN@133 / @200 set (!GXUIHD.big), picked by the render height with the pips' rule (GXImageVariant.h) and
+	// only when all three ranks are present; retail's 5-wide atlas sprite otherwise.
+	//
 	UnicodeString tip;
 	tip.format( L"%S - the rank the spawned units start with", name );
 	if( s_spawnVetValue->winGetInstanceData() != nullptr )
@@ -2055,8 +2118,23 @@ static void refreshSpawnVetLabel( void )
 	const Image *image = nullptr;
 	if( inRange && s_spawnVet > 0 && TheMappedImageCollection != nullptr )
 	{
+		Bool present[GX_PIP_VARIANTS];
+		for( Int v = 0; v < GX_PIP_VARIANTS; ++v )
+		{
+			present[v] = TRUE;
+			for( Int lv = 1; lv <= (Int)LEVEL_LAST && present[v]; ++lv )
+			{
+				AsciiString hdName;
+				hdName.format( "SCVeter%d@%d", lv, GX_PIP_VARIANT_PCT[v] );
+				present[v] = TheMappedImageCollection->findImageByName( hdName ) != nullptr;
+			}
+		}
+		const Int variant = gxPickPipVariant( gxPipPickHeight(), present );
 		AsciiString imageName;
-		imageName.format( "SCVeter%d", s_spawnVet );
+		if( variant >= 0 )
+			imageName.format( "SCVeter%d@%d", s_spawnVet, GX_PIP_VARIANT_PCT[variant] );
+		else
+			imageName.format( "SCVeter%d", s_spawnVet );
 		image = TheMappedImageCollection->findImageByName( imageName );
 	}
 	if( image == nullptr )
@@ -2064,14 +2142,26 @@ static void refreshSpawnVetLabel( void )
 		s_spawnVetValue->winHide( TRUE );
 		return;
 	}
-	// Its own aspect, as tall as the slot allows, centred between the arrows.
-	Int h = s_spawnVetSlotH, w = s_spawnVetSlotW;
-	if( image->getImageHeight() > 0 )
-		w = ( h * image->getImageWidth() ) / image->getImageHeight();
-	if( w > s_spawnVetSlotW )
+	// Magnified by the largest WHOLE number that fits the slot (3x for retail's 5x11 at 1080p, 4x for the 7x15 at 1440p) and drawn
+	// by spawnVetChevronDraw with the point filter, so every texel is a crisp block: the window IS the art's size times the scale,
+	// and nothing is resampled at a fractional ratio - stretching the 5x11 to the slot's height was the blur. Shrunk, aspect
+	// kept, only if the slot is smaller than the art; centred between the arrows (27/11: 1:1 read as a tiny mark).
+	Int w = image->getImageWidth(), h = image->getImageHeight();
+	if( w > 0 && h > 0 )
 	{
+		const Int scale = CodeGuiAtLeast( std::min( s_spawnVetSlotW / w, s_spawnVetSlotH / h ), 1 );
+		w *= scale;
+		h *= scale;
+	}
+	if( h > s_spawnVetSlotH && h > 0 )
+	{
+		w = ( s_spawnVetSlotH * w ) / h;
+		h = s_spawnVetSlotH;
+	}
+	if( w > s_spawnVetSlotW && w > 0 )
+	{
+		h = ( s_spawnVetSlotW * h ) / w;
 		w = s_spawnVetSlotW;
-		h = ( image->getImageWidth() > 0 ) ? ( w * image->getImageHeight() ) / image->getImageWidth() : h;
 	}
 	s_spawnVetValue->winSetSize( CodeGuiAtLeast( w, 1 ), CodeGuiAtLeast( h, 1 ) );
 	s_spawnVetValue->winSetPosition( s_spawnVetSlotX + ( s_spawnVetSlotW - w ) / 2, s_spawnVetSlotY + ( s_spawnVetSlotH - h ) / 2 );
@@ -2238,8 +2328,10 @@ static Int spawnCount( void )
 	return s_spawnCountSteps[ s_spawnCountIdx ];
 }
 
+#if defined(GX_TEST_INSTRUMENTS)
 //-------------------------------------------------------------------------------------------------
-/** Spawn N of the picked template on the TARGET player's default team, at the camera look-at point.
+/** TEST INSTRUMENT (GX_TEST_POWERPAL spawn=): spawn N of the picked template at the camera look-at point, with no click -
+	* what the Spawn button did before it became click-to-place (armSpawn), on the TARGET player's default team.
 	* The template id and position are resolved here and sent on the wire: there is no string argument type,
 	* and reading the view in the handler would desync. Count and veterancy are optional trailing arguments, always
 	* both appended in this order (the handler reads each only when present, so sending one alone is not expressible). */
@@ -2278,6 +2370,7 @@ static void gxSpawnUnit( void )
 							 neutral ? L" as civilians (Neutral)" : L"" );
 	setCheatOrderSent( what.str(), target );
 }
+#endif
 
 //-------------------------------------------------------------------------------------------------
 /** Remove objects the target player owns. The handler's sentinels (templateID <= 0 = every type, count <= 0 = all)
@@ -2423,6 +2516,20 @@ static void buildPowerGenerals( void )
 	}
 }
 
+/// Does a dozer build it (a DOZER_CONSTRUCT command button names it)? Of two templates of one general that carry the same
+/// power, the Powers tab's row uses that one: the player's own building is of it (FOLLOWUP_debug-powers-laser-cannon-0991:
+/// the Laser general's Lazr_AmericaLaserCannonUplink is built by nobody, its dozer builds Lazr_AmericaParticleCannonUplink).
+Bool DebugMenuDozerBuilds( const ThingTemplate *t )
+{
+	if( t == nullptr || TheControlBar == nullptr )
+		return FALSE;
+	for( const CommandButton *b = TheControlBar->getCommandButtons(); b != nullptr; b = b->getNext() )
+		if( b->getCommandType() == GUI_COMMAND_DOZER_CONSTRUCT && b->getThingTemplate() != nullptr
+				&& b->getThingTemplate()->isEquivalentTo( t ) )
+			return TRUE;
+	return FALSE;
+}
+
 static void buildPowerCatalog( void )
 {
 	s_powerCatalog.clear();
@@ -2433,7 +2540,7 @@ static void buildPowerCatalog( void )
 
 	// Which building carries which power for which general: the simulation's own walk (GameLogic/GXCheatPower.h).
 	std::vector<GXPowerCarrier> carriers;
-	gxPowerCarriers( carriers );
+	gxPowerCarriers( carriers, DebugMenuDozerBuilds );
 
 	for( Int g = 0; g < (Int)s_powerGenerals.size(); ++g )
 	{
@@ -2819,9 +2926,26 @@ static void disarmPower( Bool clearCursor )
 	s_armedAs = -1;
 }
 
+/// Spawn's ghost off the cursor (clearGhost: and out of InGameUI's placement, when it is still ours).
+static void disarmSpawn( Bool clearGhost )
+{
+	if( clearGhost && s_spawnArmed != nullptr && TheInGameUI != nullptr && TheInGameUI->gxIsPlacingFree()
+			&& TheInGameUI->getPendingPlaceType() == s_spawnArmed )
+		TheInGameUI->placeBuildAvailable( nullptr, nullptr );
+	s_spawnArmed = nullptr;
+	s_spawnArmedTarget = -1;
+}
+
+/// Whatever the Debug menu holds the cursor for - a power or Spawn - is off.
+static void disarmCursor( Bool clear )
+{
+	disarmPower( clear );
+	disarmSpawn( clear );
+}
+
 static void debugPowerForget( void )
 {
-	disarmPower( FALSE );
+	disarmCursor( FALSE );
 	s_eatLeft = FALSE;
 	s_eatRight = FALSE;
 	s_eatEscUp = FALSE;
@@ -2862,6 +2986,7 @@ static void armPower( Int row, Int level )
 	else
 		s_armedLabel.format( L"%s (%s)", e.label.str(), e.general.str() );
 
+	disarmSpawn( TRUE );
 	DebugMenuClose();
 	TheInGameUI->gxSetFreeAimCommand( e.button );	// no selected unit carries it: the decal is the power's own radius
 	TheInGameUI->setGUICommand( e.button );		// the power's own cursor and radius decal
@@ -2899,6 +3024,85 @@ static void firePowerAt( const Coord3D &where )
 	powerNotice( line );
 }
 
+/// Spawn: the menu closes and the cursor carries the picked unit's ghost - InGameUI's own
+/// build-placement ghost, untinted (gxPlaceFree: no builder to check legality against) - until a click on the map spawns the
+/// count there (the translator below), or Esc / right-click cancel. The order, target, count and rank are fixed now.
+static void armSpawn( void )
+{
+	const ThingTemplate *tmpl = spawnPickedTemplate();
+	Int target = -1;
+	if( tmpl == nullptr || TheInGameUI == nullptr || TheTacticalView == nullptr
+			|| !cheatOrderTarget( GameMessage::MSG_GX_CHEAT_SPAWN_UNIT, target ) )
+		return;
+	disarmCursor( TRUE );
+	TheInGameUI->setGUICommand( nullptr );		// a command the player had pending would own the next press (spawnHeld)
+	s_spawnArmed = tmpl;
+	s_spawnArmedTarget = target;
+	s_spawnArmedCount = spawnCount();
+	s_spawnArmedVet = s_spawnVet;
+	s_spawnArmedSelection = TheInGameUI->getSelectionRevision();
+	const Bool neutral = ThePlayerList != nullptr && GameLogic::gxSpawnGoesNeutral( ThePlayerList->getNthPlayer( target ) );
+	UnicodeString name = tmpl->getDisplayName();
+	if( name.isEmpty() || name.startsWithNoCase( L"MISSING:" ) )
+		name.translate( tmpl->getName() );
+	s_spawnArmedLabel.format( L"%d x %s for %s%s", s_spawnArmedCount, name.str(), cheatTargetName( target ).str(),
+		neutral ? L" (as civilians)" : L"" );
+
+	DebugMenuClose();
+	TheInGameUI->gxPlaceFree( tmpl );
+
+	UnicodeString line;
+	line.format( L"Spawn %s: click the map to place them. Esc or right-click cancels, Shift keeps it armed.", s_spawnArmedLabel.str() );
+	powerNotice( line );
+}
+
+static void spawnAt( const Coord3D &where )
+{
+	if( const WideChar *refusal = debugSyncedCheatsRefusal() )
+	{
+		UnicodeString msg;
+		msg.format( L"Refused: %s.", refusal );
+		powerNotice( msg );
+		return;
+	}
+	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_GX_CHEAT_SPAWN_UNIT );
+	if( msg == nullptr )
+		return;
+	msg->appendIntegerArgument( s_spawnArmedTarget );
+	msg->appendIntegerArgument( (Int)s_spawnArmed->getTemplateID() );
+	msg->appendLocationArgument( where );
+	msg->appendIntegerArgument( s_spawnArmedCount );
+	msg->appendIntegerArgument( s_spawnArmedVet );
+	DEBUG_LOG(( "DebugMenu: sent SPAWN_UNIT template %d x%d vet %d at %.1f,%.1f for player %d (placed)",
+		(Int)s_spawnArmed->getTemplateID(), s_spawnArmedCount, s_spawnArmedVet, where.x, where.y, s_spawnArmedTarget ));
+#if defined(GX_TEST_INSTRUMENTS)
+	fprintf( stderr, "[GXPOWERPAL] frame %u spawn placed at %.0f,%.0f: %s x%d for player %d\n",
+		TheGameLogic != nullptr ? (unsigned)TheGameLogic->getFrame() : 0u, where.x, where.y, s_spawnArmed->getName().str(),
+		s_spawnArmedCount, s_spawnArmedTarget );
+	fflush( stderr );
+#endif
+	UnicodeString line;
+	line.format( L"Sent: spawn %s. Lands in a few frames.", s_spawnArmedLabel.str() );
+	powerNotice( line );
+}
+
+/// Does the Debug menu still hold the cursor (InGameUI may have moved on: a command bar button, a building to place)?
+static Bool powerHeld( void )
+{
+	return s_armedPower != nullptr && s_armedButton != nullptr && TheInGameUI != nullptr && TheInGameUI->getGUICommand() == s_armedButton;
+}
+
+/// ...and Spawn's: its placement, with no GUI command over it (Place Beacon's hotkey sets one and leaves the placement: the
+/// next press is the beacon's), and the selection as it was when it armed (a selection hotkey only
+/// clears the GUI command, ControlBar::onDrawableSelected, and leaves a builderless placement).
+/// A revision, not the change's frame: in a paused match two changes share one logic frame.
+static Bool spawnHeld( void )
+{
+	return s_spawnArmed != nullptr && TheInGameUI != nullptr && TheInGameUI->gxIsPlacingFree()
+		&& TheInGameUI->getPendingPlaceType() == s_spawnArmed && TheInGameUI->getGUICommand() == nullptr
+		&& TheInGameUI->getSelectionRevision() == s_spawnArmedSelection;
+}
+
 /// The map side of the Powers tab: after the windows (a click on the command bar or a menu is theirs), before the meta
 /// map (ESC is ours while armed, not the options menu). Passes everything through while nothing is armed.
 class GXPowerPaletteTranslator : public GameMessageTranslator
@@ -2916,15 +3120,16 @@ public:
 		const Bool escKey = ( t == GameMessage::MSG_RAW_KEY_DOWN || t == GameMessage::MSG_RAW_KEY_UP ) && msg->getArgument( 0 )->integer == KEY_ESC;
 		if( escKey && t == GameMessage::MSG_RAW_KEY_DOWN && ( msg->getArgument( 1 )->integer & KEY_STATE_AUTOREPEAT ) == 0 )
 			s_eatEscUp = FALSE;
-		// A press the spectator HUD handed on (DebugMenuPowerTakesPress) is ours whatever happened since: an Esc or a right-click
+		// A press the spectator HUD handed on (DebugMenuTakesPress) is ours whatever happened since: an Esc or a right-click
 		// earlier in this batch may have cancelled the shot, and passed on it would begin a selection drag whose release the HUD
 		// has already drained.
 		const Bool press = t == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN || t == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK;
 		const Bool handed = press && s_pressHanded;
 		if( press )
 			s_pressHanded = FALSE;
+		const Bool armed = s_armedPower != nullptr || s_spawnArmed != nullptr;
 		const Bool leftFamily = t == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP
-			|| ( s_armedPower == nullptr && t == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK )
+			|| ( !armed && t == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK )
 			|| t == GameMessage::MSG_RAW_MOUSE_LEFT_DRAG || t == GameMessage::MSG_MOUSE_LEFT_CLICK || t == GameMessage::MSG_MOUSE_LEFT_DOUBLE_CLICK;
 		if( s_eatLeft && leftFamily )
 		{
@@ -2944,7 +3149,7 @@ public:
 			s_eatEscUp = FALSE;
 			return DESTROY_MESSAGE;
 		}
-		if( s_armedPower == nullptr )
+		if( !armed )
 		{
 			if( !handed )
 				return KEEP_MESSAGE;
@@ -2952,15 +3157,23 @@ public:
 			return DESTROY_MESSAGE;
 		}
 
-		// Something else took the cursor (a command bar button, a selection hotkey): the shot is off, quietly.
-		if( TheInGameUI == nullptr || TheInGameUI->getGUICommand() != s_armedButton )
+		// Something else took the cursor (a command bar button, a selection hotkey, a building to place): the shot or the
+		// spawn is off, quietly.
+		const Bool spawn = s_spawnArmed != nullptr;
+		if( spawn ? !spawnHeld() : !powerHeld() )
 		{
-			disarmPower( FALSE );
+			// The ghost goes too when its placement is still ours (a GUI command took the press); another placement or
+			// command keeps what it set.
+			if( spawn )
+				disarmSpawn( TRUE );
+			else
+				disarmPower( FALSE );
 			if( !handed )
 				return KEEP_MESSAGE;
 			s_eatLeft = TRUE;
 			return DESTROY_MESSAGE;
 		}
+		const WideChar *cancelled = spawn ? L"Spawn cancelled." : L"Power cancelled.";
 
 		switch( t )
 		{
@@ -2972,24 +3185,27 @@ public:
 				s_eatLeft = TRUE;
 				if( TheTacticalView == nullptr || !TheTacticalView->screenToTerrain( &pixel, &where ) )
 					return DESTROY_MESSAGE;
-				firePowerAt( where );
+				if( spawn )
+					spawnAt( where );
+				else
+					firePowerAt( where );
 				const Bool keep = msg->getArgumentCount() > 1 && ( msg->getArgument( 1 )->integer & KEY_STATE_SHIFT ) != 0;
 				if( !keep )
-					disarmPower( TRUE );
+					disarmCursor( TRUE );
 				return DESTROY_MESSAGE;
 			}
 			case GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN:
 			case GameMessage::MSG_RAW_MOUSE_RIGHT_DOUBLE_CLICK:
 				s_eatRight = TRUE;
-				disarmPower( TRUE );
-				powerNotice( UnicodeString( L"Power cancelled." ) );
+				disarmCursor( TRUE );
+				powerNotice( UnicodeString( cancelled ) );
 				return DESTROY_MESSAGE;
 			case GameMessage::MSG_RAW_KEY_DOWN:
 				if( msg->getArgument( 0 )->integer == KEY_ESC )
 				{
 					s_eatEscUp = TRUE;
-					disarmPower( TRUE );
-					powerNotice( UnicodeString( L"Power cancelled." ) );
+					disarmCursor( TRUE );
+					powerNotice( UnicodeString( cancelled ) );
 					return DESTROY_MESSAGE;
 				}
 				return KEEP_MESSAGE;
@@ -3009,7 +3225,7 @@ class GXPowerPaletteHintTranslator : public GameMessageTranslator
 public:
 	virtual GameMessageDisposition translateGameMessage( const GameMessage *msg ) override
 	{
-		if( !DebugMenuPowerArmed() )
+		if( !powerHeld() )		// a power's cursor only: Spawn's ghost is InGameUI's placement, with its own cursor
 			return KEEP_MESSAGE;
 		switch( msg->getType() )
 		{
@@ -3050,14 +3266,14 @@ GameMessageTranslator *gxNewPowerPaletteHintTranslator( void )
 	return MSGNEW( "GameClientSubsystem" ) GXPowerPaletteHintTranslator;
 }
 
-Bool DebugMenuPowerArmed( void )
+Bool DebugMenuHoldsCursor( void )
 {
-	return s_armedPower != nullptr && s_armedButton != nullptr && TheInGameUI != nullptr && TheInGameUI->getGUICommand() == s_armedButton;
+	return powerHeld() || spawnHeld();
 }
 
-Bool DebugMenuPowerTakesPress( void )
+Bool DebugMenuTakesPress( void )
 {
-	if( !DebugMenuPowerArmed() )
+	if( !DebugMenuHoldsCursor() )
 		return FALSE;
 	s_pressHanded = TRUE;
 	return TRUE;
@@ -3171,10 +3387,21 @@ void DebugMenuTestScript( void )
 		s_powerShownAs = -2;
 		refreshPowersTab();
 	}
+	else if( strncmp( step, "press=", 6 ) == 0 )
+	{
+		// GeneralsX: press=revealstealth|hidestealth: what a click on that Cheats-tab button sends its
+		// owner (GadgetPushButton's GBM_SELECTED), so the menu's own handler runs - the Reveal stealth picture run.
+		GameWindow *b = ( strcmp( step + 6, "revealstealth" ) == 0 ) ? s_buttonRevealStealth
+			: ( strcmp( step + 6, "hidestealth" ) == 0 ) ? s_buttonHideStealth : nullptr;
+		if( b != nullptr && b->winGetInstanceData() != nullptr )
+			TheWindowManager->winSendSystemMsg( b->winGetInstanceData()->getOwner(), GBM_SELECTED, (WindowMsgData)b, 0 );
+		fprintf( stderr, "[GXPOWERPAL] frame %u press %s: %s\n", (unsigned)TheGameLogic->getFrame(), step + 6,
+			b != nullptr ? "sent" : "no such button" );
+	}
 	else if( strcmp( step, "state" ) == 0 )
 	{
-		// GeneralsX: is a power still armed (the Esc check: armed, a real Esc, then this says armed=0)?
-		fprintf( stderr, "[GXPOWERPAL] frame %u state armed=%d\n", (unsigned)TheGameLogic->getFrame(), DebugMenuPowerArmed() ? 1 : 0 );
+		// GeneralsX: is a power (or Spawn) still armed (the Esc check: armed, a real Esc, then this says armed=0)?
+		fprintf( stderr, "[GXPOWERPAL] frame %u state armed=%d\n", (unsigned)TheGameLogic->getFrame(), DebugMenuHoldsCursor() ? 1 : 0 );
 	}
 	else if( strncmp( step, "spawn=", 6 ) == 0 )
 	{
@@ -3195,6 +3422,85 @@ void DebugMenuTestScript( void )
 			if( s_spawnCountSteps[i] <= count )
 				s_spawnCountIdx = i;
 		gxSpawnUnit();
+	}
+	else if( strncmp( step, "armspawn=", 9 ) == 0 )
+	{
+		// GeneralsX: armspawn=<template>[:<count>] - pick them, then the Spawn button's own call (armSpawn): the menu closes
+		// and the ghost rides the cursor; the driver's REAL click places them.
+		AsciiString want( step + 9 );
+		Int count = 1;
+		const char *colon = strchr( want.str(), ':' );
+		if( colon != nullptr )
+		{
+			count = atoi( colon + 1 );
+			AsciiString name;
+			for( const char *c = want.str(); c != colon; ++c )
+				name.concat( *c );
+			want = name;
+		}
+		s_spawnPick = want;
+		for( Int i = 0; i < DBG_NUM_SPAWN_COUNTS; ++i )
+			if( s_spawnCountSteps[i] <= count )
+				s_spawnCountIdx = i;
+		armSpawn();
+	}
+	else if( strncmp( step, "selsame=", 8 ) == 0 )
+	{
+		// GeneralsX: selsame=<template>: a selection change, Spawn armed, a second selection change, all
+		// in ONE logic frame - a paused match's case. stamp_held is the old frame-stamp check on
+		// that state (1 = it would have kept Spawn armed), armed is the shipping check (must be 0).
+		Drawable *pick[2] = { nullptr, nullptr };
+		const Player *me = ThePlayerList != nullptr ? ThePlayerList->getLocalPlayer() : nullptr;
+		for( Int pass = 0; pass < 2 && pick[1] == nullptr; ++pass )
+			for( Object *o = TheGameLogic->getFirstObject(); o != nullptr && pick[1] == nullptr; o = o->getNextObject() )
+				if( o->getDrawable() != nullptr && !o->isEffectivelyDead() && ( pass == 1 || o->getControllingPlayer() == me )
+						&& o->getDrawable() != pick[0] )
+					pick[ pick[0] == nullptr ? 0 : 1 ] = o->getDrawable();
+		const UnsignedInt f0 = TheGameLogic->getFrame();
+		if( pick[1] != nullptr )
+		{
+			TheInGameUI->deselectAllDrawables();
+			TheInGameUI->selectDrawable( pick[0] );
+			s_spawnPick = AsciiString( step + 8 );
+			s_spawnCountIdx = 0;
+			armSpawn();
+			const UnsignedInt stampAtArm = TheInGameUI->getFrameSelectionChanged();
+			const Int armedAtArm = DebugMenuHoldsCursor() ? 1 : 0;
+			TheInGameUI->selectDrawable( pick[1] );
+			const UnsignedInt f1 = TheGameLogic->getFrame();
+			const Int stampHeld = TheInGameUI->getFrameSelectionChanged() == stampAtArm ? 1 : 0;
+			const Int armed = DebugMenuHoldsCursor() ? 1 : 0;
+			// PASS needs the P2 state really built (one frame, Spawn armed, the old stamp unchanged) AND the shipping check off;
+			// anything else is VACUOUS (the case was not built) or FAIL (built, and Spawn stayed armed) - review batch-0992.
+			const char *verdict = ( f1 != f0 || armedAtArm != 1 || stampHeld != 1 ) ? "VACUOUS" : ( armed == 0 ? "PASS" : "FAIL" );
+			fprintf( stderr, "[GXPOWERPAL] frame %u selsame frames=%u,%u armed_at_arm=%d stamp_held=%d armed=%d verdict=%s\n",
+				(unsigned)f1, (unsigned)f0, (unsigned)f1, armedAtArm, stampHeld, armed, verdict );
+		}
+		else
+			fprintf( stderr, "[GXPOWERPAL] frame %u selsame no two drawables to select\n", (unsigned)f0 );
+	}
+	else if( strcmp( step, "spawnprobe" ) == 0 )
+	{
+		// GeneralsX: where did the last Spawned-list spawn row land? The mean position of its units still alive.
+		const GXCheatLedger &ledger = gxCheatLedger();
+		for( size_t r = ledger.rows.size(); r-- > 0; )
+		{
+			if( ledger.rows[r].kind != GX_LEDGER_SPAWN )
+				continue;
+			Int n = 0;
+			Real x = 0.0f, y = 0.0f;
+			for( Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject() )
+				if( !o->isEffectivelyDead() && gxLedgerRowHas( ledger.rows[r], (unsigned)o->getID(), (unsigned)o->getProducerID() ) )
+				{
+					++n;
+					x += o->getPosition()->x;
+					y += o->getPosition()->y;
+				}
+			fprintf( stderr, "[GXPOWERPAL] frame %u spawnprobe row=%d what=%d count=%d alive=%d mean=%.0f,%.0f\n",
+				(unsigned)TheGameLogic->getFrame(), ledger.rows[r].serial, ledger.rows[r].what, ledger.rows[r].count, n,
+				n > 0 ? x / n : 0.0f, n > 0 ? y / n : 0.0f );
+			break;
+		}
 	}
 	else if( strncmp( step, "gen=", 4 ) == 0 )
 	{
@@ -3240,7 +3546,7 @@ void DebugMenuTestScript( void )
 	if( strncmp( step, "spawn=", 6 ) == 0 && s_spawnResult != nullptr )
 		said.translate( GadgetStaticTextGetText( s_spawnResult ) );
 	fprintf( stderr, "[GXPOWERPAL] frame %u step %s%s%s%s\n", (unsigned)TheGameLogic->getFrame(), step,
-		( strncmp( step, "arm", 3 ) == 0 && s_armedPower != nullptr ) ? " - test ready: armed" : "",
+		( strncmp( step, "arm", 3 ) == 0 && ( s_armedPower != nullptr || s_spawnArmed != nullptr ) ) ? " - test ready: armed" : "",
 		said.isEmpty() ? "" : " - said: ", said.str() );
 	fflush( stderr );
 }
@@ -3570,8 +3876,51 @@ static Color debugFpsColor( Real fps )
 //-------------------------------------------------------------------------------------------------
 static void setPlayerCell( Int col, Int row, const UnicodeString &text )
 {
-	if( col >= 0 && col < DBG_PL_COLS && row >= 0 && row < DBG_PL_ROWS && s_plCell[col][row] )
-		GadgetStaticTextSetText( s_plCell[col][row], text );
+	if( col < 0 || col >= DBG_PL_COLS || row < 0 || row >= DBG_PL_ROWS || s_plCell[col][row] == nullptr
+			|| GadgetStaticTextGetText( s_plCell[col][row] ).compare( text ) == 0 )
+		return;
+	GadgetStaticTextSetText( s_plCell[col][row], text );
+	s_plColDirty[ col ] = TRUE;
+}
+
+/// A cell one row tall shows only the first line of a wrapped text - at 800x600 "Observer" for "Observer (you)", TYPE "huma",
+/// CASH without its "(+N/m)" (FOLLOWUP_0982-debug-ui-800x600 item 4). A column whose text changed takes, from the table's
+/// own face down, the face its widest shown cell needs to stay on one line - one face per column, as the loading screen
+/// does - with the row's text re-centred in that face's height.
+static void debugPlayersFitColumns( void )
+{
+	if( TheWindowManager == nullptr || s_plPointSize <= 0 )
+		return;
+	for( Int c = 0; c < DBG_PL_COLS; ++c )
+	{
+		if( !s_plColDirty[ c ] )
+			continue;
+		s_plColDirty[ c ] = FALSE;
+		GameFont *face = nullptr;
+		for( Int r = 0; r < s_plRowsShown && r < DBG_PL_ROWS; ++r )
+		{
+			GameWindow *cell = s_plCell[c][r];
+			if( cell == nullptr || GadgetStaticTextGetText( cell ).isEmpty() )
+				continue;
+			Int w = 0, h = 0;
+			cell->winGetSize( &w, &h );
+			CodeGuiFitTextWidth( cell, w - 11, s_plPointSize );
+			GameFont *f = cell->winGetFont();
+			if( f != nullptr && ( face == nullptr || f->pointSize < face->pointSize ) )
+				face = f;
+		}
+		if( face == nullptr )
+			continue;
+		const Int margin = CodeGuiAtLeast( ( s_plStep - TheWindowManager->winFontHeight( face ) ) / 2, 0 );
+		for( Int r = 0; r < DBG_PL_ROWS; ++r )
+		{
+			if( s_plCell[c][r] == nullptr )
+				continue;
+			if( s_plCell[c][r]->winGetFont() != face )
+				s_plCell[c][r]->winSetFont( face );
+			( (TextData *)s_plCell[c][r]->winGetUserData() )->topMargin = margin;
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3746,6 +4095,7 @@ static void refreshPlayersTab( void )
 			setPlayerCell( c, blank, UnicodeString::TheEmptyString );
 
 	s_plRowsShown = row;
+	debugPlayersFitColumns();
 
 	// "1-16 of 33" and the arrows, only while there is something to scroll to.
 	const Bool scrolls = ( total > s_plVisible );
@@ -4062,6 +4412,8 @@ void DebugMenuUpdate( void )
 	if( s_buttonSetCash )			s_buttonSetCash->winEnable( orders );
 	if( s_buttonReveal )			s_buttonReveal->winEnable( cheats );
 	if( s_buttonUnreveal )		s_buttonUnreveal->winEnable( cheats );
+	if( s_buttonRevealStealth )	s_buttonRevealStealth->winEnable( orders );
+	if( s_buttonHideStealth )	s_buttonHideStealth->winEnable( orders );
 	if( s_buttonKillPlayer )	s_buttonKillPlayer->winEnable( orders );
 	if( s_buttonKillUnits )		s_buttonKillUnits->winEnable( orders );
 	if( s_buttonKillAll )			s_buttonKillAll->winEnable( orders );
@@ -4520,6 +4872,8 @@ static void nullifyControls( void )
 	s_entryCashAmount			= nullptr;
 	s_buttonSetCash				= nullptr;
 	s_buttonUnreveal			= nullptr;
+	s_buttonRevealStealth	= nullptr;
+	s_buttonHideStealth		= nullptr;
 	s_buttonForceRadar		= nullptr;
 	s_buttonKillPlayer		= nullptr;
 	s_buttonKillUnits			= nullptr;
@@ -4755,6 +5109,9 @@ static void buildPlayersTab( GameWindow *pane, Int paneW )
 	// centredVertically: a name too long for its column at 800x600 wraps, and centring the wrapped block would clip both lines
 	// where the margin keeps the first one whole.
 	s_plStep = step;
+	s_plPointSize = pointSize;
+	for( Int c = 0; c < DBG_PL_COLS; ++c )
+		s_plColDirty[ c ] = TRUE;
 	s_plTableW = CodeGuiScaleX( colX[ DBG_PL_COLS - 1 ] + colW[ DBG_PL_COLS - 1 ] );
 	Int rowMargin = 0;
 	for( Int c = 0; c < DBG_PL_COLS; ++c )
@@ -4867,6 +5224,15 @@ static void buildCheatsTab( GameWindow *pane, Int paneW )
 	s_buttonKillPlayer = CodeGuiButton( pane, pad + CodeGuiScaleX( 390 ), y, CodeGuiScaleX( 140 ), btnH,
 																			"DebugMenu:ButtonKillPlayer", L"Defeat player",
 																			L"Destroy everything the target owns, handing it to a living ally first" );
+
+	// Reveal / Hide stealth under Reveal map / Re-shroud, the same widths: the two reveal pairs read as one block.
+	y += CodeGuiScaleY( 34 );
+	s_buttonRevealStealth = CodeGuiButton( pane, pad, y, CodeGuiScaleX( 120 ), btnH,
+																				 "DebugMenu:ButtonRevealStealth", L"Reveal stealth",
+																				 L"The target detects every stealthed unit and building on the map, as a detector would. Its enemies see them too" );
+	s_buttonHideStealth = CodeGuiButton( pane, pad + CodeGuiScaleX( 126 ), y, CodeGuiScaleX( 120 ), btnH,
+																			 "DebugMenu:ButtonHideStealth", L"Hide stealth",
+																			 L"Undo Reveal stealth: stealthed units hide again unless a real detector sees them" );
 
 	y += CodeGuiScaleY( 34 );
 	s_buttonKillUnits = CodeGuiButton( pane, pad, y, CodeGuiScaleX( 140 ), btnH,
@@ -4986,6 +5352,8 @@ static void buildSpawnTab( GameWindow *pane, Int paneW )
 	s_spawnVetSlotH = btnH - CodeGuiScaleY( 4 );
 	s_spawnVetValue = CodeGuiPanel( pane, s_spawnVetSlotX, s_spawnVetSlotY, s_spawnVetSlotW, s_spawnVetSlotH,
 																	nullptr, "DebugMenu:SpawnVetRank", 0 );
+	if( s_spawnVetValue != nullptr )
+		s_spawnVetValue->winSetDrawFunc( spawnVetChevronDraw );	// point-sampled whole-number magnification, see refreshSpawnVetLabel
 	s_buttonSpawnVetNext = CodeGuiButton( pane, pad + CodeGuiScaleX( 418 ), y,
 																				CodeGuiScaleX( 34 ), btnH,
 																				"DebugMenu:ButtonSpawnVetNext", L">",
@@ -5019,7 +5387,7 @@ static void buildSpawnTab( GameWindow *pane, Int paneW )
 	// back most of that. The last control still ends at 384 of the 390 available.
 	y = CodeGuiScaleY( 342 );
 	debugFitLine( debugMuted( CodeGuiLabel( pane, pad, y, innerW, lineH, nullptr,
-								L"Units appear at YOUR camera centre, spread into a ring - scroll the view to aim. "
+								L"Spawn, then click the map: the units land there, spread into a ring. Esc cancels. "
 								L"Delete ignores it.", FALSE, 12 ) ) );
 
 	y = CodeGuiScaleY( 364 );
@@ -5697,6 +6065,16 @@ static WindowMsgHandledType DebugMenuSystem( GameWindow *window, UnsignedInt msg
 				gxRevealMap( FALSE );
 				return MSG_HANDLED;
 			}
+			if( control == s_buttonRevealStealth )
+			{
+				gxRevealStealth( TRUE );
+				return MSG_HANDLED;
+			}
+			if( control == s_buttonHideStealth )
+			{
+				gxRevealStealth( FALSE );
+				return MSG_HANDLED;
+			}
 			if( control == s_buttonForceRadar )
 			{
 				toggleForceRadar();
@@ -5719,7 +6097,7 @@ static WindowMsgHandledType DebugMenuSystem( GameWindow *window, UnsignedInt msg
 			}
 			if( control == s_buttonSpawn )
 			{
-				gxSpawnUnit();
+				armSpawn();		// closes the menu: return before touching anything of it
 				return MSG_HANDLED;
 			}
 			// The three deletes differ only in which of the handler's two sentinels they use.

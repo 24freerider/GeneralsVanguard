@@ -5935,6 +5935,7 @@ static Bool isSystemMessage( const GameMessage *msg )
 			return TRUE;
 #if RTS_ZEROHOUR
 		case GameMessage::MSG_GX_CHEAT_FIRE_POWER:
+		case GameMessage::MSG_GX_CHEAT_REVEAL_STEALTH:
 			return TRUE;
 		// GeneralsX: A vote-kick start or ballot is not gameplay input either: a scripted no-input
 		// window must not eat a ballot and let the 30 s run out under it.

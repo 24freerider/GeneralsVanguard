@@ -716,6 +716,11 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 			gxCheatNotice( msg, onGxCheatFirePower(msg) );
 			break;
 		}
+		case GameMessage::MSG_GX_CHEAT_REVEAL_STEALTH:
+		{
+			gxCheatNotice( msg, onGxCheatRevealStealth(msg) );
+			break;
+		}
 #endif
 
 		case GameMessage::MSG_ENTER:
@@ -1954,6 +1959,9 @@ static void gxCheatNotice( const GameMessage *msg, bool applied )
 			what.format( L"fired %S as", sp != nullptr ? sp->getName().str() : "a power" );
 			break;
 		}
+		case GameMessage::MSG_GX_CHEAT_REVEAL_STEALTH:
+			what = msg->getArgument( 1 )->boolean ? L"revealed stealthed units to" : L"hid stealthed units again from";
+			break;
 #endif
 		default:										what = L"used a cheat on"; break;
 	}
@@ -2576,6 +2584,27 @@ bool GameLogic::onGxCheatDeleteObjects(MAYBE_UNUSED GameMessage *msg)
 }
 
 #if RTS_ZEROHOUR
+// ------------------------------------------------------------------------------------------------
+/** GeneralsX: MSG_GX_CHEAT_REVEAL_STEALTH (Int targetPlayerIndex, Bool reveal) - the Debug menu's Reveal / Hide stealth.
+	* The cheat gate and the target's refusals first (gxCheatTarget: a defeated or observing target takes it not - an
+	* observer already sees every stealthed unit), then the flag (GameLogic/GXCheatPower.h gxSetStealthRevealed). Two
+	* explicit orders, not a toggle, for Reveal map's reason: idempotent orders cannot drift. An order that changes
+	* nothing (Reveal while on, Hide while off) says it did nothing, so it is not announced. */
+// ------------------------------------------------------------------------------------------------
+bool GameLogic::onGxCheatRevealStealth(MAYBE_UNUSED GameMessage *msg)
+{
+	Player *target = gxCheatTarget( msg );
+	if( target == nullptr || gxCheatArgsOk( msg, 2 ) == FALSE || msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_BOOLEAN )
+		return false;
+	const Bool reveal = msg->getArgument( 1 )->boolean;
+	if( !gxSetStealthRevealed( target, reveal ) )
+		return false;
+	fprintf( stderr, "[GXSTEALTH] frame=%u reveal=%d player=%d from=%d\n", (unsigned)getFrame(), (int)reveal,
+		(int)target->getPlayerIndex(), (int)msg->getPlayerIndex() );
+	fflush( stderr );
+	return true;
+}
+
 // ------------------------------------------------------------------------------------------------
 /** GeneralsX: MSG_GX_CHEAT_FIRE_POWER (Int asPlayer, Int specialPowerID, Location target [, Int carrierTemplateID,
 	* Int levelWireId]) - the Debug menu's Powers tab. The cheat gate first (gxCheatSenderOk, the same as every cheat);

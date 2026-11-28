@@ -136,9 +136,137 @@ struct CollideInfo
 	Coord3D position;
 	GeometryInfo geom;
 	Real angle;
+	CollideTrigMemo *trig;	///< GeneralsX lever 2 P1a: the tested object's memo; null for callers without a PartitionData
 
-	CollideInfo(const Coord3D* p, const GeometryInfo& g, Real a) : position(*p), geom(g), angle(a) { }
+	CollideInfo(const Coord3D* p, const GeometryInfo& g, Real a, CollideTrigMemo *t = nullptr) : position(*p), geom(g), angle(a), trig(t) { }
 };
+
+#if defined(GX_TEST_INSTRUMENTS)
+// GX_COLL_CHECK=1 (test builds): lever 2 Phase 1's both-paths check. Every Cos/Sin the memo serves (hit or fill) is recomputed
+// directly and compared bit for bit, and every pair the XY early-out rejects is run through the full test, which must say false.
+// A mismatch is counted and the direct answer is used, so a CHECK run plays as the old code. Fail arms: GX_COLL_BREAK=memo flips
+// the low bit of every memo hit's Cos (seen by the checker; rarely changes a result); =stale keeps serving the previous angle's
+// values after a turn (changes results); =apart treats every in-domain pair as apart. With CHECK they must count
+// mismatches; without it the CRC must move. GX_COLL_BREAK=angle zeroes blockedBy's lazily computed otherAngle (AIUpdate.cpp).
+// Fixtures that send ordinary workloads down the fallbacks: GX_COLL_DOMAIN_XY=<n> and GX_COLL_DOMAIN_RADIUS=<n> lower the early-out's
+// coordinate and radius bounds, GX_COLL_TRIG_LIMIT=<n> the memo's angle bound. GX_COLL_FIXTURE=1 also asks isColliding about the
+// first object and each of the next 64 every 600 frames: its one caller re-checks last frame's blocked edge, a pair in contact, so
+// no workload sends it down the early-out (it reads only; the memo it may fill is not simulation state).
+// [GXCOLLCHK] on the last update of every 600 frames, cumulative.
+// GX_COLL_BREAK is a comma-separated list of exact words (memo, stale, apart, angle); GX_COLL_CHECK is on only when it is "1".
+static Bool gxCollBreakHas(const char *word)
+{
+	const char *v = getenv("GX_COLL_BREAK");
+	const size_t n = strlen(word);
+	for (const char *p = v; p != nullptr && *p != '\0'; p = strchr(p, ','), p = p != nullptr ? p + 1 : nullptr)
+		if (strncmp(p, word, n) == 0 && (p[n] == '\0' || p[n] == ','))
+			return TRUE;
+	return FALSE;
+}
+// A fixture bound may only LOWER a shipping bound: above it the rounding argument does not hold.
+static Real gxCollEnvBound(const char *name, Real shipping)
+{
+	const char *v = getenv(name);
+	const Real r = v != nullptr ? (Real)atof(v) : shipping;
+	return r >= 0.0f && r < shipping ? r : shipping;
+}
+Bool gxCollCheck() { static const Bool on = getenv("GX_COLL_CHECK") != nullptr && strcmp(getenv("GX_COLL_CHECK"), "1") == 0; return on; }
+static Bool gxCollBreakMemo() { static const Bool on = gxCollBreakHas("memo"); return on; }
+static Bool gxCollBreakStale() { static const Bool on = gxCollBreakHas("stale"); return on; }
+static Bool gxCollBreakApart() { static const Bool on = gxCollBreakHas("apart"); return on; }
+Bool gxCollBreakAngle() { static const Bool on = gxCollBreakHas("angle"); return on; }
+static UnsignedInt64 g_gxTrigHit = 0, g_gxTrigFill = 0, g_gxTrigTrans = 0, g_gxTrigOut = 0, g_gxTrigDirect = 0, g_gxTrigBad = 0;
+static UnsignedInt64 g_gxApart[2] = { 0, 0 }, g_gxApartBad = 0, g_gxCloseKept = 0, g_gxDomainOutXY = 0, g_gxDomainOutR = 0;
+static UnsignedInt64 g_gxSlice[3] = { 0, 0, 0 };	///< sphere z cases met by the CHECK's full runs: centre inside, below, above
+static UnsignedInt64 g_gxFixIsCol = 0;	///< isColliding calls made by the GX_COLL_FIXTURE fixture
+static Bool s_gxCollFull = false;	///< inside the CHECK's full re-run of an early-out
+extern UnsignedInt64 g_gxOtherAngleAt, g_gxOtherAngleUsed, g_gxOtherAngleBad;	// AIUpdate.cpp, lever 2 P1c
+static Bool gxCollFixture() { static const Bool on = getenv("GX_COLL_FIXTURE") != nullptr && strcmp(getenv("GX_COLL_FIXTURE"), "1") == 0; return on; }
+static Bool gxCollReporting() { static const Bool on = gxCollCheck() || getenv("GX_COLL_BREAK") != nullptr || gxCollFixture(); return on; }
+// final=1 is printed once, from ~PartitionManager (after the match, before exit): a passing run must show it, so a mismatch
+// counted after the last periodic line cannot go unreported.
+static void gxCollReport(UnsignedInt frame, Bool final)
+{
+	typedef unsigned long long ull;
+	fprintf(stderr, "[GXCOLLCHK] f=%u final=%d check=%d break_memo=%d break_stale=%d break_apart=%d break_angle=%d trig_hit=%llu"
+		" trig_fill=%llu trig_trans=%llu trig_out=%llu trig_direct=%llu trig_bad=%llu apart_pcl=%llu apart_iscol=%llu apart_bad=%llu"
+		" slice_in=%llu slice_below=%llu slice_above=%llu close_kept=%llu dom_xy=%llu dom_r=%llu oa_at=%llu oa_used=%llu"
+		" oa_bad=%llu fix_iscol=%llu\n",
+		frame, (int)final, (int)gxCollCheck(), (int)gxCollBreakMemo(), (int)gxCollBreakStale(), (int)gxCollBreakApart(),
+		(int)gxCollBreakAngle(),
+		(ull)g_gxTrigHit, (ull)g_gxTrigFill, (ull)g_gxTrigTrans, (ull)g_gxTrigOut, (ull)g_gxTrigDirect, (ull)g_gxTrigBad,
+		(ull)g_gxApart[1], (ull)g_gxApart[0], (ull)g_gxApartBad, (ull)g_gxSlice[0], (ull)g_gxSlice[1], (ull)g_gxSlice[2],
+		(ull)g_gxCloseKept, (ull)g_gxDomainOutXY, (ull)g_gxDomainOutR, (ull)g_gxOtherAngleAt, (ull)g_gxOtherAngleUsed,
+		(ull)g_gxOtherAngleBad, (ull)g_gxFixIsCol);
+	fflush(stderr);
+}
+#endif
+
+// GeneralsX lever 2 P1a: Cos/Sin of a->angle (neg: of -a->angle) for the box test, which takes the same four values of each
+// side's angle on every call. Cos and Sin are pure functions of the float's bits (WWMath's Horner polynomials, no FMA
+// contraction), so the memo serves the very bits the direct calls compute, and fills with those same four calls. Only finite
+// angles under 2^20 are memoised; anything else, and callers without a PartitionData, take the direct calls unchanged.
+static inline void collideTrig(const CollideInfo *a, Bool neg, Real &c, Real &s)
+{
+	CollideTrigMemo *m = a->trig;
+	const Real angle = a->angle;
+#if defined(GX_TEST_INSTRUMENTS)
+	static const Real trigLimit = gxCollEnvBound("GX_COLL_TRIG_LIMIT", 1048576.0f);
+#else
+	const Real trigLimit = 1048576.0f;
+#endif
+	if (m == nullptr || !(fabs(angle) < trigLimit))
+	{
+#if defined(GX_TEST_INSTRUMENTS)
+		++(m == nullptr ? g_gxTrigDirect : g_gxTrigOut);
+#endif
+		c = (Real)Cos(neg ? -angle : angle);
+		s = (Real)Sin(neg ? -angle : angle);
+		return;
+	}
+	UnsignedInt bits;
+	memcpy(&bits, &angle, sizeof(bits));
+#if defined(GX_TEST_INSTRUMENTS)
+	const Bool hit = m->valid && m->angleBits == bits;
+	++(hit ? g_gxTrigHit : g_gxTrigFill);
+	if (!hit && m->valid)
+		++g_gxTrigTrans;
+#endif
+#if defined(GX_TEST_INSTRUMENTS)
+	if (m->valid && m->angleBits != bits && gxCollBreakStale())
+		bits = m->angleBits;	// fail arm: serve the previous angle's values
+#endif
+	if (!m->valid || m->angleBits != bits)
+	{
+		m->c = (Real)Cos(angle);
+		m->s = (Real)Sin(angle);
+		m->cNeg = (Real)Cos(-angle);
+		m->sNeg = (Real)Sin(-angle);
+		m->angleBits = bits;
+		m->valid = true;
+	}
+	c = neg ? m->cNeg : m->c;
+	s = neg ? m->sNeg : m->s;
+#if defined(GX_TEST_INSTRUMENTS)
+	if (hit && gxCollBreakMemo())
+	{
+		UnsignedInt cb;
+		memcpy(&cb, &c, sizeof(cb));
+		cb ^= 1u;
+		memcpy(&c, &cb, sizeof(c));
+	}
+	if (gxCollCheck())
+	{
+		const Real dc = (Real)Cos(neg ? -angle : angle), ds = (Real)Sin(neg ? -angle : angle);
+		if (memcmp(&dc, &c, sizeof(c)) != 0 || memcmp(&ds, &s, sizeof(s)) != 0)
+		{
+			++g_gxTrigBad;
+			c = dc;
+			s = ds;
+		}
+	}
+#endif
+}
 
 struct CellValueProcParms
 {
@@ -398,8 +526,8 @@ static void testRotatedPointsAgainstRect(
 	Real major = a->geom.getMajorRadius();
 	Real minor = (a->geom.getGeomType() == GEOMETRY_SPHERE) ? a->geom.getMajorRadius() : a->geom.getMinorRadius();
 
-	Real c = (Real)Cos(-a->angle);
-	Real s = (Real)Sin(-a->angle);
+	Real c, s;
+	collideTrig(a, TRUE, c, s);	// Cos(-a->angle), Sin(-a->angle)
 
 	for (Int i = 0; i < 4; ++i, ++pts)
 	{
@@ -432,8 +560,8 @@ static void rectToFourPoints(
 	Coord2D pts[]
 )
 {
-	Real c = (Real)Cos(a->angle);
-	Real s = (Real)Sin(a->angle);
+	Real c, s;
+	collideTrig(a, FALSE, c, s);	// Cos(a->angle), Sin(a->angle)
 
 	Real exc = a->geom.getMajorRadius()*c;
 	Real eyc = a->geom.getMinorRadius()*c;
@@ -592,6 +720,10 @@ inline Bool z_collideTest_Sphere_Nonsphere(CollideTestProc xyproc, const Collide
 	// case 1: center of sphere is within the nonsphere z-space.
 	if (a->position.z >= b->position.z && a->position.z <= b->position.z + b->geom.getMaxHeightAbovePosition())
 	{
+#if defined(GX_TEST_INSTRUMENTS)
+		if (s_gxCollFull)
+			++g_gxSlice[0];
+#endif
 		if (xyproc(a, b, cinfo))
 		{
 			// a side-to-side collision; just need to adjust the z-coord of collideLoc
@@ -611,6 +743,10 @@ inline Bool z_collideTest_Sphere_Nonsphere(CollideTestProc xyproc, const Collide
 	Real b_bot = b->position.z;
 	if (a->position.z < b_bot && a->position.z + a->geom.getMajorRadius() >= b_bot)
 	{
+#if defined(GX_TEST_INSTRUMENTS)
+		if (s_gxCollFull)
+			++g_gxSlice[1];
+#endif
 		// find the radius of the slice of the sphere that is at b_bot
 		CollideInfo amod = *a;
 		amod.position.z = b_bot;
@@ -630,6 +766,10 @@ inline Bool z_collideTest_Sphere_Nonsphere(CollideTestProc xyproc, const Collide
 	Real b_top = b->position.z + b->geom.getMaxHeightAbovePosition();
 	if (a->position.z > b_top && a->position.z - a->geom.getMajorRadius() <= b_top)
 	{
+#if defined(GX_TEST_INSTRUMENTS)
+		if (s_gxCollFull)
+			++g_gxSlice[2];
+#endif
 		CollideInfo amod = *a;
 		amod.position.z = b_top;
 		amod.geom.setMajorRadius((Real)sqrtf(sqr(a->geom.getMajorRadius()) - sqr(a->position.z - b_top)));
@@ -664,6 +804,10 @@ inline Bool z_collideTest_Nonsphere_Nonsphere(CollideTestProc xyproc, const Coll
 	if (minRadius>r) minRadius = r;
 
 	Bool closeEnough = sqr(minRadius) > dSqr;
+#if defined(GX_TEST_INSTRUMENTS)
+	if (closeEnough && !s_gxCollFull)
+		++g_gxCloseKept;
+#endif
 
 	if (closeEnough || xyproc(a, b, cinfo))
 	{
@@ -2220,6 +2364,87 @@ static inline Bool contactClearlyApart(const Coord3D *pa, Real aReach, const Obj
 	return dx*dx + dy*dy > r*r;
 }
 
+// GeneralsX lever 2 P1b: the numeric domain in which the slack provably covers the collide procs' rounding: |x|, |y| <= 65536
+// and both radii in [0, 4096] (a NEGATIVE minor radius makes z_collideTest_Nonsphere_Nonsphere's closeEnough true out to its
+// magnitude, since it is squared, which no reach bounds). The procs' corner construction, inverse rotation and squared compares
+// then err by under 0.2, far below the 4.0 slack. NaN and infinity fail the ordered comparisons, so they take the full test.
+static constexpr Real COLLIDE_DOMAIN_XY = 65536.0f;
+static constexpr Real COLLIDE_DOMAIN_RADIUS = 4096.0f;
+static inline Bool collideInDomain(const Object *o)
+{
+#if defined(GX_TEST_INSTRUMENTS)
+	static const Real limXY = gxCollEnvBound("GX_COLL_DOMAIN_XY", COLLIDE_DOMAIN_XY);
+	static const Real limR = gxCollEnvBound("GX_COLL_DOMAIN_RADIUS", COLLIDE_DOMAIN_RADIUS);
+#else
+	const Real limXY = COLLIDE_DOMAIN_XY, limR = COLLIDE_DOMAIN_RADIUS;
+#endif
+	const Coord3D *p = o->getPosition();
+	const Real major = o->getGeometryInfo().getMajorRadius(), minor = o->getGeometryInfo().getMinorRadius();
+	const Bool xyOk = fabs(p->x) <= limXY && fabs(p->y) <= limXY;
+	const Bool rOk = major >= 0.0f && major <= limR && minor >= 0.0f && minor <= limR;
+#if defined(GX_TEST_INSTRUMENTS)
+	if (!s_gxCollFull)
+	{
+		g_gxDomainOutXY += !xyOk;
+		g_gxDomainOutR += !rOk;
+	}
+#endif
+	return xyOk && rOk;
+}
+
+// The farthest any collide proc reaches from the position in XY, from the CURRENT extents: a box's corner, or the corner of the
+// square of half-side majorRadius that xy_collideTest_Rect_Circle turns a circle into. Not contactReachXY's stored bounding circle,
+// which GeometryInfo::xfer loads apart from the extents.
+static inline Real collideReachXY(const GeometryInfo &g)
+{
+	const Real major = g.getMajorRadius(), minor = g.getMinorRadius();
+	const Real square = major * 1.4143f;
+	const Real corner = (Real)sqrtf(major*major + minor*minor);
+	return square > corner ? square : corner;
+}
+
+static inline Bool collideClearlyApart(const Object *a, const Object *b)
+{
+	if (!collideInDomain(a) || !collideInDomain(b))
+		return FALSE;
+	const Coord3D *pa = a->getPosition(), *pb = b->getPosition();
+	const Real dx = pa->x - pb->x, dy = pa->y - pb->y;
+	const Real r = collideReachXY(a->getGeometryInfo()) + collideReachXY(b->getGeometryInfo()) + CONTACT_SKIP_SLACK;
+	return dx*dx + dy*dy > r*r;
+}
+
+#if defined(GX_TEST_INSTRUMENTS)
+// The early-out's counts, fail arm and CHECK (see GX_COLL_CHECK above). Returns TRUE when the CHECK finds that the early-out
+// hid a collision: the full test's answer (and cinfo) is then reported, as the old code would. The full run writes a zeroed
+// scratch, not cinfo: the reverse wrappers flip the normal even on false, so cinfo stays as B leaves it.
+static Bool gxCollTestApart(const PartitionData *a, const PartitionData *b, CollideLocAndNormal *cinfo, Bool &apart)
+{
+	if (s_gxCollFull)
+	{
+		apart = false;	// the CHECK's own full run
+		return FALSE;
+	}
+	if (!apart && gxCollBreakApart() && collideInDomain(a->getObject()) && collideInDomain(b->getObject()))
+		apart = true;
+	if (!apart)
+		return FALSE;
+	++g_gxApart[cinfo != nullptr];
+	if (!gxCollCheck())
+		return FALSE;
+	CollideLocAndNormal scratch;
+	memset(&scratch, 0, sizeof(scratch));
+	s_gxCollFull = true;
+	const Bool full = a->friend_collidesWith(b, cinfo != nullptr ? &scratch : nullptr);
+	s_gxCollFull = false;
+	if (!full)
+		return FALSE;
+	++g_gxApartBad;
+	if (cinfo != nullptr)
+		*cinfo = scratch;
+	return TRUE;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 void PartitionData::addPossibleCollisions(PartitionContactList *ctList, Bool cellsUpdated)
 {
@@ -2326,8 +2551,21 @@ Bool PartitionData::collidesWith(const PartitionData *that, CollideLocAndNormal 
 	if( thisObj->isKindOf( KINDOF_NO_COLLIDE )  ||  thatObj->isKindOf( KINDOF_NO_COLLIDE ) )
 		return FALSE; // A collision extent of zero size is still a point and can collide, but we don't always want to.
 
-	CollideInfo thisInfo(thisObj->getPosition(), thisObj->getGeometryInfo(), thisObj->getOrientation());
-	CollideInfo thatInfo(thatObj->getPosition(), thatObj->getGeometryInfo(), thatObj->getOrientation());
+	// GeneralsX lever 2 P1b: a pair whose XY centres are farther apart than both reaches plus the slack passes no collide proc
+	// (each needs a corner, a circle or the smallest radius within reach; see contactClearlyApart), so it gets the false they
+	// would return without the z test and the proc. Inside collideInDomain only. Both callers (processContactList, isColliding)
+	// discard cinfo on false. (Skipping a false test also skips the reverse wrappers' flip of cinfo's normal; no onCollide reads
+	// loc or normal for the simulation - RailroadBehavior's impact sound is the only reader.)
+	Bool apart = collideClearlyApart(thisObj, thatObj);
+#if defined(GX_TEST_INSTRUMENTS)
+	if (gxCollTestApart(this, that, cinfo, apart))
+		return TRUE;
+#endif
+	if (apart)
+		return FALSE;
+
+	CollideInfo thisInfo(thisObj->getPosition(), thisObj->getGeometryInfo(), thisObj->getOrientation(), &m_collideTrig);
+	CollideInfo thatInfo(thatObj->getPosition(), thatObj->getGeometryInfo(), thatObj->getOrientation(), &that->m_collideTrig);
 
 	// invariant for all geometries: first do z collision check.
 	Real thisTop = thisInfo.position.z + thisInfo.geom.getMaxHeightAbovePosition();
@@ -3047,6 +3285,10 @@ PartitionManager::PartitionManager()
 //-----------------------------------------------------------------------------
 PartitionManager::~PartitionManager()
 {
+#if defined(GX_TEST_INSTRUMENTS)
+	if (gxCollReporting())
+		gxCollReport(TheGameLogic != nullptr ? TheGameLogic->getFrame() : 0, TRUE);
+#endif
 
 	shutdown();
 
@@ -3337,6 +3579,20 @@ void PartitionManager::update()
 
 		processPendingUndoShroudRevealQueue();
 #if defined(GX_TEST_INSTRUMENTS)
+		if ((TheGameLogic->getFrame() + 1) % 600 == 0 && gxCollReporting())
+		{
+			if (gxCollFixture())
+			{
+				// the first object the early-out can reach, asked about each of the next 64
+				const Object *first = TheGameLogic->getFirstObject();
+				while (first != nullptr && (first->friend_getConstPartitionData() == nullptr || first->isKindOf(KINDOF_NO_COLLIDE)))
+					first = first->getNextObject();
+				const Object *o = first != nullptr ? first->getNextObject() : nullptr;
+				for (Int i = 0; o != nullptr && i < 64; ++i, o = o->getNextObject(), ++g_gxFixIsCol)
+					isColliding(first, o);
+			}
+			gxCollReport(TheGameLogic->getFrame(), FALSE);
+		}
 		if (gxContactCheck() && TheGameLogic->getFrame() % 600 == 0)
 		{
 			fprintf(stderr, "[GXCONTACT] f=%u slotless=%llu slotted=%llu repeat=%llu decided=%llu met=%llu miss=%llu late=%llu break=%d\n",

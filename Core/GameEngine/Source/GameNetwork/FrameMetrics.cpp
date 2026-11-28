@@ -51,9 +51,12 @@ FrameMetrics::FrameMetrics()
 	m_pendingLatencies = NEW time_t[MAX_FRAMES_AHEAD];
 	for(Int i = 0; i < MAX_FRAMES_AHEAD; i++)
 		m_pendingLatencies[i] = 0;
-	m_fpsList = NEW Real[TheGlobalData->m_networkFPSHistoryLength];
-	m_latencyList = NEW Real[TheGlobalData->m_networkLatencyHistoryLength];
-	m_peerLatencyList = NEW Real[MAX_SLOTS * TheGlobalData->m_networkLatencyHistoryLength];
+	m_fpsHistoryLen = max(1, (Int)TheGlobalData->m_networkFPSHistoryLength);
+	m_latencyHistoryLen = max(1, (Int)TheGlobalData->m_networkLatencyHistoryLength);
+	m_newestStampedFrame = 0;
+	m_fpsList = NEW Real[m_fpsHistoryLen];
+	m_latencyList = NEW Real[m_latencyHistoryLen];
+	m_peerLatencyList = NEW Real[MAX_SLOTS * m_latencyHistoryLen];
 }
 
 FrameMetrics::~FrameMetrics() {
@@ -74,6 +77,14 @@ FrameMetrics::~FrameMetrics() {
 	m_pendingLatencies = nullptr;
 }
 
+Int FrameMetrics::latencyLen() const {
+	return clamp<Int>(1, (Int)TheGlobalData->m_networkLatencyHistoryLength, m_latencyHistoryLen);
+}
+
+Int FrameMetrics::fpsLen() const {
+	return clamp<Int>(1, (Int)TheGlobalData->m_networkFPSHistoryLength, m_fpsHistoryLen);
+}
+
 void FrameMetrics::init() {
 	// GeneralsX: Both were a raw 30, and this one is not cosmetic: this boxcar
 	// is what feeds ConnectionManager::getMinimumFps(), which clamps the whole lobby to the slowest
@@ -86,11 +97,11 @@ void FrameMetrics::init() {
 	m_minimumCushion = -1;
 
 	UnsignedInt i = 0;
-	for (; i < TheGlobalData->m_networkFPSHistoryLength; ++i) {
+	for (; i < (UnsignedInt)m_fpsHistoryLen; ++i) {	// the whole ring: a later override may read any of it
 		m_fpsList[i] = (Real)LOGICFRAMES_PER_SECOND;
 	}
 	m_fpsListIndex = 0;
-	for (i = 0; i < TheGlobalData->m_networkLatencyHistoryLength; ++i) {
+	for (i = 0; i < (UnsignedInt)m_latencyHistoryLen; ++i) {
 		m_latencyList[i] = (Real)0.2;
 	}
 	// GeneralsX: Cleared here and set only by processLatencyResponse, so it
@@ -100,7 +111,8 @@ void FrameMetrics::init() {
 	// GeneralsX: Now per peer, and the seed matters for the same reason: a
 	// slot that still holds 0.2 is an INIT CONSTANT, and the flag beside it is the only thing that
 	// stops the display presenting it as a measurement.
-	for (i = 0; i < (UnsignedInt)(MAX_SLOTS * TheGlobalData->m_networkLatencyHistoryLength); ++i) {
+	m_newestStampedFrame = 0;
+	for (i = 0; i < (UnsignedInt)(MAX_SLOTS * m_latencyHistoryLen); ++i) {
 		m_peerLatencyList[i] = (Real)0.2;
 	}
 	for (Int slot = 0; slot < MAX_SLOTS; ++slot) {
@@ -121,27 +133,36 @@ void FrameMetrics::doPerFrameMetrics(UnsignedInt frame) {
 //		if ((m_fpsListIndex % 16) == 0) {
 //			DEBUG_LOG(("FrameMetrics::doPerFrameMetrics - adding %f to fps history. average before: %f ", m_fpsList[m_fpsListIndex], m_averageFps));
 //		}
-		m_averageFps -= ((m_fpsList[m_fpsListIndex])) / TheGlobalData->m_networkFPSHistoryLength; // subtract out the old value from the average.
+		m_averageFps -= ((m_fpsList[m_fpsListIndex])) / fpsLen(); // subtract out the old value from the average.
 		m_fpsList[m_fpsListIndex] = TheDisplay->getAverageFPS();
 //		m_fpsList[m_fpsListIndex] = TheGameClient->getFrame() - m_fpsStartingFrame;
-		m_averageFps += ((Real)(m_fpsList[m_fpsListIndex])) / TheGlobalData->m_networkFPSHistoryLength; // add the new value to the average.
+		m_averageFps += ((Real)(m_fpsList[m_fpsListIndex])) / fpsLen(); // add the new value to the average.
 //		DEBUG_LOG(("average after: %f", m_averageFps));
 		++m_fpsListIndex;
-		m_fpsListIndex %= TheGlobalData->m_networkFPSHistoryLength;
+		m_fpsListIndex %= fpsLen();
 		m_lastFpsTimeThing = curTime;
 	}
 
 	Int pendingLatenciesIndex = frame % MAX_FRAMES_AHEAD;
 	m_pendingLatencies[pendingLatenciesIndex] = curTime;
+	if (frame > m_newestStampedFrame) {
+		m_newestStampedFrame = frame;
+	}
 
 }
 
 void FrameMetrics::processLatencyResponse(UnsignedInt frame, Int fromSlot) {
+	// GeneralsX: m_pendingLatencies holds MAX_FRAMES_AHEAD stamps, so the ack of a frame that many behind the newest stamped one
+	// would be timed against the newer frame that reused its slot - a wrong round trip in both rings. No sample. Never reached
+	// in a match that is moving: it needs an ack over MAX_FRAMES_AHEAD frames (~4 s) late.
+	if ((UnsignedInt)MAX_FRAMES_AHEAD + frame <= m_newestStampedFrame) {
+		return;
+	}
 	time_t curTime = timeGetTime();
 	Int pendingIndex = frame % MAX_FRAMES_AHEAD;
 	time_t timeDiff = curTime - m_pendingLatencies[pendingIndex];
 
-	Int latencyListIndex = frame % TheGlobalData->m_networkLatencyHistoryLength;
+	Int latencyListIndex = frame % latencyLen();
 	const Real seconds = (Real)timeDiff / (Real)1000; // convert to seconds from milliseconds.
 
 	// The mean ring is deliberately left shared and unpartitioned. On the router this line is reached once per peer per
@@ -154,13 +175,13 @@ void FrameMetrics::processLatencyResponse(UnsignedInt frame, Int fromSlot) {
 	// This is the ONLY place a real round trip enters either ring, so it is the only place that can
 	// honestly say a measurement exists - now per peer. See getWorstPeerLatency.
 	if ((fromSlot >= 0) && (fromSlot < MAX_SLOTS)) {
-		m_peerLatencyList[(fromSlot * (Int)TheGlobalData->m_networkLatencyHistoryLength) + latencyListIndex] = seconds;
+		m_peerLatencyList[(fromSlot * m_latencyHistoryLen) + latencyListIndex] = seconds;
 		m_peerHasRealSample[fromSlot] = TRUE;
 		m_peerLastSampleTime[fromSlot] = curTime;
 	}
 
-	const Real latencySum = std::accumulate(m_latencyList, m_latencyList + TheGlobalData->m_networkLatencyHistoryLength, 0.0f);
-	m_averageLatency = latencySum / (Real)TheGlobalData->m_networkLatencyHistoryLength;
+	const Real latencySum = std::accumulate(m_latencyList, m_latencyList + latencyLen(), 0.0f);
+	m_averageLatency = latencySum / (Real)latencyLen();
 
 	if (frame % 16 == 0) {
 //		DEBUG_LOG(("ConnectionManager::processFrameInfoAck - average latency = %f", m_averageLatency));
@@ -215,9 +236,9 @@ Real FrameMetrics::getPeerLatency(Int slot) {
 	}
 
 	// The per-peer minimum: see the poll-quantisation note above.
-	const Real *ring = m_peerLatencyList + (slot * (Int)TheGlobalData->m_networkLatencyHistoryLength);
+	const Real *ring = m_peerLatencyList + (slot * m_latencyHistoryLen);
 	Real best = ring[0];
-	for (Int i = 1; i < (Int)TheGlobalData->m_networkLatencyHistoryLength; ++i) {
+	for (Int i = 1; i < latencyLen(); ++i) {
 		if (ring[i] < best) {
 			best = ring[i];
 		}

@@ -500,6 +500,7 @@ public:  // ********************************************************************
 	virtual Int getSelectCount() { return m_selectCount; }		///< Get count of currently selected drawables
 	virtual Int getMaxSelectCount() { return m_maxSelectCount; }	///< Get the max number of selected drawables
 	virtual UnsignedInt getFrameSelectionChanged() { return m_frameSelectionChanged; }	///< Get the max number of selected drawables
+	UnsignedInt getSelectionRevision() const { return m_selectionRevision; }	///< GeneralsX: +1 per selection change, even two in one (paused) logic frame
 	virtual const DrawableList *getAllSelectedDrawables() const;	///< Return the list of all the currently selected Drawable IDs.
 	virtual const DrawableList *getAllSelectedLocalDrawables();		///< Return the list of all the currently selected Drawable IDs owned by the current player.
 	virtual Drawable *getFirstSelectedDrawable();							///< get the first selected drawable (if any)
@@ -516,6 +517,11 @@ public:  // ********************************************************************
 	/// GeneralsX: a command aimed with nothing selected that carries it (the Debug menu's Powers tab, DebugMenu.cpp armPower):
 	/// while it is the pending command, its radius decal is the power's own radius in the local player's colour. Null = none.
 	void gxSetFreeAimCommand( const CommandButton *command ) { m_gxFreeAimCommand = command; }
+	/// GeneralsX: build placement with no builder (the Debug menu's Spawn, DebugMenu.cpp armSpawn): build's ghost follows the
+	/// mouse as placeBuildAvailable draws it, but untinted - with no builder every point would read illegal - and nothing
+	/// here turns the click into an order: the Debug menu's translator takes it. Any other placeBuildAvailable ends it.
+	void gxPlaceFree( const ThingTemplate *build ) { placeBuildAvailable( build, nullptr ); m_gxFreePlace = build != nullptr; }
+	Bool gxIsPlacingFree() const { return m_gxFreePlace && m_pendingPlaceType != nullptr; }
 
 	virtual void setInputEnabled( Bool enable );										///< Set the input enabled or disabled
 	virtual Bool getInputEnabled() { return m_inputEnabled; }	///< Get the current input status
@@ -824,6 +830,7 @@ protected:
 	Int													m_selectCount;													///< Number of objects currently "selected"
 	Int													m_maxSelectCount;												///< Max number of objects to select
 	UnsignedInt									m_frameSelectionChanged;								///< Frame when the selection last changed.
+	UnsignedInt									m_selectionRevision;										///< Count of selection changes (getSelectionRevision)
 
   Int                         m_duringDoubleClickAttackMoveGuardHintTimer; ///< Frames left to draw the doubleClickFeedbackTimer
   Coord3D                     m_duringDoubleClickAttackMoveGuardHintStashedPosition;
@@ -1131,6 +1138,7 @@ protected:
 	RadiusDecal									m_curRadiusCursor;
 	RadiusCursorType						m_curRcType;
 	const CommandButton					*m_gxFreeAimCommand = nullptr;	///< GeneralsX: gxSetFreeAimCommand
+	Bool												 m_gxFreePlace = FALSE;					///< GeneralsX: gxPlaceFree
 
 	//Floating Text Data
 	FloatingTextList						m_floatingTextList;				///< Our list of floating text

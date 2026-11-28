@@ -24,3 +24,15 @@ The files now also hold the pipelines of a stealthed-translucent, a detected (he
 friendly-detected Comanche: the seed above plus `probe/comanche-stealth` arms D, G and F (24 stealth
 Comanches + 4 Gattling-cannon detectors) accumulated in one DXVK folder on the Mac Mini
 (`fixes/stealth-hitch2/tools/sh3-record.sh`, `SH_CARRY=1`). cache 103780 -> 114770 B, ffkeys 2033 -> 2321 B.
+
+## 27/11/2026: refreshed from real matches (perf/smooth60-2-0992)
+
+Reason: on latest integration a fresh install still compiled 282 pipelines mid-match in a 6v6 on the Mac Mini (11 freezes of
+40-96 ms plus 522 ms at the start), because the render changes since 01/10 (water, lighting, effects) drew states this seed never
+held. The files are now the seed above plus five Hard-AI matches on the Mac Mini (M4, MoltenVK, TI build of 8ee68f0bff in the
+shipped 0.9.91 app), all accumulated in one DXVK folder: K1 TwinRidgesZHv2 6v6 with all 12 factions pinned (observer, whole map,
+water on), K2 GXCauldron12ZHv1 the 12 factions in another order (water off), K3 Twilight Flame 4v4 at engine-default graphics,
+K4 GXCircle12ZHv1 and K5 TwinRidgesZHv2 with the host as an idle PLAYER (shroud on, its own control bar), wh1ter0se's graphics
+keys at 1920x1080 except K3, `GX_FAST_FORWARD=0:2`. New pipelines per run: 272, 135, 52, 360, 54. None is TwinRidgesZHv1 seed 11,
+the proof workload. cache 114770 -> 315098 B (491 -> 1349 pipelines), ffkeys 2321 -> 3166 B (37/20 -> 57/25 FF VS/FS keys);
+`scripts/render/dxvk-census/selftest.py` passes on it.

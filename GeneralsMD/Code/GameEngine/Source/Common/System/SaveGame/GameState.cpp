@@ -57,6 +57,7 @@
 #include "GameClient/ParticleSys.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameLogic/AIPathfind.h"	// GeneralsX: TheGXPathfindQueueState
+#include "GameLogic/GXCheatPower.h"	// GeneralsX: TheGXCheatPowerState
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/GhostObject.h"
 #include "GameLogic/PartitionManager.h"
@@ -347,6 +348,7 @@ void GameState::init()
 	// GeneralsX: LAST, and only in a save: a loader that does not know it skips it by its size.
 	addSnapshotBlock( "CHUNK_GXCheatReveal",					TheGXCheatRevealState,		SNAPSHOT_SAVELOAD );
 	addSnapshotBlock( "CHUNK_GXPathfindQueue",				TheGXPathfindQueueState,	SNAPSHOT_SAVELOAD );
+	addSnapshotBlock( "CHUNK_GXCheatPower",						TheGXCheatPowerState,			SNAPSHOT_SAVELOAD );
 
 	// add all the snapshot objects to our list of data blocks for deep CRCs of logic
 	addSnapshotBlock( "CHUNK_TeamFactory",						TheTeamFactory,						SNAPSHOT_DEEPCRC_LOGICONLY );

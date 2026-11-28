@@ -1567,6 +1567,7 @@ InGameUI::InGameUI()
 	m_nextMoveHint = 0;
 	m_selectCount = 0;
 	m_frameSelectionChanged = 0;
+	m_selectionRevision = 0;
   m_duringDoubleClickAttackMoveGuardHintTimer = 0;
   m_duringDoubleClickAttackMoveGuardHintStashedPosition.zero();
 	m_maxSelectCount = -1;
@@ -2345,7 +2346,8 @@ void InGameUI::handleBuildPlacements()
 			// delay time between checks or we need to come up with a way of recording what is
 			// valid and what isn't or "fudge" the results to feel "ok"
 			//
-			if( TheGameClient->getFrame() & 0x1 )
+			// GeneralsX: a builderless placement (gxPlaceFree) has nothing to check against - no tint, no bibs.
+			if( !m_gxFreePlace && ( TheGameClient->getFrame() & 0x1 ) )
 			{
 				TheTerrainVisual->removeAllBibs();
 
@@ -4862,6 +4864,7 @@ void InGameUI::destroyPlacementIcons()
 //-------------------------------------------------------------------------------------------------
 void InGameUI::placeBuildAvailable( const ThingTemplate *build, Drawable *buildDrawable )
 {
+	m_gxFreePlace = FALSE;		// GeneralsX: gxPlaceFree sets it again after this, for its own placement only
 
 	if (build != nullptr)
 	{
@@ -5073,6 +5076,7 @@ void InGameUI::selectDrawable( Drawable *draw )
 	{
 
 		m_frameSelectionChanged = TheGameLogic->getFrame();
+		++m_selectionRevision;
 		// set the selection in the drawable
 		draw->friend_setSelected();
 
@@ -5103,6 +5107,7 @@ void InGameUI::deselectDrawable( Drawable *draw )
 	{
 
 		m_frameSelectionChanged = TheGameLogic->getFrame();
+		++m_selectionRevision;
 		// clear the selected bit out of the drawable
 		draw->friend_clearSelected();
 

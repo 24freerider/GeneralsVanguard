@@ -130,6 +130,8 @@ ThingTemplate *ThingFactory::newTemplate( const AsciiString& name )
 {
 	ThingTemplate *newTemplate;
 
+	m_gxEquivalentIDs.clear();	// GeneralsX: a new template may be equivalent to any (gxMayHaveObjectEquivalentTo)
+
 	// allocate template
 	newTemplate = newInstance(ThingTemplate);
 
@@ -210,6 +212,8 @@ void ThingFactory::init()
 //-------------------------------------------------------------------------------------------------
 void ThingFactory::reset()
 {
+	m_gxEquivalentIDs.clear();	// GeneralsX: overrides and map-only templates go (gxMayHaveObjectEquivalentTo)
+
 	ThingTemplate *t;
 	// go through all templates and delete any overrides
 	for( t = m_firstTemplate; t; /* empty */ )
@@ -255,6 +259,42 @@ void ThingFactory::reset()
 void ThingFactory::update()
 {
 
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: lever 1 of. A nearest-object search whose filters hold
+// PartitionFilterThing(tmpl, true) can only return a live Object X with tmpl->isEquivalentTo(X->getTemplate()), and with
+// none alive it walks every cell of the map to find nothing. X->getTemplate() is the final override of the template X was
+// made from (Override.h), and an override copies its parent's ID (getTemplateID), so it is the final override of the
+// master-list template with X's ID: testing tmpl against every master template's final override names every ID such an X
+// can carry, and s_gxLiveObjects says whether one is alive. False therefore means the search would return null.
+//-------------------------------------------------------------------------------------------------
+Int ThingFactory::s_gxLiveObjects[0x10000];
+
+void ThingFactory::gxNoteLiveObject( UnsignedShort templateID, Int delta )
+{
+	s_gxLiveObjects[templateID] += delta;
+}
+
+Bool ThingFactory::gxMayHaveObjectEquivalentTo( const ThingTemplate *tmpl )
+{
+	std::map<const ThingTemplate *, std::vector<UnsignedShort> >::iterator it = m_gxEquivalentIDs.find( tmpl );
+	if( it == m_gxEquivalentIDs.end() )
+	{
+		std::vector<UnsignedShort> ids;
+		for( const ThingTemplate *t = m_firstTemplate; t; t = t->friend_getNextTemplate() )
+		{
+			if( tmpl->isEquivalentTo( (const ThingTemplate *)t->getFinalOverride() ) )
+				ids.push_back( t->getTemplateID() );
+		}
+		it = m_gxEquivalentIDs.insert( std::make_pair( tmpl, ids ) ).first;
+	}
+	for( std::vector<UnsignedShort>::const_iterator id = it->second.begin(); id != it->second.end(); ++id )
+	{
+		if( s_gxLiveObjects[*id] != 0 )
+			return TRUE;
+	}
+	return FALSE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -382,6 +422,10 @@ AsciiString TheThingTemplateBeingParsedName;
 #if defined(RTS_DEBUG) || defined(DEBUG_CRASHING)
 	TheThingTemplateBeingParsedName = name;
 #endif
+
+	// GeneralsX: every write to a template's reskin source, build variations or override chain is below
+	// (gxMayHaveObjectEquivalentTo)
+	TheThingFactory->m_gxEquivalentIDs.clear();
 
 	// find existing item if present
 	ThingTemplate *thingTemplate = TheThingFactory->findTemplateInternal( name, FALSE );

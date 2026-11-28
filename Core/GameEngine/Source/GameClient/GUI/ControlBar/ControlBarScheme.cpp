@@ -1047,6 +1047,23 @@ void ControlBarSchemeManager::preloadAssets( TimeOfDay timeOfDay )
 	}
 }
 
+// GeneralsX: preloadAssets above names every scheme's images, and still the first match frame loaded the current scheme's
+// art from disk (an observer's obscommandbarpro_4096_1024.tga, ~11 ms on the Mini).
+// So warm the Image objects this scheme draws, once its side is set (ControlBar.cpp gxWarmFirstFrame), through drawImage's
+// own texture lookup.
+void ControlBarSchemeManager::gxWarmCurrentScheme()
+{
+	ControlBarScheme *scheme = m_currentScheme;
+	if( scheme == nullptr || TheDisplay == nullptr )
+		return;
+	TheDisplay->gxWarmImageTexture( scheme->m_buttonQueueImage );
+	TheDisplay->gxWarmImageTexture( scheme->m_rightHUDImage );
+	for( Int layer = 0; layer < MAX_CONTROL_BAR_SCHEME_IMAGE_LAYERS; ++layer )
+		for( ControlBarScheme::ControlBarSchemeImageList::iterator it = scheme->m_layer[layer].begin(); it != scheme->m_layer[layer].end(); ++it )
+			if( *it != nullptr )
+				TheDisplay->gxWarmImageTexture( (*it)->m_image );
+}
+
 //
 // Find a scheme based on name
 //-----------------------------------------------------------------------------

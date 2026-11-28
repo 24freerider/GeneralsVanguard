@@ -153,6 +153,7 @@ protected:
 	LightClass						*m_scratchLight; ///< a workspace for copying global lights and modifying // MLorenzen
 	Vector3 m_infantryAmbient;	///<scene ambient modified to make infantry easier to see
 	LightClass						*m_infantryLight[LightEnvironmentClass::MAX_LIGHTS];	///< The global direction light modified to make infantry easier to see.
+	Real									m_gxInfantryLightScale;	///< GeneralsX S3: GXInfantryLight / GX_INFANTRY_LIGHT; > 0 replaces InfantryLight*Scale, 0 = retail
 	Int m_numGlobalLights;			///<number of global lights
 	LightEnvironmentClass	m_defaultLightEnv;		///<default light environment applied to objects without custom/dynamic lighting.
 	Vector3								m_defaultLightEnvAmbient;	///< the scene ambient m_defaultLightEnv was built from

@@ -93,6 +93,11 @@ public:
 
 	static void parseObjectDefinition( INI* ini, const AsciiString& name, const AsciiString& reskinFrom );
 
+	/// GeneralsX: false only when no live Object can pass PartitionFilterThing(tmpl, true) (ThingFactory.cpp)
+	Bool gxMayHaveObjectEquivalentTo( const ThingTemplate *tmpl );
+	/// GeneralsX: Object's constructor (+1) and destructor (-1): how many Objects of each template ID are alive
+	static void gxNoteLiveObject( UnsignedShort templateID, Int delta );
+
 private:
 
 	/// free all template database data
@@ -126,6 +131,11 @@ private:
 	UnsignedShort					m_nextTemplateID;			///< next available ID for templates
 
 	ThingTemplateHashMap	m_templateHashMap;		///< all thing templates, for fast lookup.
+
+	/// GeneralsX: per template asked about, the IDs of the master-list templates whose final override it isEquivalentTo.
+	/// Cleared wherever templates or their reskin and build-variation fields can change (reset, newTemplate, parseObjectDefinition).
+	std::map<const ThingTemplate *, std::vector<UnsignedShort> > m_gxEquivalentIDs;
+	static Int s_gxLiveObjects[0x10000];	///< by template ID (an UnsignedShort): live Objects (gxNoteLiveObject). Static, so nothing to free
 
 };
 

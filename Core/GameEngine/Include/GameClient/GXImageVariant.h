@@ -39,6 +39,10 @@ inline int gxPickPipVariant( int heightPx, const bool present[GX_PIP_VARIANTS] )
 	return best;
 }
 
+/// The render height the pip picker is given: TheDisplay's, or GX_PIPS_HEIGHT under GX_PIPS_ALL in a harness match (a picture of
+/// the 1440p / 4K art on a 1080p panel). Defined in GeneralsMD's Drawable.cpp; the Debug menu's rank chevrons pick with it too.
+int gxPipPickHeight( void );
+
 /// Rows the empty pip is drawn below the full one: retail's art 1 row down (as today), the hand-drawn art top-aligned.
 inline int gxPipEmptyYOffset( int variant )
 {

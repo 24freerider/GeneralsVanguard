@@ -1154,10 +1154,10 @@ libtheora0 1.1.1+dfsg.1-16.1build3
   Source  : libtheora 1.1.1+dfsg.1-16.1build3 (Ubuntu source package)
   Files   : libtheoradec.so.1, libtheoradec.so.1.1.4, libtheoraenc.so.1, libtheoraenc.so.1.1.2
   Text    : [L119]
-libtiff6 4.5.1+git230720-4ubuntu2.5
+libtiff6 4.5.1+git230720-4ubuntu2.6
   Licences named in its copyright file: Hylafax
   Project : https://libtiff.gitlab.io/libtiff/
-  Source  : tiff 4.5.1+git230720-4ubuntu2.5 (Ubuntu source package)
+  Source  : tiff 4.5.1+git230720-4ubuntu2.6 (Ubuntu source package)
   Files   : libtiff.so.6
   Text    : [L120]
 libtwolame0 0.4.0-2build3
@@ -1375,10 +1375,10 @@ libxfixes3 1:6.0.0-2build1
   Source  : libxfixes 1:6.0.0-2build1 (Ubuntu source package)
   Files   : libXfixes.so.3, libXfixes.so.3.1.0
   Text    : [L141]
-libxi6 2:1.8.1-1build1
+libxi6 2:1.8.1-1ubuntu0.1
   Licences named in its copyright file: see text
   Project : https://www.x.org/
-  Source  : libxi 2:1.8.1-1build1 (Ubuntu source package)
+  Source  : libxi 2:1.8.1-1ubuntu0.1 (Ubuntu source package)
   Files   : libXi.so.6
   Text    : [L142]
 libxinerama1 2:1.1.4-3build1
