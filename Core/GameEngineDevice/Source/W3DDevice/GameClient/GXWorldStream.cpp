@@ -166,13 +166,14 @@ namespace
 enum
 {
 	M_SATELLITE = 15, R_SATELLITE = 113,		// protocol 10: the horizon's satellite picture (worldserver/satellite.py)
+	M_GLOBE = 16, R_GLOBE = 114,						// protocol 11: the whole Earth's picture, for the globe (satellite.py)
 	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10, M_REGION = 11,
 	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_REGION = 109,
 	R_REGIONMAP = 110, R_PREBAKE = 111, R_SITES = 112, R_ERROR = 199
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 10;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail; 9: SITES; 10: SATELLITE (worldserver/server.py)
+const unsigned int kProtocol = 11;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail; 9: SITES; 10: SATELLITE; 11: GLOBE (worldserver/server.py)
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 // 27/11/2026: level 0 every 16 cells (40 m) on 255 samples (the most a 16-bit index reaches), was 32 on 129
@@ -959,6 +960,10 @@ private:
 	Bool m_satHave[GXHorizon::LEVELS] = {};				///< a complete picture came for (m_satCx, m_satCy)
 	double m_satAskedAt[GXHorizon::LEVELS] = {};
 	void askSatellite(Int level, Int ccx, Int ccy);
+	// the whole Earth's picture (protocol 11): once a server, again later if it came incomplete
+	unsigned int m_globeRid = 0;
+	Bool m_globeHave = FALSE;
+	double m_globeAskedAt = -1.0e9;
 	Bool m_farAsked[GXHorizon::LEVELS] = {};
 	Bool m_farComplete[GXHorizon::LEVELS] = {};
 	Int m_farCx[GXHorizon::LEVELS] = {}, m_farCy[GXHorizon::LEVELS] = {};
@@ -1127,6 +1132,8 @@ private:
 	// overlay
 	std::vector<DisplayString *> m_overlayLines;
 	DisplayString *m_satCredit = nullptr;			///< the satellite pictures' attribution (drawOverlay)
+	DisplayString *m_altitudeText = nullptr;		///< the eye's height while zoomed far out (drawOverlay)
+	Int m_altitudeShown = -1;									///< the value it says (tens of metres), to set its text on a change only
 };
 
 GXWorldStreamInterface *TheWorldStream = nullptr;
@@ -1135,11 +1142,25 @@ GXWorldStreamInterface *TheWorldStream = nullptr;
 extern UnsignedInt g_gxHorizonHaze;
 extern UnsignedInt g_gxHorizonGround;
 
+// ZeroHourEarth 28/11/2026 THE GLOBE: the wheel past the camera's ceiling takes the eye up to space (GXHorizon::orbitWheel)
+extern Bool (*gxWorldOrbitInput)(const GameMessage *msg);	// GameClient.cpp
+static Bool worldOrbitInput(const GameMessage *msg)
+{
+	if (msg == nullptr || msg->getType() != GameMessage::MSG_RAW_MOUSE_WHEEL || msg->getArgumentCount() < 2) return FALSE;
+	// not in the conquest: its district map is what the wheel opens up there
+	if (TheWorldStream == nullptr || !TheWorldStream->isActive() || TheWorldStream->getSettings().conquest() || TheTacticalView == nullptr)
+		return FALSE;
+	const Real maxH = TheTacticalView->getMaxHeightAboveGround();
+	const Bool atCeiling = maxH > 1.0f && TheTacticalView->getHeightAboveGround() >= maxH * 0.97f;
+	return GXHorizon::orbitWheel(msg->getArgument(1)->real, atCeiling);
+}
+
 void GXWorldStreamInstall()
 {
 	if (TheWorldStream == nullptr) {
 		TheWorldStream = new GXWorldStream;
 	}
+	gxWorldOrbitInput = &worldOrbitInput;
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1412,6 +1433,14 @@ void GXWorldStream::threadMain()
 				m.body.assign(frame.data() + 6, 15);
 				m.body.resize(15 + (size_t)rawSize);
 				if (!GXWorldInflate((const unsigned char *)frame.data() + 6 + 19, length - 6 - 19, (unsigned char *)&m.body[15], rawSize)) break;
+			} else if (m.type == R_GLOBE && length >= 6 + 9) {
+				// the whole Earth's picture, inflated here: body = its 5-byte head + the RGB rows
+				unsigned int rawSize = 0;
+				memcpy(&rawSize, frame.data() + 6 + 5, 4);
+				if (rawSize == 0 || rawSize > (48u << 20)) break;
+				m.body.assign(frame.data() + 6, 5);
+				m.body.resize(5 + (size_t)rawSize);
+				if (!GXWorldInflate((const unsigned char *)frame.data() + 6 + 9, length - 6 - 9, (unsigned char *)&m.body[5], rawSize)) break;
 			} else if (m.type == R_FARTERRAIN && length >= 6 + 17) {
 				// the horizon's grid, inflated here too: body = its 13-byte head + f32 heights + u8 cover
 				unsigned int rawSize = 0;
@@ -1489,6 +1518,7 @@ void GXWorldStream::handle(const Message &m)
 		m_serverProtocol = r.get<unsigned int>();
 		wsLog("connected to the world server (protocol %u)", m_serverProtocol);
 		for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farRid[l] = 0; m_satRid[l] = 0; m_satHave[l] = FALSE; m_satAskedAt[l] = 0.0; }		// a new server: nothing of the horizon is on its way
+		m_globeRid = 0; m_globeHave = FALSE; m_globeAskedAt = -1.0e9;
 		if (m_active && m_hasSession) {
 			// the server restarted under a running game: open the same place again, the grid is the same
 			Writer w;
@@ -1620,6 +1650,18 @@ void GXWorldStream::handle(const Message &m)
 		GXHorizon::submitSatellite(level, ccx, ccy, step, n, size, rgb);
 		wsLog("horizon level %d: satellite %dx%d round chunk %d,%d%s", level, size, size, ccx, ccy,
 			complete ? "" : " (tiles missing: asked again later)");
+		break;
+	}
+
+	case R_GLOBE: {
+		const Int w = r.get<unsigned short>(), h = r.get<unsigned short>();
+		const Bool complete = r.get<unsigned char>() != 0;
+		const unsigned char *rgb = r.raw((size_t)w * h * 3);
+		if (m.rid != m_globeRid || !r.ok || rgb == nullptr || w < 64 || h < 32) break;
+		m_globeRid = 0;
+		m_globeHave = complete;
+		GXHorizon::submitGlobe(w, h, rgb);
+		wsLog("the globe's picture %dx%d%s", w, h, complete ? "" : " (tiles missing: asked again later)");
 		break;
 	}
 
@@ -2758,6 +2800,14 @@ void GXWorldStream::updateHorizon()
 	GXHorizon::setActive(on);
 	if (!on || !m_connected) return;
 	const double now = wsNow();
+	// THE GLOBE (28/11/2026): where the grid sits on the Earth, and the whole Earth's picture once (protocol 11)
+	GXHorizon::setGeo(m_anchorLat, m_anchorLon);
+	if (m_serverProtocol >= 11 && !m_globeHave && (m_globeRid == 0 ? now - m_globeAskedAt >= kHorizonRetry : now - m_globeAskedAt >= 4.0 * kHorizonRetry)) {
+		Writer w;
+		w.put<unsigned short>((unsigned short)GXHorizon::globeWidthWanted());
+		m_globeRid = sendMessage(M_GLOBE, w.b);
+		m_globeAskedAt = now;
+	}
 	const Int midCx = m_winCx + m_window / 2, midCy = m_winCy + m_window / 2;
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) {
 		const Int step = kHorizonStep[l];
@@ -6627,6 +6677,30 @@ void GXWorldStream::drawOverlay()
 		}
 		if (m_satCredit != nullptr)
 			m_satCredit->draw(TheDisplay->getWidth() - m_satCredit->getWidth() - 10, 72, 0xC0FFFFFF, 0xC0000000);
+	}
+	// 28/11/2026 (the owner): how high the eye is, while zoomed far out (the far view and the orbit up to the globe)
+	{
+		const Real metres = m_active ? GXHorizon::eyeHeightMetres() : -1.0f;
+		if (metres >= 0.0f && TheDisplay != nullptr && TheDisplayStringManager != nullptr && TheFontLibrary != nullptr) {
+			if (m_altitudeText == nullptr) {
+				m_altitudeText = TheDisplayStringManager->newDisplayString();
+				if (m_altitudeText != nullptr) m_altitudeText->setFont(TheFontLibrary->getFont(AsciiString("Arial"), 14, TRUE));
+			}
+			// a step a tenth of the height's own order: 2.35 km, 23.5 km, 235 km, 2,350 km
+			const Int tens = (Int)(metres / 10.0f + 0.5f);
+			if (m_altitudeText != nullptr && tens != m_altitudeShown) {
+				m_altitudeShown = tens;
+				const Real km = metres / 1000.0f;
+				UnicodeString text;
+				if (km < 10.0f) text.format(L"Altitude: %.2f km", km);
+				else if (km < 100.0f) text.format(L"Altitude: %.1f km", km);
+				else if (km < 1000.0f) text.format(L"Altitude: %.0f km", km);
+				else text.format(L"Altitude: %d,%03d km", (Int)km / 1000, (Int)km % 1000);
+				m_altitudeText->setText(text);
+			}
+			if (m_altitudeText != nullptr)
+				m_altitudeText->draw((TheDisplay->getWidth() - m_altitudeText->getWidth()) / 2, 14, 0xE0FFFFFF, 0xC0000000);
+		}
 	}
 	if (!m_settings.debugOverlay || TheTacticalView == nullptr || TheDisplay == nullptr || TheTerrainLogic == nullptr) return;
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;

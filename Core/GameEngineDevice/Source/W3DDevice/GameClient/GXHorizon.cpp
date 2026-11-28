@@ -700,9 +700,12 @@ void setActive(Bool on)
 	s_active = on;
 }
 
+static void orbitReset();
+
 void reset()
 {
 	++s_serial;
+	orbitReset();
 	{
 		std::lock_guard<std::mutex> lock(s_lock);
 		for (size_t i = 0; i < s_jobs.size(); ++i) delete s_jobs[i];
@@ -1182,6 +1185,7 @@ static Bool s_deckGroundSet = FALSE;
 static Real s_veil = 0.0f, s_veilH = 0.0f;			// drawClouds -> drawCloudPassage: how much of the eye is in a cloud
 static UnsignedInt s_veilRgb = 0x00E6EBF0u;
 static Real s_cloudUpm = 4.0f;		// world units a metre (setClouds)
+static Real s_cloudVis = 1.0f;		// the deck and its shadows: less of them from orbit (drawFarView, THE GLOBE)
 static const Bool s_cloudsOff = getenv("ZHE_CLOUDS") != nullptr && getenv("ZHE_CLOUDS")[0] == '0';
 
 static inline Real smooth01(Real e0, Real e1, Real x)
@@ -1672,6 +1676,7 @@ static TextureClass *cloudShadowFor(Real &su, Real &ou, Real &ov)
 {
 	if (s_cloudsOff || !s_active || s_cloudCover <= 0 || !s_cloudReady || s_shadowTex == nullptr) return nullptr;
 	if (s_farLast <= 0.02f && groundShadowAmount() <= 0.02f) return nullptr;		// near the ground: none (the owner)
+	if (s_cloudVis <= 0.02f) return nullptr;		// from orbit: the deck's 16 km tile would show as a pattern
 	const CloudParams &p = s_shown;
 	// a ground point is under the cloud toward the sun from it, the deck's lower third up (a low sun as ~20 degrees:
 	// the shadow stays within ~2.7 deck heights of its cloud, in sight with it)
@@ -1686,6 +1691,9 @@ static TextureClass *cloudShadowFor(Real &su, Real &ou, Real &ov)
 	return s_shadowTex;
 }
 
+static void measureGround();
+static void drawCloudsAt(CameraClass &camera, const CloudParams &p, const Vector3 &eye, Real base, Real thick);
+
 void drawClouds(CameraClass &camera)
 {
 	s_veil = 0.0f;
@@ -1697,9 +1705,17 @@ void drawClouds(CameraClass &camera)
 	if (s_deckVb == nullptr || s_deckIb == nullptr) return;
 	const CloudParams &p = s_shown;
 	const Vector3 eye = camera.Get_Position();
-	// the deck's ground: the window's mean ground, eased (27/11/2026, the owner: the clouds jumped while zooming out - it was
-	// the eye's height less the view's "height above ground", which is not the eye's and changes with the zoom and the
-	// pitch). Sampled 9 x 9 over the map, again every 2 s (chunks coming in) and at once on a window shift.
+	if (!s_deckGroundSet) return;		// the ground not measured yet (measureGround)
+	const Real base = s_deckGround + p.baseUnits, thick = p.thickUnits;
+	drawCloudsAt(camera, p, eye, base, thick);
+}
+
+/** The deck's ground: the window's mean ground, eased (27/11/2026, the owner: the clouds jumped while zooming out - it was
+the eye's height less the view's "height above ground", which is not the eye's and changes with the zoom and the pitch).
+Sampled 9 x 9 over the map, again every 2 s (chunks coming in) and at once on a window shift. Every frame of the tactical
+view (farViewAmount), clouds or none: the globe stands on it too. */
+static void measureGround()
+{
 	{
 		static std::chrono::steady_clock::time_point s_last, s_lastSample;
 		static Real s_ground = 0.0f;
@@ -1725,12 +1741,17 @@ void drawClouds(CameraClass &camera)
 			s_lastSample = now;
 			s_groundWinCx = s_winCx; s_groundWinCy = s_winCy;
 		}
-		const Real ground = s_groundOk ? s_ground : eye.Z - s_aboveGround;
-		if (!s_deckGroundSet) s_deckGround = ground;
-		else s_deckGround += (ground - s_deckGround) * (1.0f - expf(-dt / 4.0f));
-		s_deckGroundSet = TRUE;
+		// (28/11/2026: not measured yet - no guess from the eye: from orbit it put the Earth's middle 23,000 km off)
+		if (s_groundOk) {
+			if (!s_deckGroundSet) s_deckGround = s_ground;
+			else s_deckGround += (s_ground - s_deckGround) * (1.0f - expf(-dt / 4.0f));
+			s_deckGroundSet = TRUE;
+		}
 	}
-	const Real base = s_deckGround + p.baseUnits, thick = p.thickUnits;
+}
+
+static void drawCloudsAt(CameraClass &camera, const CloudParams &p, const Vector3 &eye, Real base, Real thick)
+{
 	double wx, wy, secs;
 	cloudWind(wx, wy, secs);
 	const double ax = eye.X + (double)s_winCx * s_chunkUnits, ay = eye.Y + (double)s_winCy * s_chunkUnits;
@@ -1791,7 +1812,7 @@ void drawClouds(CameraClass &camera)
 		const Int k = order[o];
 		const Real dz = sliceZ[k] - eye.Z;
 		// a slice the eye is at reads as a smear across the screen: gone there (the veil is the cloud's inside)
-		const Real sliceAlpha = smooth01(40.0f, 450.0f, fabsf(dz));
+		const Real sliceAlpha = smooth01(40.0f, 450.0f, fabsf(dz)) * s_cloudVis;
 		if (sliceAlpha <= 0.004f) continue;
 		// a slice over the eye only as far as it stays over the eye-level line (the Earth's curve takes it below it past
 		// sqrt(2 R dz)): past that it would lie over land it is in truth above. Scaled in, uv scaled with it.
@@ -1910,8 +1931,516 @@ void drawCloudPassage()
 	}
 }
 
+// ================================================================================================ THE GLOBE
+// (28/11/2026, the owner: "zoom out and see the whole world"; GXHorizon.h)
+static const Real kOrbitStart = 1500.0f;				// world units: the orbit's first notch past the ceiling
+static const Real kOrbitStep = 1.4f;						// a notch of the wheel: this many times higher
+static const Real kOrbitMaxM = 20000000.0f;			// 20,000 km
+static const Int kGlobeLon = 128, kGlobeLat = 64;	// the sphere's quads round and pole to pole
+static const Int kStars = 4000;
+static Real s_orbit = 0.0f, s_orbitWant = 0.0f;
+static Real s_lastEyeH = 0.0f;									// the far view's eye over the ground (world units; eyeHeightMetres)
+static double s_geoLat = 0.0, s_geoLon = 0.0;
+static Bool s_geoSet = FALSE;
+struct GlobeBuilt { Int w = 0, h = 0; std::vector<std::vector<UnsignedInt> > mips; };
+static std::mutex s_globeLock;
+static std::thread s_globeThread;
+static GlobeBuilt *s_globeDone = nullptr;				// the worker's; taken by the game thread
+static GlobeBuilt *s_globeUp = nullptr;					// being uploaded, a mip level a frame
+static Int s_globeUpStep = 0;
+static TextureClass *s_globeNew = nullptr, *s_globeTex = nullptr;
+static DX8VertexBufferClass *s_globeVb = nullptr, *s_starVb = nullptr;
+static DX8IndexBufferClass *s_globeIb = nullptr, *s_starIb = nullptr;
+static double s_globeBuiltLat = 1.0e9, s_globeBuiltLon = 1.0e9;
+static Real s_globeBuiltR = 0.0f;
+static CameraClass *s_orbitCam = nullptr;
+
+static inline Vector3 gxCross(const Vector3 &a, const Vector3 &b)
+{
+	return Vector3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
+}
+
+struct GlobeOwner { ~GlobeOwner() { if (s_globeThread.joinable()) s_globeThread.join(); } };
+static GlobeOwner s_globeOwner;
+
+void setGeo(double anchorLat, double anchorLon)
+{
+	s_geoLat = anchorLat;
+	s_geoLon = anchorLon;
+	s_geoSet = TRUE;
+}
+
+Int globeWidthWanted()
+{
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+	return 2048;		// the iPad's memory: 11 MB with its mips, not 43
+#else
+	return 4096;
+#endif
+}
+
+/** The worker: the rows north to south as texels (X8R8G8B8, rows from the north: v 0 at the north pole), and the mips. */
+static void globeThreadMain(Int w, Int h, std::vector<unsigned char> *rgb)
+{
+	GlobeBuilt *b = new GlobeBuilt;
+	b->w = w; b->h = h;
+	std::vector<UnsignedInt> level0((size_t)w * h);
+	const unsigned char *s = rgb->data();
+	for (size_t i = 0; i < level0.size(); ++i, s += 3) level0[i] = 0xFF000000u | ((UnsignedInt)s[0] << 16) | ((UnsignedInt)s[1] << 8) | s[2];
+	delete rgb;
+	b->mips.push_back(std::vector<UnsignedInt>());
+	b->mips.back().swap(level0);
+	for (Int lw = w, lh = h; lw > 1 || lh > 1;) {
+		const Int nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1;
+		const std::vector<UnsignedInt> &up = b->mips.back();
+		std::vector<UnsignedInt> down((size_t)nw * nh);
+		for (Int y = 0; y < nh; ++y)
+			for (Int x = 0; x < nw; ++x) {
+				const Int x0 = lw > 1 ? 2 * x : x, y0 = lh > 1 ? 2 * y : y, x1 = lw > 1 ? x0 + 1 : x0, y1 = lh > 1 ? y0 + 1 : y0;
+				const UnsignedInt q[4] = { up[(size_t)y0 * lw + x0], up[(size_t)y0 * lw + x1], up[(size_t)y1 * lw + x0], up[(size_t)y1 * lw + x1] };
+				UnsignedInt out = 0;
+				for (Int sh = 0; sh < 32; sh += 8) {
+					UnsignedInt sum = 0;
+					for (Int i = 0; i < 4; ++i) sum += (q[i] >> sh) & 255;
+					out |= ((sum + 2) / 4) << sh;
+				}
+				down[(size_t)y * nw + x] = out;
+			}
+		b->mips.push_back(std::vector<UnsignedInt>());
+		b->mips.back().swap(down);
+		lw = nw; lh = nh;
+	}
+	std::lock_guard<std::mutex> lock(s_globeLock);
+	delete s_globeDone;
+	s_globeDone = b;
+}
+
+void submitGlobe(Int width, Int height, const unsigned char *rgbNorthToSouth)
+{
+	if (width < 2 || height < 2 || rgbNorthToSouth == nullptr) return;
+	if (s_globeThread.joinable()) s_globeThread.join();
+	std::vector<unsigned char> *copy = new std::vector<unsigned char>(rgbNorthToSouth, rgbNorthToSouth + (size_t)width * height * 3);
+	s_globeThread = std::thread(globeThreadMain, width, height, copy);
+}
+
+/** The picture onto the GPU, a mip level a frame (level 0 is 32 MB at 4096); the old one shown until it is whole. */
+static void collectGlobe()
+{
+	if (s_globeUp == nullptr) {
+		std::lock_guard<std::mutex> lock(s_globeLock);
+		s_globeUp = s_globeDone;
+		s_globeDone = nullptr;
+		s_globeUpStep = 0;
+	}
+	if (s_globeUp == nullptr) return;
+	if (s_globeUpStep == 0) {
+		REF_PTR_RELEASE(s_globeNew);
+		s_globeNew = NEW_REF(TextureClass, ((unsigned)s_globeUp->w, (unsigned)s_globeUp->h, WW3D_FORMAT_X8R8G8B8, MIP_LEVELS_ALL,
+			TextureClass::POOL_MANAGED, false, false));
+		if (s_globeNew != nullptr) {
+			s_globeNew->Get_Filter().Set_U_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_REPEAT);
+			s_globeNew->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
+		}
+	}
+	const Int m = s_globeUpStep++;
+	Bool done = s_globeNew == nullptr || m >= (Int)s_globeUp->mips.size();
+	if (!done) {
+		SurfaceClass *surf = s_globeNew->Get_Surface_Level((unsigned)m);
+		if (surf == nullptr) {
+			done = TRUE;
+			if (m == 0) REF_PTR_RELEASE(s_globeNew);
+		} else {
+			const Int lw = s_globeUp->w >> m > 0 ? s_globeUp->w >> m : 1, lh = s_globeUp->h >> m > 0 ? s_globeUp->h >> m : 1;
+			int pitch = 0;
+			unsigned char *bits = (unsigned char *)surf->Lock(&pitch);
+			if (bits != nullptr) {
+				for (Int y = 0; y < lh; ++y) memcpy(bits + (size_t)y * pitch, &s_globeUp->mips[m][(size_t)y * lw], (size_t)lw * 4);
+				surf->Unlock();
+			}
+			REF_PTR_RELEASE(surf);
+			if (bits == nullptr) { REF_PTR_RELEASE(s_globeNew); done = TRUE; }
+		}
+	}
+	if (!done) return;
+	if (s_globeNew != nullptr) {
+		REF_PTR_RELEASE(s_globeTex);
+		s_globeTex = s_globeNew;
+		s_globeNew = nullptr;
+		fprintf(stderr, "[WORLD] globe: the Earth's picture %dx%d on the GPU\n", s_globeUp->w, s_globeUp->h);
+	} else {
+		fprintf(stderr, "[WORLD] globe: its texture could not be made - not shown\n");
+	}
+	delete s_globeUp;
+	s_globeUp = nullptr;
+}
+
+/** The sphere: radius R round the Earth's middle, in the east-north-up frame of the grid's anchor (the game's x east,
+y north, z up there), u the longitude from 180 W, v from the north pole; its triangles counter-clockwise seen from
+outside (the engine's front faces). The stars: little quads on the unit sphere. */
+static void makeGlobe(Real R)
+{
+	REF_PTR_RELEASE(s_globeVb);
+	REF_PTR_RELEASE(s_globeIb);
+	const Int NI = kGlobeLon + 1, NJ = kGlobeLat + 1;
+	const double d2r = 3.14159265358979 / 180.0;
+	const double p0 = s_geoLat * d2r, l0 = s_geoLon * d2r;
+	const double e[3] = { -sin(l0), cos(l0), 0.0 };
+	const double n[3] = { -sin(p0) * cos(l0), -sin(p0) * sin(l0), cos(p0) };
+	const double u[3] = { cos(p0) * cos(l0), cos(p0) * sin(l0), sin(p0) };
+	s_globeVb = NEW_REF(DX8VertexBufferClass, (DX8_FVF_XYZDUV1, (unsigned short)(NI * NJ), DX8VertexBufferClass::USAGE_DEFAULT));
+	{
+		DX8VertexBufferClass::WriteLockClass lock(s_globeVb);
+		VertexFormatXYZDUV1 *v = (VertexFormatXYZDUV1 *)lock.Get_Vertex_Array();
+		if (v != nullptr)
+			for (Int j = 0; j < NJ; ++j) {					// j: south to north
+				const double lat = (-90.0 + 180.0 * j / kGlobeLat) * d2r;
+				for (Int i = 0; i < NI; ++i, ++v) {		// i: west to east
+					const double lon = (-180.0 + 360.0 * i / kGlobeLon) * d2r;
+					const double p[3] = { cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat) };
+					v->x = (float)(R * (p[0] * e[0] + p[1] * e[1] + p[2] * e[2]));
+					v->y = (float)(R * (p[0] * n[0] + p[1] * n[1] + p[2] * n[2]));
+					v->z = (float)(R * (p[0] * u[0] + p[1] * u[1] + p[2] * u[2]));
+					v->diffuse = 0xFFFFFFFFu;
+					v->u1 = (float)i / kGlobeLon;
+					v->v1 = 1.0f - (float)j / kGlobeLat;
+				}
+			}
+	}
+	s_globeIb = NEW_REF(DX8IndexBufferClass, ((unsigned short)(kGlobeLon * kGlobeLat * 6), DX8IndexBufferClass::USAGE_DEFAULT));
+	{
+		DX8IndexBufferClass::WriteLockClass lock(s_globeIb);
+		UnsignedShort *dst = lock.Get_Index_Array();
+		if (dst != nullptr)
+			for (Int j = 0; j < kGlobeLat; ++j)
+				for (Int i = 0; i < kGlobeLon; ++i) {
+					const UnsignedShort a = (UnsignedShort)(j * NI + i), b = (UnsignedShort)(a + 1), c = (UnsignedShort)(a + NI), d = (UnsignedShort)(a + NI + 1);
+					*dst++ = a; *dst++ = b; *dst++ = d;		// east then north: e x n = up, outward
+					*dst++ = a; *dst++ = d; *dst++ = c;
+				}
+	}
+	s_globeBuiltLat = s_geoLat; s_globeBuiltLon = s_geoLon; s_globeBuiltR = R;
+	if (s_starVb == nullptr) {
+		s_starVb = NEW_REF(DX8VertexBufferClass, (DX8_FVF_XYZDUV1, (unsigned short)(kStars * 4), DX8VertexBufferClass::USAGE_DEFAULT));
+		s_starIb = NEW_REF(DX8IndexBufferClass, ((unsigned short)(kStars * 6), DX8IndexBufferClass::USAGE_DEFAULT));
+		DX8VertexBufferClass::WriteLockClass lock(s_starVb);
+		DX8IndexBufferClass::WriteLockClass lockib(s_starIb);
+		VertexFormatXYZDUV1 *v = (VertexFormatXYZDUV1 *)lock.Get_Vertex_Array();
+		UnsignedShort *ib = lockib.Get_Index_Array();
+		UnsignedInt seed = 0x9E3779B9u;
+		auto rnd = [&seed]() { seed = seed * 1664525u + 1013904223u; return (Real)(seed >> 8) / 16777216.0f; };
+		if (v != nullptr && ib != nullptr)
+			for (Int s = 0; s < kStars; ++s) {
+				const Real z = rnd() * 2.0f - 1.0f, a = rnd() * 6.2831853f, r = sqrtf(1.0f - z * z);
+				const Vector3 d(r * cosf(a), r * sinf(a), z);
+				Vector3 t1 = fabsf(d.Z) < 0.9f ? gxCross(d, Vector3(0, 0, 1)) : gxCross(d, Vector3(1, 0, 0));
+				t1.Normalize();
+				const Vector3 t2 = gxCross(d, t1);
+				const Real b = rnd(), size = 0.00045f + 0.0007f * b * b * b;		// 1 to 3 pixels: points, not squares
+				const UnsignedInt lum = (UnsignedInt)(90.0f + 165.0f * b * b), blue = lum + (255 - lum) / 3;
+				const UnsignedInt col = 0xFF000000u | (lum << 16) | (lum << 8) | (blue > 255 ? 255 : blue);
+				const Vector3 q[4] = { d - t1 * size - t2 * size, d + t1 * size - t2 * size, d + t1 * size + t2 * size, d - t1 * size + t2 * size };
+				for (Int k = 0; k < 4; ++k, ++v) { v->x = q[k].X; v->y = q[k].Y; v->z = q[k].Z; v->diffuse = col; v->u1 = v->v1 = 0.0f; }
+				const UnsignedShort o = (UnsignedShort)(s * 4);
+				*ib++ = o; *ib++ = (UnsignedShort)(o + 1); *ib++ = (UnsignedShort)(o + 2);
+				*ib++ = o; *ib++ = (UnsignedShort)(o + 2); *ib++ = (UnsignedShort)(o + 3);
+			}
+	}
+}
+
+Bool orbitWheel(Real spin, Bool atCeiling)
+{
+	if (!s_active) return FALSE;
+	const Real maxUnits = kOrbitMaxM * s_cloudUpm;
+	if (spin < 0.0f) {		// out
+		if (s_orbitWant <= 0.0f && !atCeiling) return FALSE;
+		Real w = (s_orbitWant > 0.0f ? s_orbitWant : kOrbitStart / kOrbitStep) * powf(kOrbitStep, -spin);
+		s_orbitWant = w > maxUnits ? maxUnits : w;
+		return TRUE;
+	}
+	if (spin > 0.0f) {		// in: the orbit first, the game's camera once it is down
+		if (s_orbitWant <= 0.0f && s_orbit < 1.0f) return FALSE;
+		const Real w = s_orbitWant / powf(kOrbitStep, spin);
+		s_orbitWant = w < kOrbitStart * 0.99f ? 0.0f : w;
+		return TRUE;
+	}
+	return FALSE;
+}
+
+Real orbitHeight() { return s_active ? s_orbit : 0.0f; }
+
+Real eyeHeightMetres()
+{
+	if (!s_active || s_farLast <= 0.0f) return -1.0f;
+	return s_lastEyeH / (s_cloudUpm > 0.0f ? s_cloudUpm : 4.0f);
+}
+
+/** Eased toward the wanted height in steps of its logarithm (a notch is the same pace at 2 km and at 2,000). */
+static void orbitUpdate()
+{
+	static std::chrono::steady_clock::time_point s_last;
+	const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+	Real dt = s_last.time_since_epoch().count() != 0 ? std::chrono::duration<Real>(now - s_last).count() : 0.0f;
+	s_last = now;
+	dt = dt < 0.0f ? 0.0f : dt > 0.5f ? 0.5f : dt;
+	if (!s_active) { s_orbit = s_orbitWant = 0.0f; return; }
+	{
+		// ZHE_ORBITKM=<km>: a test aid - the eye that high once the far land is there (nobody at the wheel)
+		static const char *s_test = getenv("ZHE_ORBITKM");
+		static Bool s_testDone = FALSE;
+		if (s_test != nullptr && !s_testDone && s_levels[0].ready && s_levels[1].ready) {
+			s_testDone = TRUE;
+			s_orbitWant = (Real)atof(s_test) * 1000.0f * s_cloudUpm;
+		}
+	}
+	const Real a = logf(s_orbit + 1000.0f), b = logf(s_orbitWant + 1000.0f);
+	s_orbit = expf(a + (b - a) * (1.0f - expf(-dt * 5.0f))) - 1000.0f;
+	if (fabsf(s_orbit - s_orbitWant) < 1.0f || s_orbit < 0.0f) s_orbit = s_orbit < 0.0f ? 0.0f : s_orbitWant;
+}
+
+/** The eye raised by the orbit: back along the game camera's look (what is in the middle stays there), turning, from
+~300 km up, to straight over the grid's anchor looking at the Earth's middle (a little forward: the screen's up stays
+the game camera's heading). ground: the window's ground; R: the Earth's radius; centre: the Earth's middle. */
+static void orbitCamera(const CameraClass &camera, CameraClass &out, Real ground, Real R, const Vector3 &centre)
+{
+	const Matrix3D &tm = camera.Get_Transform();
+	const Vector3 E = tm.Get_Translation();
+	Vector3 f = -tm.Get_Z_Vector();
+	f.Normalize();
+	const Real fz = f.Z < -0.05f ? f.Z : -0.05f;
+	const Real t = (ground - E.Z) / fz;
+	const Vector3 P = E + f * (t > 0.0f ? t : 0.0f);
+	// (28/11/2026: the dolly back along the look rose slowly - 1,500 km of it was 145 km up) back along the look to the
+	// point exactly `alt` over the sphere: |q - f L| = R + alt, q = P - centre
+	const Real alt = (E.Z - ground > 0.0f ? E.Z - ground : 0.0f) + s_orbit;
+	// (in doubles: R^2 is 6e14, a float's step there is ~2 km)
+	const double qx = (double)P.X - centre.X, qy = (double)P.Y - centre.Y, qz = (double)P.Z - centre.Z;
+	const double qf = qx * f.X + qy * f.Y + qz * f.Z;
+	const double ra = (double)R + alt;
+	const double disc = qf * qf - (qx * qx + qy * qy + qz * qz) + ra * ra;
+	const double L = qf + sqrt(disc > 0.0 ? disc : 0.0);
+	const Vector3 back = P - f * (Real)(L > 0.0 ? L : 0.0);
+	// (the owner: the turn toward straight down was pointless) the game camera's own angle all the way: only the eye
+	// moves, back along the look; the point in the middle of the screen stays there
+	const Vector3 eye = back;
+	{
+		static std::chrono::steady_clock::time_point s_said;
+		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+		if (std::chrono::duration<Real>(now - s_said).count() > 3.0f) {
+			s_said = now;
+			fprintf(stderr, "[WORLD] orbit: alt %.0f, E %.0f,%.0f,%.0f f %.3f,%.3f,%.3f ground %.0f P %.0f,%.0f,%.0f L %.0f eye %.0f,%.0f,%.0f over sphere %.0f, centre %.0f,%.0f,%.0f R %.0f\n",
+				alt, E.X, E.Y, E.Z, f.X, f.Y, f.Z, ground, P.X, P.Y, P.Z, L, eye.X, eye.Y, eye.Z, (eye - centre).Length() - R,
+				centre.X, centre.Y, centre.Z, R);
+		}
+	}
+	Matrix3D look = tm;
+	look.Set_Translation(eye);
+	out = camera;
+	out.Set_Transform(look);
+	float zn = 0.0f, zf = 0.0f;
+	camera.Get_Clip_Planes(zn, zf);
+	const Real overGround = (eye - centre).Length() - R;
+	const Real nearZ = overGround * 0.02f > zn ? overGround * 0.02f : zn;
+	out.Set_Clip_Planes(nearZ, (eye - centre).Length() + R * 1.2f);
+}
+
+/** Space round the eye (black over the sky, the stars), then the globe, at the far depth: the far land is drawn over it
+after. space: 0 (the sky) .. 1 (black). */
+static void drawSpaceAndGlobe(CameraClass &camera, const Vector3 &centre, Real R, Real space, Real globe)
+{
+	if (s_globeVb == nullptr || s_globeBuiltR != R || s_globeBuiltLat != s_geoLat || s_globeBuiltLon != s_geoLon) makeGlobe(R);
+	if (s_globeVb == nullptr || s_globeIb == nullptr) return;
+	IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
+	D3DVIEWPORT8 saved;
+	if (dev == nullptr || FAILED(dev->GetViewport(&saved))) return;
+	TheDX8MeshRenderer.Flush();
+	camera.Apply();
+	const RenderViewport farVp = { (unsigned int)saved.X, (unsigned int)saved.Y, (unsigned int)saved.Width, (unsigned int)saved.Height, 1.0f, 1.0f };
+	Renderer::Set_Viewport(farVp);
+	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
+	DX8Wrapper::Set_Material(vmat);
+	REF_PTR_RELEASE(vmat);
+	const Vector3 eye = camera.Get_Position();
+	float zn = 0.0f, zf = 0.0f;
+	camera.Get_Clip_Planes(zn, zf);
+	const Real shell = zf * 0.5f;		// the sky's sphere: inside the far plane
+	if (space > 0.004f) {
+		// black over the sky (the globe's sphere, small round the eye: its colour and alpha from the factor)
+		ShaderClass shader = ShaderClass::_PresetAlphaShader;
+		shader.Set_Texturing(ShaderClass::TEXTURING_DISABLE);
+		shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
+		shader.Set_Depth_Compare(ShaderClass::PASS_ALWAYS);
+		shader.Set_Fog_Func(ShaderClass::FOG_DISABLE);
+		Matrix3D tm(1);
+		tm.Scale(shell / R);
+		tm.Set_Translation(eye);
+		DX8Wrapper::Set_Transform(D3DTS_WORLD, tm);
+		DX8Wrapper::Set_Shader(shader);
+		DX8Wrapper::Set_Texture(0, nullptr);
+		DX8Wrapper::Set_Vertex_Buffer(s_globeVb);
+		DX8Wrapper::Set_Index_Buffer(s_globeIb, 0);
+		DX8Wrapper::Apply_Render_State_Changes();
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, (UnsignedInt)(clamp01(space) * 255.0f + 0.5f) << 24);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TFACTOR);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		DX8Wrapper::Draw_Triangles(0, (unsigned short)(kGlobeLon * kGlobeLat * 2), 0, (unsigned short)((kGlobeLon + 1) * (kGlobeLat + 1)));
+		// the stars: added, as bright as space is dark
+		if (s_starVb != nullptr && s_starIb != nullptr) {
+			ShaderClass add = ShaderClass::_PresetAdditiveShader;
+			add.Set_Texturing(ShaderClass::TEXTURING_DISABLE);
+			add.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
+			add.Set_Depth_Compare(ShaderClass::PASS_ALWAYS);
+			add.Set_Depth_Mask(ShaderClass::DEPTH_WRITE_DISABLE);
+			add.Set_Fog_Func(ShaderClass::FOG_DISABLE);
+			Matrix3D st(1);
+			st.Scale(shell * 0.9f);
+			st.Set_Translation(eye);
+			DX8Wrapper::Set_Transform(D3DTS_WORLD, st);
+			DX8Wrapper::Set_Shader(add);
+			DX8Wrapper::Set_Vertex_Buffer(s_starVb);
+			DX8Wrapper::Set_Index_Buffer(s_starIb, 0);
+			DX8Wrapper::Apply_Render_State_Changes();
+			const UnsignedInt g = (UnsignedInt)(clamp01(space) * 255.0f + 0.5f);
+			DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, 0xFF000000u | (g << 16) | (g << 8) | g);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG2, D3DTA_TFACTOR);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+			DX8Wrapper::Draw_Triangles(0, (unsigned short)(kStars * 2), 0, (unsigned short)(kStars * 4));
+		}
+	}
+	if (globe > 0.004f && s_globeTex != nullptr) {
+		// the Earth: its picture lit by the map's sun (a day side and a night side), front faces only
+		ShaderClass shader = ShaderClass::_PresetAlphaShader;
+		shader.Set_Texturing(ShaderClass::TEXTURING_ENABLE);
+		shader.Set_Cull_Mode(ShaderClass::CULL_MODE_ENABLE);
+		shader.Set_Depth_Compare(ShaderClass::PASS_ALWAYS);
+		shader.Set_Fog_Func(DX8Wrapper::Get_Fog_Enable() ? ShaderClass::FOG_ENABLE : ShaderClass::FOG_DISABLE);
+		Matrix3D tm(1);
+		tm.Set_Translation(centre);
+		DX8Wrapper::Set_Transform(D3DTS_WORLD, tm);
+		DX8Wrapper::Set_Shader(shader);
+		DX8Wrapper::Set_Texture(0, s_globeTex);
+		DX8Wrapper::Set_Vertex_Buffer(s_globeVb);
+		DX8Wrapper::Set_Index_Buffer(s_globeIb, 0);
+		DX8Wrapper::Apply_Render_State_Changes();
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, (UnsignedInt)(clamp01(globe) * 255.0f + 0.5f) << 24);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | 0);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+		DX8Wrapper::Draw_Triangles(0, (unsigned short)(kGlobeLon * kGlobeLat * 2), 0, (unsigned short)((kGlobeLon + 1) * (kGlobeLat + 1)));
+	}
+	DX8Wrapper::Set_Texture(0, nullptr);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD, Matrix3D(true));
+	ShaderClass::Invalidate();
+	DX8Wrapper::Invalidate_Cached_Render_States();
+	const RenderViewport vp = { (unsigned int)saved.X, (unsigned int)saved.Y, (unsigned int)saved.Width, (unsigned int)saved.Height, saved.MinZ, saved.MaxZ };
+	Renderer::Set_Viewport(vp);
+}
+
+/** The atmosphere: a blue band round the Earth's rim (on the eye's side of it: the limb), brightest at the rim, fading out
+over ~100 km of air and in over ~250 km of the disc. Added over everything; as much as `amount`. */
+static void drawAtmosphere(CameraClass &camera, const Vector3 &centre, Real R, Real amount)
+{
+	if (amount <= 0.004f) return;
+	const Vector3 eye = camera.Get_Position();
+	Vector3 toEye = eye - centre;
+	const Real D = toEye.Length();
+	if (D <= R * 1.0005f) return;
+	toEye.Normalize();
+	const Real rl = R * sqrtf(1.0f - (R / D) * (R / D));
+	const Vector3 lc = centre + toEye * (R * R / D);
+	Vector3 a = fabsf(toEye.Z) < 0.9f ? gxCross(toEye, Vector3(0, 0, 1)) : gxCross(toEye, Vector3(1, 0, 0));
+	a.Normalize();
+	const Vector3 b = gxCross(toEye, a);
+	const Real air = 100000.0f * s_cloudUpm, inside = 250000.0f * s_cloudUpm;
+	const Real radii[4] = { rl - inside, rl - inside * 0.25f, rl, rl + air };
+	const Real glow[4] = { 0.0f, 0.55f, 1.0f, 0.0f };
+	const Int N = 128;
+	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, 4 * N);
+	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8, 18 * N);
+	{
+		DynamicVBAccessClass::WriteLockClass lock(&vb_access);
+		DynamicIBAccessClass::WriteLockClass lockib(&ib_access);
+		VertexFormatXYZNDUV2 *v = lock.Get_Formatted_Vertex_Array();
+		UnsignedShort *ib = lockib.Get_Index_Array();
+		if (v == nullptr || ib == nullptr) return;
+		memset(v, 0, sizeof(VertexFormatXYZNDUV2) * 4 * N);
+		for (Int i = 0; i < N; ++i) {
+			const Real ang = 6.2831853f * i / N;
+			const Vector3 dir = a * cosf(ang) + b * sinf(ang);
+			for (Int r = 0; r < 4; ++r) {
+				const Vector3 p = lc + dir * (radii[r] > 0.0f ? radii[r] : 0.0f);
+				VertexFormatXYZNDUV2 &q = v[4 * i + r];
+				q.x = p.X; q.y = p.Y; q.z = p.Z;
+				const Real g = glow[r] * clamp01(amount);
+				q.diffuse = 0xFF000000u | ((UnsignedInt)(g * 0.35f * 255.0f) << 16) | ((UnsignedInt)(g * 0.58f * 255.0f) << 8) | (UnsignedInt)(g * 255.0f);
+			}
+			const Int j = (i + 1) % N;
+			for (Int r = 0; r < 3; ++r) {
+				UnsignedShort *t = ib + 18 * i + 6 * r;
+				t[0] = (UnsignedShort)(4 * i + r); t[1] = (UnsignedShort)(4 * j + r); t[2] = (UnsignedShort)(4 * i + r + 1);
+				t[3] = (UnsignedShort)(4 * i + r + 1); t[4] = (UnsignedShort)(4 * j + r); t[5] = (UnsignedShort)(4 * j + r + 1);
+			}
+		}
+	}
+	IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
+	D3DVIEWPORT8 saved;
+	if (dev == nullptr || FAILED(dev->GetViewport(&saved))) return;
+	TheDX8MeshRenderer.Flush();
+	camera.Apply();
+	const RenderViewport farVp = { (unsigned int)saved.X, (unsigned int)saved.Y, (unsigned int)saved.Width, (unsigned int)saved.Height, 1.0f, 1.0f };
+	Renderer::Set_Viewport(farVp);
+	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
+	DX8Wrapper::Set_Material(vmat);
+	REF_PTR_RELEASE(vmat);
+	ShaderClass add = ShaderClass::_PresetAdditiveShader;
+	add.Set_Texturing(ShaderClass::TEXTURING_DISABLE);
+	add.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
+	add.Set_Depth_Compare(ShaderClass::PASS_ALWAYS);
+	add.Set_Depth_Mask(ShaderClass::DEPTH_WRITE_DISABLE);
+	add.Set_Fog_Func(ShaderClass::FOG_DISABLE);
+	DX8Wrapper::Set_Shader(add);
+	DX8Wrapper::Set_Texture(0, nullptr);
+	DX8Wrapper::Set_Index_Buffer(ib_access, 0);
+	DX8Wrapper::Set_Vertex_Buffer(vb_access);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD, Matrix3D(true));
+	DX8Wrapper::Draw_Triangles(0, (unsigned short)(6 * N), 0, (unsigned short)(4 * N));
+	ShaderClass::Invalidate();
+	DX8Wrapper::Invalidate_Cached_Render_States();
+	const RenderViewport vp = { (unsigned int)saved.X, (unsigned int)saved.Y, (unsigned int)saved.Width, (unsigned int)saved.Height, saved.MinZ, saved.MaxZ };
+	Renderer::Set_Viewport(vp);
+}
+
+static void orbitReset()
+{
+	s_orbit = s_orbitWant = 0.0f;
+	s_cloudVis = 1.0f;
+}
+
 Real farViewAmount(Real heightAboveGround)
 {
+	// the orbit over the game's camera counts as height (a wheel past the ceiling fades the far view in, then rises)
+	collectGlobe();
+	orbitUpdate();
+	if (s_active) measureGround();
+	heightAboveGround += s_orbit;
 	static const Bool s_off = getenv("ZHE_FARVIEW") != nullptr && getenv("ZHE_FARVIEW")[0] == '0';	// never (to compare)
 	static Int s_state = 0;		// 0 none, 1 fading, 2 full: logged when it changes
 	collect();
@@ -1951,6 +2480,7 @@ void drawFarViewOver(CameraClass &camera, Real amount)
 {
 	collect();
 	if (!s_active || amount <= 0.0f) return;
+	if (s_deckGroundSet) s_lastEyeH = camera.Get_Position().Z - s_deckGround;		// (eyeHeightMetres)
 	IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
 	D3DVIEWPORT8 saved;
 	if (dev == nullptr || FAILED(dev->GetViewport(&saved))) return;
@@ -1960,8 +2490,18 @@ void drawFarViewOver(CameraClass &camera, Real amount)
 	Renderer::Set_Viewport(vp);
 }
 
-void drawFarView(CameraClass &camera)
+void drawFarView(CameraClass &gameCamera)
 {
+	// THE GLOBE (28/11/2026): over the ceiling the eye is the orbit's, for this draw alone
+	const Real earthR = s_deckEarthR > 1.0f ? s_deckEarthR : 6371000.0f * s_cloudUpm;
+	// (s_aboveGround holds the orbit too: the game camera's own height is it less the orbit)
+	const Real gameAbove = s_aboveGround - s_orbit;
+	const Real groundZ = s_deckGroundSet ? s_deckGround : gameCamera.Get_Position().Z - (gameAbove > 0.0f ? gameAbove : 0.0f);
+	const Vector3 centre(-(Real)s_winCx * s_chunkUnits, -(Real)s_winCy * s_chunkUnits, groundZ - earthR);	// the grid's anchor, down R
+	if (s_orbitCam == nullptr) s_orbitCam = NEW_REF(CameraClass, ());
+	const Bool orbiting = s_orbit > 1.0f && s_orbitCam != nullptr;
+	if (orbiting) orbitCamera(gameCamera, *s_orbitCam, groundZ, earthR, centre);
+	CameraClass &camera = orbiting ? *s_orbitCam : gameCamera;
 	camera.Apply();
 	// the haze's colour behind it all (the sky's place), the depth cleared for the levels' far-depth test
 	const Vector3 haze(((s_hazeRgb >> 16) & 255) / 255.0f, ((s_hazeRgb >> 8) & 255) / 255.0f, (s_hazeRgb & 255) / 255.0f);
@@ -1969,9 +2509,18 @@ void drawFarView(CameraClass &camera)
 	// 27/11/2026 (the owner): the game's own sky, as over the near view (the water object draws it in the scene, which is
 	// not drawn here): at the far depth, the land over it
 	// the eye over the land, and the Earth's horizon that far below the eye's level (the far land's own curve)
-	const Real eyeH = s_deckGroundSet ? camera.Get_Position().Z - s_deckGround : (s_aboveGround > 0.0f ? s_aboveGround : 0.0f);
-	const Real earthR = s_deckEarthR > 1.0f ? s_deckEarthR : 6371000.0f * s_cloudUpm;
+	const Real eyeH = (camera.Get_Position() - centre).Length() - earthR;
 	const Real dip = eyeH > 0.0f ? acosf(earthR / (earthR + eyeH)) : 0.0f;
+	// how far into space: the sky goes black from 25 to 90 km; the globe shows past the far land's 650 km (it is under
+	// it anyway), the far land goes from 1,200 to 3,500 km up; the clouds and their shadows from 30 to 120 km
+	const Real upm = s_cloudUpm;
+	const Real space = smooth01(15000.0f * upm, 70000.0f * upm, eyeH);
+	const Real globeAmount = s_globeTex != nullptr && s_geoSet ? smooth01(20000.0f * upm, 60000.0f * upm, eyeH) : 0.0f;
+	// (the far land is drawn over the globe without a depth test while it fades: high up, with the game camera's shallow
+	// look, its far edge hung in space past the Earth's rim - gone by 800 km, where the globe's picture holds up)
+	const Real landAmount = 1.0f - (s_globeTex != nullptr ? smooth01(logf(250000.0f * upm), logf(800000.0f * upm), logf(eyeH > 1.0f ? eyeH : 1.0f)) : 0.0f);
+	s_lastEyeH = eyeH;
+	s_cloudVis = 1.0f - smooth01(30000.0f * upm, 120000.0f * upm, eyeH);
 	if (TheWaterRenderObj != nullptr) {
 		RenderInfoClass rinfo(camera);
 		TheWaterRenderObj->renderSkyBox(rinfo, dip);
@@ -1986,14 +2535,37 @@ void drawFarView(CameraClass &camera)
 	// visibility - the far land and the horizon go into the sky's colour.
 	// (the owner: the land far off was a grey wall) high up the air is clearer: from the near view's haze at the swap to
 	// six times as far from ~5 km up - the mountains 100 km off stand faint in it
+	// (28/11/2026) from space the air is a thin shell: the haze starts past the land under the eye and reaches over to the
+	// rim - the land below clear, the far side hazy toward the limb; the globe in the same haze as the far land on it
 	if (s_hazeOn) {
 		const Real k = smooth01(kFarViewFull, kFarViewFull * 2.0f, s_aboveGround);
-		const Real start = (eyeH > 0.0f ? eyeH : 0.0f) * 0.7f * k;
-		DX8Wrapper::Set_Fog(true, haze, start, start + s_hazeEnd * (1.0f + 5.0f * k));
+		const Real h = eyeH > 0.0f ? eyeH : 0.0f;
+		const Real start = h * (0.7f + 1.3f * space) * k;
+		DX8Wrapper::Set_Fog(true, haze, start, start + s_hazeEnd * (1.0f + 5.0f * k) + h * 12.0f * space);
 	}
-	drawAfterScene(camera);
-	drawClouds(camera);
+	// space: black over the sky, the stars, the globe under where the far land will be
+	if (space > 0.004f || globeAmount > 0.004f) drawSpaceAndGlobe(camera, centre, earthR, space, globeAmount);
+	if (landAmount >= 0.999f) {
+		drawAfterScene(camera);
+	} else if (landAmount > 0.004f) {
+		// fading into the globe under it
+		IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
+		D3DVIEWPORT8 saved;
+		if (dev != nullptr && SUCCEEDED(dev->GetViewport(&saved))) {
+			TheDX8MeshRenderer.Flush();
+			const RenderViewport vp = { (unsigned int)saved.X, (unsigned int)saved.Y, (unsigned int)saved.Width, (unsigned int)saved.Height, saved.MinZ, saved.MaxZ };
+			RenderViewport farVp = vp;
+			farVp.min_z = 1.0f;
+			farVp.max_z = 1.0f;
+			drawLevels(camera, camera.Get_Position(), farVp, landAmount);
+			Renderer::Set_Viewport(vp);
+		}
+	}
+	if (s_cloudVis > 0.004f) drawClouds(camera);
 	if (s_hazeOn) DX8Wrapper::Set_Fog(false, haze, 0.0f, 1.0f);
+	// the air round the rim, seen from space
+	drawAtmosphere(camera, centre, earthR, space * (s_globeTex != nullptr ? 1.0f : 0.0f));
+	if (orbiting) gameCamera.Apply();
 }
 
 void setHaze(Bool on, UnsignedInt rgb, Real visibilityUnits)

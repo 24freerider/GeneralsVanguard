@@ -153,6 +153,8 @@ extern void gxSetSkyScriptOff(Bool off);
 Bool (*gxWorldMapInput)(const GameMessage *msg) = nullptr;
 // ZeroHourEarth 27/11/2026: playing as one unit (GXUnitView.cpp, V): its keys and buttons, asked before the map's
 Bool (*gxWorldUnitInput)(const GameMessage *msg) = nullptr;
+// ZeroHourEarth 28/11/2026: the wheel past the camera's ceiling takes the eye up to the globe (GXWorldStream.cpp)
+Bool (*gxWorldOrbitInput)(const GameMessage *msg) = nullptr;
 // ZeroHourEarth 25/11/2026: World Exploration's held keys (GXWorldKeyDown: Ctrl+F9, Page Up / Down, the arrows that
 // drive the Humvee) from the raw key messages - the same on every system (it read Win32's GetAsyncKeyState, so on
 // Linux and macOS no key of it worked). A key the window system took (typing in a text box) is not seen here.
@@ -171,6 +173,7 @@ public:
 			if (key >= 0 && key < 256) s_gxKeyHeld[key] = msg->getType() == GameMessage::MSG_RAW_KEY_DOWN;
 		}
 		if (gxWorldUnitInput != nullptr && msg != nullptr && gxWorldUnitInput(msg)) return DESTROY_MESSAGE;
+		if (gxWorldOrbitInput != nullptr && msg != nullptr && gxWorldOrbitInput(msg)) return DESTROY_MESSAGE;
 		return gxWorldMapInput != nullptr && msg != nullptr && gxWorldMapInput(msg) ? DESTROY_MESSAGE : KEEP_MESSAGE;
 	}
 };

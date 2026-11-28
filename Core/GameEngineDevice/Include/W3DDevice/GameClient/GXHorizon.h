@@ -94,6 +94,18 @@ namespace GXHorizon
 	/// Inside a cloud: its white over the screen (how much: where the eye is in the cloud field). 2D, after the 3D view,
 	/// under the HUD (GXWorldStream::drawOverlay).
 	void drawCloudPassage();
+	/// THE GLOBE (ZeroHourEarth 28/11/2026, the owner: "zoom out and see the whole world"). Past the camera's ceiling the
+	/// wheel takes the eye on up (the orbit: the game's own camera stays at its ceiling; only the far view's draw takes
+	/// the raised eye), backward along the look to ~20,000 km, turning toward the Earth's middle as it goes. The sky
+	/// darkens to space with stars; the Earth is a sphere in one satellite picture of it all (protocol 11, GLOBE) with
+	/// a thin atmosphere round its rim; the far land, the clouds and the haze give way to it.
+	void setGeo(double anchorLat, double anchorLon);	///< the grid's anchor: world x = -winCx chunks there (latLonAt)
+	Int globeWidthWanted();					///< the picture asked for: 4096 x 2048 (the iPad: 2048 x 1024)
+	void submitGlobe(Int width, Int height, const unsigned char *rgbNorthToSouth);
+	/// The wheel (spin < 0: out). atCeiling: the game's camera is at its highest. TRUE: taken (the orbit's).
+	Bool orbitWheel(Real spin, Bool atCeiling);
+	Real orbitHeight();							///< world units the eye is over the game's camera (0: none)
+	Real eyeHeightMetres();					///< the far view's eye over the ground, metres (-1: the far view is off)
 	void drawFarViewOver(CameraClass &camera, Real amount);
 	/// Instead of the scene: the haze's colour, the depth cleared, the levels (the camera applied first).
 	void drawFarView(CameraClass &camera);
