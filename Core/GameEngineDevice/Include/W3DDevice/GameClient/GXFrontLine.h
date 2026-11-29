@@ -215,7 +215,8 @@ private:
 	void powerCheck(Int side);
 	void buildBase(Int side, Int index);
 	void buildPerimeter(Int side, Base &b);
-	void garrison(Int side, Object *building);	///< filled with the side's infantry
+	void garrison(Int side, Object *building, Int most = 10);	///< filled with the side's infantry (at most `most`)
+	Int stronghold(Base &b);		///< the GLA HQ's layers: strongpoints out front, a town of houses round it, streets, palaces
 	void fortify(Int side, Base &b);		///< the rings outside the fence: emplacements, sandbag tiers, tank traps, bunkers
 	void emplacement(Int side, const Coord3D &at, Real face, const char *weapon);	///< sandbags round a gun or a unit
 	Real fortReach(const Base &b) const { return sqrtf((b.halfF + 520.0f) * (b.halfF + 520.0f) + (b.halfR + 520.0f) * (b.halfR + 520.0f)); }

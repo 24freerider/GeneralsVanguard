@@ -908,3 +908,9 @@ private:
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern WeaponStore *TheWeaponStore;
+
+// ZeroHourEarth 29/11/2026, the owner: "a tank's shot finishes the men". The game's tank guns are armour piercing and do
+// a tenth to infantry (HumanArmor) - twenty shells for a rebel. While a world is streamed (GXWorldStream sets it, the
+// skirmish never does) a vehicle's armour-piercing shell bursts: the men within ~1.5 m of it die, those within ~5.5 m are
+// hurt (allies of the firer spared). FALSE: the game's own rules.
+extern Bool g_gxShellBlast;

@@ -104,6 +104,7 @@
 #include "GameLogic/Module/NeutronMissileSlowDeathUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"	// g_gxSpecialPowerGate: the zombie run's nuke price
 #include "GameLogic/Module/SquishCollide.h"		// g_gxNoSquishBy: the traffic squishes nobody
+#include "GameLogic/Weapon.h"		// g_gxShellBlast: a tank's shell kills the men
 #include "Common/SpecialPower.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/ObjectIter.h"
@@ -4762,6 +4763,7 @@ void GXWorldStream::onMapLoaded()
 	ambienceClear(FALSE);
 	gxRadarStreamDots = &GXWorldStream::radarDots;
 	g_gxNoSquishBy = &GXWorldStream::noSquishBy;
+	g_gxShellBlast = TRUE;		// a tank's shell kills the men it hits (Weapon.h)
 	gxRadarStreamAreas = nullptr;		// (the zombie run's areas are gone: its towns are not framed)
 	m_conquest.start(this, m_settings);	// the conquest mode, if it is on (its towns framed on the radar)
 	m_frontLine.start(this, this, m_settings);	// the FrontLine, if it is on (laid out once the battlefield is in)
@@ -7123,6 +7125,7 @@ void GXWorldStream::onGameEnded()
 	ambienceClear(FALSE);
 	gxRadarStreamDots = nullptr;
 	g_gxNoSquishBy = nullptr;
+	g_gxShellBlast = FALSE;
 	gxRadarStreamAreas = nullptr;
 	gxRadarSetStreamPicture(nullptr, 0);		// the radar's own picture again
 	m_miniSat.clear();

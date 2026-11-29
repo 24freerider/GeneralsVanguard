@@ -966,12 +966,12 @@ void GXFrontLine::buildPerimeter(Int side, Base &b)
 
 /** A tower or bunker filled with the side's infantry (as many as it holds; a base's at most kGarrisonMax in all - the
 caller's count). They are no one's slot: they hold it until it falls. */
-void GXFrontLine::garrison(Int s, Object *building)
+void GXFrontLine::garrison(Int s, Object *building, Int most)
 {
 	ContainModuleInterface *c = building != nullptr ? building->getContain() : nullptr;
 	if (c == nullptr || !c->isGarrisonable()) return;
 	Int room = c->getContainMax() - (Int)c->getContainCount();
-	room = room > 10 ? 10 : room;
+	room = room > most ? most : room;
 	for (Int i = 0; i < room; ++i) {
 		Coord3D at;
 		if (!findSpot(*building->getPosition(), 30.0f, 120.0f, 6.0f, &at)) continue;
@@ -1189,6 +1189,185 @@ void GXFrontLine::fortify(Int s, Base &b)
 	log("frontline: %s base fortified: %d emplacements", s == USA ? "USA" : "GLA", places);
 }
 
+/** THE GLA HQ's LAYERS (ZeroHourEarth 29/11/2026, the owner: "a layered defence round the GLA HQ of houses and towers,
+streets, more of the GLA's buildings - a palace - defending it"). From outside in: strongpoints out front past the
+sandbag rings (a house, a tower, sandbags, demo traps on the way to them); the rings (fortify, before this); a town of
+clay houses round the wall - clusters of two or three with a tower each, alleys between them, a palace on each front
+corner, Stinger sites and tunnels among the houses; a dirt street round the wall, the alleys off it; demo traps in the
+gates. Every house, tower and palace manned (at most kMenMax in all). Returns the men sent in. */
+Int GXFrontLine::stronghold(Base &b)
+{
+	const Int s = GLA;
+	Player *civ = ThePlayerList != nullptr ? ThePlayerList->getNeutralPlayer() : nullptr;
+	Player *own = m_sides[s].player;
+	if (civ == nullptr || own == nullptr) return 0;
+	const Coord3D f = m_sides[s].dir;		// forward is -f
+	const Coord3D r = right(s);
+	const StyleDef &st = kStyles[s][b.style];
+	auto at = [&](Real lf, Real lr) {
+		Coord3D p;
+		p.x = b.at.x - f.x * lf + r.x * lr;
+		p.y = b.at.y - f.y * lf + r.y * lr;
+		p.z = 0.0f;
+		return p;
+	};
+	auto worldAngle = [&](Real df, Real dr) { return atan2f(-f.y * df + r.y * dr, -f.x * df + r.x * dr); };
+	static const char *const kHouses[] = { "MogadishuHouse01", "MogadishuHouse02", "MogadishuHouse03", "MogadishuHouse04",
+		"MogadishuHouse05", "MogadishuHouse06", "MogadishuHouse07", "MogadishuHouse08", "MogadishuHouse09", "MogadishuHouse10",
+		"MogadishuHouse11", "MogadishuHouse12", "MogadishuHouse15", "MogadishuHouse16", "MogadishuHouse17" };
+	static const char *const kTowers[] = { "MogadishuTower04", "MogadishuTower05", "WoodTower" };
+	const Int kMenMax = 120;
+	Int men = 0, houses = 0, towers = 0, posts = 0, points = 0;
+	auto man = [&](Object *o, Int most) {
+		ContainModuleInterface *c = o != nullptr ? o->getContain() : nullptr;
+		if (c == nullptr || !c->isGarrisonable() || men >= kMenMax) return;
+		Int room = c->getContainMax() - (Int)c->getContainCount();
+		room = room > most ? most : room;
+		room = room > kMenMax - men ? kMenMax - men : room;
+		if (room <= 0) return;
+		garrison(s, o, room);
+		men += room;
+	};
+	auto house = [&](const Coord3D &p, Real angle) {
+		if (!clearSpot(p, 24.0f)) return;
+		Object *o = spawn(kHouses[rnd(sizeof(kHouses) / sizeof(kHouses[0]))], civ, p, angle);
+		if (o == nullptr) return;
+		++houses;
+		man(o, 6);
+	};
+	auto tower = [&](const Coord3D &p) {
+		if (!clearSpot(p, 12.0f)) return;
+		Object *o = spawn(kTowers[rnd(3)], civ, p, facing(s));
+		if (o == nullptr) return;
+		++towers;
+		man(o, 5);
+	};
+	auto post = [&](const char *what, const Coord3D &p, Real angle, Real half) {
+		if (!clearSpot(p, half)) return;
+		Object *o = spawn(what, own, p, angle);
+		if (o == nullptr) return;
+		++posts;
+		man(o, 5);
+	};
+	const Real gate = 90.0f;
+	// 1. THE PALACES: one on each front corner of the town, manned
+	for (Int c = -1; c <= 1; c += 2) post("GLAPalace", at(b.halfF + 70.0f, c * (b.halfR + 70.0f)), facing(s), 40.0f);
+	// 2. THE TOWN round the wall: a rounded rectangle 85 out, walked along; the gates' roads kept open
+	std::vector<Real> alleys;		// the gaps' middles (arc length) for the alleys
+	{
+		const Real A = b.halfF + 85.0f, B = b.halfR + 85.0f, P = 4.0f;
+		const Int N = 240;
+		std::vector<Real> pf(N + 1), pr(N + 1), cum(N + 1);
+		for (Int i = 0; i <= N; ++i) {
+			const Real th = (Real)i / (Real)N * 2.0f * kPi;
+			const Real c = cosf(th), sn = sinf(th);
+			pf[i] = A * (c < 0.0f ? -1.0f : 1.0f) * powf(fabsf(c), 2.0f / P);
+			pr[i] = B * (sn < 0.0f ? -1.0f : 1.0f) * powf(fabsf(sn), 2.0f / P);
+			cum[i] = i == 0 ? 0.0f : cum[i - 1] + sqrtf((pf[i] - pf[i - 1]) * (pf[i] - pf[i - 1]) + (pr[i] - pr[i - 1]) * (pr[i] - pr[i - 1]));
+		}
+		const Real total = cum[N];
+		auto sample = [&](Real sl, Real *lf, Real *lr, Real *nf, Real *nr) {
+			while (sl < 0.0f) sl += total;
+			while (sl >= total) sl -= total;
+			Int i = 1;
+			while (i < N && cum[i] < sl) ++i;
+			const Real t = cum[i] > cum[i - 1] ? (sl - cum[i - 1]) / (cum[i] - cum[i - 1]) : 0.0f;
+			*lf = pf[i - 1] + (pf[i] - pf[i - 1]) * t;
+			*lr = pr[i - 1] + (pr[i] - pr[i - 1]) * t;
+			Real gf = (*lf < 0.0f ? -1.0f : 1.0f) * powf(fabsf(*lf / A), P - 1.0f) / A;
+			Real gr = (*lr < 0.0f ? -1.0f : 1.0f) * powf(fabsf(*lr / B), P - 1.0f) / B;
+			const Real gl = sqrtf(gf * gf + gr * gr);
+			if (gl > 1.0e-9f) { gf /= gl; gr /= gl; } else { gf = 1.0f; gr = 0.0f; }
+			*nf = gf; *nr = gr;
+		};
+		Real sl = rndf() * 60.0f;
+		const Real end = sl + total - 40.0f;
+		Int cluster = 0;
+		while (sl < end) {
+			Real lf, lr, nf, nr;
+			sample(sl, &lf, &lr, &nf, &nr);
+			if (fabsf(lr) < gate + 90.0f && fabsf(nf) > 0.7f) { sl += 50.0f; continue; }		// a gate's road
+			if ((cluster % 4) == 3) {
+				// among the houses: a Stinger site or a tunnel, in turn
+				post((cluster / 4) % 2 == 0 ? "GLAStingerSite" : "GLATunnelNetwork", at(lf, lr), worldAngle(nf, nr), 22.0f);
+				sl += 80.0f;
+			} else {
+				const Int n = 2 + (Int)rnd(2);
+				for (Int k = 0; k < n; ++k) {
+					Real hf, hr, qf, qr;
+					sample(sl + k * 55.0f, &hf, &hr, &qf, &qr);
+					const Real out = (rndf() - 0.5f) * 30.0f;
+					const Real along = worldAngle(-qr, qf);
+					house(at(hf + qf * out, hr + qr * out), along + (Real)rnd(4) * 1.5707963f + (rndf() - 0.5f) * 0.2f);
+				}
+				// its tower on the outside, watching out
+				Real tf, tr, qf, qr;
+				sample(sl + (n - 1) * 27.5f, &tf, &tr, &qf, &qr);
+				tower(at(tf + qf * 48.0f, tr + qr * 48.0f));
+				sl += (n - 1) * 55.0f + 45.0f;
+			}
+			// the alley after it
+			const Real gap = 50.0f + rndf() * 40.0f;
+			alleys.push_back(sl + gap * 0.5f);
+			sl += gap;
+			++cluster;
+		}
+		// 3. THE STREETS: a dirt street round the wall (30 out), the alleys off it out through the town
+		std::vector<Real> ring;
+		for (Int k = 0; k <= 48; ++k) {
+			const Real th = (Real)k / 48.0f * 2.0f * kPi;
+			const Real c = cosf(th), sn = sinf(th);
+			const Coord3D p = at((b.halfF + 30.0f) * (c < 0.0f ? -1.0f : 1.0f) * powf(fabsf(c), 0.5f),
+				(b.halfR + 30.0f) * (sn < 0.0f ? -1.0f : 1.0f) * powf(fabsf(sn), 0.5f));
+			ring.push_back(p.x);
+			ring.push_back(p.y);
+		}
+		m_front->frontRoad(ring, "DirtRoad");
+		for (size_t k = 0; k < alleys.size(); ++k) {
+			Real lf, lr, nf, nr;
+			sample(alleys[k], &lf, &lr, &nf, &nr);
+			std::vector<Real> xy;
+			const Coord3D a = at(lf - nf * 55.0f, lr - nr * 55.0f), e = at(lf + nf * 60.0f, lr + nr * 60.0f);
+			xy.push_back(a.x); xy.push_back(a.y); xy.push_back(e.x); xy.push_back(e.y);
+			m_front->frontRoad(xy, "DirtPath1");
+		}
+	}
+	// 4. THE GATES: demo traps on their roads just outside, front and back (they go off under the enemy only)
+	for (Int g = -1; g <= 1; g += 2) {
+		for (Int k = 0; k < 3; ++k) {
+			const Coord3D p = at((Real)g * (b.halfF + 45.0f + k * 22.0f), (k - 1) * 18.0f);
+			if (clearSpot(p, 4.0f)) spawn("GLADemoTrap", own, p, facing(s));
+		}
+	}
+	// 5. THE STRONGPOINTS out front, past the rings: a house, a tower, sandbags before them, demo traps on the way in
+	{
+		const Int rings = st.rings + st.frontRings;
+		const Real lf0 = b.halfF + 150.0f + (rings > 0 ? rings - 1 : 0) * 80.0f + 120.0f;
+		const Int n = b.halfR > 450.0f ? 5 : 3;
+		const Real across = atan2f(r.y, r.x);
+		for (Int k = 0; k < n; ++k) {
+			Real lr = (b.halfR + 120.0f) * (-1.0f + 2.0f * (Real)k / (Real)(n - 1));
+			if (fabsf(lr) < gate + 70.0f) lr = (lr < 0.0f ? -1.0f : 1.0f) * (gate + 70.0f);		// beside the road, not on it
+			const Real lf = lf0 + (rndf() - 0.5f) * 40.0f;
+			const Int before = houses;
+			house(at(lf, lr), facing(s) + (Real)rnd(4) * 1.5707963f);
+			tower(at(lf - 10.0f, lr + (lr < 0.0f ? 45.0f : -45.0f)));
+			for (Int w = -1; w <= 1; ++w) {
+				const Coord3D p = at(lf + 45.0f, lr + w * 34.0f);
+				if (clearSpot(p, 6.0f)) spawn("SandBagWall01", civ, p, across + (rndf() - 0.5f) * 0.2f);
+			}
+			for (Int t = 0; t < 2; ++t) {
+				const Coord3D p = at(lf + 80.0f + rndf() * 30.0f, lr + (rndf() - 0.5f) * 70.0f);
+				if (clearSpot(p, 4.0f)) spawn("GLADemoTrap", own, p, facing(s));
+			}
+			if (houses > before) ++points;
+		}
+	}
+	log("frontline: GLA HQ stronghold: %d houses, %d towers, %d palaces/sites/tunnels, %d strongpoints, %d men", houses, towers,
+		posts, points, men);
+	return men;
+}
+
 void GXFrontLine::buildBase(Int s, Int index)
 {
 	Side &side = m_sides[s];
@@ -1277,6 +1456,7 @@ void GXFrontLine::buildBase(Int s, Int index)
 	}
 	dressBase(s, b);
 	fortify(s, b);
+	if (s == GLA && b.size == LARGE) stronghold(b);		// the HQ's layers of houses, towers, palaces and streets
 	b.built = TRUE;
 	log("frontline: %s %s base %d (%s) at (%.0f, %.0f), %.0f x %.0f m: %d buildings, %d blocked, %d men in towers", s == USA ? "USA" : "GLA",
 		b.size == LARGE ? "HQ" : b.size == MEDIUM ? "medium" : "small", index, st.name, b.at.x, b.at.y, b.halfR / 2.0f, b.halfF / 2.0f, made,

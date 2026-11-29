@@ -155,6 +155,7 @@ static void parseAllVetLevelsPSys( INI* ini, void* /*instance*/, void * store, c
 // PUBLIC DATA ////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 WeaponStore *TheWeaponStore = nullptr;					///< the weapon store definition
+Bool g_gxShellBlast = FALSE;										///< ZeroHourEarth: Weapon.h
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1590,6 +1591,46 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 			//DEBUG_ASSERTLOG(damageInfo.out.m_noEffect, ("WeaponTemplate::dealDamageInternal: dealt to %s %08lx: attempted %f, actual %f (%f)",
 			//	curVictim->getTemplate()->getName().str(),curVictim,
 			//	damageInfo.in.m_amount, damageInfo.out.m_actualDamageDealt, damageInfo.out.m_actualDamageClipped));
+		}
+		// ZeroHourEarth: a tank shell's burst among the men (Weapon.h, g_gxShellBlast)
+		if (g_gxShellBlast && damageType == DAMAGE_ARMOR_PIERCING && primaryDamage >= 15.0f && pos != nullptr)
+		{
+			Object *firer = source;
+			if (firer != nullptr && firer->isKindOf(KINDOF_PROJECTILE))
+			{
+				firer = nullptr;
+				for (BehaviorModule** u = source->getBehaviorModules(); *u; ++u)
+				{
+					ProjectileUpdateInterface* pui = (*u)->getProjectileUpdateInterface();
+					if (pui != nullptr)
+					{
+						firer = TheGameLogic->findObjectByID(pui->projectileGetLauncherID());
+						break;
+					}
+				}
+			}
+			if (firer != nullptr && firer->isKindOf(KINDOF_VEHICLE))
+			{
+				const Real kLethal = 6.0f, kReach = 22.0f;		// world units (4 a metre)
+				Coord3D at = *pos;
+				SimpleObjectIterator *blast = ThePartitionManager->iterateObjectsInRange(&at, kReach, FROM_CENTER_2D);
+				MemoryPoolObjectHolder holdBlast(blast);
+				Real distSqr = 0.0f;
+				for (Object *man = blast->firstWithNumeric(&distSqr); man != nullptr; man = blast->nextWithNumeric(&distSqr))
+				{
+					if (!man->isKindOf(KINDOF_INFANTRY) || man->isEffectivelyDead() || man == firer) continue;
+					if (man != primaryVictim && man->getRelationship(firer) == ALLIES) continue;
+					if (man->isSignificantlyAboveTerrain()) continue;
+					const Real d = sqrtf(distSqr);
+					DamageInfo burst;
+					burst.in.m_damageType = DAMAGE_EXPLOSION;
+					burst.in.m_deathType = DEATH_EXPLODED;
+					burst.in.m_sourceID = firer->getID();
+					burst.in.m_sourcePlayerMask = firer->getControllingPlayer() != nullptr ? firer->getControllingPlayer()->getPlayerMask() : 0;
+					burst.in.m_amount = (man == primaryVictim || d <= kLethal) ? HUGE_DAMAGE_AMOUNT : 40.0f + 140.0f * (1.0f - (d - kLethal) / (kReach - kLethal));
+					man->attemptDamage(&burst);
+				}
+			}
 		}
 	}
 	else
