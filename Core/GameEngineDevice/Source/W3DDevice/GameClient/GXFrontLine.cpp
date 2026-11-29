@@ -505,6 +505,10 @@ void GXFrontLine::end()
 	m_objectiveLabel = nullptr;
 	for (Int s = 0; s < SIDES; ++s) m_sides[s] = Side();
 	m_assaults.clear();
+	m_projects.clear();
+	m_workers.clear();
+	m_projectsDone = m_projectsStarted = 0;
+	m_nextProject = 0;
 	m_active = FALSE;
 	m_host = nullptr;
 	m_front = nullptr;
@@ -1819,6 +1823,158 @@ void GXFrontLine::command()
 		}
 	}
 	assaultsUpdate();
+	expand();
+}
+
+/** An idle builder of the GLA's (one whose project ended), else a new one beside the base nearest the site. */
+Object *GXFrontLine::glaWorker(const Coord3D &site)
+{
+	Side &side = m_sides[GLA];
+	for (size_t i = 0; i < m_workers.size();) {
+		Object *w = TheGameLogic->findObjectByID(m_workers[i]);
+		if (w == nullptr || w->isEffectivelyDead() || w->getControllingPlayer() != side.player) { m_workers.erase(m_workers.begin() + i); continue; }
+		Bool busy = FALSE;
+		for (size_t k = 0; k < m_projects.size() && !busy; ++k) busy = m_projects[k].worker == m_workers[i];
+		if (!busy) return w;
+		++i;
+	}
+	const Base *best = nullptr;
+	for (size_t i = 0; i < side.bases.size(); ++i) {
+		if (!side.bases[i].built) continue;
+		if (best == nullptr || dist2(side.bases[i].at, site) < dist2(best->at, site)) best = &side.bases[i];
+	}
+	if (best == nullptr) return nullptr;
+	Coord3D at;
+	if (!findSpot(best->at, best->halfF + 40.0f, best->halfF + 220.0f, 8.0f, &at)) return nullptr;
+	Object *w = spawn("GLAInfantryWorker", side.player, at, facing(GLA));
+	if (w != nullptr) m_workers.push_back(w->getID());
+	return w;
+}
+
+/** THE GLA GROWS: its projects followed (a worker dead with nothing up: dropped; a building finished: a fort's sandbags
+round it, production its base's; a fort: the worker there 20 s, then the emplacement), and every 50..90 s a new one -
+300..650 m behind its line, anywhere along it, apart from the others - while fewer than three are on and the cap is
+not reached. The order: Stinger, tunnel, fort, Stinger, forward barracks, fort, tunnel, arms dealer, then round again
+without the production. Faster while its assaults win. */
+void GXFrontLine::expand()
+{
+	Side &side = m_sides[GLA];
+	if (side.player == nullptr) return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	static const char *const kWhat[PROJECT_KINDS] = { "GLAStingerSite", "GLATunnelNetwork", nullptr, "GLABarracks", "GLAArmsDealer" };
+	for (size_t i = 0; i < m_projects.size();) {
+		Project &p = m_projects[i];
+		Object *w = TheGameLogic->findObjectByID(p.worker);
+		const Bool workerAlive = w != nullptr && !w->isEffectivelyDead();
+		Object *site = p.site != INVALID_ID ? TheGameLogic->findObjectByID(p.site) : nullptr;
+		Bool over = FALSE;
+		if (p.kind == PROJECT_FORT) {
+			if (!workerAlive) over = TRUE;
+			else if (dist2(*w->getPosition(), p.at) < 90.0f * 90.0f) {
+				if (p.arrivedAt == 0) p.arrivedAt = now;
+				else if (now - p.arrivedAt >= 20 * kSecond) {
+					// dug in: the sandbag U and its quad cannon, two more arcs of sandbags flanking it
+					emplacement(GLA, p.at, p.face, "GLAVehicleQuadCannon");
+					Player *civ = ThePlayerList != nullptr ? ThePlayerList->getNeutralPlayer() : nullptr;
+					if (civ != nullptr) {
+						const Real fx = cosf(p.face), fy = sinf(p.face), rx = fy, ry = -fx;
+						for (Int k = -1; k <= 1; k += 2) {
+							for (Int j = 0; j < 3; ++j) {
+								Coord3D q;
+								const Real lr = (Real)k * (70.0f + 34.0f * j), lf = 20.0f - 6.0f * (Real)(j * j);
+								q.x = p.at.x + fx * lf + rx * lr;
+								q.y = p.at.y + fy * lf + ry * lr;
+								q.z = 0.0f;
+								if (clearSpot(q, 6.0f)) spawn("SandBagWall01", civ, q, p.face + 1.5707963f - (Real)k * 0.18f * (Real)j);
+							}
+						}
+					}
+					++m_projectsDone;
+					over = TRUE;
+					log("frontline: GLA fort dug in at (%.0f, %.0f)", p.at.x, p.at.y);
+				}
+			} else if (w->getAIUpdateInterface() != nullptr && w->getAIUpdateInterface()->isIdle()) {
+				w->getAIUpdateInterface()->aiMoveToPosition(&p.at, CMD_FROM_AI);
+			}
+		} else if (site == nullptr || site->isEffectivelyDead()) {
+			// not started yet (the worker on its way: construct makes the site at once) or destroyed: over
+			over = TRUE;
+		} else if (!site->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION)) {
+			++m_projectsDone;
+			over = TRUE;
+			if (p.kind == PROJECT_BARRACKS || p.kind == PROJECT_ARMS) {
+				// forward production: the reinforcements come from nearer the line
+				side.bases[0].producers[p.kind == PROJECT_BARRACKS ? 0 : 1].push_back(site->getID());
+			}
+			// a ring of sandbags round a Stinger site
+			if (p.kind == PROJECT_STINGER) {
+				Player *civ = ThePlayerList != nullptr ? ThePlayerList->getNeutralPlayer() : nullptr;
+				for (Int k = 0; k < 6 && civ != nullptr; ++k) {
+					const Real th = p.face - 1.3f + 2.6f * (Real)k / 5.0f;
+					Coord3D q;
+					q.x = p.at.x + cosf(th) * 62.0f;
+					q.y = p.at.y + sinf(th) * 62.0f;
+					q.z = 0.0f;
+					if (clearSpot(q, 6.0f)) spawn("SandBagWall01", civ, q, th + 1.5707963f);
+				}
+			}
+			log("frontline: GLA %s finished at (%.0f, %.0f) (%d done)", kWhat[p.kind], p.at.x, p.at.y, m_projectsDone);
+		} else if (!workerAlive && now - p.startedAt > 240 * kSecond) {
+			over = TRUE;		// left unfinished, its builder dead: it stands so (the player's to finish off)
+		}
+		if (over) { m_projects[i] = m_projects.back(); m_projects.pop_back(); continue; }
+		++i;
+	}
+	// a new one
+	const Int cap = m_settings.frontLineUnits / 45 < 6 ? 6 : m_settings.frontLineUnits / 45 > 18 ? 18 : m_settings.frontLineUnits / 45;
+	if (m_nextProject == 0) m_nextProject = now + 40 * kSecond;
+	if (now < m_nextProject || (Int)m_projects.size() >= 3 || m_projectsStarted >= cap) return;
+	const Bool winning = side.wins > m_sides[USA].wins;
+	m_nextProject = now + (UnsignedInt)((50 + rnd(40)) * (winning ? 0.7f : 1.0f)) * kSecond;
+	static const Int kOrder[8] = { PROJECT_STINGER, PROJECT_TUNNEL, PROJECT_FORT, PROJECT_STINGER, PROJECT_BARRACKS, PROJECT_FORT, PROJECT_TUNNEL,
+		PROJECT_ARMS };
+	Int kind = kOrder[m_projectsStarted % 8];
+	if (m_projectsStarted >= 8 && (kind == PROJECT_BARRACKS || kind == PROJECT_ARMS)) kind = PROJECT_FORT;
+	// the site: behind the line, apart from every project and every other GLA building
+	const Real half = kind == PROJECT_FORT ? 40.0f : footprint(kWhat[kind]) + 12.0f;
+	Coord3D at;
+	Bool found = FALSE;
+	for (Int tries = 0; tries < 12 && !found; ++tries) {
+		const Coord3D want = along(GLA, side.line + 300.0f + 350.0f * rndf(), (rndf() * 1.7f - 0.85f) * m_halfWidth);
+		if (!findSpot(want, 0.0f, 200.0f, half, &at)) continue;
+		Bool apart = TRUE;
+		for (size_t k = 0; k < m_projects.size() && apart; ++k) apart = dist2(m_projects[k].at, at) > 260.0f * 260.0f;
+		if (apart && ThePartitionManager != nullptr) {
+			ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&at, 200.0f, FROM_CENTER_2D, nullptr);
+			MemoryPoolObjectHolder hold(iter);
+			for (Object *o = iter->first(); o != nullptr && apart; o = iter->next())
+				if (o->isKindOf(KINDOF_STRUCTURE) && o->getControllingPlayer() == side.player) apart = FALSE;
+		}
+		found = apart;
+	}
+	if (!found) return;
+	Object *w = glaWorker(at);
+	if (w == nullptr || w->getAIUpdateInterface() == nullptr) return;
+	Project p;
+	p.kind = kind;
+	p.worker = w->getID();
+	p.at = at;
+	p.face = facing(GLA);
+	p.startedAt = now;
+	if (kind == PROJECT_FORT) {
+		w->getAIUpdateInterface()->aiMoveToPosition(&at, CMD_FROM_AI);
+	} else {
+		const ThingTemplate *t = TheThingFactory->findTemplate(AsciiString(kWhat[kind]), FALSE);
+		if (t == nullptr) return;
+		w->getAIUpdateInterface()->aiIdle(CMD_FROM_AI);
+		Object *site = w->getAIUpdateInterface()->construct(t, &at, p.face, side.player, FALSE);
+		if (site == nullptr) { log("frontline: GLA could not lay out %s at (%.0f, %.0f)", kWhat[kind], at.x, at.y); return; }
+		p.site = site->getID();
+	}
+	m_projects.push_back(p);
+	++m_projectsStarted;
+	log("frontline: GLA builds %s at (%.0f, %.0f) (%d of %d)", kind == PROJECT_FORT ? "a fort" : kWhat[kind], at.x, at.y, m_projectsStarted, cap);
+	if (m_projectsStarted == 1 || (m_projectsStarted % 3) == 0) notice(UnicodeString(L"The GLA is fortifying behind its line!"), 5);
 }
 
 Int GXFrontLine::sectors() const

@@ -164,6 +164,25 @@ private:
 	Side m_sides[SIDES];
 	std::vector<Assault> m_assaults;
 	Int m_nextAssaultId = 1;
+	/// THE GLA GROWS (29/11/2026, the owner: "the terrorists build on: closer, more fortifications, Stinger sites"): a
+	/// worker sent from the nearest base builds behind the GLA's line - a Stinger site, a tunnel, a dug-in quad cannon,
+	/// forward production - a few at once, really built (scaffold, time; kill the worker and it stands unfinished)
+	enum ProjectKind { PROJECT_STINGER = 0, PROJECT_TUNNEL, PROJECT_FORT, PROJECT_BARRACKS, PROJECT_ARMS, PROJECT_KINDS };
+	struct Project
+	{
+		Int kind = PROJECT_STINGER;
+		ObjectID worker = INVALID_ID;
+		ObjectID site = INVALID_ID;		///< the building going up (a fort: none - the worker digs in)
+		Coord3D at = { 0.0f, 0.0f, 0.0f };
+		Real face = 0.0f;
+		UnsignedInt startedAt = 0, arrivedAt = 0;
+	};
+	std::vector<Project> m_projects;
+	std::vector<ObjectID> m_workers;		///< the GLA's builders (idle ones take the next project)
+	Int m_projectsDone = 0, m_projectsStarted = 0;
+	UnsignedInt m_nextProject = 0;
+	void expand();									///< every command: the GLA's projects on, a new one when due
+	Object *glaWorker(const Coord3D &site);	///< an idle builder, or a new one at the base nearest the site
 	Int m_objectiveOwner = -1;					///< the side holding the objective (-1 nobody)
 	Int m_objectiveHolder = -1;					///< the side alone in it now
 	UnsignedInt m_objectiveSince = 0;
