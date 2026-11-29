@@ -59,7 +59,91 @@
 #include "WWMath/vector2i.h"
 
 #include <algorithm>
+#include <mutex>
 #include <vector>
+#include "WW3D2/surfaceclass.h"
+
+// GeneralsX @feature ZeroHourEarth 28/11/2026: the handed-over map picture (W3DRadar.h gxRadarSetStreamPicture) - a
+// new one waits here until the radar's next draw takes it into its texture
+namespace
+{
+std::mutex s_gxPictureLock;
+std::vector<unsigned char> s_gxPicture;
+int s_gxPictureSize = 0;
+bool s_gxPictureNew = false;
+}
+
+void gxRadarSetStreamPicture(const unsigned char *rgb, int size)
+{
+	std::lock_guard<std::mutex> lock(s_gxPictureLock);
+	if (rgb == nullptr || size <= 0) {
+		s_gxPicture.clear();
+		s_gxPictureSize = 0;
+	} else {
+		s_gxPicture.assign(rgb, rgb + (size_t)size * size * 3);
+		s_gxPictureSize = size;
+	}
+	s_gxPictureNew = true;
+}
+
+Bool W3DRadar::gxTakePicture()
+{
+	std::vector<unsigned char> rgb;
+	int size = 0;
+	{
+		std::lock_guard<std::mutex> lock(s_gxPictureLock);
+		if (s_gxPictureNew) {
+			s_gxPictureNew = false;
+			rgb.swap(s_gxPicture);
+			size = s_gxPictureSize;
+			s_gxPictureSize = 0;
+			if (size <= 0) {
+				m_gxPictureSize = 0;		// (dropped: the game's terrain again)
+				return FALSE;
+			}
+		}
+	}
+	if (size > 0) {
+		if (m_gxPictureTexture == nullptr || m_gxPictureSize != size) {
+			if (m_gxPictureTexture != nullptr) m_gxPictureTexture->Release_Ref();
+			if (m_gxPictureImage != nullptr) deleteInstance(m_gxPictureImage);
+			m_gxPictureTexture = MSGNEW("TextureClass") TextureClass(size, size, WW3D_FORMAT_X8R8G8B8, MIP_LEVELS_1);
+			m_gxPictureImage = newInstance(Image);
+			Region2D uv;
+			uv.lo.x = 0.0f; uv.lo.y = 1.0f;		// (as the terrain image: row 0 the south, drawn at the bottom)
+			uv.hi.x = 1.0f; uv.hi.y = 0.0f;
+			m_gxPictureImage->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+			m_gxPictureImage->setRawTextureData(m_gxPictureTexture);
+			m_gxPictureImage->setUV(&uv);
+			m_gxPictureImage->setTextureWidth(size);
+			m_gxPictureImage->setTextureHeight(size);
+			ICoord2D sz;
+			sz.x = size; sz.y = size;
+			m_gxPictureImage->setImageSize(&sz);
+		}
+		SurfaceClass *surface = m_gxPictureTexture != nullptr ? m_gxPictureTexture->Get_Surface_Level() : nullptr;
+		if (surface != nullptr) {
+			SurfaceClass::SurfaceDescription desc;
+			surface->Get_Description(desc);
+			int pitch = 0;
+			void *bits = surface->Lock(&pitch);
+			const unsigned int bpp = Get_Bytes_Per_Pixel(desc.Format);
+			if (bits != nullptr) {
+				for (int y = 0; y < size; ++y) {
+					const unsigned char *row = &rgb[(size_t)y * size * 3];
+					for (int x = 0; x < size; ++x) {
+						const Color c = GameMakeColor(row[3 * x], row[3 * x + 1], row[3 * x + 2], 255);
+						surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(desc.Format, c), bpp, bits, pitch);
+					}
+				}
+				surface->Unlock();
+			}
+			surface->Release_Ref();
+			m_gxPictureSize = size;
+		}
+	}
+	return m_gxPictureSize > 0 && m_gxPictureImage != nullptr;
+}
 
 
 
@@ -162,6 +246,13 @@ void W3DRadar::deleteResources()
 
 	deleteInstance(m_terrainImage);
 	m_terrainImage = nullptr;
+	if( m_gxPictureTexture )
+		m_gxPictureTexture->Release_Ref();
+	m_gxPictureTexture = nullptr;
+	if( m_gxPictureImage )
+		deleteInstance(m_gxPictureImage);
+	m_gxPictureImage = nullptr;
+	m_gxPictureSize = 0;
 	if( m_borderTexture )
 		m_borderTexture->Release_Ref();
 	m_borderTexture = nullptr;
@@ -726,6 +817,14 @@ void W3DRadar::renderObjectList( const RadarObject *listHead, TextureClass *text
 		const Object *obj = rObj->friend_getObject();
 		const Coord3D *pos = obj->getPosition();
 
+		// ZeroHourEarth 28/11/2026: over World Exploration's own picture (gxRadarSetStreamPicture) a radar cell is some
+		// 125 m and the 2x2 blip a 250 m blot: the town's buildings, drawn there already at their own size, stay out (a
+		// structure neither the player's nor an enemy's - the civilians'), and the rest is one cell
+		const Bool gxSmall = m_gxPictureSize > 0;
+		if (gxSmall && obj->isKindOf(KINDOF_STRUCTURE) && obj->getControllingPlayer() != player &&
+			player->getRelationship(obj->getTeam()) != ENEMIES)
+			continue;
+
 		// compute object position as a radar blip
 		radarPoint.x = pos->x / (m_mapExtent.width() / static_cast<float>(RADAR_CELL_WIDTH));
 		radarPoint.y = pos->y / (m_mapExtent.height() / static_cast<float>(RADAR_CELL_HEIGHT));
@@ -759,6 +858,8 @@ void W3DRadar::renderObjectList( const RadarObject *listHead, TextureClass *text
 		// draw the blip, but make sure the points are legal
 		if( legalRadarPoint( radarPoint.x, radarPoint.y ) )
 			surface->Draw_Pixel( radarPoint.x, radarPoint.y, pixelColor, bytesPerPixel, pBits, pitch );
+		if (gxSmall)
+			continue;
 
 		radarPoint.y++;
 		if( legalRadarPoint( radarPoint.x, radarPoint.y ) )
@@ -1665,8 +1766,11 @@ void W3DRadar::draw( Int pixelX, Int pixelY, Int width, Int height )
 
 	}
 
-	// draw the terrain texture
-	TheDisplay->drawImage( m_terrainImage, ul.x, ul.y, lr.x, lr.y );
+	// draw the terrain texture (ZeroHourEarth: or World Exploration's own map picture, when it handed one over)
+	if( gxTakePicture() )
+		TheDisplay->drawImage( m_gxPictureImage, ul.x, ul.y, lr.x, lr.y );
+	else
+		TheDisplay->drawImage( m_terrainImage, ul.x, ul.y, lr.x, lr.y );
 
 	// refresh the overlay texture once every so many frames
 	if( TheGameClient->getFrame() % OVERLAY_REFRESH_RATE == 0 )

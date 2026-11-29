@@ -383,6 +383,17 @@ void AudioManager::noteOverrideLoad( AudioEventInfo *eventInfo, Bool created )
 //-------------------------------------------------------------------------------------------------
 void AudioManager::update()
 {
+	// GeneralsX @feature ZeroHourEarth 28/11/2026: playing as one unit - the microphone is its view's (View.h gxAudioEar),
+	// every frame, at full volume (the camera is next to it)
+	{
+		Coord3D ear, forward;
+		if (gxAudioEar != nullptr && gxAudioEar(&ear, &forward)) {
+			setListenerPosition( &ear, &forward );
+			m_zoomVolume = 1.0f;
+			set3DVolumeAdjustment( m_zoomVolume );
+			return;
+		}
+	}
 	Coord3D cameraPivot = TheTacticalView->getPosition();
 	Real angle = TheTacticalView->getAngle();
 	Matrix3D rot = Matrix3D::Identity;

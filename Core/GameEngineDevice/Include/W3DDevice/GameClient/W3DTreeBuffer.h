@@ -197,6 +197,10 @@ public:
 	/// GeneralsX @feature ZeroHourEarth: removes every tree but keeps the tree types (their models and the texture
 	/// they share): the streamed world puts its trees back after each shift.
 	void streamClearTrees();
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: a nuke's shock wave - every upright tree between rIn and rOut of c
+	/// that fells(ctx, x, y) chooses falls away from c (then sinks, as one a tank pushed over); one in a dozen with its
+	/// topple FX (thousands at once would flood the FX). Returns how many fell.
+	Int gxToppleRing(const Coord3D &c, Real rIn, Real rOut, Bool (*fells)(void *ctx, Real x, Real y), void *ctx);
 	Int getNumTrees() const { return m_numTrees; }
 	/// Empties the tree buffer.
 	void setBounds(const Region2D &bounds) {m_bounds = bounds;}

@@ -290,6 +290,9 @@ public:
 	virtual Bool projectileHandleCollision(Object *other) = 0;
 	virtual void setFramesTillCountermeasureDiversionOccurs( UnsignedInt frames ) = 0; ///< Number of frames till missile diverts to countermeasures.
 	virtual void projectileNowJammed() = 0;
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: home on victim from now on (the unit view's lock), whatever its INI's
+	/// TryToFollowTarget says; a projectile that cannot steer (a shell) ignores it
+	virtual void gxProjectileHomeOn( Object *victim ) { (void)victim; }
 };
 
 //-------------------------------------------------------------------------------------------------

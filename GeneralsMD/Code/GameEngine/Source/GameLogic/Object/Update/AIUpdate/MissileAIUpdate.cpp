@@ -207,6 +207,19 @@ void MissileAIUpdate::projectileLaunchAtObjectOrPosition(
 //-------------------------------------------------------------------------------------------------
 // The actual firing of the missile once setup.
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 28/11/2026: the unit view's lock - this missile follows victim from now on, as one fired
+// with TryToFollowTarget at it does (projectileFireAtObjectOrPosition below)
+void MissileAIUpdate::gxProjectileHomeOn( Object *victim )
+{
+	if (victim == nullptr || victim->isEffectivelyDead())
+		return;
+	getStateMachine()->setGoalPosition(victim->getPosition());
+	aiMoveToObject(victim, CMD_FROM_AI);
+	m_originalTargetPos = *victim->getPosition();
+	m_isTrackingTarget = TRUE;
+	m_victimID = victim->getID();
+}
+
 void MissileAIUpdate::projectileFireAtObjectOrPosition( const Object *victim, const Coord3D *victimPos, const WeaponTemplate *detWeap, const ParticleSystemTemplate* exhaustSysOverride )
 {
 	const MissileAIUpdateModuleData* d = getMissileAIUpdateModuleData();

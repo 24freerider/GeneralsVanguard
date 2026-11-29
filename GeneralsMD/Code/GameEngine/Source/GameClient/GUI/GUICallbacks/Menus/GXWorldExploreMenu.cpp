@@ -70,7 +70,7 @@ static NameKeyType s_buttonID = NAMEKEY_INVALID;
 
 // the settings (kept for the session of the game; GXWorldSettings has the defaults), on four tabs under the place
 static GXWorldSettings s_settings;
-enum { TAB_WORLD = 0, TAB_HUMVEE, TAB_CONQUEST, TAB_LOOK, TAB_DEV, TAB_COUNT };
+enum { TAB_WORLD = 0, TAB_HUMVEE, TAB_CONQUEST, TAB_FRONTLINE, TAB_LOOK, TAB_DEV, TAB_COUNT };
 static Int s_tab = TAB_WORLD;
 static GameWindow *s_tabs[TAB_COUNT] = {};		///< the tab buttons
 static GameWindow *s_pages[TAB_COUNT] = {};		///< each tab's page: a see-through panel, one shown at a time
@@ -113,6 +113,13 @@ static GameWindow *s_cRegion = nullptr;			///< REGION: 10 / 15 / 25 / 50 KM
 static GameWindow *s_cCounter = nullptr;			///< COUNTERATTACKS: ON / OFF
 static GameWindow *s_cCapLabel = nullptr;
 static GameWindow *s_cCapSlider = nullptr;		///< the enemy's units at once, in steps of kCapStep
+// FRONTLINE (GXFrontLine.cpp): two armies on two front lines across the place, the player plays one unit
+static GameWindow *s_front = nullptr;				///< FRONTLINE MODE: ON / OFF
+static GameWindow *s_fUnits = nullptr;				///< BATTLE SIZE: 200 / 400 / 700 / 1000
+static GameWindow *s_fBases = nullptr;				///< BASES A SIDE: 2..5
+static GameWindow *s_fExplore = nullptr;			///< WORLD EXPLORATION: OFF (the fixed battlefield, the AREA) / ON
+static GameWindow *s_fNote = nullptr;
+static const Int kFrontUnits[] = { 200, 400, 700, 1000 };
 // DEVELOPER
 static GameWindow *s_debugOverlay = nullptr;
 static GameWindow *s_wireframe = nullptr;
@@ -121,7 +128,7 @@ static const Int kCapMin = 50, kCapMax = 3000;
 static const Int kConquestCapMax = 1000;
 // 25: the 4 km world (GXWorldStream.cpp, THE BIG WINDOW); 41 / 51: 6.4 / 8 km (ZeroHourEarth 27/11/2026)
 static const Int kGridSizes[] = { 5, 7, 9, 11, 13, 25, 41, 51 };
-static const WideChar *const kTabNames[TAB_COUNT] = { L"WORLD", L"HUMVEE", L"CONQUEST", L"TIME & LOOK", L"DEVELOPER" };
+static const WideChar *const kTabNames[TAB_COUNT] = { L"WORLD", L"HUMVEE", L"CONQUEST", L"FRONTLINE", L"LOOK", L"DEV" };
 
 static void closeScreen();
 static void showSliderLabels();
@@ -245,6 +252,34 @@ static void showSettings()
 		if (s_cCounter != nullptr) s_cCounter->winEnable(on);
 		if (s_cCapSlider != nullptr) s_cCapSlider->winEnable(on);
 	}
+	// FRONTLINE
+	{
+		const Bool on = s_settings.frontLineMode;
+		UnicodeString text;
+		setToggle(s_front, L"FRONTLINE MODE", on);
+		if (s_fUnits != nullptr)
+		{
+			text.format(L"BATTLE SIZE: %d UNITS%ls", s_settings.frontLineUnits, s_settings.frontLineUnits >= 1000 ? L" (STRONG PC)" : L"");
+			GadgetButtonSetText(s_fUnits, text);
+			s_fUnits->winEnable(on);
+		}
+		if (s_fBases != nullptr)
+		{
+			text.format(L"BASES A SIDE: %d", s_settings.frontLineBases);
+			GadgetButtonSetText(s_fBases, text);
+			s_fBases->winEnable(on);
+		}
+		setToggle(s_fExplore, L"WORLD EXPLORATION", s_settings.frontLineExplore);
+		if (s_fExplore != nullptr) s_fExplore->winEnable(on);
+		if (s_fNote != nullptr)
+		{
+			UnicodeString note;
+			const Real km = (s_settings.window < 25 ? 25 : s_settings.window) * 0.16f;
+			if (s_settings.frontLineExplore) note = L"The world streams on: the battle is the same, keep the size lower.";
+			else note.format(L"A %.1f x %.1f km battlefield (WORLD tab: AREA) round the place you pick - its middle is the objective.", km, km);
+			GadgetStaticTextSetText(s_fNote, note);
+		}
+	}
 	// DEVELOPER
 	setToggle(s_debugOverlay, L"DEBUG OVERLAY", s_settings.debugOverlay);
 	setToggle(s_wireframe, L"WIREFRAME", s_settings.wireframe);
@@ -336,7 +371,7 @@ static void settingsFromEnvironment()
 		s_settings.horizon = v[0] != '0';
 	// ZHE_MENUTAB=world|humvee|look|dev: the tab the screen opens on (a test aid for pictures of it)
 	if ((v = getenv("ZHE_MENUTAB")) != nullptr && v[0] != '\0')
-		s_tab = v[0] == 'h' ? TAB_HUMVEE : v[0] == 'c' ? TAB_CONQUEST : v[0] == 'l' ? TAB_LOOK : v[0] == 'd' ? TAB_DEV : TAB_WORLD;
+		s_tab = v[0] == 'h' ? TAB_HUMVEE : v[0] == 'c' ? TAB_CONQUEST : v[0] == 'f' ? TAB_FRONTLINE : v[0] == 'l' ? TAB_LOOK : v[0] == 'd' ? TAB_DEV : TAB_WORLD;
 	// ZHE_CONQUEST=1  ZHE_CARMY=usa|china|gla  ZHE_CENEMY=gla|china|usa|mixed  ZHE_CSTART=base|squad  ZHE_CREGION=<km>
 	// ZHE_CDIFF=easy|normal|hard (the conquest mode, for tests)
 	if ((v = getenv("ZHE_CONQUEST")) != nullptr && v[0] != '\0')
@@ -356,6 +391,18 @@ static void settingsFromEnvironment()
 	if ((v = getenv("ZHE_CDIFF")) != nullptr && v[0] != '\0')
 		s_settings.conquestDifficulty = (v[0] == 'e' || v[0] == 'E') ? GXWorldSettings::Z_EASY : (v[0] == 'h' || v[0] == 'H') ?
 			GXWorldSettings::Z_HARD : GXWorldSettings::Z_NORMAL;
+	// ZHE_FRONTLINE=1  ZHE_FLUNITS=<n>  ZHE_FLBASES=2..5  ZHE_FLEXPLORE=0|1 (the FrontLine, for tests)
+	if ((v = getenv("ZHE_FRONTLINE")) != nullptr && v[0] != '\0')
+	{
+		s_settings.frontLineMode = v[0] == '1';
+		if (s_settings.frontLineMode) { s_settings.zombieMode = FALSE; s_settings.conquestMode = FALSE; s_settings.spawnMode = GXWorldSettings::SPAWN_FREE_CAMERA; }
+	}
+	if ((v = getenv("ZHE_FLUNITS")) != nullptr && atoi(v) > 0)
+		s_settings.frontLineUnits = atoi(v) < 40 ? 40 : atoi(v) > 2000 ? 2000 : atoi(v);
+	if ((v = getenv("ZHE_FLBASES")) != nullptr && atoi(v) > 0)
+		s_settings.frontLineBases = atoi(v) < 2 ? 2 : atoi(v) > 5 ? 5 : atoi(v);
+	if ((v = getenv("ZHE_FLEXPLORE")) != nullptr && v[0] != '\0')
+		s_settings.frontLineExplore = v[0] == '1';
 	// ZHE_TIMEOFDAY=map|morning|afternoon|evening|night
 	if ((v = getenv("ZHE_TIMEOFDAY")) != nullptr && v[0] != '\0')
 		s_settings.timeOfDay = (v[0] == 'm' && v[1] == 'o') ? 1 : v[0] == 'a' ? 2 : v[0] == 'e' ? 3 : v[0] == 'n' ? 4 : 0;
@@ -477,6 +524,7 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				{
 					s_settings.spawnMode = GXWorldSettings::SPAWN_VEHICLE;
 					s_settings.conquestMode = FALSE;
+					s_settings.frontLineMode = FALSE;
 				}
 				showSettings();
 			}
@@ -487,10 +535,34 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				if (s_settings.conquestMode)
 				{
 					s_settings.zombieMode = FALSE;
+					s_settings.frontLineMode = FALSE;
 					s_settings.spawnMode = GXWorldSettings::SPAWN_FREE_CAMERA;
 				}
 				showSettings();
 			}
+			else if (control == s_front)
+			{
+				// the FrontLine: the free camera, no zombies, no conquest
+				s_settings.frontLineMode = !s_settings.frontLineMode;
+				if (s_settings.frontLineMode)
+				{
+					s_settings.zombieMode = FALSE;
+					s_settings.conquestMode = FALSE;
+					s_settings.spawnMode = GXWorldSettings::SPAWN_FREE_CAMERA;
+				}
+				showSettings();
+			}
+			else if (control == s_fUnits)
+			{
+				Int next = kFrontUnits[0];
+				for (Int i = 0; i < (Int)ARRAY_SIZE(kFrontUnits); ++i)
+					if (kFrontUnits[i] == s_settings.frontLineUnits)
+						next = kFrontUnits[(i + 1) % ARRAY_SIZE(kFrontUnits)];
+				s_settings.frontLineUnits = next;
+				showSettings();
+			}
+			else if (control == s_fBases) { s_settings.frontLineBases = s_settings.frontLineBases >= 5 ? 2 : s_settings.frontLineBases + 1; showSettings(); }
+			else if (control == s_fExplore) { s_settings.frontLineExplore = !s_settings.frontLineExplore; showSettings(); }
 			else if (control == s_cArmy) { s_settings.conquestArmy = (s_settings.conquestArmy + 1) % 3; showSettings(); }
 			else if (control == s_cEnemy) { s_settings.conquestEnemy = (s_settings.conquestEnemy + 1) % 4; showSettings(); }
 			else if (control == s_cDifficulty) { s_settings.conquestDifficulty = (s_settings.conquestDifficulty + 1) % 3; showSettings(); }
@@ -612,11 +684,11 @@ static void openScreen()
 
 	// the tabs, and under them the page of the open one
 	const Int tabW = (w - 2 * pad - (TAB_COUNT - 1) * gap) / TAB_COUNT;
-	static const char *const tabIds[TAB_COUNT] = { "GXWorldExplore:TabWorld", "GXWorldExplore:TabHumvee", "GXWorldExplore:TabConquest", "GXWorldExplore:TabLook", "GXWorldExplore:TabDev" };
+	static const char *const tabIds[TAB_COUNT] = { "GXWorldExplore:TabWorld", "GXWorldExplore:TabHumvee", "GXWorldExplore:TabConquest", "GXWorldExplore:TabFront", "GXWorldExplore:TabLook", "GXWorldExplore:TabDev" };
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = CodeGuiRetailButton(s_screen, pad + t * (tabW + gap), cy, tabW, row, tabIds[t], kTabNames[t]);
 	cy += row + gap;
-	static const char *const pageIds[TAB_COUNT] = { "GXWorldExplore:PageWorld", "GXWorldExplore:PageHumvee", "GXWorldExplore:PageConquest", "GXWorldExplore:PageLook", "GXWorldExplore:PageDev" };
+	static const char *const pageIds[TAB_COUNT] = { "GXWorldExplore:PageWorld", "GXWorldExplore:PageHumvee", "GXWorldExplore:PageConquest", "GXWorldExplore:PageFront", "GXWorldExplore:PageLook", "GXWorldExplore:PageDev" };
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_pages[t] = CodeGuiPanel(s_screen, 0, cy, w, pageH, screenSystem, pageIds[t], WIN_STATUS_SEE_THRU);
 	const Int half = (w - 2 * pad - gap) / 2, col2 = pad + half + gap;
@@ -676,6 +748,19 @@ static void openScreen()
 	s_cCapLabel = CodeGuiRetailLabel(p, col2, at(3), half, row, "GXWorldExplore:CCapLabel", L"");
 	s_cCapSlider = CodeGuiHSlider(p, pad, at(4), w - 2 * pad, row, "GXWorldExplore:CCap", kCapMin / kCapStep, kConquestCapMax / kCapStep);
 
+	// FRONTLINE: two armies fight across the place; you play one unit
+	p = s_pages[TAB_FRONTLINE];
+	s_front = CodeGuiRetailButton(p, pad, at(0), half, row, "GXWorldExplore:Front", L"FRONTLINE MODE",
+		L"USA against GLA: both armies stand on two front lines across the place, their bases behind. The middle is the objective; the HQ falling ends it.");
+	s_fUnits = CodeGuiRetailButton(p, col2, at(0), half, row, "GXWorldExplore:FUnits", L"BATTLE SIZE",
+		L"Both sides' units at once. 1000 needs a strong PC (the game slows down, it does not drop frames).");
+	s_fBases = CodeGuiRetailButton(p, pad, at(1), half, row, "GXWorldExplore:FBases", L"BASES A SIDE",
+		L"The HQ and the field bases behind each line: small ones with barracks, medium with a war factory, the HQ with an airfield.");
+	s_fExplore = CodeGuiRetailButton(p, col2, at(1), half, row, "GXWorldExplore:FExplore", L"WORLD EXPLORATION",
+		L"Off: a fixed battlefield (the WORLD tab's AREA), the land beyond it on the horizon. On: the world streams on as always (slower).");
+	s_fNote = CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:FNote", L"");
+	CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, nullptr, L"V plays the selected unit; the dozer at your HQ builds anything it can.");
+
 	// TIME & LOOK
 	p = s_pages[TAB_LOOK];
 	s_timeOfDay = CodeGuiRetailButton(p, pad, at(0), half, row, "GXWorldExplore:TimeOfDay", L"TIME OF DAY",
@@ -733,6 +818,7 @@ static void closeScreen()
 	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = s_clouds = nullptr;
 	s_zDifficulty = s_zArea = s_nukePrice = nullptr;
 	s_conquest = s_cArmy = s_cEnemy = s_cDifficulty = s_cStart = s_cRegion = s_cCounter = s_cCapLabel = s_cCapSlider = nullptr;
+	s_front = s_fUnits = s_fBases = s_fExplore = s_fNote = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;

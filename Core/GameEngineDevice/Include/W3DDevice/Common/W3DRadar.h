@@ -40,6 +40,12 @@ class TextureClass;
 class SurfaceClass;
 class TerrainLogic;
 
+/// GeneralsX @feature ZeroHourEarth 28/11/2026: World Exploration's own map picture under the radar (GXWorldStream's
+/// minimap: the satellite, water, roads, buildings) - size x size RGB, rows south to north, spanning the map's extent as
+/// the terrain texture does; drawn in its place while set. Any thread: the radar takes it in on its next draw. nullptr /
+/// 0: the game's own terrain picture again.
+void gxRadarSetStreamPicture(const unsigned char *rgb, int size);
+
 // PROTOTYPES /////////////////////////////////////////////////////////////////////////////////////
 //-------------------------------------------------------------------------------------------------
 /** W3D radar class.  This has the device specific implementation of the radar such as
@@ -102,6 +108,10 @@ protected:
 	WW3DFormat m_terrainTextureFormat;						///< format to use for terrain texture
 	Image *m_terrainImage;												///< terrain image abstraction for drawing
 	TextureClass *m_terrainTexture;								///< terrain background texture
+	Image *m_gxPictureImage = nullptr;						///< ZeroHourEarth: gxRadarSetStreamPicture's, drawn for the terrain's
+	TextureClass *m_gxPictureTexture = nullptr;
+	Int m_gxPictureSize = 0;
+	Bool gxTakePicture();													///< the handed-over picture into the texture; TRUE: one to draw
 	Image *m_borderImage;													///< GeneralsX: the whole window's terrain, out of bounds dimmed (the margins)
 	TextureClass *m_borderTexture;
 	Int m_borderW, m_borderH;											///< the window size m_borderTexture was built for; 0 = build again

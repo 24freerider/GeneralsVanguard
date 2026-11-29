@@ -90,6 +90,8 @@
 #include "WW3D2/dx8wrapper.h"
 #include "WW3D2/light.h"
 #include "WW3D2/scene.h"
+#include "WW3D2/surfaceclass.h"		// ZeroHourEarth: the blast mark's texture (gxMakeBlastTexture)
+#include "WW3D2/texture.h"
 #include "W3DDevice/GameClient/W3DPoly.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 
@@ -231,10 +233,106 @@ void BaseHeightMapRenderObjClass::drawScorches()
 	DX8Wrapper::Set_Vertex_Buffer(m_vertexScorch);
 	DX8Wrapper::Set_Shader(ShaderClass::_PresetAlphaShader);
 
-	DX8Wrapper::Set_Texture(0,m_scorchTexture);
-	if (Is_Hidden() == 0) {
-		DX8Wrapper::Draw_Triangles(	0,m_curNumScorchIndices/3, 0,	m_curNumScorchVertices);
+	// ZeroHourEarth: the blast marks first (indices [0, m_gxBlastIndices)), on their own texture; the scorches after
+	if (m_gxBlastIndices > 0 && m_gxBlastTexture == nullptr) gxMakeBlastTexture();
+	if (m_gxBlastIndices > 0 && m_gxBlastTexture != nullptr && Is_Hidden() == 0) {
+		DX8Wrapper::Set_Texture(0,m_gxBlastTexture);
+		DX8Wrapper::Draw_Triangles(0, m_gxBlastIndices/3, 0, m_curNumScorchVertices);
 	}
+	DX8Wrapper::Set_Texture(0,m_scorchTexture);
+	if (Is_Hidden() == 0 && m_curNumScorchIndices > m_gxBlastIndices) {
+		DX8Wrapper::Draw_Triangles(	m_gxBlastIndices,(m_curNumScorchIndices-m_gxBlastIndices)/3, 0,	m_curNumScorchVertices);
+	}
+}
+
+//=============================================================================
+// GeneralsX @feature ZeroHourEarth 28/11/2026 the nuke's blast mark
+//=============================================================================
+static Real gxBlastHash(Int x, Int y, Int salt)
+{
+	UnsignedInt h = (UnsignedInt)x * 374761393u + (UnsignedInt)y * 668265263u + (UnsignedInt)salt * 2246822519u;
+	h = (h ^ (h >> 13)) * 1274126177u;
+	h ^= h >> 16;
+	return (Real)(h & 0xFFFFu) / 65535.0f;
+}
+
+/// smooth value noise at (x, y), period-free; octaves summed (0..1)
+static Real gxBlastNoise(Real x, Real y, Int octaves, Int salt)
+{
+	Real sum = 0.0f, amp = 0.5f, norm = 0.0f;
+	for (Int o = 0; o < octaves; ++o) {
+		const Int ix = (Int)floorf(x), iy = (Int)floorf(y);
+		Real fx = x - (Real)ix, fy = y - (Real)iy;
+		fx = fx * fx * (3.0f - 2.0f * fx);
+		fy = fy * fy * (3.0f - 2.0f * fy);
+		const Real a = gxBlastHash(ix, iy, salt + o), b = gxBlastHash(ix + 1, iy, salt + o);
+		const Real c = gxBlastHash(ix, iy + 1, salt + o), d = gxBlastHash(ix + 1, iy + 1, salt + o);
+		sum += amp * (a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy);
+		norm += amp;
+		amp *= 0.5f;
+		x *= 2.03f;
+		y *= 2.03f;
+	}
+	return sum / norm;
+}
+
+/** The blast mark's picture: soot black in the middle, mottled, its edge ragged, and rays thrown out past it (the blast
+swept the ground outward); transparent at the square's edge. Made once, on the render thread, the first time one is drawn. */
+void BaseHeightMapRenderObjClass::gxMakeBlastTexture()
+{
+	const Int n = kBlastTextureSize;
+	TextureClass *tex = MSGNEW("TextureClass") TextureClass(n, n, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1);
+	SurfaceClass *surface = tex != nullptr ? tex->Get_Surface_Level() : nullptr;
+	if (surface == nullptr) {
+		if (tex != nullptr) REF_PTR_RELEASE(tex);
+		return;
+	}
+	SurfaceClass::SurfaceDescription desc;
+	surface->Get_Description(desc);
+	int pitch = 0;
+	void *bits = surface->Lock(&pitch);
+	const unsigned int bpp = Get_Bytes_Per_Pixel(desc.Format);
+	if (bits != nullptr) {
+		const Real kTwoPi = 6.2831853f;
+		for (Int y = 0; y < n; ++y) {
+			for (Int x = 0; x < n; ++x) {
+				const Real dx = ((Real)x + 0.5f) / (Real)n * 2.0f - 1.0f, dy = ((Real)y + 0.5f) / (Real)n * 2.0f - 1.0f;
+				const Real r = sqrtf(dx * dx + dy * dy);
+				const Real a = atan2f(dy, dx) / kTwoPi + 0.5f;		// 0..1 round
+				// the edge: ragged by an angular noise (wrapped: the same at 0 and 1)
+				const Real edgeN = gxBlastNoise(cosf(a * kTwoPi) * 2.5f + 7.0f, sinf(a * kTwoPi) * 2.5f + 7.0f, 4, 11);
+				const Real edge = 0.58f + 0.22f * edgeN;
+				// the rays: thin streaks by angle, longer and fainter outward
+				const Real rayN = gxBlastNoise(cosf(a * kTwoPi) * 18.0f + 40.0f, sinf(a * kTwoPi) * 18.0f + 40.0f, 3, 23);
+				const Real ray = rayN > 0.52f ? (rayN - 0.52f) / 0.48f : 0.0f;
+				const Real rayReach = edge + 0.35f * ray;
+				// the ground's mottle (patches of soot, burnt soil showing through)
+				const Real mottle = gxBlastNoise(dx * 9.0f + 3.0f, dy * 9.0f + 3.0f, 5, 37);
+				Real alpha;
+				if (r < edge * 0.55f) alpha = 1.0f;
+				else if (r < edge) { const Real t = (r - edge * 0.55f) / (edge * 0.45f); alpha = 1.0f - 0.45f * t * t; }
+				else if (r < rayReach) { const Real t = (r - edge) / (rayReach - edge); alpha = 0.55f * ray * (1.0f - t); }
+				else alpha = 0.0f;
+				// a faint outer haze of soot past the edge (fades out to the square's rim)
+				const Real haze = r < 1.0f ? 0.22f * (1.0f - r) * (1.0f - r) * (0.6f + 0.8f * mottle) : 0.0f;
+				alpha = alpha > haze ? alpha : haze;
+				alpha *= 0.78f + 0.22f * mottle;
+				if (r > 0.97f) alpha = 0.0f;
+				alpha = alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha;
+				// the colour: black in the middle, a dark burnt brown out toward the edge, a few glassy grey flecks
+				const Real outer = r / (edge > 0.01f ? edge : 0.01f);
+				Real cR = 10.0f + 38.0f * (outer < 1.0f ? outer : 1.0f), cG = 8.0f + 26.0f * (outer < 1.0f ? outer : 1.0f), cB = 6.0f + 16.0f * (outer < 1.0f ? outer : 1.0f);
+				const Real fleck = gxBlastNoise(dx * 40.0f + 9.0f, dy * 40.0f + 9.0f, 2, 53);
+				if (r < edge * 0.7f && fleck > 0.8f) { cR += 40.0f; cG += 40.0f; cB += 42.0f; }
+				cR *= 0.8f + 0.4f * mottle; cG *= 0.8f + 0.4f * mottle; cB *= 0.8f + 0.4f * mottle;
+				const Color c = GameMakeColor((Int)cR, (Int)cG, (Int)cB, (Int)(alpha * 255.0f));
+				surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(desc.Format, c), bpp, bits, pitch);
+			}
+		}
+		surface->Unlock();
+	}
+	REF_PTR_RELEASE(surface);
+	m_gxBlastTexture = tex;
 }
 #endif
 
@@ -2200,6 +2298,7 @@ void BaseHeightMapRenderObjClass::freeScorchBuffers()
 	REF_PTR_RELEASE(m_vertexScorch);
 	REF_PTR_RELEASE(m_indexScorch);
 	REF_PTR_RELEASE(m_scorchTexture);
+	REF_PTR_RELEASE(m_gxBlastTexture);
 }
 
 //=============================================================================
@@ -2235,7 +2334,9 @@ void BaseHeightMapRenderObjClass::updateScorches()
 	if (m_scorchesInBuffer > 0) {
 		return;
 	}
-	if (m_numScorches==0) {
+	if (m_numScorches==0 && m_gxNumBlasts==0) {
+		m_curNumScorchIndices = 0;
+		m_gxBlastIndices = 0;
 		return;
 	}
 	if (!m_indexScorch || !m_vertexScorch) {
@@ -2264,6 +2365,66 @@ void BaseHeightMapRenderObjClass::updateScorches()
 	Real shadeB = (TheGlobalData->m_terrainAmbient[0].blue + TheGlobalData->m_terrainDiffuse[0].blue) / 2.0f;
 	UnsignedInt diffuse = DX8Wrapper::Convert_Color_Clamp(Vector4(shadeR, shadeG, shadeB, 1.0f));
 	m_scorchesInBuffer = 0;
+	// ZeroHourEarth 28/11/2026: the blast marks first (gxAddBlastMark) - their own grid, at most kBlastCells a side (a
+	// finer one than a big scorch's: the bowl and its rim are followed closer), the whole texture turned by the seed
+	m_gxBlastIndices = 0;
+	{
+		const Int kBlastCells = 64;		// (48 -> 64: the dozer's nuke's mark is ~5,600 units across - a cell ~90 at most)
+		const Real lift = m_map->getHeightScale() / 10.0f + 1.5f;
+		for (Int b = m_gxNumBlasts - 1; b >= 0; b--) {
+			const GXBlastMark &mark = m_gxBlasts[b];
+			const Real radius = mark.radius;
+			const Vector3 loc = mark.location;
+			Int minX = REAL_TO_INT_FLOOR((loc.X-radius)/MAP_XY_FACTOR);
+			Int minY = REAL_TO_INT_FLOOR((loc.Y-radius)/MAP_XY_FACTOR);
+			if (minX<-m_map->getBorderSizeInline()) minX=-m_map->getBorderSizeInline();
+			if (minY<-m_map->getBorderSizeInline()) minY=-m_map->getBorderSizeInline();
+			Int maxX = REAL_TO_INT_CEIL((loc.X+radius)/MAP_XY_FACTOR) + 1;
+			Int maxY = REAL_TO_INT_CEIL((loc.Y+radius)/MAP_XY_FACTOR) + 1;
+			if (maxX > m_map->getXExtent()-m_map->getBorderSizeInline()) maxX = m_map->getXExtent()-m_map->getBorderSizeInline();
+			if (maxY > m_map->getYExtent()-m_map->getBorderSizeInline()) maxY = m_map->getYExtent()-m_map->getBorderSizeInline();
+			if (maxX - minX <= 1 || maxY - minY <= 1) continue;
+			Int s = 1;
+			while ((maxX - minX - 1) / s + 1 > kBlastCells || (maxY - minY - 1) / s + 1 > kBlastCells) s++;
+			Int xs[kBlastCells + 2], ys[kBlastCells + 2];
+			Int countX = 0, countY = 0;
+			for (Int c = minX; ; c += s) { if (c >= maxX - 1) { xs[countX++] = maxX - 1; break; } xs[countX++] = c; }
+			for (Int c = minY; ; c += s) { if (c >= maxY - 1) { ys[countY++] = maxY - 1; break; } ys[countY++] = c; }
+			if (m_curNumScorchVertices + countX * countY > MAX_SCORCH_VERTEX ||
+					m_curNumScorchIndices + 6 * (countX - 1) * (countY - 1) > MAX_SCORCH_INDEX) break;
+			const Real turn = (Real)(mark.seed % 3600u) * (6.2831853f / 3600.0f);
+			const Real ca = cosf(turn), sa = sinf(turn);
+			const Int startVertex = m_curNumScorchVertices;
+			for (Int jj = 0; jj < countY; jj++) {
+				for (Int ii = 0; ii < countX; ii++) {
+					const Int i = xs[ii], j = ys[jj];
+					const Real X = i*MAP_XY_FACTOR, Y = j*MAP_XY_FACTOR;
+					const Real ox = (X - loc.X) / (2.0f * radius), oy = (Y - loc.Y) / (2.0f * radius);
+					Real u = 0.5f + ca * ox - sa * oy, v = 0.5f + sa * ox + ca * oy;
+					u = u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u;		// (past the circle: the picture's clear corners)
+					v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+					curVb->diffuse = diffuse;
+					curVb->u1 = u;
+					curVb->v1 = v;
+					curVb->x = X;
+					curVb->y = Y;
+					curVb->z = lift + ((float)getClipHeight(i+m_map->getBorderSizeInline(),j+m_map->getBorderSizeInline())*m_map->getHeightScale());
+					curVb++;
+					m_curNumScorchVertices++;
+				}
+			}
+			for (Int j = 0; j < countY - 1; j++) {
+				for (Int i = 0; i < countX - 1; i++) {
+					const Int v0 = startVertex + j*countX + i;
+					*curIb++ = v0; *curIb++ = v0 + 1 + countX; *curIb++ = v0 + countX;
+					*curIb++ = v0; *curIb++ = v0 + 1; *curIb++ = v0 + 1 + countX;
+					m_curNumScorchIndices += 6;
+				}
+			}
+			m_scorchesInBuffer++;
+		}
+		m_gxBlastIndices = m_curNumScorchIndices;
+	}
 	// GeneralsX: Upstream PR #3114 (66804e109) draws the static list, then the volatile
 	// one, each newest first. Same order here over the one array. The two parts share one vertex buffer
 	// (upstream gives each list its own), so the static part goes first: when the buffer fills, what is left
@@ -2305,10 +2466,24 @@ void BaseHeightMapRenderObjClass::updateScorches()
 		// mark that hit the limit was left half-written: either vertices with no triangles, or triangles
 		// indexing vertices past m_curNumScorchVertices. A fully off-map clamp is now skipped rather
 		// than silently emitting a degenerate quad, and only a genuine buffer-full stops the rest.
-		const Int vertexCountX = maxX - minX;
-		const Int vertexCountY = maxY - minY;
-		if (vertexCountX <= 0 || vertexCountY <= 0) {
+		if (maxX - minX <= 0 || maxY - minY <= 0) {
 			continue;
+		}
+		// GeneralsX @bugfix ZeroHourEarth 28/11/2026: a big mark (World Exploration's nuke crater: radius ~770, 155 x 155
+		// cells, 140,000 indices) did not fit the shared buffer at all - it and every mark after it were dropped. A big one
+		// takes every s-th cell (at most kScorchCellsBig a side; its chords over the bowl float a little - amtToFloat - rather than cut
+		// in); the cells' own count, s = 1, for every mark of the game's own sizes.
+		Int s = 1;
+		while ((maxX - minX - 1) / s + 1 > kScorchCellsBig || (maxY - minY - 1) / s + 1 > kScorchCellsBig) s++;
+		Int xs[kScorchCellsBig + 2], ys[kScorchCellsBig + 2];
+		Int vertexCountX = 0, vertexCountY = 0;
+		for (Int c = minX; ; c += s) {
+			if (c >= maxX - 1) { xs[vertexCountX++] = maxX - 1; break; }
+			xs[vertexCountX++] = c;
+		}
+		for (Int c = minY; ; c += s) {
+			if (c >= maxY - 1) { ys[vertexCountY++] = maxY - 1; break; }
+			ys[vertexCountY++] = c;
 		}
 		const Int requiredVertices = vertexCountX * vertexCountY;
 		const Int requiredIndices = 6 * (vertexCountX-1) * (vertexCountY-1);
@@ -2319,8 +2494,10 @@ void BaseHeightMapRenderObjClass::updateScorches()
 
 		Int startVertex = m_curNumScorchVertices;
 		Int i, j;
-		for (j=minY; j<maxY; j++) {
-			for (i=minX; i<maxX; i++) {
+		for (Int jj=0; jj<vertexCountY; jj++) {
+			j = ys[jj];
+			for (Int ii=0; ii<vertexCountX; ii++) {
+				i = xs[ii];
 				curVb->diffuse = diffuse;
 				Real theZ;
 				theZ = amtToFloat+((float)getClipHeight(i+m_map->getBorderSizeInline(),j+m_map->getBorderSizeInline())*m_map->getHeightScale());
@@ -2338,11 +2515,11 @@ void BaseHeightMapRenderObjClass::updateScorches()
 				m_curNumScorchVertices++;
 			}
 		}
-		Int yOffset = maxX-minX;
-		for (j=0; j<maxY-minY-1; j++) {
-			for (i=0; i<maxX-minX-1; i++) {
-				Int xNdx = i+minX+m_map->getBorderSizeInline();
-				Int yNdx = j+minY+m_map->getBorderSizeInline();
+		Int yOffset = vertexCountX;
+		for (j=0; j<vertexCountY-1; j++) {
+			for (i=0; i<vertexCountX-1; i++) {
+				Int xNdx = xs[i]+m_map->getBorderSizeInline();
+				Int yNdx = ys[j]+m_map->getBorderSizeInline();
 				Bool flipForBlend = m_map->getFlipState(xNdx, yNdx);
 #if 0
 				UnsignedByte alpha[4];
@@ -2386,6 +2563,56 @@ void BaseHeightMapRenderObjClass::clearAllScorches()
 	m_numScorches=0;
 	m_numStaticScorches=0;
 	m_scorchesInBuffer=0;
+	m_gxNumBlasts=0;
+	m_gxBlastIndices=0;
+	m_curNumScorchIndices=0;		// ZeroHourEarth: nothing left drawn (updateScorches stops at none)
+#endif
+}
+
+void BaseHeightMapRenderObjClass::gxSetBlastMarkRadius(UnsignedInt seed, Real radius)
+{
+	GXRenderSplit &split = GXRenderSplit::get();
+	if (split.simSide())
+	{
+		split.defer(GXRenderSplit::Fx, 0, [seed, radius]()
+		{
+			if (TheTerrainRenderObject)
+				TheTerrainRenderObject->gxSetBlastMarkRadius(seed, radius);
+		});
+		return;
+	}
+#ifdef DO_SCORCH
+	for (Int i = 0; i < m_gxNumBlasts; i++) {
+		if (m_gxBlasts[i].seed != seed || fabsf(m_gxBlasts[i].radius - radius) < 0.5f) continue;
+		m_gxBlasts[i].radius = radius;
+		m_scorchesInBuffer = 0;
+	}
+#endif
+}
+
+void BaseHeightMapRenderObjClass::gxAddBlastMark(Vector3 location, Real radius, UnsignedInt seed)
+{
+	// (as addScorch: from the tick, it goes in at the tick's end - the draw rebuilds the buffers from the list)
+	GXRenderSplit &split = GXRenderSplit::get();
+	if (split.simSide())
+	{
+		split.defer(GXRenderSplit::Fx, 0, [location, radius, seed]()
+		{
+			if (TheTerrainRenderObject)
+				TheTerrainRenderObject->gxAddBlastMark(location, radius, seed);
+		});
+		return;
+	}
+#ifdef DO_SCORCH
+	if (m_gxNumBlasts >= kMaxBlastMarks) {
+		for (Int i = 0; i < m_gxNumBlasts - 1; i++) m_gxBlasts[i] = m_gxBlasts[i + 1];
+		m_gxNumBlasts--;
+	}
+	m_gxBlasts[m_gxNumBlasts].location = location;
+	m_gxBlasts[m_gxNumBlasts].radius = radius;
+	m_gxBlasts[m_gxNumBlasts].seed = seed;
+	m_gxNumBlasts++;
+	m_scorchesInBuffer = 0;
 #endif
 }
 
@@ -2642,6 +2869,11 @@ void BaseHeightMapRenderObjClass::streamClearTrees()
 Int BaseHeightMapRenderObjClass::streamTreeCount() const
 {
 	return m_treeBuffer ? m_treeBuffer->getNumTrees() : 0;
+}
+
+Int BaseHeightMapRenderObjClass::gxToppleTrees(const Coord3D &c, Real rIn, Real rOut, Bool (*fells)(void *ctx, Real x, Real y), void *ctx)
+{
+	return m_treeBuffer ? m_treeBuffer->gxToppleRing(c, rIn, rOut, fells, ctx) : 0;
 }
 
 //=============================================================================
@@ -2999,6 +3231,59 @@ void BaseHeightMapRenderObjClass::streamWaterChanged(const Int *boxes, Int count
 				[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) { return (UnsignedInt)a.m_xy < (UnsignedInt)b.m_xy; });
 	}
 	recordShoreLineSortInfos();
+}
+
+/** GeneralsX @perf ZeroHourEarth 28/11/2026: the world's shift - the ground slid dx, dy cells (toward lower indices), the
+water with it: every shore tile the same, dx, dy cells further down (its vertices as far in world units), those slid off
+dropped; the seen marks slid alike. The strip that came in is then streamWaterAdded's (its boxes' tiles not seen yet) -
+the whole scan again took ~24 ms of every shift. FALSE (nothing done): no list to slide - the caller scans it all. */
+Bool BaseHeightMapRenderObjClass::gxShiftShoreline(Int dx, Int dy)
+{
+	if (m_map == nullptr || m_shoreLineTilePositions == nullptr) {
+		return FALSE;
+	}
+	const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
+	if (m_gxShoreSeen.size() != (size_t)(w * h)) {
+		return FALSE;
+	}
+	const Real ox = (Real)dx * MAP_XY_FACTOR, oy = (Real)dy * MAP_XY_FACTOR;
+	// the seam with the strip that came: looked at again (its water areas and heights there changed with the strip - a
+	// test against the whole scan found a few tiles there off): kSeam cells on this side of it, and the strip itself
+	const Int kSeam = 4;
+	// (and the far side's edge: its water areas' chunks went out of the window - the whole scan's boxes no longer reach
+	// the tiles there; another test found those)
+	auto inFresh = [&](Int x, Int y) -> Bool {
+		if (dx > 0 && (x >= w - dx - kSeam || x < kSeam)) return TRUE;
+		if (dx < 0 && (x < -dx + kSeam || x >= w - kSeam)) return TRUE;
+		if (dy > 0 && (y >= h - dy - kSeam || y < kSeam)) return TRUE;
+		if (dy < 0 && (y < -dy + kSeam || y >= h - kSeam)) return TRUE;
+		return FALSE;
+	};
+	Int kept = 0;
+	for (Int t = 0; t < m_numShoreLineTiles; t++) {
+		shoreLineTileInfo s = m_shoreLineTilePositions[t];
+		const Int x = (s.m_xy & 0xffff) - dx, y = (Int)((UnsignedInt)s.m_xy >> 16) - dy;
+		if (x < 0 || y < 0 || x >= w || y >= h || inFresh(x, y)) continue;
+		s.m_xy = x | (y << 16);
+		for (Int v = 0; v < 4; v++) {
+			s.verts[v * 3] -= ox;
+			s.verts[v * 3 + 1] -= oy;
+		}
+		m_shoreLineTilePositions[kept++] = s;		// (kept <= t: in place, in order)
+	}
+	m_numShoreLineTiles = kept;
+	std::vector<UnsignedByte> seen((size_t)(w * h), 0);
+	for (Int j = 0; j < h; j++) {
+		const Int sj = j + dy;
+		if (sj < 0 || sj >= h) continue;
+		for (Int i = 0; i < w; i++) {
+			const Int si = i + dx;
+			if (si >= 0 && si < w && !inFresh(i, j)) seen[(size_t)(j * w + i)] = m_gxShoreSeen[(size_t)(sj * w + si)];
+		}
+	}
+	m_gxShoreSeen.swap(seen);
+	recordShoreLineSortInfos();
+	return TRUE;
 }
 
 /** GeneralsX @feature ZeroHourEarth 20/11/2026: water areas added since streamWaterChanged (a chunk that came late):

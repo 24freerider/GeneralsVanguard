@@ -1892,6 +1892,12 @@ void WeaponStore::postProcessLoad()
 	if (weapon->m_projectileName.isNone())
 		weapon->m_projectileName.clear();
 
+	// GeneralsX @bugfix ZeroHourEarth 28/11/2026: a weapon a map.ini made had no projectile - its ProjectileObject is
+	// resolved by postProcessLoad, which runs for the startup INI only (World Exploration's dozer nuke fired nothing).
+	// The map's own objects above it in the file are known by now.
+	if (ini->getLoadType() == INI_LOAD_CREATE_OVERRIDES && weapon->m_projectileName.isNotEmpty() && TheThingFactory != nullptr)
+		weapon->m_projectileTmpl = TheThingFactory->findTemplate(weapon->m_projectileName);
+
 #if defined(RTS_DEBUG)
 	if (!weapon->getFireSound().getEventName().isEmpty() && weapon->getFireSound().getEventName().compareNoCase("NoSound") != 0)
 	{
@@ -2913,6 +2919,18 @@ Bool Weapon::fireWeapon(const Object *source, const Coord3D* pos, ObjectID* proj
 {
 	//CRCDEBUG_LOG(("Weapon::fireWeapon() for %s", DescribeObject(source).str()));
 	return privateFireWeapon( source, nullptr, pos, false, false, 0, projectileID, TRUE );
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 28/11/2026: the unit view's shots past the weapon's range
+Bool Weapon::gxFireWeaponNoRange(const Object *source, Object *target, ObjectID *projectileID)
+{
+	return privateFireWeapon( source, target, nullptr, false, true, 0, projectileID, TRUE );
+}
+
+Bool Weapon::gxFireWeaponNoRange(const Object *source, const Coord3D *pos, ObjectID *projectileID)
+{
+	return privateFireWeapon( source, nullptr, pos, false, true, 0, projectileID, TRUE );
 }
 
 //-------------------------------------------------------------------------------------------------

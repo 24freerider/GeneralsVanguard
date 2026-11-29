@@ -2690,18 +2690,19 @@ void W3DView::draw()
 			GxShadowMapArmedCamera = m_3DCamera;
 			GxShadowMapArmedScene = W3DDisplay::m_3DScene;
 		}
-		W3DDisplay::m_3DScene->doRender( m_3DCamera );
-		// GeneralsX @feature ZeroHourEarth: World Exploration's far land, where the scene drew nothing (GXHorizon.h)
+		// GeneralsX @feature ZeroHourEarth: World Exploration's far land, where the scene drew nothing (GXHorizon.h) - and
+		// the clouds' shadows on the window (27/11/2026): drawn by the scene before its translucent things (28/11/2026:
+		// smoke over the far land), here after it only if its pass did not get there
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
-		{
-			GXHorizon::drawGroundShadows(*m_3DCamera);		// ZeroHourEarth 27/11/2026: the clouds' shadows on the window
-			GXHorizon::drawAfterScene(*m_3DCamera);
-		}
+			GXHorizon::armFarLand(m_3DCamera);
+		W3DDisplay::m_3DScene->doRender( m_3DCamera );
+		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+			GXHorizon::drawArmedFarLand(nullptr);
 		if (gxFarView > 0.0f)
 			GXHorizon::drawFarViewOver(*m_3DCamera, gxFarView);
 		// ZeroHourEarth 27/11/2026: the cloud deck, over the scene and the far land
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
-			GXHorizon::drawClouds(*m_3DCamera);
+			GXHorizon::drawCloudsAfterScene(*m_3DCamera);
 		GxShadowMapArmedCamera = nullptr;	// never left armed past the pass (a scene that did not fire it starts no frame)
 		GxShadowMapArmedScene = nullptr;
 		if (gxShadowFrame)

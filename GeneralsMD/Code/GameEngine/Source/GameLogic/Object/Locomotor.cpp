@@ -793,7 +793,7 @@ Real Locomotor::getMaxSpeedForCondition(BodyDamageType condition) const
 	if (speed > m_maxSpeed)
 		speed = m_maxSpeed;
 
-	return speed;
+	return speed * m_gxSpeedScale;		// GeneralsX @feature ZeroHourEarth 28/11/2026 (1 but in the unit view)
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -829,7 +829,7 @@ Real Locomotor::getMaxAcceleration(BodyDamageType condition) const
 	if (accel > m_maxAccel)
 		accel = m_maxAccel;
 
-	return accel;
+	return accel * m_gxSpeedScale;		// GeneralsX @feature ZeroHourEarth 28/11/2026: the scaled speed in the same time
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2875,6 +2875,17 @@ void LocomotorSet::addLocomotor(const LocomotorTemplate* lt)
 			DEBUG_ASSERTCRASH(!m_downhillOnly,("LocomotorSet, YOU CAN NOT MIX DOWNHILL-ONLY LOCOMOTORS WITH NON-DOWNHILL-ONLY ONES."));
 		}
 
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 28/11/2026
+void LocomotorSet::gxSetSpeedScale(Real scale) const
+{
+	for (LocomotorVector::const_iterator it = m_locomotors.begin(); it != m_locomotors.end(); ++it)
+	{
+		if (*it != nullptr)
+			(*it)->setGxSpeedScale(scale);
 	}
 }
 

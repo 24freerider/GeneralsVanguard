@@ -453,6 +453,9 @@ public:
 	void setTurretEnabled(WhichTurretType tur, Bool enabled);
 	void recenterTurret(WhichTurretType tur);
 	Bool isTurretEnabled( WhichTurretType tur ) const;
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: the turret itself (World Exploration's tank view turns it by the
+	/// mouse, its own AI off - an aimed turret AI fires at what it aims at)
+	TurretAI *gxGetTurretAI( WhichTurretType tur ) const { return (tur >= 0 && tur < MAX_TURRETS) ? m_turretAI[tur] : nullptr; }
 	Bool isTurretInNaturalPosition(WhichTurretType tur) const;
 
 	// "Planning Mode" -----------------------------------------------------------------------------------

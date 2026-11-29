@@ -285,7 +285,14 @@ UpdateSleepTime NeutronMissileSlowDeathBehavior::update()
 				{
 					Coord3D ground = *getObject()->getPosition();
 					ground.z = TheTerrainLogic->getGroundHeight( ground.x, ground.y );
-					g_gxNukeDetonated( &ground, modData->m_blastInfo[ i ].outerRadius );
+					// (28/11/2026: the reach of the widest damaging blast - a shock wave of rings starts with a small one)
+				Real reach = 0.0f;
+				for( Int k = 0; k < MAX_NEUTRON_BLASTS; ++k )
+				{
+					if( modData->m_blastInfo[ k ].enabled && modData->m_blastInfo[ k ].maxDamage > 0.0f && modData->m_blastInfo[ k ].outerRadius > reach )
+						reach = modData->m_blastInfo[ k ].outerRadius;
+				}
+				g_gxNukeDetonated( &ground, reach );
 				}
 			}
 
@@ -417,7 +424,9 @@ void NeutronMissileSlowDeathBehavior::doBlast( const BlastInfo *blastInfo )
 				if( m_scorchPlaced == FALSE )
 				{
 
-					TheGameClient->addScorch( missilePos, modData->m_scorchSize, SCORCH_1 );
+					// ZeroHourEarth 28/11/2026: ScorchMarkSize 0 places none (World Exploration's nuke draws its own blast mark)
+					if( modData->m_scorchSize > 0.0f )
+						TheGameClient->addScorch( missilePos, modData->m_scorchSize, SCORCH_1 );
 					m_scorchPlaced = TRUE;
 
 				}

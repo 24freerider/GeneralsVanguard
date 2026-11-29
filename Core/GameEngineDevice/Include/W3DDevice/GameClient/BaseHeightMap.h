@@ -225,6 +225,7 @@ public:
 	void removeAllTrees();
 	void streamClearTrees();		///< GeneralsX @feature ZeroHourEarth: every tree out, the tree types kept
 	Int streamTreeCount() const;
+	Int gxToppleTrees(const Coord3D &c, Real rIn, Real rOut, Bool (*fells)(void *ctx, Real x, Real y), void *ctx);	///< ZeroHourEarth: W3DTreeBuffer::gxToppleRing
 	void removeTree(DrawableID id);
 	Bool updateTreePosition(DrawableID id, Coord3D location, Real angle);
 	void renderTrees(CameraClass * camera); ///< renders the tree buffer.
@@ -262,6 +263,17 @@ public:
 	void recordShoreLineSortInfos();
 	void updateViewImpassableAreas(Bool partial = FALSE, Int minX = 0, Int maxX = 0, Int minY = 0, Int maxY = 0);
 	void clearAllScorches();
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: a nuke's blast mark - one big burn (a black core, ragged edge, rays out)
+	/// on a texture of its own made here (gxMakeBlastTexture), turned by seed so no two look alike; cleared with the scorches
+	void gxAddBlastMark(Vector3 location, Real radius, UnsignedInt seed);
+	void gxSetBlastMarkRadius(UnsignedInt seed, Real radius);	///< the mark of that seed spreads (or shrinks) to radius
+	Bool gxShiftShoreline(Int dx, Int dy);		///< ZeroHourEarth: the world shifted dx, dy cells - the shore tiles slide with it
+	/// ZeroHourEarth (a test aid, ZHE_SHORECHECK): the shore tiles' bytes, to compare a slid list with a whole scan
+	void gxShoreBytes(std::vector<unsigned char> &out) const
+	{
+		const unsigned char *p = (const unsigned char *)m_shoreLineTilePositions;
+		out.assign(p, p + (m_shoreLineTilePositions != nullptr ? (size_t)m_numShoreLineTiles * sizeof(shoreLineTileInfo) : 0));
+	}
 	void setTimeOfDay( TimeOfDay tod );
 	void loadRoadsAndBridges(W3DTerrainLogic *pTerrainLogic, Bool saveGame); ///< Load the roads from the map objects.
 	void worldBuilderUpdateBridgeTowers( W3DAssetManager *assetManager, SimpleSceneClass *scene );							///< for the editor updating of bridge tower visuals
@@ -324,6 +336,7 @@ protected:
 	// fork has not adopted, so the limits live here in BaseHeightMap). 8194 vertices / 49164 indices
 	// ran out on scorch-heavy maps and silently dropped marks. MAX_SCORCH_VERTEX stays below 65536 so
 	// every vertex remains addressable by the UnsignedShort index buffer.
+	enum { kScorchCellsBig = 32 };	///< GeneralsX: a mark wider than this many cells takes every s-th one (updateScorches)
 	enum { MAX_SCORCH_VERTEX=32768,
 					MAX_SCORCH_INDEX=65535,
 					MAX_SCORCH_MARKS=500,
@@ -343,6 +356,16 @@ protected:
 	Int			m_numStaticScorches;		///< the static prefix of m_scorches
 
 	Int			m_scorchesInBuffer;		///< how many are in the buffers.  If less than numScorches, we need to update
+
+	// GeneralsX @feature ZeroHourEarth 28/11/2026: the blast marks (gxAddBlastMark) - written first into the scorch buffers,
+	// indices [0, m_gxBlastIndices), drawn with m_gxBlastTexture; the game's scorches after them
+	enum { kMaxBlastMarks = 16, kBlastTextureSize = 512 };
+	struct GXBlastMark { Vector3 location; Real radius; UnsignedInt seed; };
+	GXBlastMark m_gxBlasts[kMaxBlastMarks];
+	Int			m_gxNumBlasts = 0;
+	Int			m_gxBlastIndices = 0;
+	TextureClass *m_gxBlastTexture = nullptr;
+	void gxMakeBlastTexture();
 
 	// NOTE: This argument (contrary to most of the rest of the engine), is in degrees, not radians.
 	Real		m_curImpassableSlope;

@@ -71,6 +71,14 @@ namespace GXHorizon
 	/// where nothing was drawn. Not in the water's sky pass: the scene draws the water object only while its bounds are
 	/// in view, and the horizon is wanted in every view.
 	void drawAfterScene(CameraClass &camera);
+	/// (28/11/2026) The tactical view arms its camera before its scene; the scene draws the far land and the clouds'
+	/// shadows (drawGroundShadows, drawAfterScene) once its opaque world and water are in, before its translucent things
+	/// and particles - so smoke covers the far land. drawArmedFarLand draws them if armed for that camera (nullptr: any;
+	/// the view's fallback after the scene, when the scene's pass did not get there) and disarms.
+	void armFarLand(CameraClass *camera);
+	void drawArmedFarLand(CameraClass *camera);
+	/// the cloud deck after the scene - unless drawArmedFarLand already drew it, from under the deck, before the smoke
+	void drawCloudsAfterScene(CameraClass &camera);
 
 	/// THE FAR VIEW (ZeroHourEarth 27/11/2026): the camera high above the ground - the window's own detail (every tree,
 	/// building, terrain tile: 10 fps over a 6.4 km window) gives way to the far land (level 0 covers the window, its

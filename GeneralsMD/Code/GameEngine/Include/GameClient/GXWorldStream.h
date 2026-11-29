@@ -101,14 +101,28 @@ struct GXWorldSettings
 	Int conquestRegionKm;	///< the towns within this many km of the start (10, 15, 25)
 	Bool conquestCounter;	///< the enemy sends counterattacks on the player's towns
 	Int conquestEnemyCap;	///< the enemy's units in the game at once (50..1000)
+	/// FRONTLINE (GXFrontLine.cpp, 28/11/2026): two armies (the player's USA, the GLA) pre-placed on two front lines across
+	/// the searched place, their bases behind them; both commanded by the game, the player plays one unit (V) or builds.
+	/// The battlefield is the window (the AREA, 4 km at least) fixed: it never shifts, the horizon round it;
+	/// frontLineExplore: the window streams as always (fewer units)
+	Bool frontLineMode;
+	Int frontLineUnits;		///< both sides' units at once: 200 / 400 / 700 / 1000
+	Int frontLineBases;		///< bases a side, the HQ among them: 2..5
+	Bool frontLineExplore;
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
 		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65), clouds(CLOUDS_FEW),
 		traffic(TRUE), ambience(TRUE), zombieDifficulty(Z_NORMAL), zombieAreaMetres(1000), nukeFree(FALSE),
 		conquestMode(FALSE), conquestArmy(ARMY_USA), conquestEnemy(ENEMY_GLA), conquestDifficulty(Z_NORMAL),
-		conquestStart(START_BASE), conquestRegionKm(15), conquestCounter(TRUE), conquestEnemyCap(200) {}
-	Bool conquest() const { return conquestMode; }
-	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE && !conquestMode; }
+		conquestStart(START_BASE), conquestRegionKm(15), conquestCounter(TRUE), conquestEnemyCap(200),
+		frontLineMode(FALSE), frontLineUnits(400), frontLineBases(3), frontLineExplore(FALSE) {}
+	Bool conquest() const { return conquestMode && !frontLineMode; }
+	Bool frontLine() const { return frontLineMode; }
+	/// the window never shifts (the FrontLine's battlefield)
+	Bool lockedWindow() const { return frontLineMode && !frontLineExplore; }
+	/// the base map of the conquest's "C" variant: the player's army and the Enemy side (the FrontLine's too: USA)
+	Bool enemyMap() const { return conquest() || frontLineMode; }
+	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE && !conquestMode && !frontLineMode; }
 	/// The distance at which the land is all haze: 150 km at strength 0, 8 km at 100 (even steps on a log scale; the
 	/// haze grows linearly with distance up to it, the same on the near world and the horizon)
 	Real hazeVisibilityMetres() const

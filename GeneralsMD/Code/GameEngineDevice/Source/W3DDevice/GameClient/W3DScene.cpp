@@ -61,6 +61,7 @@
 #include "GameClient/View.h"
 #include "GameClient/GXGfxProbe.h"	// [GXSHADOW], [GXGFXF]
 #include "W3DDevice/GameClient/GXParallel.h"	// R-CPU pose pre-pass
+#include "W3DDevice/GameClient/GXHorizon.h"		// ZeroHourEarth: the far land before the translucent things
 #include "W3DDevice/GameClient/GXRender/Scene/GxScene.h"	// L2 (census today)
 #include "W3DDevice/GameClient/GXRender/Scene/GxL2Dry.h"
 #include "W3DDevice/GameClient/GxInterop.h"	// hybrid renderer interop
@@ -1628,6 +1629,12 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 
 	WW3D::Render_And_Clear_Static_Sort_Lists(rinfo);	//draws things like water
 	gxGfxSubMark(GXSUB_STATIC);
+
+	// GeneralsX @bugfix ZeroHourEarth 28/11/2026: World Exploration's far land (and the clouds' shadows) before the
+	// translucent things and the particles, not after the scene - it fills only where nothing wrote depth, and smoke
+	// writes none: the hills were drawn over a nuke's smoke (the owner). Armed by W3DView for its own pass only.
+	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		GXHorizon::drawArmedFarLand(&rinfo.Camera);
 
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
 		flushTranslucentObjects(rinfo);	//draw all translucent meshes which don't need per-polygon sorting.

@@ -849,8 +849,46 @@ void GXConquest::makeGarrison(Town &t)
 			}
 		}
 	}
+	// GLA HOLDS THE MIDDLE (28/11/2026, the owner): a fifth of the townsfolk's houses round the outpost are held by its
+	// fighters, put inside at once (riflemen and rocket men, up to 3 a house) - the quarter of the land in their hands.
+	// They are on top of the garrison (t.garrison counts the units out in the town; these are counted by their house).
+	Int housesHeld = 0, housed = 0;
+	if (t.faction == 0 && ThePartitionManager != nullptr) {
+		std::vector<Object *> houses;
+		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&mid, t.radius * 0.6f, FROM_CENTER_2D, nullptr);
+		MemoryPoolObjectHolder hold(iter);
+		for (Object *b = iter->first(); b != nullptr; b = iter->next()) {
+			ContainModuleInterface *c = b->getContain();
+			if (!b->isKindOf(KINDOF_STRUCTURE) || c == nullptr || !c->isGarrisonable() || b->isEffectivelyDead() ||
+					c->getContainCount() > 0 || c->getContainMax() <= 0 || b->getControllingPlayer() == e || b->getTemplate() == nullptr) continue;
+			const AsciiString &side = b->getTemplate()->getDefaultOwningSide();
+			if (!side.isEmpty() && side.compareNoCase("Civilian") != 0) continue;
+			houses.push_back(b);
+		}
+		Int take = ((Int)houses.size() + 4) / 5;		// 20 %, at least one where there is one
+		for (Int i = 0; i < take && !houses.empty(); ++i) {
+			const size_t k = (size_t)rnd((UnsignedInt)houses.size());
+			Object *h = houses[k];
+			houses[k] = houses.back();
+			houses.pop_back();
+			ContainModuleInterface *c = h->getContain();
+			Int room = c->getContainMax() - (Int)c->getContainCount();
+			room = room > 3 ? 3 : room;
+			Int inside = 0;
+			for (Int n = 0; n < room && enemyUnitsInGame() < m_settings.conquestEnemyCap; ++n) {
+				const char *tmpl = boss != nullptr ? boss->units[n == 2 ? 1 : 0].tmpl : (n == 2 ? "GLAInfantryTunnelDefender" : "GLAInfantryRebel");
+				Object *s = spawn(tmpl, e, *h->getPosition(), 0.0f);
+				if (s == nullptr) continue;
+				if (!c->isValidContainerFor(s, TRUE)) { TheGameLogic->destroyObject(s); break; }
+				c->addToContain(s);
+				++inside;
+			}
+			if (inside > 0) { ++housesHeld; housed += inside; }
+		}
+	}
 	enemy()->getDefaultTeam()->setActive();
 	t.garrison = made;
+	if (t.faction == 0) log("conquest: %s - %d of its houses held, %d fighters in them", t.nameUtf8.c_str(), housesHeld, housed);
 	log("conquest: %s has %d buildings, %d defences", t.nameUtf8.c_str(), buildings, defences);
 	log("conquest: %s garrisoned - %d %s units (wanted %d)%s", t.nameUtf8.c_str(), made, kFactionNameA[t.faction], want,
 		boss != nullptr ? " - a BOSS town" : "");
@@ -1116,6 +1154,31 @@ void GXConquest::checkTowns()
 			}
 		} else {
 			t.reinforcedAt = 0;
+		}
+		// GLA AT THE TRAFFIC (28/11/2026, the owner: the cars shove its fighters about): a civilian car driving through a GLA
+		// town is shot at by the two of its fighters out in the town nearest to it (within 220), unless they are busy
+		if (t.owner == OWNER_ENEMY && t.faction == 0 && t.garrisoned && ThePartitionManager != nullptr) {
+			std::vector<Object *> cars;
+			m_host->conquestTrafficCars(cars);
+			for (size_t c = 0; c < cars.size(); ++c) {
+				const Coord3D *cp = cars[c]->getPosition();
+				const Real dx = cp->x - mid.x, dy = cp->y - mid.y;
+				if (dx * dx + dy * dy > (t.radius * 1.2f) * (t.radius * 1.2f)) continue;
+				Object *shooter[2] = { nullptr, nullptr };
+				Real best[2] = { 220.0f * 220.0f, 220.0f * 220.0f };
+				ObjectIterator *it4 = ThePartitionManager->iterateObjectsInRange(cp, 220.0f, FROM_CENTER_2D, nullptr);
+				MemoryPoolObjectHolder hold4(it4);
+				for (Object *o = it4->first(); o != nullptr; o = it4->next()) {
+					if (o->getControllingPlayer() != e || !o->isKindOf(KINDOF_INFANTRY) || o->isEffectivelyDead() || o->getContainedBy() != nullptr) continue;
+					AIUpdateInterface *ai = o->getAIUpdateInterface();
+					if (ai == nullptr || ai->isAttacking()) continue;
+					const Real ox = o->getPosition()->x - cp->x, oy = o->getPosition()->y - cp->y, d = ox * ox + oy * oy;
+					if (d < best[0]) { shooter[1] = shooter[0]; best[1] = best[0]; shooter[0] = o; best[0] = d; }
+					else if (d < best[1]) { shooter[1] = o; best[1] = d; }
+				}
+				for (Int k = 0; k < 2; ++k)
+					if (shooter[k] != nullptr) shooter[k]->getAIUpdateInterface()->aiForceAttackObject(cars[c], NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+			}
 		}
 		// the garrison at the intruders: every 4 s, every enemy unit of the town attack-moves to the nearest one
 		if (t.owner == OWNER_ENEMY && intruder != nullptr && now - t.alertAt >= 4 * kSecond) {
@@ -1761,7 +1824,7 @@ void GXConquest::testAid()
 			mapPinRegion();
 		} else if (s_map == '6' && TheGlobalData->m_maxCameraHeight > 1.0f) {
 			// 6: the camera as high as the player's wheel takes it (kMapFadeTo) - the map up by the height (its frame time)
-			TheTacticalView->setZoom(2700.0f / TheGlobalData->m_maxCameraHeight);
+			TheTacticalView->setZoom(3375.0f / TheGlobalData->m_maxCameraHeight);		// (28/11/2026: kMapFadeTo 3600 -> 4500)
 		} else if (TheGlobalData->m_maxCameraHeight > 1.0f) {
 			TheTacticalView->setZoom(1560.0f / TheGlobalData->m_maxCameraHeight);		// about 2250 above the ground
 		}

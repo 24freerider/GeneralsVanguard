@@ -609,6 +609,11 @@ public:
 	//and immediately gain control of the weapon that was fired to give it special orders...
 	Object* forceFireWeapon( const Object *source, const Coord3D *pos );
 
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026 World Exploration's unit view: fired with no check of the weapon's
+	/// range (past it fireWeapon gave up - no shot, no flash, no projectile). TRUE: the clip was reloaded after the shot.
+	Bool gxFireWeaponNoRange(const Object *source, Object *target, ObjectID *projectileID = nullptr);
+	Bool gxFireWeaponNoRange(const Object *source, const Coord3D *pos, ObjectID *projectileID = nullptr);
+
 	/**
 		return the estimate damage that would be done to the given target, taking bonuses, armor, etc
 		into account. (this isn't guaranteed to be 100% accurate; it is intended to be used to

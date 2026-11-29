@@ -3521,6 +3521,9 @@ static Bool computeHealthRegion( const Drawable *draw, IRegion2D& region )
 	const Object *obj = draw->getObject();
 	if( obj == nullptr )
 		return FALSE;
+	// ZeroHourEarth: the unit played as has its bar on the HUD (View.h gxHideHealthBarOf)
+	if( gxHideHealthBarOf != nullptr && gxHideHealthBarOf( obj ) )
+		return FALSE;
 
 	Coord3D p;
 	obj->getHealthBoxPosition(p);

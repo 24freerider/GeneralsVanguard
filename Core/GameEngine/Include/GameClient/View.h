@@ -504,3 +504,13 @@ extern View *TheTacticalView;		///< the main tactical interface to the game worl
 /// dir with this horizontal field of view (radians) instead - the RTS camera's state (position, zoom, pitch) stays as it
 /// is underneath. Render only: nothing in the simulation reads it. nullptr (the default) changes nothing.
 extern Bool (*gxCameraEye)(Coord3D *eye, Coord3D *dir, Real *horizontalFov);
+
+/// GeneralsX @feature ZeroHourEarth 28/11/2026: the unit camera's ear (GXUnitView.cpp) - asked by AudioManager::update
+/// every frame: TRUE puts the microphone at ear facing forward (level), instead of between the RTS camera and its pivot,
+/// so the sounds keep up with a fast unit and their left / right is the view's. nullptr (the default) changes nothing.
+extern Bool (*gxAudioEar)(Coord3D *ear, Coord3D *forward);
+
+/// GeneralsX @feature ZeroHourEarth 28/11/2026: the unit played as (GXUnitView.cpp) draws its own health bar on the HUD;
+/// TRUE: the game's own bar and icons over this object are not drawn (Drawable's are placed by the RTS camera, not the
+/// view - they hung small far above it). nullptr (the default) changes nothing.
+extern Bool (*gxHideHealthBarOf)(const class Object *obj);

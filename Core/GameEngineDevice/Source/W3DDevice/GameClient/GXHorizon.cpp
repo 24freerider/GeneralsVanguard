@@ -1030,6 +1030,38 @@ void drawAfterScene(CameraClass &camera)
 	Renderer::Set_Viewport(savedVp);
 }
 
+static CameraClass *s_armedFarCamera = nullptr;
+static CameraClass *s_cloudsDrawnFor = nullptr;		// the clouds went in with the far land, before the smoke
+static Bool eyeBelowDeck(CameraClass &camera);
+
+void armFarLand(CameraClass *camera)
+{
+	s_armedFarCamera = camera;
+	s_cloudsDrawnFor = nullptr;
+}
+
+void drawArmedFarLand(CameraClass *camera)
+{
+	if (s_armedFarCamera == nullptr || (camera != nullptr && camera != s_armedFarCamera)) return;
+	CameraClass *cam = s_armedFarCamera;
+	s_armedFarCamera = nullptr;
+	drawGroundShadows(*cam);
+	drawAfterScene(*cam);
+	// the cloud deck too, from under it (the owner, 28/11/2026: the clouds over a nuke's smoke): the smoke is nearer then,
+	// and it writes no depth - drawn after the clouds it covers them. From above the deck it is the clouds that are
+	// nearer: they stay after the scene (W3DView, drawCloudsAfterScene)
+	if (eyeBelowDeck(*cam)) {
+		drawClouds(*cam);
+		s_cloudsDrawnFor = cam;
+	}
+}
+
+void drawCloudsAfterScene(CameraClass &camera)
+{
+	if (s_cloudsDrawnFor == &camera) { s_cloudsDrawnFor = nullptr; return; }
+	drawClouds(camera);
+}
+
 // the far view's heights (world units above the ground under the camera). Measured at Poltar, a 6.4 km window: at 7500
 // the detailed view draws in ~29 ms; at the 13,000 of the Debug menu's ceiling ~38 ms here, ~100 ms on the owner's PC.
 // 27/11/2026 (the owner): no switch - from kFarFadeFrom up the far land is drawn over the scene, more of it with the
@@ -1708,6 +1740,12 @@ void drawClouds(CameraClass &camera)
 	if (!s_deckGroundSet) return;		// the ground not measured yet (measureGround)
 	const Real base = s_deckGround + p.baseUnits, thick = p.thickUnits;
 	drawCloudsAt(camera, p, eye, base, thick);
+}
+
+static Bool eyeBelowDeck(CameraClass &camera)
+{
+	if (!s_deckGroundSet || s_cloudsOff || !s_active || s_cloudCover <= 0) return FALSE;
+	return camera.Get_Position().Z < s_deckGround + s_shown.baseUnits;
 }
 
 /** The deck's ground: the window's mean ground, eased (27/11/2026, the owner: the clouds jumped while zooming out - it was

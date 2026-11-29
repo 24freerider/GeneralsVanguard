@@ -430,6 +430,10 @@ public:
 	Bool setTypeAsObstacle( Object *obstacle, Bool isFence, const ICoord2D &pos );				///< flag this cell as an obstacle, from the given one
 	Bool removeObstacle( Object *obstacle );				///< unflag this cell as an obstacle, from the given one
 	void setType( CellType type );	///< set the cell type
+	/// ZeroHourEarth 28/11/2026: reset() then setType(type) and setPinched(pinched), for the world shift's parallel rebuild -
+	/// FALSE (nothing done) when the cell holds an info (reset() must give it back to its pool, on the game thread). No line
+	/// memo note: the caller notes once for the whole map.
+	Bool gxResetToType( CellType type, Bool pinched );
 	CellType getType() const { return (CellType)m_type; }				///< get the cell type
 	CellFlags getFlags() const { return (CellFlags)m_flags; }				///< get the cell type
 	Bool isAircraftGoal() const {return m_aircraftGoal != 0;}
@@ -704,6 +708,8 @@ public:
 	void markZonesDirty() ; ///< Called when the zones need to be recalculated.
 	void updateZonesForModify( PathfindCell **map,  PathfindLayer layers[], const IRegion2D &structureBounds, const IRegion2D &globalBounds ) ; ///< Called to recalculate an area when a structure has been removed.
 	void calculateZones(	PathfindCell **map, PathfindLayer layers[], const IRegion2D &bounds);	///< Does zone calculations.
+	/// ZeroHourEarth: calculateZones' parallel first pass - a block's own flag, from the block's own job only
+	void gxSetBlockBridge(Int xBlock, Int yBlock, Bool bridge);
 	zoneStorageType getEffectiveZone(LocomotorSurfaceTypeMask acceptableSurfaces, Bool crusher, zoneStorageType zone) const;
 	zoneStorageType getEffectiveTerrainZone(zoneStorageType zone) const;
 

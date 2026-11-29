@@ -73,8 +73,9 @@ namespace
 // Rising, the camera first turns to look straight down (the map is drawn from straight above) and the map fades in over
 // it as it does, so the ground and the map meet with the same look. Both on the camera's height between kMapFadeFrom and
 // kMapFadeTo: the tilt over its first kTiltSpan, the map over the part from kFadeFrom on, each eased in and out.
-const Real kMapFadeFrom = 2400.0f;		// camera height: the camera starts to turn down
-const Real kMapFadeTo = 3600.0f;			// the map fully up; the camera rises no further while it is, the wheel zooms the
+// (28/11/2026: 2400 / 3600 -> 3300 / 4500 - the owner's: the camera out further before the map takes over)
+const Real kMapFadeFrom = 3300.0f;		// camera height: the camera starts to turn down
+const Real kMapFadeTo = 4500.0f;			// the map fully up; the camera rises no further while it is, the wheel zooms the
 																			// map instead (looking straight down the 3D view sees far less than tilted: no horizon)
 const Real kTiltSpan = 0.6f;					// of the band: straight down by here
 const Real kFadeFrom = 0.3f;					// of the band: the map starts to show here

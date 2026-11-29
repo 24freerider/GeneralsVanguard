@@ -306,6 +306,8 @@ Real View::getPrefTerrainDrawDistanceScale( const OptionPreferences &prefs )
 }
 
 Bool (*gxCameraEye)(Coord3D *eye, Coord3D *dir, Real *horizontalFov) = nullptr;		// View.h
+Bool (*gxAudioEar)(Coord3D *ear, Coord3D *forward) = nullptr;		// View.h
+Bool (*gxHideHealthBarOf)(const Object *obj) = nullptr;		// View.h
 
 void View::reset()
 {

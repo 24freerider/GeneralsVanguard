@@ -106,4 +106,8 @@ public:
 	LocomotorSurfaceTypeMask getValidSurfaces() const { return m_validLocomotorSurfaces; }
 	Bool isDownhillOnly() const { return m_downhillOnly; };
 
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: every locomotor of the set at that speed scale (Locomotor::
+	/// setGxSpeedScale; the unit view's Shift + wheel) - what it lands or takes off with goes as fast
+	void gxSetSpeedScale(Real scale) const;
+
 };

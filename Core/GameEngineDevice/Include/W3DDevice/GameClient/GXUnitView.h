@@ -42,9 +42,13 @@ public:
 	void drawHud();				///< every draw (drawOverlay): the sight, the line of help
 	void end();						///< the world closes: the RTS camera back
 	Bool active() const { return m_mode != OFF; }
+	/// the unit played as (nullptr: the RTS camera) - the streamed world's centre while it is played (28/11/2026)
+	Object *viewed() const { return m_mode != OFF ? unit() : nullptr; }
 
 	static Bool input(const GameMessage *msg);	///< gxWorldUnitInput (GameClient.cpp): TRUE takes the message
 	static Bool eye(Coord3D *eye, Coord3D *dir, Real *fov);	///< gxCameraEye (View.h)
+	static Bool ear(Coord3D *ear, Coord3D *forward);				///< gxAudioEar (View.h): the microphone, as the view last drew
+	static Bool hideBar(const Object *obj);									///< gxHideHealthBarOf (View.h): the unit played as
 
 private:
 	void setMode(Mode mode, Object *unit);
@@ -58,6 +62,7 @@ private:
 	Real m_fov = 0.0f;										///< eased towards the mode's (zoom: narrower)
 	Real m_distance = 1.0f;								///< the third person's distance, by the wheel
 	Bool m_zoom = FALSE, m_firing = FALSE;
+	Bool m_attackPose = FALSE;						///< the unit is set attacking and aiming (its weapon held up) while it fires
 	// the weapon's look (first person): its recoil, the sight's spread, the hit marker, the shot's flash
 	Real m_kick = 0.0f;										///< the recoil's lift of the view (radians), easing back
 	Real m_spread = 0.0f;									///< the sight's gap (pixels), wider moving and firing
@@ -68,6 +73,7 @@ private:
 	Bool m_barHidden = FALSE;							///< the control bar put away for the first person's mouselook
 	Real m_bob = 0.0f;										///< the walk's sway of the weapon (its phase)
 	DisplayString *m_ammo = nullptr;
+	DisplayString *m_hpName = nullptr, *m_hpValue = nullptr;	///< the health's line: the unit's name, its hit points
 	Bool barrelView(const Object *u) const;
 	void onShot(Object *u, Object *target);	///< a shot went: the recoil, the spread, a hit watched for	///< a vehicle's first person: from behind its turret, its gun in view
 	Coord3D m_eyePos = { 0.0f, 0.0f, 0.0f }, m_eyeDir = { 1.0f, 0.0f, 0.0f };	///< the sight's ray, as last drawn
@@ -78,6 +84,14 @@ private:
 	Real m_scopeFov = 0.0f;								///< the scope's field of view as the wheel set it (0: its default)	///< a sniper: the right button looks through his scope
 	Bool m_turretAimed = FALSE;						///< its turret was turned to the sight (let go with the button)
 	Real m_flyHeight = 0.0f;							///< an aircraft's height, Space / C (0: its own)
+	Real m_speedScale = 1.0f;							///< an aircraft's speed, Shift + wheel: times its own (0.5..4; 28/11/2026)
+	UnsignedInt m_reloadAt[3] = { 0, 0, 0 };	///< an aircraft's empty weapon slot is full again at this frame (0: none due)
+	static Bool flies(const Object *u);		///< an aircraft, or anything on wings, thrust or hover
+	static Bool isTank(const Object *u);	///< a ground vehicle with its weapon on a turret: WASD the hull, the mouse the turret
+	static Bool aimsHigh(const Object *u);	///< its weapon's turret tilts: the view may look up at aircraft
+	static Bool placing();								///< a building is being placed: the mouse and the cursor are the game's
+	Bool m_turretHeld = FALSE;						///< a tank's turret AI is off, its turret turned by the mouse
+	void releaseTurret(Object *u);				///< its turret AI on again
 	Bool m_looking = FALSE;								///< mouselook: the cursor hidden, back in the middle every draw
 	Bool m_lookPrimed = FALSE;						///< the cursor was put in the middle last draw (its offset now is the move)
 	Bool lookWanted() const;

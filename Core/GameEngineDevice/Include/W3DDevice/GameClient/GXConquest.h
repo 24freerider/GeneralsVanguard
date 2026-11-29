@@ -96,6 +96,8 @@ public:
 	virtual void conquestAddParked(Int playerIndex, const char *tmpl, double ax, double ay, Bool hasGoal, double gx, double gy) = 0;
 	virtual void conquestParkedRemove(Int index) = 0;
 	virtual void conquestHealParked(Int playerIndex, double ax, double ay, Real radius, Real fraction) = 0;
+	/// the civilian traffic's cars driving now (not its walkers) - 28/11/2026: GLA's fighters shoot at them
+	virtual void conquestTrafficCars(std::vector<Object *> &out) const = 0;
 };
 
 class GXConquest

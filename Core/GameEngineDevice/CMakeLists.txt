@@ -207,6 +207,8 @@ set(GAMEENGINEDEVICE_SRC
     Include/W3DDevice/GameClient/GXConquest.h
     Source/W3DDevice/GameClient/GXConquest.cpp
     Source/W3DDevice/GameClient/GXConquestMap.cpp
+    Include/W3DDevice/GameClient/GXFrontLine.h
+    Source/W3DDevice/GameClient/GXFrontLine.cpp
     Include/W3DDevice/GameClient/GXUnitView.h
     Source/W3DDevice/GameClient/GXUnitView.cpp
     Include/W3DDevice/GameClient/GXHorizon.h
