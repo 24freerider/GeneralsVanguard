@@ -939,6 +939,10 @@ extern Int (*g_gxWeaponClipExtra)( const Object *source, const WeaponTemplate *t
 // that took health off a living object, and who did it (ActiveBody::attemptDamage). Set by GXWorldStream while a world
 // is streamed (the FrontLine answers it), nullptr otherwise.
 extern void (*g_gxOnDamaged)( Object *victim, Object *damager );
+// ZeroHourEarth 4/12/2026, the owner: "marks on the ground where the shots hit, small craters from the blasts". Told of
+// every weapon's detonation (a projectile's, or an instant weapon's hit) where it deals its damage, with its reach (the
+// larger of its two damage radii) and its damage type (WeaponTemplate::dealDamageInternal). nullptr: nothing.
+extern void (*g_gxImpact)( const Coord3D *pos, Real radius, Int damageType, ObjectID sourceID );
 // ZeroHourEarth 4/12/2026, the owner: "in the first person the bullets do not come out of the gun I see". A weapon's fire
 // FX (its tracer, flash, shells, light) are played by the drawable at its gun's bone - the played infantryman's body is
 // hidden in the first person, and his gun is the picture low on the right. TRUE: the unit view played them itself (from

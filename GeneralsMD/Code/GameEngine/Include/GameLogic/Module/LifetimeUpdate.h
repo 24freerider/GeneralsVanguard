@@ -60,6 +60,11 @@ public:
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+// ZeroHourEarth 4/12/2026, the owner: "the destroyed vehicles stay where they were destroyed" (the FrontLine). Asked when
+// a hulk's lifetime is up: TRUE - it is kept (it never dies of age; the world kills the oldest past its cap), FALSE or
+// nullptr - it dies as always.
+extern Bool (*g_gxKeepHulk)( Object *hulk );
+
 class LifetimeUpdate : public UpdateModule
 {
 

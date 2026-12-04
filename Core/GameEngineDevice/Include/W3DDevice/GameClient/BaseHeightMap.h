@@ -271,6 +271,9 @@ public:
 	/// on a texture of its own made here (gxMakeBlastTexture), turned by seed so no two look alike; cleared with the scorches
 	void gxAddBlastMark(Vector3 location, Real radius, UnsignedInt seed);
 	void gxSetBlastMarkRadius(UnsignedInt seed, Real radius);	///< the mark of that seed spreads (or shrinks) to radius
+	/// ZeroHourEarth 4/12/2026: the world shifted - the game's scorch marks move with the ground by (dx, dy) units (the ones
+	/// far off the map go), the blast marks are cleared (their owner lays them again where the craters are now)
+	void gxShiftScorches(Real dx, Real dy);
 	Bool gxShiftShoreline(Int dx, Int dy);		///< ZeroHourEarth: the world shifted dx, dy cells - the shore tiles slide with it
 	/// ZeroHourEarth (a test aid, ZHE_SHORECHECK): the shore tiles' bytes, to compare a slid list with a whole scan
 	void gxShoreBytes(std::vector<unsigned char> &out) const

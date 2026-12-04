@@ -162,6 +162,7 @@ void (*g_gxWeaponLevelBonus)( const Object *source, const WeaponTemplate *tmpl, 
 Int (*g_gxWeaponClipExtra)( const Object *source, const WeaponTemplate *tmpl ) = nullptr;	///< ZeroHourEarth: Weapon.h
 Bool (*g_gxFireFX)( const Object *source, const FXList *fx, Real speed, const Coord3D *target, Real radius ) = nullptr;	///< ZeroHourEarth: Weapon.h
 void (*g_gxOnDamaged)( Object *victim, Object *damager ) = nullptr;	///< ZeroHourEarth: Weapon.h
+void (*g_gxImpact)( const Coord3D *pos, Real radius, Int damageType, ObjectID sourceID ) = nullptr;	///< ZeroHourEarth: Weapon.h
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1409,6 +1410,8 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
+		if (g_gxImpact != nullptr && pos != nullptr)
+			g_gxImpact(pos, radius, (Int)damageType, sourceID);	// ZeroHourEarth: its mark on the ground (Weapon.h)
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);

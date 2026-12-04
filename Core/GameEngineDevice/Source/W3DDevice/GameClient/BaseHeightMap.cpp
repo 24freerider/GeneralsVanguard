@@ -2596,6 +2596,31 @@ void BaseHeightMapRenderObjClass::clearAllScorches()
 #endif
 }
 
+void BaseHeightMapRenderObjClass::gxShiftScorches(Real dx, Real dy)
+{
+#ifdef DO_SCORCH
+	// (a shift is the world stream's own, at the frame's end - never deferred: the marks it moves are the ones written)
+	const Real limitX = m_map != nullptr ? m_map->getXExtent() * MAP_XY_FACTOR : 1.0e9f;
+	const Real limitY = m_map != nullptr ? m_map->getYExtent() * MAP_XY_FACTOR : 1.0e9f;
+	Int kept = 0, keptStatic = 0;
+	for (Int i = 0; i < m_numScorches; i++) {
+		TScorch s = m_scorches[i];
+		s.location.X += dx;
+		s.location.Y += dy;
+		const Real r = s.radius;
+		if (s.location.X < -r || s.location.Y < -r || s.location.X > limitX + r || s.location.Y > limitY + r) continue;
+		if (i < m_numStaticScorches) ++keptStatic;
+		m_scorches[kept++] = s;
+	}
+	m_numScorches = kept;
+	m_numStaticScorches = keptStatic;
+	m_scorchesInBuffer = 0;
+	m_gxNumBlasts = 0;
+	m_gxBlastIndices = 0;
+	m_curNumScorchIndices = 0;
+#endif
+}
+
 void BaseHeightMapRenderObjClass::gxSetBlastMarkRadius(UnsignedInt seed, Real radius)
 {
 	GXRenderSplit &split = GXRenderSplit::get();

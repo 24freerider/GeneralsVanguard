@@ -91,6 +91,7 @@ const Real kPitchRate = 70.0f * kPi / 180.0f;
 const Real kKeyTurnRate = 110.0f * kPi / 180.0f;	// Q / E
 const Real s_lookSpeed = 1.0f;										// mouselook: 1 = 0.15 degrees a pixel
 const Real kDeadX = 0.30f, kDeadY = 0.40f;
+const Real kShellReach = 8000.0f;								// a shell's (not a rocket's) along the ray: 2 km, ~20 m of drop to make up
 const Real kNoLimitReach = 40000.0f;							// the shots' ray: 10 km (the unit's view has no limit of reach; 29/11/2026)
 const Real kLockCone = 7.0f * 3.14159265f / 180.0f;				// an aircraft's lock: within this of the sight
 const Real kLockReach = 12000.0f;								// 3 km (29/11/2026: 750 m was short)
@@ -1010,7 +1011,11 @@ void GXUnitView::update()
 		} else if (m_eyeValid && w != nullptr && TheDisplay != nullptr) {
 			// along the sight's ray - the ground where the ray meets it first, else a point far along it in the air (no limit of the
 			// weapon's own reach here: a rocket fired level flies level and on, not into the grass at its feet)
-			const Real reach = kNoLimitReach;
+			// (4/12/2026, the owner: a Paladin's shell aimed level went up into the sky - a shell's path is raised by the drop
+			// over its whole flight, ~450 m at 10 km: a shell (no rocket) aims at most kShellReach along the ray)
+			const ThingTemplate *shellT = w->getTemplate() != nullptr ? w->getTemplate()->getProjectileTemplate() : nullptr;
+			const Bool shell = shellT != nullptr && !shellT->isKindOf(KINDOF_SMALL_MISSILE) && !shellT->isKindOf(KINDOF_BALLISTIC_MISSILE);
+			const Real reach = shell ? kShellReach : kNoLimitReach;
 			// the ray through the sight (the middle, or the free cursor): the view's direction turned by its place on the screen
 			const Real sw = (Real)TheDisplay->getWidth(), sh = (Real)TheDisplay->getHeight();
 			const Real nx = ((Real)at.x - sw * 0.5f) / (sw * 0.5f), ny = ((Real)at.y - sh * 0.5f) / (sh * 0.5f);
