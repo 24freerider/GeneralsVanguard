@@ -62,6 +62,7 @@
 #endif
 #include "W3DDevice/GameClient/GXConquest.h"
 #include "W3DDevice/GameClient/GXFrontLine.h"
+#include "W3DDevice/GameClient/GXUnitLevels.h"
 #include "W3DDevice/GameClient/GXUnitView.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
@@ -116,6 +117,7 @@
 #include "W3DDevice/GameClient/Module/W3DTreeDraw.h"
 
 #include "Common/GameEngine.h"
+#include "Common/GameAudio.h"		// gxAudioAltitude, gxAudioDistantBlast (the sound of height)
 #include "GameClient/KeyDefs.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
 
@@ -200,6 +202,7 @@ const Real kStartCameraHeight = 560.0f;	// world units above the ground (1 unit 
 const Real kRtsCameraHeight = 900.0f;		// the RTS / free camera's start
 const Real kShiftHysteresis = 0.1f;			// of a chunk: the centre must be this far past the middle chunk's edge
 const double kRoadDebounce = 0.25;			// s between road rebuilds for late chunks
+const double kRoadPreloadMs = 3.0;			// (04/12/2026) a frame's share of making a road graph's draw data
 const double kRoadDebounceBurst = 1.0;	// the same while more than 40 of the window's chunks are still to come
 const double kTerrainBatch = 0.25;			// s: late chunks' drawn terrain gathered this long (or 6 of them) per rebuild
 const double kRadarInterval = 0.25;			// s between radar rebuilds for late chunks (at most 4 a second)
@@ -232,7 +235,21 @@ const Int kBigWindow = 17;
 const Int kEdgeMargin = 3;
 const Int kObjectRing = 5;
 const Int kObjectKeep = 6;
+// (04/12/2026, the owner: "the vanishing buildings at the edges spoil the game") FAR MODELS: past the objects' ring, out to
+// the window's edge, a building stands as its model only - a client drawable, no game object (no logic, no pathfinder,
+// no shadow), nearest chunks first. Every drawable is updated each frame, so they are capped; made kFarPerFrame a frame
+// (or kFarBudgetMs). Its real object replaces it when the ring comes (createQueued), the model comes back when it goes.
+const Int kFarModelsMax = 9000;
+const Int kFarPerFrame = 48;
+const double kFarBudgetMs = 1.5;
+// (04/12/2026, the owner: "the border is too sharp") a far model sinks into the ground over the window's last
+// kFarSinkChunks: there the ground runs into the horizon (GXHorizon's edge band), and buildings at full height out to the
+// very edge drew a hard line across the land. Gone wholly a little before the edge; a model has no logic, so this is free
+const Real kFarSinkChunks = 2.5f;
 const Int kRoadRing = 7;
+// ZeroHourEarth 4/12/2026: the roads are laid again round the camera once it went this many chunks from where they were
+// last laid round it, not at every chunk it enters (a city's roads: 85-165 ms each time); 4 of the ring's 7 stay ahead
+const Int kRoadMoveChunks = 3;
 const Int kStartRing = 4;
 const Int kLatePerFrame = 6;
 const Int kTerrainSlice = 192;						// cells across a slice of a shift's strip of drawn ground (terrainChanged)
@@ -254,6 +271,9 @@ const Real kObjectLeadSpeed = 0.12f;		// the unit view's Raptor: ~94 units a sec
 // ZeroHourEarth 27/11/2026: 25 -> 51 (8 km). 41 (6.4 km) and 51 need the pathfinder's 24-bit zones (AIPathfind.h);
 // a shift there costs about 2.7x / 4x the 4 km window's
 const Int kMaxWindow = 51;
+// THE FRONTLINE (4/12/2026, the owner): the real world's chunks round the battlefield on each side (4: ~640 m; the 4 km
+// battlefield's window 25 -> 33 chunks, 1.74 x the chunks to load and draw)
+const Int kFrontMargin = 4;
 // a jump (the district map's click) moves the window once the chunks within this many of its new middle are in
 const Int kJumpRing = 4;
 // the zombie run: a shift of 6 chunks (~1 km), and none while more than kZombieFightCount zombies are within
@@ -360,6 +380,7 @@ struct ChunkObject
 	Real x, y, z, angle, scale;
 	unsigned long long id;
 	ObjectID created;				///< the game object while it exists, else INVALID_ID
+	DrawableID model;					///< (04/12/2026) its model only, past the objects' ring (BUILDINGS_FAR), else INVALID_DRAWABLE_ID
 };
 
 /// One road of a chunk, ready to draw: its centre line reduced to the points that matter (ends, junctions inside the
@@ -396,6 +417,7 @@ struct Chunk
 	Bool incomplete;										///< the server lacked some map data (asked again: retryIncomplete)
 	double askedAt;											///< when it came, or was last asked for again
 	size_t cratersDone = 0;							///< the nuke craters (m_craters) already dug into its heights and ground
+	Bool farModels = FALSE;							///< its buildings' models (far past the objects' ring) are queued or stand
 	Chunk() :cx(0), cy(0), n(0), applied(FALSE), populated(FALSE), parkedAt(0), incomplete(FALSE), askedAt(0.0) {}
 };
 
@@ -470,6 +492,7 @@ Chunk *parseChunk(const std::string &payload)
 		o.angle = r.get<float>(); o.scale = r.get<float>();
 		o.id = r.get<unsigned long long>();
 		o.created = INVALID_ID;
+		o.model = INVALID_DRAWABLE_ID;
 		if (r.ok && o.tmpl < c->strings.size()) c->objects.push_back(o);
 	}
 	if (!r.ok) { delete c; return nullptr; }
@@ -641,16 +664,22 @@ there too), so the worker that welds and cuts it touches nothing of the game and
 struct RoadJob
 {
 	unsigned int serial = 0;			///< GXWorldStream::m_roadSerial when it was made: an older result is thrown away
+	unsigned int epoch = 0;				///< GXWorldStream::m_roadEpoch (the window as it is): past a shift it is no use
 	std::vector<Real> holes;			///< x y r per nuke crater, window units
 	struct Line { TerrainRoadType *type; Real ox, oy; std::vector<Real> xyz; };
 	std::vector<Line> lines;
+	std::vector<Int> typeIds;			///< (04/12/2026) the road buffer's type ids: the worker makes the graph too
+	Int iniMaxRoadSegments = 0;
 };
 
 struct RoadResult
 {
 	unsigned int serial = 0;
+	unsigned int epoch = 0;
 	std::vector<W3DRoadStreamSegment> segments;
+	W3DRoadBuffer *graph = nullptr;		///< (04/12/2026) their graph, made on the worker (W3DRoadBuffer::makeStreamGraph)
 	double ms = 0.0;							///< the worker's time on it
+	~RoadResult() { delete graph; }
 };
 
 /** The road pieces of a job: the points where a road leaves one chunk and enters the next are welded into one (the
@@ -774,6 +803,7 @@ private:
 	Bool coreReady() const;										///< the chunks the game needs to start are in memory
 	void updateObjectRing();									///< the town's objects near the camera in the game, the far ones out
 	Int m_focusCx = -1, m_focusCy = -1;				///< the focus chunk the rings were last laid around
+	Int m_roadFocusCx = -1000, m_roadFocusCy = -1000;	///< the focus chunk the roads were last laid around (kRoadMoveChunks)
 	Int m_ringCx = -1, m_ringCy = -1;					///< the chunk the town's objects were last laid around (ahead on the move)
 	void objectRingCentre(Int *rx, Int *ry, Int *lead);	///< that chunk now, and how many chunks ahead of the focus
 	Int objectRingDistance(const Chunk *c);		///< chunks from it (the larger of the two axes)
@@ -866,6 +896,9 @@ private:
 	void zombieNotice(const UnicodeString &text, Int seconds);
 	static Bool nukeGate(Object *owner, const SpecialPowerTemplate *power);	///< g_gxSpecialPowerGate: the nuke's price
 	static Bool noSquishBy(const Object *crusher);	///< g_gxNoSquishBy: a traffic car squishes nobody
+	static void onDamaged(Object *victim, Object *damager);	///< g_gxOnDamaged: to the FrontLine
+	static Bool radarWheel(Int notches);		///< gxRadarWheel: the minimap's zoom
+	Real m_radarShown = 12.0f;		///< the minimap's width in chunks (radarWheel)
 
 	// ---- the conquest mode (GXConquest.cpp): this window is its host
 	GXConquest m_conquest;
@@ -907,7 +940,8 @@ private:
 	virtual void frontTrack(const std::vector<Real> &xy, Real width, const char *cls) override;
 	virtual void frontRoad(const std::vector<Real> &xy, const char *tmpl) override;
 	Int groundClassOf(const char *name) const;
-	virtual Real frontWindowSize() const override { return (Real)m_window * m_n * MAP_XY_FACTOR; }
+	virtual Real frontWindowSize() const override { return (Real)(m_window - 2 * m_frontMargin) * m_n * MAP_XY_FACTOR; }
+	virtual Real frontPlayOrigin() const override { return (Real)m_frontMargin * m_n * MAP_XY_FACTOR; }
 
 	// ---- traffic (GXWorldSettings::traffic): civilian cars driving the window's roads round the camera
 	/// a drivable (or, walk: walkable) line of the window (window units); lane: how far right of its middle one keeps
@@ -973,6 +1007,10 @@ private:
 	ObjectID m_turretTarget = INVALID_ID;
 	void selectVehicle(Object *vehicle);
 	Bool m_pathsDirty = FALSE;								///< late chunks came: the pathfinder is rebuilt at m_pathsDue
+	/// (4/12/2026) set with m_pathsDirty unless only the set of bridges changed: then only the layers and the zones are
+	/// done again (Pathfinder::gxRebuildBridgeLayers, ~15 ms instead of 30-45 in a city)
+	Bool m_pathsFull = FALSE;
+	Bool m_pathsLayersOnly = FALSE;						///< terrainChanged: this rebuild is the bridge layers only
 	double m_pathsDue = 0.0;
 
 	// ---- game
@@ -1006,6 +1044,11 @@ private:
 	RoadResult *m_roadResult = nullptr;	///< done, not collected yet
 	Bool m_roadQuit = FALSE;
 	unsigned int m_roadSerial = 0;			///< bumped by every job and every shift: a result made for another window is dropped
+	// (04/12/2026) the result whose draw data is being made, a part each frame (kRoadPreloadMs), the old roads drawn until
+	// it is all made; dropped by a shift or the world's end (m_roadEpoch), replaced by a newer one
+	RoadResult *m_roadPending = nullptr;
+	RoadResult *m_roadNext = nullptr;		///< a newer one, waiting for the pending one to be finished
+	unsigned int m_roadEpoch = 0;
 	// THE HORIZON (GXHorizon): the grid of each level asked for round chunk (m_farCx, m_farCy), its request, its state
 	unsigned int m_serverProtocol = 0;
 	unsigned int m_farRid[GXHorizon::LEVELS] = {};		///< the request on its way (0: none)
@@ -1096,6 +1139,9 @@ private:
 	Int m_unparked = 0, m_rerequested = 0;		///< counters for the log / overlay
 	Bool m_edgeBlocked = FALSE;								///< the camera is held at an edge whose chunks have not come yet
 	Bool m_limitSet = FALSE;
+	/// THE FRONTLINE (4/12/2026, the owner): chunks of the real world round the battlefield on each side - drawn, out of
+	/// bounds (the camera held inside, the ground impassable: Pathfinder::gxSetPlayArea); 0: the battlefield is the window
+	Int m_frontMargin = 0;
 	// water: one polygon trigger (a water area) per rectangle, and per window chunk the rectangles over it
 	struct WaterRect { PolygonTrigger *trigger; Int x0, y0, x1, y1, z; Bool ford; Real qx[4], qy[4]; };
 	std::vector<PolygonTrigger *> m_waterTriggers;
@@ -1184,6 +1230,7 @@ private:
 	void addCraterScorches(const Crater &k);	///< its black, at its place in the window now
 	void redrawCraterScorches();					///< after a shift: the scorches (which do not move) laid again
 	Bool insideCrater(double ax, double ay) const;
+	Bool insideBlastZone(double ax, double ay) const;	///< under a crater's whole blast mark (absolute): no traffic there
 	// trees: drawn by the terrain's tree buffer, not game objects
 	Bool m_treesDirty = FALSE;
 	double m_treesDue = 0.0;
@@ -1201,6 +1248,21 @@ private:
 	ObjectID m_vehicleID;
 	struct Pending { ChunkKey key; size_t index; };
 	std::deque<Pending> m_createQueue;
+	// far models (kFarModelsMax)
+	std::deque<Pending> m_farQueue;
+	Int m_farModels = 0;								///< standing now
+	Bool farModelsOn() const;
+	void updateFarModels();						///< queue the far chunks' models, nearest first (from updateObjectRing)
+	void createFarQueued(Int budget, double budgetMs);
+	void clearFarModels(Chunk *c);			///< its models out of the game
+	/// (4/12/2026) a shift: the models of the chunks that left the window hidden now and destroyed a few a frame
+	/// (flushFarDoomed) - destroying them at once was 13-31 ms of the shift's frame in a city
+	void retireFarModels(Chunk *c);
+	void flushFarDoomed(double budgetMs);
+	std::vector<DrawableID> m_farDoomed;
+	void dropFarModel(ChunkObject &o);
+	void moveFarModels(Real dx, Real dy);	///< a shift: they slide with the ground
+	void placeFarModel(Drawable *draw, Real x, Real y);	///< on the ground, sunk near the window's edge (kFarSinkChunks)
 	Bool m_terrainDirty;
 	UnsignedInt m_lastPositionFrame;
 	Int m_shifts;
@@ -1340,6 +1402,7 @@ void GXWorldStream::parkChunk(Chunk *c)
 		delete c;
 		return;
 	}
+	clearFarModels(c);
 	c->applied = FALSE;
 	c->populated = FALSE;
 	c->parkedAt = ++m_parkSerial;
@@ -1432,8 +1495,9 @@ void GXWorldStream::updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Boo
 	if (m_settings.lockedWindow()) {
 		const Real chunkUnits = m_n * MAP_XY_FACTOR;
 		Region2D r;
-		r.lo.x = r.lo.y = 1.5f * chunkUnits;
-		r.hi.x = r.hi.y = (m_window - 1.5f) * chunkUnits;
+		// (the battlefield's edge, not the window's: the real world round it is seen, not reached; 4/12/2026)
+		r.lo.x = r.lo.y = (m_frontMargin + 1.5f) * chunkUnits;
+		r.hi.x = r.hi.y = (m_window - m_frontMargin - 1.5f) * chunkUnits;
 		TheTacticalView->setStreamLimit(&r);
 		m_limitSet = TRUE;
 		return;
@@ -1475,6 +1539,14 @@ void GXWorldStream::setSettings(const GXWorldSettings &settings)
 	if (m_settings.window < 3) m_settings.window = 3;
 	if (m_settings.window > kMaxWindow) m_settings.window = kMaxWindow;
 	if (!(m_settings.window & 1)) ++m_settings.window;
+	// THE FRONTLINE's fixed battlefield (4/12/2026, the owner): kFrontMargin chunks of the real world round it on each side,
+	// so its edge is the game's world, not the far view's satellite picture (fewer where the window would pass kMaxWindow)
+	m_frontMargin = 0;
+	if (m_settings.lockedWindow()) {
+		const Int room = (kMaxWindow - m_settings.window) / 2;
+		m_frontMargin = room < kFrontMargin ? room : kFrontMargin;
+		m_settings.window += 2 * m_frontMargin;
+	}
 }
 
 AsciiString GXWorldStream::getBaseMapPath() const
@@ -1705,6 +1777,19 @@ void GXWorldStream::handle(const Message &m)
 		m_winCy = spawnCy - window / 2;
 		m_hasSession = TRUE;
 		wsLog("session at %.4f,%.4f: chunk %d cells, window %d, spawn chunk %d,%d", m_anchorLat, m_anchorLon, n, window, spawnCx, spawnCy);
+		// THE FRONTLINE's battlefield inside the window (4/12/2026): the ground past it impassable
+		if (m_frontMargin > 0 && 2 * m_frontMargin + 3 > m_window) m_frontMargin = 0;
+		if (m_frontMargin > 0) {
+			const Real chunkUnits = (Real)m_n * MAP_XY_FACTOR;
+			Region2D play;
+			play.lo.x = play.lo.y = m_frontMargin * chunkUnits;
+			play.hi.x = play.hi.y = (m_window - m_frontMargin) * chunkUnits;
+			Pathfinder::gxSetPlayArea(&play);
+			wsLog("frontline: the battlefield %d x %d chunks, %d of the real world round it", m_window - 2 * m_frontMargin,
+				m_window - 2 * m_frontMargin, m_frontMargin);
+		} else {
+			Pathfinder::gxSetPlayArea(nullptr);
+		}
 		for (Int cy = m_winCy; cy < m_winCy + window; ++cy) requestBlock(m_winCx, cy, window, 1);	// rows: a request holds at most 400
 		setStatus(L"Downloading the world around the spawn point...");
 		break;
@@ -1991,6 +2076,7 @@ void GXWorldStream::updateObjectRing()
 			depopulate(c);
 		}
 	}
+	updateFarModels();
 }
 
 void GXWorldStream::requestBlock(Int cx0, Int cy0, Int nx, Int ny)
@@ -2048,6 +2134,7 @@ void GXWorldStream::replaceChunk(Chunk *old, Chunk *fresh)
 		return;
 	}
 	if (old->populated) depopulate(old);
+	clearFarModels(old);
 	for (std::deque<Pending>::iterator it = m_createQueue.begin(); it != m_createQueue.end();) {
 		if (it->key.cx == key.cx && it->key.cy == key.cy) it = m_createQueue.erase(it);
 		else ++it;
@@ -2134,6 +2221,8 @@ void GXWorldStream::nukeDetonated(const Coord3D *groundPos, Real blastRadius)
 	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
 	if (self == nullptr || !self->m_active || groundPos == nullptr) return;
 	self->addCrater(*groundPos, blastRadius);
+	// 03/12/2026 (the owner: from space, only the nuke - late and muffled): the audio device decides by the eye's height
+	if (gxAudioDistantBlast != nullptr) gxAudioDistantBlast(blastRadius);
 	if (blastRadius >= kSkyNukeBlastFloor && TheGameLogic != nullptr) {
 		BlastWave w;
 		w.at = *groundPos;
@@ -2229,7 +2318,8 @@ void GXWorldStream::skyNukeUpdate()
 	if (!m_craters.empty() && (TheGameLogic->getFrame() & 7u) == 4) {
 		for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
 			const AsciiString &what = o->getTemplate()->getName();		// (and the fires and smoke left in it: skynuke.ini)
-			if (what != "NukeRadiationFieldWeapon" && what != "EARTH_CraterFire" && what != "EARTH_CraterSmoke") continue;
+			if (what != "NukeRadiationFieldWeapon" && what != "EARTH_CraterFire" && what != "EARTH_CraterSmoke" &&
+					what != "EARTH_CraterSmoulder" && what != "EARTH_CraterEmbers") continue;
 			Coord3D p = *o->getPosition();
 			const Real ground = TheTerrainLogic->getGroundHeight(p.x, p.y);
 			if (fabsf(p.z - ground) > 2.0f) { p.z = ground; o->setPosition(&p); }
@@ -2324,6 +2414,15 @@ void GXWorldStream::slowMotionEnd()
 	if (TheFramePacer == nullptr) return;
 	TheFramePacer->setLogicTimeScaleFps(m_slowPrevFps > 0 ? m_slowPrevFps : (Int)LOGICFRAMES_PER_SECOND);
 	TheFramePacer->enableLogicTimeScale(m_slowPrevEnabled);
+}
+
+Bool GXWorldStream::insideBlastZone(double ax, double ay) const
+{
+	for (size_t k = 0; k < m_craters.size(); ++k) {
+		const double dx = ax - m_craters[k].ax, dy = ay - m_craters[k].ay, r = craterMarkFull(m_craters[k]);
+		if (dx * dx + dy * dy < r * r) return TRUE;
+	}
+	return FALSE;
 }
 
 Bool GXWorldStream::insideCrater(double ax, double ay) const
@@ -2622,6 +2721,7 @@ void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
 	}
 	if (!m_pathsDirty) m_pathsDue = wsNow();
 	m_pathsDirty = TRUE;
+	m_pathsFull = TRUE;
 	// what stands on the ground there goes down with it (aircraft and missiles stay where they fly)
 	if (ThePartitionManager != nullptr) {
 		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&pos, (Real)reach, FROM_CENTER_2D, nullptr);
@@ -2634,6 +2734,9 @@ void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
 		}
 	}
 	addCraterScorches(k);
+	// and on the far land (the owner, 03/12/2026: the satellite view showed no trace of it) - whole at once out there
+	GXHorizon::addBurn(k.ax, k.ay, craterMarkFull(k), craterMarkSeed(k));
+	m_tRoadsDirty = TRUE;		// the traffic's lines cut at its blast zone (trafficRoads)
 	if (!m_treesDirty) m_treesDue = wsNow();
 	m_treesDirty = TRUE;
 	m_radarDirty = TRUE;
@@ -2953,8 +3056,10 @@ void GXWorldStream::terrainChanged(Bool rebuildPaths)
 	m_terrainAll = FALSE;
 	const double t1 = wsNow();
 	if (rebuildPaths && TheAI != nullptr && TheAI->pathfinder() != nullptr) {
-		TheAI->pathfinder()->rebuildAfterWorldShift();
+		if (m_pathsLayersOnly) TheAI->pathfinder()->gxRebuildBridgeLayers();
+		else TheAI->pathfinder()->rebuildAfterWorldShift();
 	}
+	m_pathsLayersOnly = FALSE;
 	m_lastVisualMs = (t1 - t0) * 1000.0;
 	m_lastPathMs = (wsNow() - t1) * 1000.0;
 }
@@ -2967,10 +3072,12 @@ void GXWorldStream::rebuildRoads(Bool now)
 {
 	m_roadsDirty = FALSE;
 	m_lastRoadBuild = wsNow();
+	focusChunk(&m_roadFocusCx, &m_roadFocusCy);
 	if (TheTerrainRenderObject == nullptr || TheTerrainRoads == nullptr) return;
 	const double t0 = wsNow();
 	RoadJob *job = new RoadJob;
 	job->serial = ++m_roadSerial;
+	job->epoch = m_roadEpoch;
 	if (m_settings.roads) {
 		const Real chunkUnits = m_n * MAP_XY_FACTOR;
 		// the nuke craters, in the window's units: a road is cut where it enters one and goes on past it
@@ -3041,6 +3148,7 @@ void GXWorldStream::rebuildRoads(Bool now)
 		}
 	}
 	if (now) {
+		++m_roadEpoch;		// (a graph still being made is older than these)
 		std::vector<W3DRoadStreamSegment> segments;
 		buildRoadSegments(*job, segments);
 		delete job;
@@ -3051,6 +3159,8 @@ void GXWorldStream::rebuildRoads(Bool now)
 		m_lastRoadPrepMs = (tPrep - t0) * 1000.0;
 		return;
 	}
+	TheTerrainRenderObject->streamRoadTypeIds(job->typeIds);
+	job->iniMaxRoadSegments = TheGlobalData != nullptr ? TheGlobalData->m_maxRoadSegments : 0;
 	m_lastRoadPrepMs = (wsNow() - t0) * 1000.0;		// the copy: the game thread's share of the preparation
 	{
 		std::lock_guard<std::mutex> lock(m_roadLock);
@@ -3079,7 +3189,12 @@ void GXWorldStream::roadWorkerMain()
 		const double t0 = wsNow();
 		RoadResult *result = new RoadResult;
 		result->serial = job->serial;
+		result->epoch = job->epoch;
 		buildRoadSegments(*job, result->segments);
+		// (04/12/2026: the links, tees, curves and joins too - up to 150 ms of the game thread in a city, at every rebuild)
+		if (!job->typeIds.empty())
+			result->graph = W3DRoadBuffer::makeStreamGraph(result->segments.empty() ? nullptr : result->segments.data(),
+				(Int)result->segments.size(), job->typeIds, job->iniMaxRoadSegments);
 		result->ms = (wsNow() - t0) * 1000.0;
 		delete job;
 		std::lock_guard<std::mutex> lock(m_roadLock);
@@ -3100,6 +3215,10 @@ void GXWorldStream::stopRoadWorker()
 	m_roadJob = nullptr;
 	delete m_roadResult;
 	m_roadResult = nullptr;
+	delete m_roadPending;
+	m_roadPending = nullptr;
+	delete m_roadNext;
+	m_roadNext = nullptr;
 }
 
 /** The game thread, every frame: the worker's road pieces into the terrain's road buffer, if they were made for the
@@ -3112,12 +3231,45 @@ void GXWorldStream::collectRoads()
 		result = m_roadResult;
 		m_roadResult = nullptr;
 	}
+	// (04/12/2026) a graph's draw data is made a part each frame; the newest result replaces one still being made
+	// (one being made is finished first - replaced each time, it might never be: the newest waits in m_roadNext)
+	if (result != nullptr && result->graph != nullptr && result->epoch == m_roadEpoch) {
+		delete m_roadNext;
+		m_roadNext = result;
+		result = nullptr;
+	}
+	if (m_roadPending == nullptr && m_roadNext != nullptr) {
+		m_roadPending = m_roadNext;
+		m_roadNext = nullptr;
+	}
+	if (m_roadNext != nullptr && m_roadNext->epoch != m_roadEpoch) {
+		delete m_roadNext;
+		m_roadNext = nullptr;
+	}
+	if (m_roadPending != nullptr) {
+		if (m_roadPending->epoch != m_roadEpoch || !m_active || TheTerrainRenderObject == nullptr) {
+			delete m_roadPending;
+			m_roadPending = nullptr;
+		} else {
+			const double t0 = wsNow();
+			if (TheTerrainRenderObject->streamPreloadRoads(m_roadPending->graph, kRoadPreloadMs)) {
+				m_roadPieces = (Int)m_roadPending->segments.size();
+				m_roadSegments = TheTerrainRenderObject->streamAdoptRoads(m_roadPending->graph);		// takes it
+				m_roadPending->graph = nullptr;
+				delete m_roadPending;
+				m_roadPending = nullptr;
+			}
+			m_lastRoadMs = (wsNow() - t0) * 1000.0;
+		}
+	}
 	if (result == nullptr) return;
-	if (result->serial == m_roadSerial && m_active && TheTerrainRenderObject != nullptr) {
+	if (result->serial == m_roadSerial && result->epoch == m_roadEpoch && m_active && TheTerrainRenderObject != nullptr) {
 		const double t0 = wsNow();
 		m_roadPieces = (Int)result->segments.size();
-		m_roadSegments = TheTerrainRenderObject->streamSetRoads(result->segments.empty() ? nullptr : result->segments.data(),
-			(Int)result->segments.size());
+		{
+			m_roadSegments = TheTerrainRenderObject->streamSetRoads(result->segments.empty() ? nullptr : result->segments.data(),
+				(Int)result->segments.size());
+		}
 		m_lastRoadMs = (wsNow() - t0) * 1000.0;		// the game thread's part: the buffer itself
 	}
 	delete result;
@@ -3544,21 +3696,30 @@ void GXWorldStream::composeMinimap()
 		}
 	};
 	gxParallelForEach(S, 16, base);		// (rows apart: each writes only its own)
-	auto blend = [&](Int u, Int v, Int r, Int g, Int b, Int a) {	// a of 256
-		if (u < 0 || v < 0 || u >= S || v >= S) return;
-		unsigned char *o = &img[((size_t)v * S + u) * 3];
-		o[0] = (unsigned char)((o[0] * (256 - a) + r * a) >> 8);
-		o[1] = (unsigned char)((o[1] * (256 - a) + g * a) >> 8);
-		o[2] = (unsigned char)((o[2] * (256 - a) + b * a) >> 8);
+	// GeneralsX @perf ZeroHourEarth 4/12/2026: the water, the buildings and the roads were blended in one by one on the
+	// game thread (~45 ms in a city's 4 km window, twice a shift: two slow frames after every shift). Now each is an op in
+	// a list, in the order they were drawn before; the ops are sorted into bands of rows and the bands are drawn over the
+	// engine's pool (GXParallel.h). A band writes only its own rows and takes its ops in list order, so every pixel gets
+	// the same blends in the same order as before: the same picture.
+	struct MiniOp {
+		Int u0, v0, u1, v1;						// the pixels it may touch (inclusive; a box: exactly these)
+		Real ax, ay, bx, by, rad;				// a road's stamped line (rad > 0), in pixels
+		Int steps, r0;
+		Int r, g, b, a;							// the colour, a of 256
+	};
+	std::vector<MiniOp> ops;
+	ops.reserve(65536);
+	auto box = [&](Int u0, Int v0, Int u1, Int v1, Int r, Int g, Int b, Int a) {
+		if (u0 > u1 || v0 > v1 || u1 < 0 || v1 < 0 || u0 >= S || v0 >= S) return;
+		const MiniOp op = { u0, v0, u1, v1, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, r, g, b, a };
+		ops.push_back(op);
 	};
 	auto toPx = [&](Real wx) -> Real { return wx / px; };
 	// 2. the water: its areas' boxes (a brook's piece: its four corners' box), blue over the picture
 	for (size_t s = 0; s < m_waterGrid.size(); ++s) {
 		for (size_t k = 0; k < m_waterGrid[s].size(); ++k) {
 			const WaterRect &wr = m_waterGrid[s][k];
-			const Int u0 = (Int)toPx((Real)wr.x0), u1 = (Int)toPx((Real)wr.x1), v0 = (Int)toPx((Real)wr.y0), v1 = (Int)toPx((Real)wr.y1);
-			for (Int v = v0; v <= v1; ++v)
-				for (Int u = u0; u <= u1; ++u) blend(u, v, 40, 90, 170, 170);
+			box((Int)toPx((Real)wr.x0), (Int)toPx((Real)wr.y0), (Int)toPx((Real)wr.x1), (Int)toPx((Real)wr.y1), 40, 90, 170, 170);
 		}
 	}
 	// 3. the buildings: a grey square each, its footprint's size (at least 2 pixels)
@@ -3579,11 +3740,10 @@ void GXWorldStream::composeMinimap()
 			const Real rp = f->second * (o.scale > 0.0f ? o.scale : 1.0f) / px;
 			const Int half = rp < 1.0f ? 1 : (Int)rp;
 			const Int cu0 = (Int)toPx(cx0 + o.x), cv0 = (Int)toPx(cy0 + o.y);
-			for (Int v = cv0 - half; v <= cv0 + half; ++v)
-				for (Int u = cu0 - half; u <= cu0 + half; ++u) blend(u, v, 205, 200, 190, 200);
+			box(cu0 - half, cv0 - half, cu0 + half, cv0 + half, 205, 200, 190, 200);
 			// (a darker rim on the south and east: it stands out of the picture)
-			for (Int u = cu0 - half; u <= cu0 + half; ++u) blend(u, cv0 - half - 1, 40, 40, 40, 140);
-			for (Int v = cv0 - half; v <= cv0 + half; ++v) blend(cu0 + half + 1, v, 40, 40, 40, 140);
+			box(cu0 - half, cv0 - half - 1, cu0 + half, cv0 - half - 1, 40, 40, 40, 140);
+			box(cu0 + half + 1, cv0 - half, cu0 + half + 1, cv0 + half, 40, 40, 40, 140);
 		}
 	}
 	// 4. the roads: their centre lines, wider and yellow for the main roads, thin and pale for the small ones, a dark
@@ -3607,26 +3767,69 @@ void GXWorldStream::composeMinimap()
 			const Int cr = major ? 250 : minor ? 200 : 245, cg = major ? 210 : minor ? 180 : 245, cb = major ? 90 : minor ? 140 : 240;
 			for (Int pass = 0; pass < 2; ++pass) {
 				const Real rad = pass == 0 ? width + 0.9f : width * 0.5f + 0.35f;
+				const Int r0 = (Int)ceilf(rad);
 				for (Int k = 0; k + 1 < line.points(); ++k) {
 					const Real ax = toPx(cx0 + line.xyz[3 * k]), ay = toPx(cy0 + line.xyz[3 * k + 1]);
 					const Real bx = toPx(cx0 + line.xyz[3 * k + 3]), by = toPx(cy0 + line.xyz[3 * k + 4]);
 					const Real len = sqrtf((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
-					const Int steps = (Int)(len * 2.0f) + 1;
-					for (Int s = 0; s <= steps; ++s) {
-						const Real t = (Real)s / (Real)steps, x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
-						const Int r0 = (Int)ceilf(rad);
-						for (Int dv = -r0; dv <= r0; ++dv)
-							for (Int du = -r0; du <= r0; ++du) {
-								const Real ex = (Real)((Int)x + du) + 0.5f - x, ey = (Real)((Int)y + dv) + 0.5f - y;
-								if (ex * ex + ey * ey > rad * rad) continue;
-								if (pass == 0) blend((Int)x + du, (Int)y + dv, 30, 30, 30, 90);
-								else blend((Int)x + du, (Int)y + dv, cr, cg, cb, 240);
-							}
-					}
+					MiniOp op;
+					op.u0 = (Int)floorf(ax < bx ? ax : bx) - r0 - 1; op.u1 = (Int)ceilf(ax < bx ? bx : ax) + r0 + 1;
+					op.v0 = (Int)floorf(ay < by ? ay : by) - r0 - 1; op.v1 = (Int)ceilf(ay < by ? by : ay) + r0 + 1;
+					if (op.u1 < 0 || op.v1 < 0 || op.u0 >= S || op.v0 >= S) continue;
+					op.ax = ax; op.ay = ay; op.bx = bx; op.by = by; op.rad = rad;
+					op.steps = (Int)(len * 2.0f) + 1;
+					op.r0 = r0;
+					if (pass == 0) { op.r = 30; op.g = 30; op.b = 30; op.a = 90; }
+					else { op.r = cr; op.g = cg; op.b = cb; op.a = 240; }
+					ops.push_back(op);
 				}
 			}
 		}
 	}
+	// the bands: each op's index in every band of rows it touches, in list order
+	const Int kBand = 32, bands = (S + kBand - 1) / kBand;
+	std::vector<std::vector<Int> > byBand((size_t)bands);
+	for (size_t k = 0; k < ops.size(); ++k) {
+		const Int b0 = (ops[k].v0 < 0 ? 0 : ops[k].v0) / kBand, b1 = (ops[k].v1 > S - 1 ? S - 1 : ops[k].v1) / kBand;
+		for (Int bi = b0; bi <= b1; ++bi) byBand[(size_t)bi].push_back((Int)k);
+	}
+	auto drawBands = [&](int begin, int end) {
+		for (Int bi = begin; bi < end; ++bi) {
+			const Int lo = bi * kBand, hi = (lo + kBand < S ? lo + kBand : S) - 1;
+			auto blend = [&](Int u, Int v, Int r, Int g, Int b, Int a) {
+				if (u < 0 || u >= S || v < lo || v > hi) return;
+				unsigned char *o = &img[((size_t)v * S + u) * 3];
+				o[0] = (unsigned char)((o[0] * (256 - a) + r * a) >> 8);
+				o[1] = (unsigned char)((o[1] * (256 - a) + g * a) >> 8);
+				o[2] = (unsigned char)((o[2] * (256 - a) + b * a) >> 8);
+			};
+			const std::vector<Int> &mine = byBand[(size_t)bi];
+			for (size_t q = 0; q < mine.size(); ++q) {
+				const MiniOp &op = ops[(size_t)mine[q]];
+				if (op.rad <= 0.0f) {
+					const Int v0 = op.v0 < lo ? lo : op.v0, v1 = op.v1 > hi ? hi : op.v1;
+					const Int u0 = op.u0 < 0 ? 0 : op.u0, u1 = op.u1 > S - 1 ? S - 1 : op.u1;
+					for (Int v = v0; v <= v1; ++v)
+						for (Int u = u0; u <= u1; ++u) blend(u, v, op.r, op.g, op.b, op.a);
+					continue;
+				}
+				for (Int s = 0; s <= op.steps; ++s) {
+					const Real t = (Real)s / (Real)op.steps, x = op.ax + (op.bx - op.ax) * t, y = op.ay + (op.by - op.ay) * t;
+					const Int iy = (Int)y;
+					if (iy + op.r0 < lo || iy - op.r0 > hi) continue;
+					for (Int dv = -op.r0; dv <= op.r0; ++dv) {
+						if (iy + dv < lo || iy + dv > hi) continue;
+						for (Int du = -op.r0; du <= op.r0; ++du) {
+							const Real ex = (Real)((Int)x + du) + 0.5f - x, ey = (Real)(iy + dv) + 0.5f - y;
+							if (ex * ex + ey * ey > op.rad * op.rad) continue;
+							blend((Int)x + du, iy + dv, op.r, op.g, op.b, op.a);
+						}
+					}
+				}
+			}
+		}
+	};
+	gxParallelForEach(bands, 1, drawBands);
 	gxRadarSetStreamPicture(img.data(), S);
 	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
 	if (s_trace) wsLog("minimap %dx%d made in %.1f ms (satellite %s)", S, S, (wsNow() - m_minimapAt) * 1000.0,
@@ -3712,6 +3915,7 @@ void GXWorldStream::depopulate(Chunk *c)
 		o.created = INVALID_ID;
 	}
 	c->populated = FALSE;
+	c->farModels = FALSE;		// its models come back (updateFarModels); any still standing stay
 }
 
 /** TREES. The server places them (forests, orchards, parks, scrub; conifers higher up). They are drawn by the
@@ -3816,6 +4020,7 @@ void GXWorldStream::createQueued(Int budget, double budgetMs)
 		if (tmpl == nullptr) continue;
 		Object *obj = TheThingFactory->newObject(tmpl, team);
 		if (obj == nullptr) continue;
+		dropFarModel(o);		// the real one takes the model's place, in the same frame
 		Coord3D pos;
 		pos.x = (c->cx - m_winCx) * chunkUnits + o.x;
 		pos.y = (c->cy - m_winCy) * chunkUnits + o.y;
@@ -3837,6 +4042,171 @@ void GXWorldStream::createQueued(Int budget, double budgetMs)
 		o.created = obj->getID();
 		--budget;
 	}
+}
+
+/** FAR MODELS (kFarModelsMax): only in the big window that moves, with BUILDINGS_FAR, and not in the black world (a model
+would show what was never seen). */
+Bool GXWorldStream::farModelsOn() const
+{
+	return m_settings.buildingMode == GXWorldSettings::BUILDINGS_FAR && objectsNearOnly() &&
+		m_settings.worldView != GXWorldSettings::VIEW_BLACK && TheThingFactory != nullptr && TheGameClient != nullptr;
+}
+
+/** The window's chunks past the objects' ring whose buildings have no models yet: queued, nearest the ring first, while
+the cap allows. Cheap when nothing is new (a flag a chunk); called every frame. */
+void GXWorldStream::updateFarModels()
+{
+	if (!farModelsOn()) return;
+	std::vector<std::pair<Int, Chunk *> > order;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (c->farModels || c->populated || !c->applied || !inWindow(c->cx, c->cy)) continue;
+		order.push_back(std::make_pair(objectRingDistance(c), c));
+	}
+	if (order.empty()) return;
+	std::stable_sort(order.begin(), order.end(),
+		[](const std::pair<Int, Chunk *> &a, const std::pair<Int, Chunk *> &b) { return a.first < b.first; });
+	for (size_t k = 0; k < order.size(); ++k) {
+		Chunk *c = order[k].second;
+		if (m_farModels + (Int)m_farQueue.size() >= kFarModelsMax) break;
+		c->farModels = TRUE;
+		const ChunkKey key = { c->cx, c->cy };
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			const ChunkObject &o = c->objects[i];
+			if (o.kind != KIND_BUILDING || o.model != INVALID_DRAWABLE_ID || o.created != INVALID_ID) continue;
+			Pending p = { key, i };
+			m_farQueue.push_back(p);
+		}
+	}
+}
+
+/** Up to `budget` queued models this frame (or budgetMs): the building's drawable alone, where its object would stand. */
+void GXWorldStream::createFarQueued(Int budget, double budgetMs)
+{
+	if (!m_farDoomed.empty()) flushFarDoomed(budgetMs);
+	updateFarModels();
+	if (m_farQueue.empty()) return;
+	if (!farModelsOn()) { m_farQueue.clear(); return; }
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	const double t0 = wsNow();
+	const Int first = budget;
+	while (budget > 0 && !m_farQueue.empty()) {
+		if (budget < first && (wsNow() - t0) * 1000.0 >= budgetMs) break;
+		const Pending p = m_farQueue.front();
+		m_farQueue.pop_front();
+		std::map<ChunkKey, Chunk *>::iterator it = m_chunks.find(p.key);
+		if (it == m_chunks.end()) continue;
+		Chunk *c = it->second;
+		if (c->populated || !c->applied || !c->farModels || !inWindow(c->cx, c->cy) || p.index >= c->objects.size()) continue;
+		ChunkObject &o = c->objects[p.index];
+		if (o.model != INVALID_DRAWABLE_ID || o.created != INVALID_ID) continue;
+		const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(c->strings[o.tmpl].c_str()), FALSE);
+		if (tmpl == nullptr) continue;
+		// no shadow (far off it is a few pixels and costs as much as the model), not saved, and still: updated on its
+		// first frames only (DRAWABLE_STATUS_GX_STILL), so thousands cost no frame time
+		Drawable *draw = TheThingFactory->newDrawable(tmpl, (DrawableStatusBits)(DRAWABLE_STATUS_NO_SAVE | DRAWABLE_STATUS_GX_STILL));
+		if (draw == nullptr) continue;
+		draw->setOrientation(o.angle);
+		placeFarModel(draw, (c->cx - m_winCx) * chunkUnits + o.x, (c->cy - m_winCy) * chunkUnits + o.y);
+		if (o.flags & OBJECT_FLAG_DESTROYED) {		// a ruin far off too (as makeRuin draws it)
+			Bool collapses = FALSE;
+			const ModuleInfo &mi = tmpl->getBehaviorModuleInfo();
+			for (Int m = 0; m < mi.getCount(); ++m) {
+				if (mi.getNthName(m).compareNoCase("StructureCollapseUpdate") == 0) collapses = TRUE;
+			}
+			draw->setModelConditionState(collapses ? MODELCONDITION_POST_COLLAPSE : MODELCONDITION_RUBBLE);
+		}
+		o.model = draw->getID();
+		++m_farModels;
+		--budget;
+	}
+}
+
+void GXWorldStream::dropFarModel(ChunkObject &o)
+{
+	if (o.model == INVALID_DRAWABLE_ID) return;
+	Drawable *draw = TheGameClient != nullptr ? TheGameClient->findDrawableByID(o.model) : nullptr;
+	if (draw != nullptr) TheGameClient->destroyDrawable(draw);
+	o.model = INVALID_DRAWABLE_ID;
+	if (m_farModels > 0) --m_farModels;
+}
+
+void GXWorldStream::retireFarModels(Chunk *c)
+{
+	for (size_t i = 0; i < c->objects.size(); ++i) {
+		ChunkObject &o = c->objects[i];
+		if (o.model == INVALID_DRAWABLE_ID) continue;
+		Drawable *draw = TheGameClient != nullptr ? TheGameClient->findDrawableByID(o.model) : nullptr;
+		if (draw != nullptr) {
+			draw->setDrawableHidden(TRUE);		// (it stays where it stood: after the shift that is a place in the window)
+			m_farDoomed.push_back(o.model);
+		}
+		o.model = INVALID_DRAWABLE_ID;
+		if (m_farModels > 0) --m_farModels;
+	}
+	c->farModels = FALSE;
+}
+
+void GXWorldStream::flushFarDoomed(double budgetMs)
+{
+	const double t0 = wsNow();
+	Int done = 0;
+	while (!m_farDoomed.empty()) {
+		if (done >= 32 && (wsNow() - t0) * 1000.0 >= budgetMs) break;
+		const DrawableID id = m_farDoomed.back();
+		m_farDoomed.pop_back();
+		Drawable *draw = TheGameClient != nullptr ? TheGameClient->findDrawableByID(id) : nullptr;
+		if (draw != nullptr) TheGameClient->destroyDrawable(draw);
+		++done;
+	}
+}
+
+void GXWorldStream::clearFarModels(Chunk *c)
+{
+	for (size_t i = 0; i < c->objects.size(); ++i) dropFarModel(c->objects[i]);
+	c->farModels = FALSE;
+}
+
+void GXWorldStream::moveFarModels(Real dx, Real dy)
+{
+	if (m_farModels == 0 || TheGameClient == nullptr) return;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		Chunk *c = it->second;
+		if (!c->farModels) continue;
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			ChunkObject &o = c->objects[i];
+			if (o.model == INVALID_DRAWABLE_ID) continue;
+			Drawable *draw = TheGameClient->findDrawableByID(o.model);
+			if (draw == nullptr) { o.model = INVALID_DRAWABLE_ID; if (m_farModels > 0) --m_farModels; continue; }
+			const Coord3D *pos = draw->getPosition();
+			placeFarModel(draw, pos->x - dx, pos->y - dy);		// nearer the edge or farther from it now: sunk anew
+		}
+	}
+}
+
+void GXWorldStream::placeFarModel(Drawable *draw, Real x, Real y)
+{
+	Coord3D pos;
+	pos.x = x;
+	pos.y = y;
+	pos.z = TheTerrainLogic->getGroundHeight(x, y);
+	const Real side = m_window * m_n * MAP_XY_FACTOR;
+	Real d = x < side - x ? x : side - x;
+	if (y < d) d = y;
+	if (side - y < d) d = side - y;
+	Real t = 1.0f - d / (kFarSinkChunks * m_n * MAP_XY_FACTOR);
+	if (t > 0.0f) {
+		if (t > 1.0f) t = 1.0f;
+		t = t * t * (3.0f - 2.0f * t);
+		t *= 1.15f;									// under the ground a little before the edge
+		if (t > 1.0f) t = 1.0f;
+		const ThingTemplate *tmpl = draw->getTemplate();
+		Real h = tmpl != nullptr ? tmpl->getTemplateGeometryInfo().getMaxHeightAbovePosition() : 0.0f;
+		h = h * 1.2f + 5.0f;								// roofs and towers reach a little past the geometry
+		if (h < 25.0f) h = 25.0f;
+		pos.z -= t * h;
+	}
+	draw->setPosition(&pos);
 }
 
 /** A building the player destroyed comes back with its chunk as a ruin, not as nothing: drawn as its collapse leaves
@@ -4675,12 +5045,16 @@ void GXWorldStream::onMapLoaded()
 		m_texturePriority[(size_t)tex] = priority;
 	}
 	m_createQueue.clear();
+	m_farQueue.clear();
+	m_farDoomed.clear();		// (a new game: its drawables went with the old one, and their ids may be used again)
+	m_farModels = 0;
 	Int applied = 0;
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		c->applied = FALSE;
 		c->populated = FALSE;
-		for (size_t i = 0; i < c->objects.size(); ++i) c->objects[i].created = INVALID_ID;
+		for (size_t i = 0; i < c->objects.size(); ++i) { c->objects[i].created = INVALID_ID; c->objects[i].model = INVALID_DRAWABLE_ID; }
+		c->farModels = FALSE;
 		if (inWindow(c->cx, c->cy)) {
 			applyTerrain(c, map);
 			++applied;
@@ -4699,10 +5073,13 @@ void GXWorldStream::onMapLoaded()
 		TheRadar->forceOn(ThePlayerList->getLocalPlayer()->getPlayerIndex(), TRUE);
 		// the minimap follows the camera (a window a chunk and a half smaller than the streamed one: always inside it)
 		// (the big window: about 12 chunks, ~2 km, around the camera - the whole of it would be too small to read)
-		TheRadar->setStreamView(bigWindow() ? (Real)m_window / 12.0f : (Real)m_window / ((Real)m_window - 1.4f));
+		m_radarShown = bigWindow() ? 12.0f : (Real)m_window - 1.4f;
+		TheRadar->setStreamView((Real)m_window / m_radarShown);
 	}
+	gxRadarWheel = &GXWorldStream::radarWheel;		// the wheel over the minimap zooms it
 	m_active = TRUE;
 	g_gxNukeDetonated = &GXWorldStream::nukeDetonated;		// a nuke leaves a crater (addCrater)
+	gxAudioAltitude = &GXHorizon::audioAltitude;				// the sound of height (03/12/2026, GameAudio.h)
 	m_state = STATE_RUNNING;
 	m_shifts = 0;
 	m_lastPositionFrame = 0;
@@ -4764,6 +5141,10 @@ void GXWorldStream::onMapLoaded()
 	gxRadarStreamDots = &GXWorldStream::radarDots;
 	g_gxNoSquishBy = &GXWorldStream::noSquishBy;
 	g_gxShellBlast = TRUE;		// a tank's shell kills the men it hits (Weapon.h)
+	g_gxDirectFire = TRUE;		// a tank's shell flies straight and fast (Weapon.h)
+	g_gxGroundDetonates = TRUE;	// a missile bursts where it meets the ground (Weapon.h)
+	GXUnitLevels::start();		// the levels 1..10, the enemy's to 5 (GXUnitLevels.h)
+	g_gxOnDamaged = &GXWorldStream::onDamaged;		// the FrontLine's answer to a hit from afar (Weapon.h)
 	gxRadarStreamAreas = nullptr;		// (the zombie run's areas are gone: its towns are not framed)
 	m_conquest.start(this, m_settings);	// the conquest mode, if it is on (its towns framed on the radar)
 	m_frontLine.start(this, this, m_settings);	// the FrontLine, if it is on (laid out once the battlefield is in)
@@ -5969,6 +6350,7 @@ void GXWorldStream::frontEarthwork(const Coord3D &mid, Real fx, Real fy, Real ha
 	terrainChanged(FALSE);
 	if (!m_pathsDirty) m_pathsDue = wsNow();
 	m_pathsDirty = TRUE;
+	m_pathsFull = TRUE;
 	if (!m_roadsDirty) m_roadDue = wsNow();
 	m_roadsDirty = TRUE;
 }
@@ -6198,28 +6580,26 @@ void GXWorldStream::trafficRoads()
 			else if (name == "DirtPath1" || name == "DirtRoad2") walkLane = 0.5f;
 			if (lane < 0.0f && walkLane < 0.0f) continue;
 			TrafficRoad road;
+			std::vector<char> burnt;
 			for (Int p = 0; p < line.points(); ++p) {
 				road.x.push_back(ox + line.xyz[3 * p]);
 				road.y.push_back(oy + line.xyz[3 * p + 1]);
+				burnt.push_back(!m_craters.empty() && insideBlastZone(c->cx * (double)chunkUnits + line.xyz[3 * p],
+					c->cy * (double)chunkUnits + line.xyz[3 * p + 1]) ? 1 : 0);
 			}
 			for (Int kind = 0; kind < 2; ++kind) {
 				road.walk = kind == 1;
 				road.lane = road.walk ? walkLane : lane;
 				if (road.lane < 0.0f) continue;
-				if (!road.walk) {
-					const Int index = (Int)m_tRoads.size();
-					m_tEnds[kind][trafficKey(road.x.front(), road.y.front())].push_back(index);
-					m_tEnds[kind][trafficKey(road.x.back(), road.y.back())].push_back(index);
-					m_tRoads.push_back(road);
-					continue;
-				}
-				// a walker's line: its runs among the houses, each a line of its own
+				// the line's runs that are kept, each a line of its own: out of the blast zones (03/12/2026, the owner: nobody
+				// born or driving where the nuke fell - a run ending at one is a dead end, turned back from), a walker's among the
+				// houses too (23/11/2026)
 				TrafficRoad run;
-				run.walk = TRUE;
+				run.walk = road.walk;
 				run.lane = road.lane;
 				const size_t np = road.x.size();
 				for (size_t p = 0; p <= np; ++p) {
-					if (p < np && amongHouses(road.x[p], road.y[p])) {
+					if (p < np && !burnt[p] && (!road.walk || amongHouses(road.x[p], road.y[p]))) {
 						run.x.push_back(road.x[p]);
 						run.y.push_back(road.y[p]);
 						continue;
@@ -6866,6 +7246,42 @@ Bool GXWorldStream::noSquishBy(const Object *crusher)
 	return FALSE;
 }
 
+// gxRadarWheel (the owner, 29/11/2026: "zoom out on the minimap"): the wheel over the minimap steps its width - the
+// whole streamed window (less the chunk and a half that keeps it inside what is loaded), 24, 18, 12 (the big window's
+// start), 8, 5 chunks - centred on the camera as before; its width said in km. The radar picture's 128 cells stay: wide,
+// a cell is ~190 m (the town a smudge), close, ~6 m
+Bool GXWorldStream::radarWheel(Int notches)
+{
+	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || !self->m_active || TheRadar == nullptr || !TheRadar->isStreamView() || notches == 0) return FALSE;
+	const Real most = (Real)self->m_window - 1.4f;
+	static const Real kShown[] = { 24.0f, 18.0f, 12.0f, 8.0f, 5.0f };
+	std::vector<Real> levels;
+	levels.push_back(most);
+	for (size_t k = 0; k < sizeof(kShown) / sizeof(kShown[0]); ++k) if (kShown[k] < most - 0.5f) levels.push_back(kShown[k]);
+	Int at = 0;
+	for (Int k = 1; k < (Int)levels.size(); ++k)
+		if (fabsf(levels[(size_t)k] - self->m_radarShown) < fabsf(levels[(size_t)at] - self->m_radarShown)) at = k;
+	at += notches > 0 ? 1 : -1;		// up: closer (fewer chunks)
+	at = at < 0 ? 0 : at >= (Int)levels.size() ? (Int)levels.size() - 1 : at;
+	self->m_radarShown = levels[(size_t)at];
+	TheRadar->setStreamView((Real)self->m_window / self->m_radarShown);
+	if (TheInGameUI != nullptr) {
+		UnicodeString text;
+		text.format(L"Minimap %.1f km", self->m_radarShown * (Real)self->m_n * MAP_XY_FACTOR / 4000.0f);
+		TheInGameUI->message(text);
+	}
+	return TRUE;
+}
+
+// g_gxOnDamaged: the FrontLine's unit hit from afar goes for who did it
+void GXWorldStream::onDamaged(Object *victim, Object *damager)
+{
+	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || !self->m_active || !self->m_frontLine.active()) return;
+	self->m_frontLine.onDamaged(victim, damager);
+}
+
 Int GXWorldStream::radarDots(Coord3D *pos, Bool *always, Int max)
 {
 	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
@@ -7088,8 +7504,10 @@ void GXWorldStream::onGameEnded()
 	// what the player destroyed stays destroyed: report before the objects are torn down with the game
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
+		c->farModels = FALSE;
 		for (size_t i = 0; i < c->objects.size(); ++i) {
 			ChunkObject &o = c->objects[i];
+			o.model = INVALID_DRAWABLE_ID;		// (the game's drawables go with it)
 			if (o.created == INVALID_ID) continue;
 			Object *obj = TheGameLogic->findObjectByID(o.created);
 			if ((obj == nullptr || obj->isEffectivelyDead()) && !(o.flags & OBJECT_FLAG_DESTROYED)) {
@@ -7120,12 +7538,18 @@ void GXWorldStream::onGameEnded()
 	m_unitView.end();
 	m_conquest.end();
 	m_frontLine.end();
+	Pathfinder::gxSetPlayArea(nullptr);
 	trafficClear(FALSE);
 	trainClear(FALSE);
 	ambienceClear(FALSE);
 	gxRadarStreamDots = nullptr;
 	g_gxNoSquishBy = nullptr;
 	g_gxShellBlast = FALSE;
+	g_gxDirectFire = FALSE;
+	g_gxGroundDetonates = FALSE;
+	GXUnitLevels::end();
+	g_gxOnDamaged = nullptr;
+	gxRadarWheel = nullptr;
 	gxRadarStreamAreas = nullptr;
 	gxRadarSetStreamPicture(nullptr, 0);		// the radar's own picture again
 	m_miniSat.clear();
@@ -7136,6 +7560,7 @@ void GXWorldStream::onGameEnded()
 	m_minimapDirty = FALSE;
 	clearWater();
 	g_gxNukeDetonated = nullptr;
+	gxAudioAltitude = nullptr;		// the game's own sound again
 	m_craters.clear();					// the chunks they were dug into go with dropChunks below
 	m_skyNukes.clear();
 	m_blastWaves.clear();
@@ -7148,6 +7573,11 @@ void GXWorldStream::onGameEnded()
 		if (m_settings.wireframe) TheTacticalView->set3DWireFrameMode(FALSE);
 	}
 	++m_roadSerial;		// a result still on the worker is for this world: dropped (collectRoads)
+	++m_roadEpoch;
+	delete m_roadPending;
+	m_roadPending = nullptr;
+	delete m_roadNext;
+	m_roadNext = nullptr;
 	m_terrainCells.clear();
 	m_terrainSlices.clear();
 	GXHorizon::setActive(FALSE);
@@ -7214,16 +7644,25 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	m_winCx += dcx;
 	m_winCy += dcy;
 	Int written = 0, missing = 0;
+	double depopMs = 0.0, farMs = 0.0, applyMs = 0.0;
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		if (!inWindow(c->cx, c->cy)) {
+			const double a = wsNow();
 			if (c->populated) depopulate(c);
+			const double b = wsNow();
+			retireFarModels(c);
+			depopMs += b - a;
+			farMs += wsNow() - b;
 			c->applied = FALSE;
 		} else if (!c->applied) {
+			const double a = wsNow();
 			applyTerrain(c, map);
+			applyMs += wsNow() - a;
 			++written;
 		}
 	}
+	if (s_traceScroll) wsLog("shift strip: depopulate %.1f, far models %.1f, apply %.1f ms", depopMs * 1000.0, farMs * 1000.0, applyMs * 1000.0);
 	missing = m_window * m_window - windowChunksPresent();
 	if (drawnSlid) {
 		// the strip's chunks each asked for their cells: one rectangle per side instead (with the margin applyTerrain
@@ -7269,7 +7708,12 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 		pos.x -= dx;
 		pos.y -= dy;
 		obj->setPosition(&pos);
+		// (4/12/2026, the owner: a nuke fired before the shift landed where the window had been - a rocket or shell in
+		// flight keeps its target and path in world units: they move with the ground too)
+		ProjectileUpdateInterface *pui = obj->getProjectileUpdateInterface();
+		if (pui != nullptr) pui->gxShiftWorld(dx, dy);
 	}
+	moveFarModels(dx, dy);
 	if (TheTacticalView != nullptr) {
 		TheTacticalView->setStreamLimit(nullptr);		// a jump by a chunk, not a step toward the edge; set again next frame
 		m_limitSet = FALSE;
@@ -7310,8 +7754,10 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	const double tBridges = wsNow();
 	m_terrainAll = !drawnSlid;		// every cell moved: the whole drawn terrain is rebuilt, unless it slid with the map
 	++m_roadSerial;					// road pieces on their way from the worker were made for the window before the shift
+	++m_roadEpoch;
 	terrainChanged(TRUE);
 	m_pathsDirty = FALSE;
+	m_pathsFull = FALSE;
 	const double tPathsDone = wsNow();
 	updateObjectRing();
 	for (size_t g = 0; g < goals.size(); ++g) {
@@ -7451,6 +7897,12 @@ void GXWorldStream::logicUpdateBody()
 		}
 	}
 	m_cost.lateChunks = (Int)placed.size();
+	// ZeroHourEarth 4/12/2026: a late chunk past the road ring draws no road - the roads are not rebuilt for it (a whole
+	// rebuild of a city's roads is 70-140 ms on this thread; most chunks of a filling window lie past the ring)
+	Bool lateRoads = FALSE;
+	for (size_t k = 0; k < placed.size() && !lateRoads; ++k) {
+		lateRoads = !bigWindow() || focusDistance(placed[k]) <= kRoadRing;
+	}
 	double now = wsNow();
 	m_cost.late = (now - c1) * 1000.0;
 	if (late) {
@@ -7468,6 +7920,7 @@ void GXWorldStream::logicUpdateBody()
 			if (!pf->gxUpdateTerrainRegion(cells)) {
 				pf->invalidateTerrainCache(&cells);
 				fullPaths = TRUE;
+				m_pathsFull = TRUE;
 			}
 		}
 		const double cp = wsNow();
@@ -7495,8 +7948,11 @@ void GXWorldStream::logicUpdateBody()
 				if (!m_pathsDirty) m_pathsDue = now;
 				m_pathsDirty = TRUE;
 			}
-			if (!m_roadsDirty) m_roadDue = now + kRoadDebounce;
-			m_roadsDirty = TRUE;
+			const Int rdx = fx - m_roadFocusCx, rdy = fy - m_roadFocusCy;
+			if ((rdx < 0 ? -rdx : rdx) >= kRoadMoveChunks || (rdy < 0 ? -rdy : rdy) >= kRoadMoveChunks) {
+				if (!m_roadsDirty) m_roadDue = now + kRoadDebounce;
+				m_roadsDirty = TRUE;
+			}
 			if (!m_treesDirty) m_treesDue = now + kRoadDebounce;
 			m_treesDirty = TRUE;
 		} else if (rx != m_ringCx || ry != m_ringCy) {
@@ -7507,7 +7963,11 @@ void GXWorldStream::logicUpdateBody()
 		}
 	}
 	const Bool paths = m_pathsDirty && now >= m_pathsDue;
-	if (paths) m_pathsDirty = FALSE;
+	if (paths) {
+		m_pathsDirty = FALSE;
+		m_pathsLayersOnly = !m_pathsFull;		// (read by terrainChanged, which clears it)
+		m_pathsFull = FALSE;
+	}
 	m_cost.fullPaths = paths;
 	const double c3 = wsNow();
 	if (late || paths || m_terrainDirty) {
@@ -7526,8 +7986,10 @@ void GXWorldStream::logicUpdateBody()
 		// ZeroHourEarth 27/11/2026: while the window fills in a burst (after a jump on its middle: hundreds of chunks), the
 		// roads are rebuilt once a second, not four times (20-60 ms each: 2.5 s of the frames after one jump)
 		const Bool burst = m_window * m_window - windowChunksPresent() > 40;
-		if (!m_roadsDirty) m_roadDue = m_lastRoadBuild + (burst ? kRoadDebounceBurst : kRoadDebounce);
-		m_roadsDirty = TRUE;
+		if (lateRoads) {
+			if (!m_roadsDirty) m_roadDue = m_lastRoadBuild + (burst ? kRoadDebounceBurst : kRoadDebounce);
+			m_roadsDirty = TRUE;
+		}
 		m_radarDirty = TRUE;
 	}
 	if (m_roadsDirty && now >= m_roadDue) rebuildRoads();
@@ -7846,6 +8308,7 @@ void GXWorldStream::logicUpdateBody()
 	}
 	const double cq = wsNow();
 	createQueued(24, kCreateBudgetMs);
+	createFarQueued(kFarPerFrame, kFarBudgetMs);
 	m_cost.create = (wsNow() - cq) * 1000.0;
 	m_cost.total += m_cost.create;
 	skyNukeUpdate();
@@ -7906,9 +8369,9 @@ void GXWorldStream::drawOverlay()
 				if (sorted[i] > 25.0) ++over25;
 				if (sorted[i] > 50.0) ++over50;
 			}
-			fprintf(stderr, "[ZHEFPS] frames=%d avg=%.1f p95=%.1f max=%.1f over25=%d over50=%d chunks=%d\n",
+			fprintf(stderr, "[ZHEFPS] frames=%d avg=%.1f p95=%.1f max=%.1f over25=%d over50=%d chunks=%d far=%d\n",
 				(Int)sorted.size(), sum / sorted.size(), sorted[(sorted.size() * 95) / 100 < sorted.size() ? (sorted.size() * 95) / 100 : sorted.size() - 1],
-				sorted.back(), over25, over50, (Int)m_chunks.size());
+				sorted.back(), over25, over50, (Int)m_chunks.size(), m_farModels);
 			s_ms.clear();
 			s_secondStart = now;
 		}

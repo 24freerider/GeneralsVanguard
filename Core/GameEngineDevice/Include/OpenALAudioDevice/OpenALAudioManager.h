@@ -61,6 +61,8 @@ struct PlayingAudio;
 // the 'struct' form here is MSVC C4099 noise on every TU that sees both.
 class OpenALAudioFileCache;
 class OpenALAudioStream;
+class GXAltitudeAmbience;
+class GXBattleAmbience;
 
 class OpenALAudioManager : public AudioManager
 {
@@ -256,4 +258,16 @@ protected:
 	ALCdevice *m_alcDevice = nullptr;
 	ALCcontext *m_alcContext = nullptr;
 	OpenALAudioStream* m_binkAudio = nullptr;
+
+	// GeneralsX @feature ZeroHourEarth 03/12/2026: the sound of height (GameAudio.h gxAudioAltitude)
+	GXAltitudeAmbience *m_gxAmbience = nullptr;	///< the air at the eye's height (null: off)
+	GXBattleAmbience *m_gxBattle = nullptr;			///< the battle's distant roar (null: off; GameAudio.h gxAudioBattle)
+	UnsignedInt m_gxAirFrame = 0;							///< updates since the air filter was last laid on the playing sounds
+	ALuint m_gxLowpass = 0;								///< EFX low pass on the world's 3D sounds (0: no EFX - height only fades them)
+	Real m_gxLowpassMuffle = 0.0f;					///< gxWorldMuffle() it was last set to
+	void gxOpenAltitude();									///< openDevice's end
+	void gxCloseAltitude();									///< closeDevice's start (the context still current)
+	void gxUpdateAltitude();								///< every update, before the playing list
+	UnsignedInt gx3DSampleCap() const;					///< how many 3D sounds at once (the open world's more)
+	void gxFilterSource(ALuint source, Bool world);	///< a source's low pass: the height's and the air's (world 3D) or none
 };

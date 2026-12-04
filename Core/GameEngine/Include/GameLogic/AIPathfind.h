@@ -36,6 +36,7 @@
 #include "GameLogic/GameLogic.h"
 
 #include <vector>
+#include <unordered_map>
 
 class Bridge;
 class Object;
@@ -434,6 +435,15 @@ public:
 	/// FALSE (nothing done) when the cell holds an info (reset() must give it back to its pool, on the game thread). No line
 	/// memo note: the caller notes once for the whole map.
 	Bool gxResetToType( CellType type, Bool pinched );
+	/// ZeroHourEarth 4/12/2026: what the terrain and the footprints made of the cell (type, pinched, fence, transparent:
+	/// bits 0-3, 4, 5, 6) and its obstacle - the world shift carries them over to the cell the ground moved to
+	UnsignedByte gxObstacleBits() const { return (UnsignedByte)(m_type | (m_pinched << 4) | (m_obstacleIsFence << 5) | (m_obstacleIsTransparent << 6)); }
+	ObjectID gxObstacleRaw() const { return m_obstacleID; }
+	void gxRestoreObstacle( UnsignedByte bits, ObjectID id )
+	{
+		m_type = bits & 15; m_pinched = (bits >> 4) & 1; m_obstacleIsFence = (bits >> 5) & 1; m_obstacleIsTransparent = (bits >> 6) & 1;
+		m_obstacleID = id;
+	}
 	CellType getType() const { return (CellType)m_type; }				///< get the cell type
 	CellFlags getFlags() const { return (CellFlags)m_flags; }				///< get the cell type
 	Bool isAircraftGoal() const {return m_aircraftGoal != 0;}
@@ -594,6 +604,9 @@ public:
 	void reset();
 	Bool init(Bridge *theBridge, PathfindLayerEnum layer);
 	void allocateCells(const IRegion2D *extent);
+	Int gxCellCount() const { return m_width * m_height; }
+	Bool gxHasCells() const { return m_layerCells != nullptr; }	///< GeneralsX: a streamed bridge's layer gets its cells late (gxAllocateLayers)
+	void gxCellRegion(IRegion2D &r) const { r.lo.x = m_xOrigin; r.lo.y = m_yOrigin; r.hi.x = m_xOrigin + m_width - 1; r.hi.y = m_yOrigin + m_height - 1; }	///< GeneralsX: the ground cells it covers
 	void allocateCellsForWallLayer(const IRegion2D *extent, ObjectID *wallPieces, Int numPieces);
 	void classifyCells();
 	void classifyWallCells(ObjectID *wallPieces, Int numPieces);
@@ -852,10 +865,18 @@ public:
 	/// forget what each cell was (obstacles and unit positions included), classify the terrain again and put every
 	/// object's footprint back where the object is now.
 	void rebuildAfterWorldShift();
+	/// GeneralsX @perf ZeroHourEarth 4/12/2026 Only the set of bridges changed (GXWorldStream::rebuildBridges): the ground's
+	/// links to the old layers go, the new layers get their cells and are classified, the zones are worked out again -
+	/// no cell reset, no footprint (those are what made the whole rebuild 30-45 ms in a city).
+	void gxRebuildBridgeLayers();
+	void gxAllocateLayers();	///< bridges added since the map was made (streamSetBridges) get their layer's cells
 	/// The terrain classes of the cells (water / cliff / pinched) are cached; a shift moves the cache with the ground
 	/// (new cell i = old cell i + dx) and only the cells that came in, plus a margin, are classified again.
 	void shiftTerrainCache( Int dxCells, Int dyCells );
 	void invalidateTerrainCache( const IRegion2D *cells );	///< nullptr: all of it (a new map, a late chunk anywhere)
+	/// GeneralsX @feature ZeroHourEarth 4/12/2026 THE FRONTLINE's battlefield inside the real world drawn round it: every
+	/// ground cell outside `area` (world units) is impassable (as the map's own edge: the aircraft only); nullptr: none
+	static void gxSetPlayArea( const Region2D *area );
 	/// GeneralsX @feature ZeroHourEarth 20/11/2026 One streamed chunk was written into the ground in place (no shift):
 	/// its cells (and a margin) are classified again into the terrain cache and patched into the map where they hold
 	/// terrain only - a structure's, a bridge's or a wall's cells are theirs and are left alone - and the zones are
@@ -1101,6 +1122,27 @@ private:
 	std::vector<IRegion2D> m_gxTerrainDirty;			///< cells to classify again; a region of lo > hi = everything
 	void gxClassifyTerrainRegion( const IRegion2D &cells );
 	Bool m_gxDeferZones = false;									///< rebuildAfterWorldShift: footprints skip the per-object zone mend (one full pass follows)
+	// GeneralsX @perf ZeroHourEarth 4/12/2026: the shift's rebuild carries each cell's obstacles over to where the ground
+	// moved and puts back only the footprints near what changed (the strip that came in, new terrain, a building that
+	// went, came or moved) - see rebuildAfterWorldShift. Every footprint is remembered where it was put, in cells and
+	// world units counted from where the window was at the start (m_gxShiftX/Y: the cells the window moved since).
+	struct GXFoot { double x, y; Real angle; IRegion2D cells; UnsignedByte kind; Bool rubble; UnsignedInt seen; };
+	std::unordered_map<ObjectID, GXFoot> m_gxFoot;
+	Int m_gxShiftX = 0, m_gxShiftY = 0;						///< cells the window moved since the map started
+	Int m_gxPendX = 0, m_gxPendY = 0;							///< cells it moved since the last rebuild (the map's cells have not)
+	Bool m_gxPendBroken = false;									///< something the carried-over cells cannot follow: the next rebuild is whole
+	std::vector<IRegion2D> m_gxFreshOld;					///< cells written since a shift, before the rebuild: in the old cells' places
+	std::vector<IRegion2D> m_gxFreshNew;					///< cells to do again, in the new places
+	IRegion2D m_gxLastFoot;												///< the cells the last internal_classifyObjectFootprint / classifyFence touched
+	UnsignedInt m_gxFootEpoch = 0;
+	std::vector<UnsignedByte> m_gxSnapBits;				///< the rebuild's carried-over cells (gxObstacleBits; 0xFF: none)
+	std::vector<ObjectID> m_gxSnapId;
+	std::vector<UnsignedByte> m_gxFresh;					///< per cell: 1 = done again, not carried over
+	UnsignedByte gxFootprintKind( Object *obj );					///< 0 none, 1 fence, 2 footprint: what classifyObjectFootprint(obj, true) does
+	void gxNoteFootprint( Object *obj, Bool insert, Bool fence );
+	void gxResetCells( Bool restore );
+	Bool gxRebuildIncremental( std::vector<IRegion2D> &fresh, Int &footprints, Int &objects, double *partMs );
+	void gxClassifyAllLayers();
 	Bool m_isTunneling;														///< True if path started in an obstacle
 
 	Int m_frameToShowObstacles;										///< Time to redraw obstacles.  For debug output.

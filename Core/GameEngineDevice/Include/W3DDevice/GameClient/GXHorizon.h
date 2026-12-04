@@ -34,6 +34,7 @@
 #include "Lib/BaseType.h"
 
 class CameraClass;
+struct GXAudioAltitude;
 
 namespace GXHorizon
 {
@@ -67,6 +68,9 @@ namespace GXHorizon
 	/// grid's vertices exactly. Drawn over the level, lit by its own light, while the level's grid is that one.
 	void submitSatellite(Int level, Int ccx, Int ccy, Int step, Int n, Int size, const unsigned char *rgb);
 	Bool satelliteShown();					///< a picture is on the horizon now (its attribution is due on screen)
+	/// A crater's blast mark on the far levels (ZeroHourEarth 03/12/2026): centre in absolute world units (the window's
+	/// origin plus winCx chunks), the mark's whole radius, its seed (the ragged edge). Until reset; the oldest go past 32.
+	void addBurn(double ax, double ay, Real radius, UnsignedInt seed);
 	/// The tactical view, right after its scene (W3DView::drawView): at the far depth (viewport MinZ = MaxZ = 1), so only
 	/// where nothing was drawn. Not in the water's sky pass: the scene draws the water object only while its bounds are
 	/// in view, and the horizon is wanted in every view.
@@ -114,6 +118,10 @@ namespace GXHorizon
 	Bool orbitWheel(Real spin, Bool atCeiling);
 	Real orbitHeight();							///< world units the eye is over the game's camera (0: none)
 	Real eyeHeightMetres();					///< the far view's eye over the ground, metres (-1: the far view is off)
+	/// The sound of height (GameAudio.h gxAudioAltitude, set by GXWorldStream): the eye over the ground in metres - the
+	/// far view's (the orbit's too) or, near the ground, the game camera's -, how deep it is in a cloud, the deck's cover.
+	/// Last frame's drawing, so a frame late; FALSE without a tactical view.
+	Bool audioAltitude(GXAudioAltitude *out);
 	void drawFarViewOver(CameraClass &camera, Real amount);
 	/// Instead of the scene: the haze's colour, the depth cleared, the levels (the camera applied first).
 	void drawFarView(CameraClass &camera);

@@ -56,6 +56,7 @@ enum
 //-----------------------------------------------------------------------------
 
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 
 #include <cmath>
 #include <WW3D2/assetmgr.h>
@@ -1610,6 +1611,7 @@ DECLARE_PERF_TIMER(Tree_Render)
 //=============================================================================
 void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pDynamicLightsIterator)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::TREES);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	USE_PERF_TIMER(Tree_Render)
 	if (!m_isTerrainPass) {
 		return;

@@ -26,6 +26,7 @@
 #if RTS_ZEROHOUR
 
 #include "W3DDevice/GameClient/GXUnitView.h"
+#include "W3DDevice/GameClient/GXUnitLevels.h"
 
 #include "Common/GameCommon.h"
 #include "Common/GlobalData.h"
@@ -63,7 +64,8 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/TerrainLogic.h"
-#include "GameLogic/Weapon.h"		// NO_MAX_SHOTS_LIMIT
+#include "GameLogic/Weapon.h"		// NO_MAX_SHOTS_LIMIT, g_gxFireFX
+#include "GameClient/FXList.h"		// g_gxFXScale
 #include "Common/GameEngine.h"
 
 #include <chrono>
@@ -89,14 +91,17 @@ const Real kPitchRate = 70.0f * kPi / 180.0f;
 const Real kKeyTurnRate = 110.0f * kPi / 180.0f;	// Q / E
 const Real s_lookSpeed = 1.0f;										// mouselook: 1 = 0.15 degrees a pixel
 const Real kDeadX = 0.30f, kDeadY = 0.40f;
-const Real kNoLimitReach = 4000.0f;								// the shots' ray (the unit's view has no limit of reach)
+const Real kNoLimitReach = 40000.0f;							// the shots' ray: 10 km (the unit's view has no limit of reach; 29/11/2026)
 const Real kLockCone = 7.0f * 3.14159265f / 180.0f;				// an aircraft's lock: within this of the sight
-const Real kLockReach = 3000.0f;
+const Real kLockReach = 12000.0f;								// 3 km (29/11/2026: 750 m was short)
 // an aircraft's height over the ground (Space / C, a plane's tilt): 15 units .. 750 m (the clouds' base is ~1.75 km)
 const Real kHullTurnRate = 60.0f * 3.14159265f / 180.0f;	// a tank's hull, A / D standing (a second)
 const Real kHullSteer = 35.0f * 3.14159265f / 180.0f;		// a tank's hull, A / D while it drives: its goal this far off the hull
+const Real kMissileHoldSeconds = 0.4f;	// an aircraft's missiles one a click - held, one this often (the owner, 4/12/2026)
 const Real kAirReloadSeconds = 5.0f;		// an aircraft's empty clip, full again (the owner, 28/11/2026)
 const Real kFlyLowest = 15.0f;
+const Real kMuzzleDepth = 9.0f;			// the first person's shots start this far (units) down the ray through the gun's muzzle
+const Real kMuzzleFXScale = 0.12f;		// ... their glare and shells this size and speed (a pace from the eye: the glare flies on with the shot)
 const Real kFlyHighest = 3000.0f;
 const Real kScopeFov =9.0f * 3.14159265f / 180.0f;				// a sniper's scope				// of the half screen: the cursor aims there, the view stands
 
@@ -366,13 +371,14 @@ void GXUnitView::setMode(Mode mode, Object *u)
 			if (m_moving) was->getAIUpdateInterface()->aiIdle(CMD_FROM_PLAYER);
 			Locomotor *loco = was->getAIUpdateInterface()->getCurLocomotor();
 			if (m_flyHeight > 0.0f && loco != nullptr) loco->restorePreferredHeightFromTemplate();		// its own height again
-			if (loco != nullptr && loco->getAppearance() == LOCO_WINGS) loco->setNoSlowDownAsApproachingDest(FALSE);	// lands as it would
+			if (loco != nullptr && flies(was)) loco->setNoSlowDownAsApproachingDest(FALSE);	// lands / hovers as it would
 		}
 		setLooking(FALSE);
 		if (m_barHidden) { ShowControlBar(TRUE); m_barHidden = FALSE; }
 		m_flyHeight = 0.0f;
 		m_mode = OFF;
 		m_unit = INVALID_ID;
+		g_gxPlayedUnit = INVALID_ID;		// the AI's own again (AIUpdate.h)
 		m_moving = m_firing = m_zoom = FALSE;
 		gxCameraEye = nullptr;
 		gxAudioEar = nullptr;
@@ -388,9 +394,15 @@ void GXUnitView::setMode(Mode mode, Object *u)
 		m_fov = 0.0f;
 		m_flyHeight = 0.0f;
 		m_scopeFov = 0.0f;
+		// ONLY THE PLAYER moves it (the owner, 29/11/2026): what the AI had it do (a chase, an attack, the FrontLine's
+		// order) ends here - a jet flies on (idle, it would turn home), a dozer builds on (WASD drives it off)
+		AIUpdateInterface *tai = u->getAIUpdateInterface();
+		const Locomotor *tl = tai != nullptr ? tai->getCurLocomotor() : nullptr;
+		if (tai != nullptr && !u->isKindOf(KINDOF_DOZER) && (tl == nullptr || tl->getAppearance() != LOCO_WINGS)) tai->aiIdle(CMD_FROM_PLAYER);
 	}
 	m_mode = mode;
 	m_unit = u->getID();
+	g_gxPlayedUnit = m_unit;		// it picks no target of its own, the FrontLine leaves it be (AIUpdate.h)
 	m_fireTarget = INVALID_ID;
 	if (mode == FIRST && !barrelView(u) && u->getDrawable() != nullptr && !u->getDrawable()->isDrawableEffectivelyHidden()) {
 		u->getDrawable()->setDrawableHidden(TRUE);		// its own body is not in its own eyes
@@ -437,9 +449,15 @@ void GXUnitView::end()
 	setMode(OFF, nullptr);
 	if (m_help != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_help);
 	m_help = nullptr;
+	for (Int k = 0; k < 3; ++k) {
+		if (m_ammoSlot[k] != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_ammoSlot[k]);
+		m_ammoSlot[k] = nullptr;
+	}
 	if (m_hpName != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_hpName);
 	if (m_hpValue != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_hpValue);
 	m_hpName = m_hpValue = nullptr;
+	if (m_level != nullptr && TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_level);
+	m_level = nullptr;
 	if (s_current == this) s_current = nullptr;
 	if (gxWorldUnitInput == &GXUnitView::input) gxWorldUnitInput = nullptr;
 }
@@ -476,7 +494,8 @@ Bool GXUnitView::input(const GameMessage *msg)
 		}
 		if (self->m_mode == OFF) return FALSE;
 		// the unit's keys: not the hotkeys under them while it is played
-		return key == KEY_W || key == KEY_A || key == KEY_S || key == KEY_D || key == KEY_Q || key == KEY_E || key == KEY_SPACE || key == KEY_C;
+		return key == KEY_W || key == KEY_A || key == KEY_S || key == KEY_D || key == KEY_Q || key == KEY_E || key == KEY_SPACE || key == KEY_C ||
+			key == KEY_F;		// (F: the rocket pods - update)
 	}
 	if (self->m_mode == OFF) return FALSE;
 	// a building being placed (a dozer's, picked on the control bar - the owner, 28/11/2026): the mouse is the game's, as
@@ -597,6 +616,28 @@ void GXUnitView::steer(Real dt)
 	while (m_yaw < -kPi) m_yaw += 2.0f * kPi;
 }
 
+namespace
+{
+/** ZeroHourEarth 4/12/2026: a bomber - an aircraft whose first weapon drops bombs (the B-3's MOAB, the B-52's and the
+Chinese carpet, the Aurora's): its first person is the bombsight, looking down ahead under its nose */
+Bool gxIsBomber(const Object *u)
+{
+	if (u == nullptr || !u->isKindOf(KINDOF_AIRCRAFT)) return FALSE;
+	const Weapon *w = u->getWeaponInWeaponSlot(PRIMARY_WEAPON);
+	if (w == nullptr || w->getTemplate() == nullptr) return FALSE;
+	const char *name = w->getTemplate()->getName().str();
+	return name != nullptr && (strstr(name, "Bomb") != nullptr || strstr(name, "Drop") != nullptr);
+}
+
+/** an aircraft on wings (a jet, the A-10, a bomber - not a helicopter): first person from its nose */
+Bool gxOnWings(const Object *u)
+{
+	const AIUpdateInterface *ai = u != nullptr ? u->getAIUpdateInterface() : nullptr;
+	const Locomotor *loco = ai != nullptr ? ai->getCurLocomotor() : nullptr;
+	return loco != nullptr && loco->getAppearance() == LOCO_WINGS;
+}
+}	// namespace
+
 Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 {
 	GXUnitView *self = s_current;
@@ -618,7 +659,9 @@ Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 	const Real radius = u->getGeometryInfo().getBoundingCircleRadius();
 	// the recoil lifts the view and eases back
 	self->m_kick *= expf(-9.0f * dt);
-	const Real lookPitch = self->m_pitch + self->m_kick;
+	const Bool bombsight = self->m_mode == FIRST && gxIsBomber(u);
+	// the bombsight: the mouse's -40..35 degrees look -85..-10 (down ahead; the sight's ray is where the bombs go)
+	const Real lookPitch = self->m_pitch + self->m_kick - (bombsight ? 45.0f * kPi / 180.0f : 0.0f);
 	const Real cp = cosf(lookPitch);
 	Coord3D f;
 	f.x = cosf(self->m_yaw) * cp;
@@ -637,6 +680,16 @@ Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 		eyeAt->x = at.X - cosf(self->m_yaw) * radius * 0.85f;
 		eyeAt->y = at.Y - sinf(self->m_yaw) * radius * 0.85f;
 		eyeAt->z = at.Z + height * 1.05f + 7.0f;
+	} else if (bombsight) {
+		// the bombardier's: under the nose
+		eyeAt->x = at.X + cosf(self->m_yaw) * radius * 0.55f;
+		eyeAt->y = at.Y + sinf(self->m_yaw) * radius * 0.55f;
+		eyeAt->z = at.Z - 2.0f;
+	} else if (first && gxOnWings(u)) {
+		// the cockpit's: at the nose, a little over its middle (the B-52 and the A-10 as a jet)
+		eyeAt->x = at.X + cosf(self->m_yaw) * radius * 0.7f;
+		eyeAt->y = at.Y + sinf(self->m_yaw) * radius * 0.7f;
+		eyeAt->z = at.Z + height * 0.45f + 2.0f;
 	} else if (first) {
 		// its eyes: near the top of it, a little ahead of its middle
 		const Real eyeH = height > 6.0f ? height * 0.85f : 6.0f;
@@ -671,11 +724,47 @@ Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 	return TRUE;
 }
 
+/** g_gxFireFX (Weapon.h, 4/12/2026): the played infantryman's shots seen from the gun on the screen. His fire FX (the
+tracer, the muzzle's glare and light, the falling shells) start a little way down the ray through the picture's muzzle -
+the tracer then runs from the barrel to what was hit; the glare small, as it is a pace from the eye. */
+Bool GXUnitView::fireFX(const Object *source, const FXList *fx, Real speed, const Coord3D *target, Real radius)
+{
+	GXUnitView *self = s_current;
+	if (self == nullptr || self->m_mode != FIRST || !self->m_muzzleValid || !self->m_eyeValid || source == nullptr ||
+			source->getID() != self->m_unit || !source->isKindOf(KINDOF_INFANTRY) || target == nullptr)
+		return FALSE;
+	if (fx == nullptr) return TRUE;
+	// the view's frame: ahead, right, up (z up); the field of view across the screen's width
+	const Coord3D &f = self->m_eyeDir;
+	Real rx = f.y, ry = -f.x;
+	const Real rl = sqrtf(rx * rx + ry * ry);
+	if (rl < 1e-4f) return FALSE;		// straight up or down: the game's own
+	rx /= rl; ry /= rl;
+	const Real ux = ry * f.z, uy = -rx * f.z, uz = rx * f.y - ry * f.x;		// right x ahead: up
+	const Int sw = TheDisplay != nullptr ? TheDisplay->getWidth() : 4, sh = TheDisplay != nullptr ? TheDisplay->getHeight() : 3;
+	const Real th = tanf(self->m_fov * 0.5f), tv = th * (Real)sh / (Real)sw;
+	const Real a = self->m_muzzleNX * th, b = self->m_muzzleNY * tv;
+	Coord3D at;
+	at.x = self->m_eyePos.x + kMuzzleDepth * (f.x + a * rx + b * ux);
+	at.y = self->m_eyePos.y + kMuzzleDepth * (f.y + a * ry + b * uy);
+	at.z = self->m_eyePos.z + kMuzzleDepth * (f.z + b * uz);
+	Vector3 dir(target->x - at.x, target->y - at.y, target->z - at.z);
+	if (dir.Length2() < 1.0f) dir.Set(f.x, f.y, f.z);
+	dir.Normalize();
+	Matrix3D mtx;
+	mtx.buildTransformMatrix(Vector3(at.x, at.y, at.z), dir);
+	g_gxFXScale = kMuzzleFXScale;
+	FXList::doFXPos(fx, &at, &mtx, speed, target, radius);
+	g_gxFXScale = 1.0f;
+	return TRUE;
+}
+
 // ------------------------------------------------------------------------------------------------ the orders
 void GXUnitView::update()
 {
 	s_current = this;
 	if (gxWorldUnitInput == nullptr) gxWorldUnitInput = &GXUnitView::input;
+	if (g_gxFireFX == nullptr) g_gxFireFX = &GXUnitView::fireFX;
 	if (s_test && TheGameLogic != nullptr) {
 		static UnsignedInt s_start = 0;
 		if (s_start == 0) s_start = TheGameLogic->getFrame() > 0 ? TheGameLogic->getFrame() : 1;
@@ -876,7 +965,17 @@ void GXUnitView::update()
 	// so the unit keeps walking or driving (an order would stop it to aim); a turret is turned there too.
 	// A TANK (the owner, 28/11/2026): its turret follows the sight all the time, fired or not - the hull is WASD's
 	const Bool tank = isTank(u);
-	if ((m_firing || tank) && TheTacticalView != nullptr && TheMouse != nullptr) {
+	// F HELD: THE ROCKET PODS (the owner, 29/11/2026: "Fire Rockets" with no limit of reach) - the third weapon (a
+	// Comanche's pods, once upgraded) fired at the sight as the left button fires the rest; the game's own button sent it
+	// flying into its 50 m reach first
+	const Bool pods = held(KEY_F) && u->getWeaponInWeaponSlot(TERTIARY_WEAPON) != nullptr && !u->isKindOf(KINDOF_DOZER);
+	const Bool trigger = m_firing || pods;
+	if (m_firing && !m_triggerWas) m_shotQueued = TRUE;		// a new click: its missile (an aircraft's, below)
+	if (!m_firing) m_shotQueued = FALSE;
+	m_triggerWas = m_firing;
+	if (m_podsHeld && !pods) u->releaseWeaponLock(LOCKED_TEMPORARILY);		// let go: its weapons its own choice again
+	m_podsHeld = pods;
+	if ((trigger || tank) && TheTacticalView != nullptr && TheMouse != nullptr) {
 		ICoord2D at = TheMouse->getMouseStatus()->pos;
 		if ((m_looking || s_test) && TheDisplay != nullptr) { at.x = TheDisplay->getWidth() / 2; at.y = TheDisplay->getHeight() / 2; }
 		Drawable *d = TheTacticalView->pickDrawable(&at, TRUE, (PickType)(PICK_TYPE_SELECTABLE | PICK_TYPE_FORCEATTACKABLE));
@@ -893,7 +992,9 @@ void GXUnitView::update()
 		// does nothing to them), as the game's attack picks it; at the sky or the ground: the one it has
 		// (the owner, 28/11/2026: a Humvee with its TOW fired the missiles mostly - the gun is its first: at infantry and at
 		// the ground the PRIMARY weapon, the best one only at a vehicle, a building or an aircraft)
-		if (m_firing) {
+		if (pods) {
+			u->setWeaponLock(TERTIARY_WEAPON, LOCKED_TEMPORARILY);
+		} else if (m_firing) {
 			const Bool gunFirst = target == nullptr || target->isKindOf(KINDOF_INFANTRY);
 			if (gunFirst && u->getWeaponInWeaponSlot(PRIMARY_WEAPON) != nullptr) {
 				u->setWeaponLock(PRIMARY_WEAPON, LOCKED_TEMPORARILY);
@@ -928,7 +1029,7 @@ void GXUnitView::update()
 				const Real ground = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(p.x, p.y) : p.z - 1.0f;
 				aim = p;
 				if (p.z <= ground) { aim.z = ground; break; }
-				if (t > 400.0f) t += 8.0f;		// farther, coarser steps
+				if (t > 400.0f) t += t * 0.01f;		// farther, coarser steps (1 % of the way: ~10 km in ~500 of them)
 			}
 			haveAim = TRUE;
 		} else {
@@ -963,7 +1064,14 @@ void GXUnitView::update()
 				fprintf(stderr, "[WORLD] unit view: test fire - target %s, aim %.0f,%.0f,%.0f (unit %.0f,%.0f,%.0f), status %d, range %.0f, weapon %s\n",
 					target != nullptr ? target->getTemplate()->getName().str() : "-", aim.x, aim.y, aim.z, pos.x, pos.y, pos.z, (Int)w->getStatus(),
 					w->getAttackRange(u), w->getName().str());
-			if (m_firing && w->getStatus() == READY_TO_FIRE) {
+			// AN AIRCRAFT'S MISSILES ONE A CLICK (the owner, 4/12/2026: the Raptor's four went at once - its 150 ms between
+			// them): a click fires one (kept until the weapon is ready), held - one each kMissileHoldSeconds. A gun (no clip),
+			// a big clip (a bomber's carpet, a gun's belt), the pods (F) and the RTS view's own attacks as the game has them.
+			const Bool oneByOne = m_firing && !pods && flies(u) && !gxIsBomber(u) && w->getClipSize() > 0 && w->getClipSize() <= 16;
+			const Bool missileDue = !oneByOne || m_shotQueued ||
+				frame >= m_lastMissileFrame + (UnsignedInt)(kMissileHoldSeconds * LOGICFRAMES_PER_SECOND);
+			if (trigger && missileDue && w->getStatus() == READY_TO_FIRE) {
+				if (oneByOne) { m_shotQueued = FALSE; m_lastMissileFrame = frame; }
 				// NO LIMIT OF REACH in the unit's view: at the unit under the sight however far, else at the point along the aim
 				const Real dx = aim.x - pos.x, dy = aim.y - pos.y, dist = sqrtf(dx * dx + dy * dy);
 				ObjectID shotID = INVALID_ID;
@@ -991,6 +1099,13 @@ void GXUnitView::update()
 				}
 				// the owner (28/11/2026): an aircraft's rockets as much faster as it flies (Shift + wheel) - a MiG at 4x
 				// outran its own rockets. A rocket that flies by a locomotor (a missile); a shell's flight is its weapon's own
+				// the owner (29/11/2026): no limit of reach - a rocket's fuel lasts 30 s, so it flies to where it was aimed (a
+				// Comanche's burned 1 s and fell short); one locked on follows its target all that time
+				Object *fired = shotID != INVALID_ID ? TheGameLogic->findObjectByID(shotID) : nullptr;
+				for (BehaviorModule **m = fired != nullptr ? fired->getBehaviorModules() : nullptr; m != nullptr && *m != nullptr; ++m) {
+					ProjectileUpdateInterface *pui = (*m)->getProjectileUpdateInterface();
+					if (pui != nullptr) { pui->gxProjectileFuelFor(30 * LOGICFRAMES_PER_SECOND); break; }
+				}
 				Object *shotObj = shotID != INVALID_ID && m_speedScale > 1.0f && flies(u) ? TheGameLogic->findObjectByID(shotID) : nullptr;
 				if (shotObj != nullptr && shotObj->getAIUpdateInterface() != nullptr)
 					shotObj->getAIUpdateInterface()->getLocomotorSet().gxSetSpeedScale(m_speedScale);
@@ -1089,12 +1204,19 @@ void GXUnitView::update()
 	}
 	const Real ahead = (Real)((keys & 1) ? 1 : 0) - (Real)((keys & 2) ? 1 : 0);
 	const Real side = (Real)((keys & 4) ? 1 : 0) - (Real)((keys & 8) ? 1 : 0);
+	// A HELICOPTER (the owner, 29/11/2026: Shift + wheel did nothing on the Comanche): its goal was 15 m ahead, so it was
+	// always braking for it at whatever speed. Flying, the goal is 1.5 s of its (scaled) flight ahead and it does not slow
+	// for it; let go, it brakes to a hover as before
+	Locomotor *hloco = ai->getCurLocomotor();
+	const Bool hover = airborne && hloco != nullptr;
 	if (ahead == 0.0f && side == 0.0f) {
 		if (m_moving) ai->aiIdle(CMD_FROM_PLAYER);
+		if (hover) hloco->setNoSlowDownAsApproachingDest(FALSE);
 		m_moving = FALSE;
 		m_moveKeys = keys;
 		return;
 	}
+	if (hover) hloco->setNoSlowDownAsApproachingDest(TRUE);
 	// a goal a few lengths ahead, renewed as the unit nears it, the view turns or the keys change
 	if (!m_moving || keys != m_moveKeys || frame - m_lastMoveOrder >= 8) {
 		Real dx = cosf(m_yaw) * ahead - sinf(m_yaw) * side;
@@ -1102,7 +1224,12 @@ void GXUnitView::update()
 		const Real len = sqrtf(dx * dx + dy * dy);
 		dx /= len;
 		dy /= len;
-		const Real reach = radius * 3.0f > 60.0f ? radius * 3.0f : 60.0f;
+		Real reach = radius * 3.0f > 60.0f ? radius * 3.0f : 60.0f;
+		if (hover) {
+			// (per logic frame: x the frames of 1.5 s)
+			const Real fly = hloco->getMaxSpeedForCondition(BODY_PRISTINE) * (Real)LOGICFRAMES_PER_SECOND * 1.5f;
+			reach = fly > reach ? fly : reach;
+		}
 		Coord3D goal = pos;
 		goal.x += dx * reach;
 		goal.y += dy * reach;
@@ -1132,6 +1259,7 @@ void GXUnitView::drawHud()
 	dt = dt < 0.0f ? 0.0f : dt > 0.1f ? 0.1f : dt;
 	const Int sw = TheDisplay->getWidth(), sh = TheDisplay->getHeight();
 	Object *u = unit();
+	m_muzzleValid = FALSE;
 	// THE WEAPON (an infantryman's first person): its side's rifle low on the right, swaying with the walk, kicked back by
 	// each shot, its muzzle flashing
 	const Bool scoped = m_mode == FIRST && m_zoom && scopeView(u);
@@ -1153,6 +1281,13 @@ void GXUnitView::drawHud()
 			const Real x0 = a->cropX * scale + dx, y0 = top + a->cropY * scale + dy;
 			const Real w = a->w * scale, h = a->h * scale;
 			TheDisplay->drawImage(a->image, (Int)x0, (Int)y0, (Int)(x0 + w), (Int)(y0 + h));
+			// where the shots' tracers start (fireFX): the muzzle as drawn now, without this shot's own kick
+			{
+				const Real mx = a->muzzleX * scale + dx - recoil * 10.0f, my = top + a->muzzleY * scale + dy - recoil * 18.0f;
+				m_muzzleNX = 2.0f * mx / (Real)sw - 1.0f;
+				m_muzzleNY = 1.0f - 2.0f * my / (Real)sh;
+				m_muzzleValid = TRUE;
+			}
 			if (since < 0.06f) {
 				WeaponArt *f = weaponArt("flash");
 				if (f != nullptr) {
@@ -1200,6 +1335,28 @@ void GXUnitView::drawHud()
 			m_hpValue->setText(value);
 			const Int vh = m_hpValue->getFont() != nullptr ? m_hpValue->getFont()->height : 34;
 			m_hpValue->draw(bx + bw + 16, by + bh / 2 - vh / 2, text, 0xFF000000u);
+		}
+		// ITS LEVEL (the owner, 4/12/2026: "it doesn't show the level" - the badge is by the game's health bar, hidden here):
+		// a gold bar of the way to the next level under the health, the level, the experience and what the next one brings
+		GXUnitLevels::Progress lv;
+		if (GXUnitLevels::progress(u, lv)) {
+			const Int ly = by + bh + 6;
+			const Real way = lv.to > lv.from ? (lv.xp - lv.from) / (lv.to - lv.from) : 1.0f;
+			TheDisplay->drawFillRect(bx - 3, ly - 1, bw + 6, 7, 0x90000000u);
+			TheDisplay->drawFillRect(bx, ly, (Int)((Real)bw * (way < 0.0f ? 0.0f : way > 1.0f ? 1.0f : way)), 5, 0xF0FFC830u);
+			if (m_level == nullptr) {
+				m_level = TheDisplayStringManager->newDisplayString();
+				if (m_level != nullptr) m_level->setFont(TheFontLibrary->getFont(AsciiString("Arial"), 18, TRUE));
+			}
+			if (m_level != nullptr) {
+				UnicodeString line;
+				if (lv.level >= lv.top) line.format(L"LEVEL %d  (top)   XP %d", lv.level, (Int)lv.xp);
+				else if (lv.nextRounds > 0)
+					line.format(L"LEVEL %d   XP %d / %d   next: +%d round%s, quicker reload", lv.level, (Int)lv.xp, (Int)lv.to, lv.nextRounds, lv.nextRounds > 1 ? L"s" : L"");
+				else line.format(L"LEVEL %d   XP %d / %d   next: more damage, health, quicker fire", lv.level, (Int)lv.xp, (Int)lv.to);
+				m_level->setText(line);
+				m_level->draw(bx, ly + 9, 0xFFFFD050u, 0xFF000000u);
+			}
 		}
 	}
 	ICoord2D at = TheMouse->getMouseStatus()->pos;
@@ -1275,6 +1432,47 @@ void GXUnitView::drawHud()
 		if (m_ammo != nullptr) m_ammo->setFont(TheFontLibrary->getFont(AsciiString("Arial"), 22, TRUE));
 	}
 	const Weapon *w = u != nullptr ? u->getCurrentWeapon() : nullptr;
+	// AN AIRCRAFT (the owner, 29/11/2026: "I can't even see when the rockets reload"): every weapon of it on a line of its
+	// own - the gun, the missiles, the rocket pods (F) - its rounds, or its reload's seconds and a filling bar
+	if (u != nullptr && flies(u) && TheDisplayStringManager != nullptr && TheFontLibrary != nullptr) {
+		static const wchar_t *const kSlotName[3] = { L"GUN", L"MISSILES", L"ROCKETS [F]" };
+		const UnsignedInt frame = TheGameLogic->getFrame();
+		Int row = 0;
+		for (Int slot = TERTIARY_WEAPON; slot >= PRIMARY_WEAPON; --slot) {
+			const Weapon *sw8 = u->getWeaponInWeaponSlot((WeaponSlotType)slot);
+			if (sw8 == nullptr) continue;
+			if (m_ammoSlot[slot] == nullptr) {
+				m_ammoSlot[slot] = TheDisplayStringManager->newDisplayString();
+				if (m_ammoSlot[slot] == nullptr) continue;
+				m_ammoSlot[slot]->setFont(TheFontLibrary->getFont(AsciiString("Arial"), 18, TRUE));
+			}
+			const Int clip = sw8->getClipSize();
+			Real fill = sw8->getPercentReadyToFire();
+			Bool waiting = sw8->getStatus() == RELOADING_CLIP;
+			UnicodeString text;
+			if (m_reloadAt[slot] != 0 && m_reloadAt[slot] > frame) {
+				const Real left = (Real)(m_reloadAt[slot] - frame) / (Real)LOGICFRAMES_PER_SECOND;
+				text.format(L"%s  RELOAD %.1f s", kSlotName[slot], left);
+				fill = 1.0f - left / kAirReloadSeconds;
+				waiting = TRUE;
+			} else if (waiting) {
+				text.format(L"%s  RELOADING", kSlotName[slot]);
+			} else if (clip > 0) {
+				text.format(L"%s  %d / %d", kSlotName[slot], (Int)sw8->getRemainingAmmo(), clip);
+			} else {
+				text.format(L"%s  %s", kSlotName[slot], sw8->getStatus() == READY_TO_FIRE ? L"READY" : L"...");
+			}
+			m_ammoSlot[slot]->setText(text);
+			const Int bx = sw - 260, by = (m_barHidden ? sh - 50 : sh - 240) - row * 40;
+			const Bool current = sw8 == w;
+			m_ammoSlot[slot]->draw(bx, by, waiting ? 0xFFFFB040u : current ? 0xFFFFFFFFu : 0xFFB0B0B0u, 0xFF000000u);
+			fill = fill < 0.0f ? 0.0f : fill > 1.0f ? 1.0f : fill;
+			TheDisplay->drawFillRect(bx, by + 24, 230, 5, 0x80000000u);
+			TheDisplay->drawFillRect(bx, by + 24, (Int)(230.0f * fill), 5, waiting ? 0xFFFFB040u : 0xFFE0E0E0u);
+			++row;
+		}
+		w = nullptr;		// (not the single line below)
+	}
 	if (w != nullptr && m_ammo != nullptr) {
 		const Int clip = w->getClipSize();
 		const Bool reloading = w->getStatus() == RELOADING_CLIP;
@@ -1296,8 +1494,8 @@ void GXUnitView::drawHud()
 	}
 	if (m_help != nullptr) {
 		m_help->setText(UnicodeString(m_mode == FIRST
-			? L"FIRST PERSON   WASD move   mouse looks   left button fire   right button zoom   Space / C up / down, Shift + wheel speed (aircraft)   Alt: free cursor   V: back to RTS"
-			: L"THIRD PERSON   WASD move   mouse looks   left button fire   right button zoom   wheel distance   Space / C up / down, Shift + wheel speed (aircraft)   Alt: free cursor   V: first person"));
+			? L"FIRST PERSON   WASD move   mouse looks   left button fire   right button zoom   Space / C up / down, Shift + wheel speed, F rockets (aircraft)   Alt: free cursor   V: back to RTS"
+			: L"THIRD PERSON   WASD move   mouse looks   left button fire   right button zoom   wheel distance   Space / C up / down, Shift + wheel speed, F rockets (aircraft)   Alt: free cursor   V: first person"));
 		m_help->draw(sw / 2 - m_help->getWidth() / 2, 128, 0xFFFFE080u, 0xFF000000u);
 	}
 }

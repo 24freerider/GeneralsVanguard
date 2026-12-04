@@ -167,7 +167,9 @@ static void showSettings()
 		GadgetButtonSetText(s_grid, text);
 	}
 	setToggle(s_mode, L"HUMVEE MODE", vehicle);
-	setToggle(s_layerBuildings, L"BUILDINGS", s_settings.buildings);
+	if (s_layerBuildings != nullptr)
+		GadgetButtonSetText(s_layerBuildings, UnicodeString(s_settings.buildingMode == GXWorldSettings::BUILDINGS_OFF ? L"BUILDINGS: OFF" :
+			s_settings.buildingMode == GXWorldSettings::BUILDINGS_NEAR ? L"BUILDINGS: NEAR" : L"BUILDINGS: WHOLE AREA"));
 	setToggle(s_layerRoads, L"ROADS", s_settings.roads);
 	if (s_layerTrees != nullptr)
 		GadgetButtonSetText(s_layerTrees, UnicodeString(s_settings.treeMode == GXWorldSettings::TREES_OFF ? L"TREES: OFF" :
@@ -323,6 +325,7 @@ static void readSettings()
 {
 	// the toggles change s_settings when pressed (screenSystem); only the sliders are read
 	s_settings.trees = s_settings.treeMode != GXWorldSettings::TREES_OFF;
+	s_settings.buildings = s_settings.buildingMode != GXWorldSettings::BUILDINGS_OFF;
 	if (s_darkSlider) s_settings.darkness = GadgetSliderGetPosition(s_darkSlider);
 	if (s_hazeSlider) s_settings.hazeStrength = GadgetSliderGetPosition(s_hazeSlider);
 	if (s_capSlider) s_settings.zombieCap = GadgetSliderGetPosition(s_capSlider) * kCapStep;
@@ -348,7 +351,11 @@ static void settingsFromEnvironment()
 	if ((v = getenv("ZHE_OVERLAY")) != nullptr)
 		s_settings.debugOverlay = v[0] == '1';
 	if ((v = getenv("ZHE_NOBUILDINGS")) != nullptr && v[0] == '1')
-		s_settings.buildings = FALSE;
+		s_settings.buildingMode = GXWorldSettings::BUILDINGS_OFF;
+	// ZHE_FARBUILDINGS=0: the town only round the camera (no models past it)
+	if ((v = getenv("ZHE_FARBUILDINGS")) != nullptr && v[0] == '0' && s_settings.buildingMode == GXWorldSettings::BUILDINGS_FAR)
+		s_settings.buildingMode = GXWorldSettings::BUILDINGS_NEAR;
+	s_settings.buildings = s_settings.buildingMode != GXWorldSettings::BUILDINGS_OFF;
 	if ((v = getenv("ZHE_NOROADS")) != nullptr && v[0] == '1')
 		s_settings.roads = FALSE;
 	// ZHE_TREES=off|optimized|unlimited
@@ -617,7 +624,11 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				for (Int t = 0; t < TAB_COUNT; ++t)
 					if (control == s_tabs[t])
 						s_tab = t;
-				if (control == s_layerBuildings) s_settings.buildings = !s_settings.buildings;
+				if (control == s_layerBuildings)
+				{
+					s_settings.buildingMode = (s_settings.buildingMode + 1) % 3;
+					s_settings.buildings = s_settings.buildingMode != GXWorldSettings::BUILDINGS_OFF;
+				}
 				else if (control == s_layerRoads) s_settings.roads = !s_settings.roads;
 				else if (control == s_horizon) s_settings.horizon = !s_settings.horizon;
 				else if (control == s_haze) s_settings.haze = !s_settings.haze;
@@ -698,7 +709,8 @@ static void openScreen()
 	GameWindow *p = s_pages[TAB_WORLD];
 	s_grid = CodeGuiRetailButton(p, pad, at(0), w - 2 * pad, row, "GXWorldExplore:Grid", L"AREA",
 		L"Chunks a side of the streamed area (one chunk = 160 m). A bigger area costs memory and shift time.");
-	s_layerBuildings = CodeGuiRetailButton(p, pad, at(1), half, row, "GXWorldExplore:Buildings", L"BUILDINGS");
+	s_layerBuildings = CodeGuiRetailButton(p, pad, at(1), half, row, "GXWorldExplore:Buildings", L"BUILDINGS",
+		L"Near: the town only around the camera. Whole area: past that, out to the area's edge, its buildings stand as models (slower on weak devices).");
 	s_layerRoads = CodeGuiRetailButton(p, col2, at(1), half, row, "GXWorldExplore:Roads", L"ROADS");
 	s_layerTrees = CodeGuiRetailButton(p, pad, at(2), half, row, "GXWorldExplore:Trees", L"TREES",
 		L"Optimized: every tree near the camera, a third of them farther out. Unlimited: every tree and bush of the area (slower).");

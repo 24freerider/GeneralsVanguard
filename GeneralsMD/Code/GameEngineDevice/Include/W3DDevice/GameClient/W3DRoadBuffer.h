@@ -193,6 +193,7 @@ public:
 	Int getStacking() {return m_stackingOrder;}
 	void setStacking(Int order) {m_stackingOrder = order;}
 	Int getUniqueID() {return m_uniqueID;};
+	void gxSetUniqueID(Int id) {m_uniqueID = id;}	///< GeneralsX: a stream graph's stand-in type (no texture, no buffers)
 	DX8VertexBufferClass	*getVB() {return m_vertexRoad;};
 	DX8IndexBufferClass		*getIB() {return m_indexRoad;}
 	Int getNumVertices() {return m_numRoadVertices;}
@@ -241,6 +242,17 @@ public:
 	/// The window slid: every streamed road moves by (dx, dy) as it is, without the rebuild (which may follow later).
 	void translateStreamRoads(Real dx, Real dy);
 	Int getNumRoadSegments() const { return m_numRoads; }
+	/// GeneralsX @feature ZeroHourEarth 04/12/2026: the streamed roads' graph - links, tees, curves, joins: in a city up to
+	/// 150 ms of the game thread, a hitch at every rebuild - made on a worker thread. makeStreamGraph touches nothing of
+	/// the game (the road type ids are copied for it on the game thread: streamTypeIds); adoptStreamGraph, on the game
+	/// thread, takes the graph (and deletes it) and makes the draw data as loadStreamRoads does.
+	void streamTypeIds(std::vector<Int> &ids) const;
+	static W3DRoadBuffer *makeStreamGraph(const W3DRoadStreamSegment *segments, Int count, const std::vector<Int> &typeIds,
+		Int iniMaxRoadSegments);
+	void adoptStreamGraph(W3DRoadBuffer *graph);
+	/// (game thread) a graph's draw data, a part each call, for about budgetMs: TRUE once all is made - the roads drawn
+	/// meanwhile are the old ones (a city's: up to 75 ms at once). `like`: the terrain's buffer (its height map)
+	Bool preloadStreamGraphSome(const W3DRoadBuffer *like, double budgetMs);
 
 protected:
 	RoadType *m_roadTypes;	///<Roads texture
@@ -280,6 +292,12 @@ protected:
 	std::vector<W3DRoadStreamSegment> m_streamSegments;
 	enum { STREAM_ROAD_VERTEX_CAP = 65535 - 4, STREAM_ROAD_INDEX_CAP = 65535 - 4, STREAM_ROAD_SEGMENTS_MAX = 1 << 20 };
 	void buildStreamRoads();
+	void buildStreamGraph();		///< the graph of m_streamSegments in m_roads (no draw data)
+	void finishStreamRoads(Bool preload = true);		///< the draw data of the graph in m_roads
+	Int m_gxPass = 0, m_gxIndex = 0;		///< preloadStreamGraphSome's place
+	Bool m_gxPreloaded = false;
+	struct GraphOnly {};
+	W3DRoadBuffer(const std::vector<Int> &typeIds, Int iniMaxRoadSegments, GraphOnly);	///< makeStreamGraph's: no textures
 	void addStreamSegments();
 	Int roadVertexCap() const;
 	Int roadIndexCap() const;

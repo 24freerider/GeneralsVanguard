@@ -74,6 +74,7 @@
 
 #define SLEEPY_AI
 
+ObjectID g_gxPlayedUnit = INVALID_ID;		// ZeroHourEarth: AIUpdate.h
 
 //-------------------------------------------------------------------------------------------------
 AIUpdateModuleData::AIUpdateModuleData()
@@ -921,6 +922,8 @@ void AIUpdateInterface::chooseGoodLocomotorFromCurrentSet()
 //----------------------------------------------------------------------------------------------------------
 Object* AIUpdateInterface::checkForCrateToPickup()
 {
+	if (m_crateCreated != INVALID_ID && getObject()->getID() == g_gxPlayedUnit)		// ZeroHourEarth: played - the player's call
+		m_crateCreated = INVALID_ID;
 	if (m_crateCreated != INVALID_ID)
 	{
 		// GeneralsX: Look the crate up BEFORE clearing its ID. EA cleared it first, so the lookup
@@ -5014,6 +5017,10 @@ Object* AIUpdateInterface::getNextMoodTarget( Bool calledByAI, Bool calledDuring
 
 	// if we're dead, we can't attack
 	if (obj->isEffectivelyDead())
+		return nullptr;
+
+	// ZeroHourEarth: the unit the player plays picks no target of its own (AIUpdate.h, g_gxPlayedUnit)
+	if (obj->getID() == g_gxPlayedUnit)
 		return nullptr;
 
 	if (obj->testStatus(OBJECT_STATUS_IS_USING_ABILITY)) {

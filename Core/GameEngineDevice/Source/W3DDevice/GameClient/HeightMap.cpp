@@ -46,6 +46,7 @@
 //         Includes
 //-----------------------------------------------------------------------------
 #include "GameClient/GXGfxProbe.h"	// [GXGFXF]
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 #include "W3DDevice/GameClient/HeightMap.h"
 
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
@@ -2213,6 +2214,7 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
 
 void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::TERRAIN);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	//USE_PERF_TIMER(Terrain_Render)
 
 	Int i,j,devicePasses;

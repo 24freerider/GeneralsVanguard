@@ -36,7 +36,11 @@
 
 class Object;
 
-class ExperienceTracker : public MemoryPoolObject, public Snapshot
+/// GeneralsX @feature ZeroHourEarth 4/12/2026: called after an object's experience changed while a world streams
+/// (GXUnitLevels: the levels 1..10); nullptr: none
+extern void (*g_gxExperienceChanged)( Object *obj );
+
+class ExperienceTracker: public MemoryPoolObject, public Snapshot
 {
 	MEMORY_POOL_GLUE_WITH_USERLOOKUP_CREATE(ExperienceTracker, "ExperienceTrackerPool" )
 public:

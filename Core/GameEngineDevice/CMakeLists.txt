@@ -209,6 +209,8 @@ set(GAMEENGINEDEVICE_SRC
     Source/W3DDevice/GameClient/GXConquestMap.cpp
     Include/W3DDevice/GameClient/GXFrontLine.h
     Source/W3DDevice/GameClient/GXFrontLine.cpp
+    Include/W3DDevice/GameClient/GXUnitLevels.h
+    Source/W3DDevice/GameClient/GXUnitLevels.cpp
     Include/W3DDevice/GameClient/GXUnitView.h
     Source/W3DDevice/GameClient/GXUnitView.cpp
     Include/W3DDevice/GameClient/GXHorizon.h
@@ -356,7 +358,9 @@ if(SAGE_USE_OPENAL)
         Include/OpenALAudioDevice/AudioDecoder.h
         Include/OpenALAudioDevice/OpenALAudioManager.h
         Include/OpenALAudioDevice/OpenALAudioStream.h
+        Include/OpenALAudioDevice/GXAltitudeAmbience.h
         Source/OpenALAudioDevice/AudioDecoder.cpp
+        Source/OpenALAudioDevice/GXAltitudeAmbience.cpp
         Source/OpenALAudioDevice/OpenALAudioManager.cpp
         Source/OpenALAudioDevice/OpenALAudioStream.cpp
         Source/OpenALAudioDevice/OpenALAudioCache.cpp

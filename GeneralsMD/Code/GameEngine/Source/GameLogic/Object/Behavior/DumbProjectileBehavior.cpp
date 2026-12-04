@@ -129,6 +129,18 @@ DumbProjectileBehavior::~DumbProjectileBehavior()
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 4/12/2026: the ground moved under the shell - its path moves with it
+void DumbProjectileBehavior::gxShiftWorld( Real dx, Real dy )
+{
+	for (size_t i = 0; i < m_flightPath.size(); ++i) {
+		m_flightPath[i].x -= dx;
+		m_flightPath[i].y -= dy;
+	}
+	m_flightPathStart.x -= dx; m_flightPathStart.y -= dy;
+	m_flightPathEnd.x -= dx; m_flightPathEnd.y -= dy;
+}
+
+//-------------------------------------------------------------------------------------------------
 inline Bool within(Real min, Real val, Real max)
 {
 	return min <= val && val <= max;
@@ -377,6 +389,12 @@ void DumbProjectileBehavior::projectileFireAtObjectOrPosition( const Object *vic
 	{
 		m_flightPathSpeed = weaponSpeed;
 	}
+	// GeneralsX @feature ZeroHourEarth 4/12/2026: a tank's shell as a tank's (Weapon.h, g_gxDirectFire): 600 m/s at least
+	if (g_gxDirectFire && d->m_firstHeight <= 20.0f && d->m_secondHeight <= 20.0f && !d->m_tumbleRandomly)
+	{
+		const Real kShellSpeed = 2400.0f / LOGICFRAMES_PER_SECOND;		// world units a frame (4 units a metre)
+		if (m_flightPathSpeed < kShellSpeed) m_flightPathSpeed = kShellSpeed;
+	}
 
  	PhysicsBehavior* physics = projectile->getPhysics();
  	if ( d->m_tumbleRandomly && physics)
@@ -437,6 +455,18 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 	highestInterveningTerrain = max( highestInterveningTerrain, controlPoints[3].z );
 	controlPoints[1].z = highestInterveningTerrain + d->m_firstHeight;
 	controlPoints[2].z = highestInterveningTerrain + d->m_secondHeight;
+	// GeneralsX @feature ZeroHourEarth 4/12/2026 (Weapon.h, g_gxDirectFire): a direct-fire shell flies the straight line to
+	// its target, raised by gravity's drop only (the gun's elevation: the curve's top g t^2 / 8 over the line; a cubic
+	// Bezier's middle reaches 3/4 of its control points' rise) - not over the highest hill between
+	if (g_gxDirectFire && d->m_firstHeight <= 20.0f && d->m_secondHeight <= 20.0f && !d->m_tumbleRandomly && m_flightPathSpeed > 0.0f)
+	{
+		const Real seconds = targetDistance / (m_flightPathSpeed * LOGICFRAMES_PER_SECOND);
+		const Real kGravity = 9.81f * 4.0f;			// world units a second squared
+		const Real rise = kGravity * seconds * seconds / 6.0f;
+		const Real dz = controlPoints[3].z - controlPoints[0].z;
+		controlPoints[1].z = controlPoints[0].z + dz * d->m_firstPercentIndent + rise;
+		controlPoints[2].z = controlPoints[0].z + dz * d->m_secondPercentIndent + rise;
+	}
 
 	// With four control points, we have a curve.  We will decide how many frames we want to take to get to the target,
 	// and fill our vector with those curve points.
@@ -634,6 +664,19 @@ UpdateSleepTime DumbProjectileBehavior::update()
 
 	//Otherwise, continue to force the flight path
 	Coord3D flightStep = m_flightPath[m_currentFlightPathStep];
+	// GeneralsX @feature ZeroHourEarth 4/12/2026 (g_gxDirectFire): the straight shell meets a hill in its way - it bursts on it
+	// (a metre's grace: the muzzle may sit at the ground's level on a slope)
+	if (g_gxDirectFire && m_currentFlightPathStep >= 2 && d->m_firstHeight <= 20.0f && d->m_secondHeight <= 20.0f && !d->m_tumbleRandomly)
+	{
+		const Real ground = TheTerrainLogic->getGroundHeight(flightStep.x, flightStep.y);
+		if (flightStep.z < ground - 4.0f)
+		{
+			flightStep.z = ground;
+			getObject()->setPosition(&flightStep);
+			detonate();
+			return UPDATE_SLEEP_NONE;
+		}
+	}
 
 	if (d->m_orientToFlightPath && (!d->m_tumbleRandomly) )
   {

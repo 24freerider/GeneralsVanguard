@@ -30,6 +30,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "W3DDevice/GameClient/GXHorizon.h"
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 
 #include "WW3D2/dx8wrapper.h"
 #include "WW3D2/dx8fvf.h"
@@ -49,6 +50,7 @@
 #include "GameClient/Image.h"
 #include "GameClient/View.h"
 #include "GameLogic/TerrainLogic.h"		// the clouds' shadows on the window's ground (drawGroundShadows)
+#include "Common/GameAudio.h"						// GXAudioAltitude (audioAltitude)
 #include "W3DDevice/GameClient/W3DWater.h"	// the sky box over the far view (drawFarView)
 #include "d3dx8math.h"
 
@@ -131,7 +133,15 @@ struct Level
 	Int holeKey = -1;													///< level 1: the level 0 grid its hole was cut for
 	Int indices = 0;
 	std::vector<UnsignedInt> colours;					///< the vertices' colours, rows south to north (level 0: the edge band's)
+	std::vector<VertexFormatXYZDUV1> verts;		///< the mesh as built, unburnt (the burns, addBurn, are laid over a copy)
 };
+
+/** THE BURNS (ZeroHourEarth 03/12/2026, the owner: the satellite view showed no trace of the nuke): a crater's blast mark
+on the far levels - their light darkened (the satellite picture with it) and their colour toward soot, its edge ragged.
+Absolute world units, so a window shift leaves them where they are. */
+struct Burn { double ax, ay; Real radius; Real phase[3]; };
+std::vector<Burn> s_burns;
+const Int kMaxBurns = 32;
 
 const Int kIndicesPerPart = 65532;		// a multiple of 3 under the 16-bit index count of a buffer and a draw
 
@@ -530,6 +540,84 @@ void refreshEdgeColour(Level &lv, const std::vector<UnsignedInt> &coverColours)
 	fillEdgeColour(lv);
 }
 
+/** How burnt the ground is at (ax, ay), absolute: black (1) out to three quarters of the mark, to nothing at its ragged
+edge (the owner, 03/12/2026: too faint and soft from above - was 1 to half, gone past the edge); the scorched ring
+(halo) round it, out to 1.4 of the mark; glass in the middle fifth. */
+Real burnAt(double ax, double ay, Real &glass, Real &halo)
+{
+	Real best = 0.0f;
+	glass = 0.0f;
+	halo = 0.0f;
+	for (size_t q = 0; q < s_burns.size(); ++q) {
+		const Burn &bn = s_burns[q];
+		const Real dx = (Real)(ax - bn.ax), dy = (Real)(ay - bn.ay);
+		const Real reach = bn.radius * 1.6f;
+		if (dx > reach || dx < -reach || dy > reach || dy < -reach) continue;
+		const Real d = sqrtf(dx * dx + dy * dy);
+		const Real a = atan2f(dy, dx);
+		const Real edge = bn.radius * (1.0f + 0.10f * sinf(3.0f * a + bn.phase[0]) + 0.06f * sinf(5.0f * a + bn.phase[1]) +
+			0.04f * sinf(9.0f * a + bn.phase[2]));
+		const Real t = d / (edge > 1.0f ? edge : 1.0f);
+		Real b = 0.0f;
+		if (t < 0.75f) b = 1.0f;
+		else if (t < 1.0f) { const Real u = (t - 0.75f) / 0.25f; b = 1.0f - u * u * (3.0f - 2.0f * u); }
+		if (b > best) best = b;
+		if (t > 0.8f && t < 1.4f) { const Real u = t < 1.0f ? (t - 0.8f) / 0.2f : 1.0f - (t - 1.0f) / 0.4f; if (u > halo) halo = u; }
+		if (t < 0.2f) { const Real g = 1.0f - t / 0.2f; if (g > glass) glass = g; }
+	}
+	return best;
+}
+
+/** A level's mesh into its vertex buffer, burnt where the craters are (addBurn); its light and colours (the edge band's
+too) as drawn. Without a crater the mesh as built, untouched. */
+void uploadLevel(Level &lv, Int level)
+{
+	if (lv.vb == nullptr || lv.verts.empty()) return;
+	std::vector<VertexFormatXYZDUV1> burnt;
+	const std::vector<VertexFormatXYZDUV1> *src = &lv.verts;
+	if (!s_burns.empty()) {
+		burnt = lv.verts;
+		const Int n = lv.n, h = (n - 1) / 2;
+		const Real spacing = lv.step * cellUnits();
+		const double x0 = (double)lv.ccx * s_chunkUnits, y0 = (double)lv.ccy * s_chunkUnits;
+		for (Int j = 0; j < n && (size_t)j * n < burnt.size(); ++j) {
+			for (Int i = 0; i < n; ++i) {
+				VertexFormatXYZDUV1 &v = burnt[(size_t)j * n + i];
+				Real glass = 0.0f, halo = 0.0f;
+				const Real b = burnAt(x0 + (i - h) * spacing, y0 + (j - h) * spacing, glass, halo);
+				if (b <= 0.0f && halo <= 0.0f) continue;
+				// the light down to a twentieth (the satellite picture is drawn by it: the ruins barely show), the colour
+				// toward soot, the glass darker; the scorched ring a third darker and toward burnt brown
+				const Real keep = (1.0f - 0.95f * b - 0.03f * glass) * (1.0f - 0.35f * halo * (1.0f - b));
+				const UnsignedInt c = v.diffuse;
+				const UnsignedInt la = (UnsignedInt)((Real)(c >> 24) * (keep > 0.0f ? keep : 0.0f) + 0.5f);
+				const Real hb = halo * 0.6f * (1.0f - b);		// the ring's brown, where the black is not
+				const Real sootR = (28.0f - 8.0f * glass) * b + 92.0f * hb, sootG = (22.0f - 4.0f * glass) * b + 66.0f * hb,
+					sootB = (17.0f - 6.0f * glass) * b + 42.0f * hb;
+				const Real own = 1.0f - b - hb;		// (sootR.. are already weighed by b and hb)
+				const UnsignedInt r = (UnsignedInt)((Real)((c >> 16) & 255) * own + sootR + 0.5f);
+				const UnsignedInt g = (UnsignedInt)((Real)((c >> 8) & 255) * own + sootG + 0.5f);
+				const UnsignedInt bl = (UnsignedInt)((Real)(c & 255) * own + sootB + 0.5f);
+				v.diffuse = (la << 24) | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (bl > 255 ? 255 : bl);
+			}
+		}
+		src = &burnt;
+	}
+	{
+		DX8VertexBufferClass::WriteLockClass lock(lv.vb);
+		VertexFormatXYZDUV1 *v = (VertexFormatXYZDUV1 *)lock.Get_Vertex_Array();
+		if (v != nullptr) memcpy(v, src->data(), src->size() * sizeof(VertexFormatXYZDUV1));
+	}
+	lv.coverColours.resize(src->size());
+	lv.light.resize(src->size());
+	for (size_t k = 0; k < src->size(); ++k) {
+		lv.coverColours[k] = 0xFF000000u | ((*src)[k].diffuse & 0x00FFFFFFu);
+		lv.light[k] = (unsigned char)((*src)[k].diffuse >> 24);
+	}
+	lv.colours = lv.coverColours;
+	if (level == 0) refreshEdgeColour(lv, lv.coverColours);
+}
+
 /** Finished satellite pictures into textures, their whole mip chain (the game thread). */
 void collectSat()
 {
@@ -596,22 +684,10 @@ void collect()
 			Level &lv = s_levels[b->level];
 			releaseLevel(lv);
 			lv.vb = NEW_REF(DX8VertexBufferClass, (DX8_FVF_XYZDUV1, (unsigned short)b->vertices.size(), DX8VertexBufferClass::USAGE_DEFAULT));
-			{
-				DX8VertexBufferClass::WriteLockClass lock(lv.vb);
-				VertexFormatXYZDUV1 *v = (VertexFormatXYZDUV1 *)lock.Get_Vertex_Array();
-				if (v != nullptr) memcpy(v, b->vertices.data(), b->vertices.size() * sizeof(VertexFormatXYZDUV1));
-			}
 			lv.ccx = b->ccx; lv.ccy = b->ccy; lv.step = b->step; lv.n = b->n;
 			lv.ready = TRUE;
-			std::vector<UnsignedInt> cover(b->vertices.size());
-			lv.light.resize(b->vertices.size());
-			for (size_t k = 0; k < b->vertices.size(); ++k) {
-				cover[k] = 0xFF000000u | (b->vertices[k].diffuse & 0x00FFFFFFu);
-				lv.light[k] = (unsigned char)(b->vertices[k].diffuse >> 24);
-			}
-			lv.coverColours = cover;
-			lv.colours = cover;
-			if (b->level == 0) refreshEdgeColour(lv, lv.coverColours);
+			lv.verts.swap(b->vertices);
+			uploadLevel(lv, b->level);		// (the craters burnt in; its light and colours, the edge band's)
 			fprintf(stderr, "[WORLD] horizon level %d: %dx%d every %d cell(s) round chunk %d,%d, built in %.1f ms on the worker\n",
 				b->level, b->n, b->n, b->step, b->ccx, b->ccy, b->ms);
 		}
@@ -724,9 +800,28 @@ void reset()
 		s_levels[l].light.clear();
 		s_levels[l].coverColours.clear();
 		s_levels[l].colours.clear();
+		s_levels[l].verts.clear();
 		s_asked[l] = FALSE;
 	}
+	s_burns.clear();
 	s_edgeColourReady = FALSE;		// the textures stay for the next world
+}
+
+void addBurn(double ax, double ay, Real radius, UnsignedInt seed)
+{
+	if (!(radius > 0.0f)) return;
+	if ((Int)s_burns.size() >= kMaxBurns) s_burns.erase(s_burns.begin());
+	Burn bn;
+	bn.ax = ax; bn.ay = ay; bn.radius = radius;
+	unsigned long long h = (unsigned long long)seed * 0x9E3779B97F4A7C15ULL + 1;
+	for (Int p = 0; p < 3; ++p) {
+		h = h * 6364136223846793005ULL + 1442695040888963407ULL;
+		bn.phase[p] = (Real)((h >> 40) & 0xFFFF) / 65536.0f * 6.2831853f;
+	}
+	s_burns.push_back(bn);
+	for (Int l = 0; l < LEVELS; ++l) {
+		if (s_levels[l].ready) uploadLevel(s_levels[l], l);
+	}
 }
 
 void setWindow(Real chunkUnits, Int cellsPerChunk, Int winCx, Int winCy)
@@ -1042,6 +1137,7 @@ void armFarLand(CameraClass *camera)
 
 void drawArmedFarLand(CameraClass *camera)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::HORIZON);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	if (s_armedFarCamera == nullptr || (camera != nullptr && camera != s_armedFarCamera)) return;
 	CameraClass *cam = s_armedFarCamera;
 	s_armedFarCamera = nullptr;
@@ -1058,6 +1154,7 @@ void drawArmedFarLand(CameraClass *camera)
 
 void drawCloudsAfterScene(CameraClass &camera)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::HORIZON);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	if (s_cloudsDrawnFor == &camera) { s_cloudsDrawnFor = nullptr; return; }
 	drawClouds(camera);
 }
@@ -1215,6 +1312,8 @@ static Real s_windU = 34.0f, s_windV = 13.0f;	// world units a second (9 m/s fro
 static Real s_deckGround = 0.0f;
 static Bool s_deckGroundSet = FALSE;
 static Real s_veil = 0.0f, s_veilH = 0.0f;			// drawClouds -> drawCloudPassage: how much of the eye is in a cloud
+static Real s_audioVeil = 0.0f;									// the same, kept for the sound (audioAltitude; drawCloudPassage)
+static Real s_audioUpm = 4.0f;									// world units a metre, clear skies too (setClouds; audioAltitude)
 static UnsignedInt s_veilRgb = 0x00E6EBF0u;
 static Real s_cloudUpm = 4.0f;		// world units a metre (setClouds)
 static Real s_cloudVis = 1.0f;		// the deck and its shadows: less of them from orbit (drawFarView, THE GLOBE)
@@ -1517,6 +1616,7 @@ static void makeDeck()
 void setClouds(Int cover, const Look &look, Real unitsPerMetre)
 {
 	s_cloudCover = cover < 0 ? 0 : cover > 3 ? 3 : cover;
+	s_audioUpm = unitsPerMetre > 0.0f ? unitsPerMetre : 4.0f;		// (before the clear sky's return: the sound needs it)
 	fprintf(stderr, "[WORLD] clouds: %s\n", s_cloudCover == 0 ? "clear" : s_cloudCover == 1 ? "few" : s_cloudCover == 2 ? "scattered" : "overcast");
 	if (s_cloudCover == 0 || s_cloudsOff) return;
 	const Real upm = unitsPerMetre > 0.0f ? unitsPerMetre : 4.0f;
@@ -1938,6 +2038,7 @@ void drawCloudPassage()
 	// of the deck (drawClouds measured it this frame; taken, so a frame without the deck shows none)
 	const Real veil = s_veil;
 	s_veil = 0.0f;
+	s_audioVeil = s_cloudsOff ? 0.0f : veil;		// (the sound of height: audioAltitude)
 	const Real fade = s_active ? s_farLast : 0.0f;
 	const Real passage = fade > 0.001f && fade < 0.999f ? powf(sinf(fade * 3.14159265f), 0.6f) : 0.0f;
 	const Bool byPassage = passage >= veil;
@@ -2210,6 +2311,26 @@ Real eyeHeightMetres()
 {
 	if (!s_active || s_farLast <= 0.0f) return -1.0f;
 	return s_lastEyeH / (s_cloudUpm > 0.0f ? s_cloudUpm : 4.0f);
+}
+
+// GeneralsX @feature ZeroHourEarth 03/12/2026: the sound of height (GXHorizon.h)
+Bool audioAltitude(GXAudioAltitude *out)
+{
+	if (out == nullptr || TheTacticalView == nullptr) return FALSE;
+	const Real upm = s_audioUpm > 0.0f ? s_audioUpm : 4.0f;
+	Real units;
+	if (s_active && s_farLast > 0.0f && s_lastEyeH > 0.0f) {
+		units = s_lastEyeH;		// the far view's eye: the orbit's over the ceiling
+	} else {
+		const Coord3D cam = TheTacticalView->get3DCameraPosition();
+		const Real ground = TheTerrainLogic != nullptr ? TheTerrainLogic->getGroundHeight(cam.x, cam.y) : 0.0f;
+		units = cam.z - ground;
+	}
+	out->metres = units > 0.0f ? units / upm : 0.0f;
+	out->inCloud = s_audioVeil < 0.0f ? 0.0f : s_audioVeil > 1.0f ? 1.0f : s_audioVeil;
+	out->cover = s_cloudCover;
+	out->unitsPerMetre = upm;
+	return TRUE;
 }
 
 /** Eased toward the wanted height in steps of its logarithm (a notch is the same pace at 2 km and at 2,000). */
@@ -2530,6 +2651,7 @@ void drawFarViewOver(CameraClass &camera, Real amount)
 
 void drawFarView(CameraClass &gameCamera)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::HORIZON);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	// THE GLOBE (28/11/2026): over the ceiling the eye is the orbit's, for this draw alone
 	const Real earthR = s_deckEarthR > 1.0f ? s_deckEarthR : 6371000.0f * s_cloudUpm;
 	// (s_aboveGround holds the orbit too: the game camera's own height is it less the orbit)
@@ -2643,7 +2765,8 @@ static void setPlaneMap(Int stage, const D3DXMATRIX &invView, Real su, Real ou, 
 
 Bool edgeFadeWanted()
 {
-	return s_active && s_edgeColourReady && s_levels[0].ready && s_edgeColour != nullptr;
+	static const Bool s_bandOff = getenv("ZHE_EDGEBAND") != nullptr && getenv("ZHE_EDGEBAND")[0] == '0';	// test aid
+	return !s_bandOff && s_active && s_edgeColourReady && s_levels[0].ready && s_edgeColour != nullptr;
 }
 
 Bool edgeFadeBegin(CameraClass &camera, Real x0, Real y0, Real x1, Real y1, Real &band)

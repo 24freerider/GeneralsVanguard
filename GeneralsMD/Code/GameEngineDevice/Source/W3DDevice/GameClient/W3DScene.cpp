@@ -33,6 +33,7 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <stdlib.h>
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 #if defined(__APPLE__)
 #include <TargetConditionals.h>	// TARGET_OS_IPHONE exists only after this: GX_COLLECTPAR's platform default
 #endif
@@ -1738,6 +1739,7 @@ void RTS3DScene::updatePlayerColorPasses()
 //DECLARE_PERF_TIMER(NonTerrainRender)
 void RTS3DScene::Render(RenderInfoClass & rinfo)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::SCENE);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	//USE_PERF_TIMER(NonTerrainRender)
 	DX8Wrapper::Set_Fog(FogEnabled, FogColor, FogStart, FogEnd);
 

@@ -47,6 +47,7 @@
 //-----------------------------------------------------------------------------
 
 #include "W3DDevice/GameClient/W3DRoadBuffer.h"
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
@@ -3355,7 +3356,21 @@ void W3DRoadBuffer::miter(Int ndx1, Int ndx2)
 	LineSegClass offsetLine2(p1,p2);
 	Vector3 pInt1, pInt2;
 	Real nu; // not used.
-	if (offsetLine1.Find_Intersection(offsetLine2, &pInt1, &nu, &pInt2, &nu) ) {
+	// GeneralsX @bugfix ZeroHourEarth 04/12/2026 The offset edges meet where their (endless) lines cross: for two pieces
+	// almost in line, or at a sharp corner, that is far off - up to km - and the road's ribbon was pulled out to it, a long
+	// straight strip across the land (the owner's "two points pulled together"; [GXROADS] odd). A crossing more than
+	// kMiterLimit half widths from the joint is not taken: the pieces keep their own square ends there.
+	const Real kMiterLimit = 4.0f;
+	const Vector2 joint = m_roads[ndx1].m_pt1.loc;
+	Real half = m_roads[ndx1].m_widthInTexture * m_roads[ndx1].m_scale / 2.0f;
+	const Real half2 = m_roads[ndx2].m_widthInTexture * m_roads[ndx2].m_scale / 2.0f;
+	if (half2 > half) half = half2;
+	const Real limit2 = (kMiterLimit * half) * (kMiterLimit * half);
+	auto nearJoint = [&](const Vector3 &p) {
+		const Real dx = p.X - joint.X, dy = p.Y - joint.Y;
+		return dx * dx + dy * dy <= limit2;
+	};
+	if (offsetLine1.Find_Intersection(offsetLine2, &pInt1, &nu, &pInt2, &nu) && nearJoint(pInt1)) {
 		m_roads[ndx2].m_pt2.top.X = pInt1.X;
 		m_roads[ndx2].m_pt2.top.Y = pInt1.Y;
 		m_roads[ndx1].m_pt1.top.X = pInt1.X;
@@ -3367,7 +3382,7 @@ void W3DRoadBuffer::miter(Int ndx1, Int ndx2)
 	p1 = Vector3(m_roads[ndx2].m_pt1.bottom.X, m_roads[ndx2].m_pt1.bottom.Y, 0);
 	p2 = Vector3(m_roads[ndx2].m_pt2.bottom.X, m_roads[ndx2].m_pt2.bottom.Y, 0);
 	offsetLine2 = LineSegClass(p1,p2);
-	if (offsetLine1.Find_Intersection(offsetLine2, &pInt1, &nu, &pInt2, &nu) ) {
+	if (offsetLine1.Find_Intersection(offsetLine2, &pInt1, &nu, &pInt2, &nu) && nearJoint(pInt1)) {
 		m_roads[ndx2].m_pt2.bottom.X = pInt1.X;
 		m_roads[ndx2].m_pt2.bottom.Y = pInt1.Y;
 		m_roads[ndx1].m_pt1.bottom.X = pInt1.X;
@@ -3892,6 +3907,12 @@ void W3DRoadBuffer::buildStreamRoads()
 	if (!m_initialized || m_roadTypes == nullptr) {
 		return;
 	}
+	buildStreamGraph();
+	finishStreamRoads();
+}
+
+void W3DRoadBuffer::buildStreamGraph()
+{
 	clearAllRoads();
 	Int want = (Int)m_streamSegments.size()*SEGMENTS_PER_PAIR + 64;
 	if (want < MIN_ROAD_SEGMENTS) {
@@ -3906,12 +3927,172 @@ void W3DRoadBuffer::buildStreamRoads()
 		clearAllRoads();
 		want *= 2;
 	}
-	preloadRoadsInVertexAndIndexBuffers();
+}
+
+W3DRoadBuffer::W3DRoadBuffer(const std::vector<Int> &typeIds, Int iniMaxRoadSegments, GraphOnly) :
+	m_roadTypes(nullptr),
+	m_roads(nullptr),
+	m_numRoads(0),
+	m_initialized(false),
+	m_map(nullptr),
+	m_lightsIterator(nullptr),
+	m_curUniqueID(0),
+	m_curRoadType(0),
+#ifdef LOAD_TEST_ASSETS
+	m_maxUID(0),
+	m_curOpenRoad(0),
+#endif
+	m_maxRoadSegments(0),
+	m_maxRoadVertex(0),
+	m_maxRoadIndex(0),
+	m_maxRoadTypes((Int)typeIds.size()),
+	m_curNumRoadVertices(0),
+	m_curNumRoadIndices(0),
+	m_curVertexCapacity(0),
+	m_curIndexCapacity(0),
+	m_mapRoadPairs(0),
+	m_refusedRoadPairs(0),
+	m_rebuildDropped(0),
+	m_maxRebuildDropped(0),
+	m_iniMaxRoadSegments(iniMaxRoadSegments),
+	m_segmentsFull(false),
+	m_updateBuffers(false),
+	m_build(nullptr)
+{
+	if (m_maxRoadTypes > 0) {
+		m_roadTypes = MSGNEW("RoadBuffer") RoadType[m_maxRoadTypes];
+		for (Int i = 0; i < m_maxRoadTypes; ++i) m_roadTypes[i].gxSetUniqueID(typeIds[i]);
+	}
+}
+
+void W3DRoadBuffer::streamTypeIds(std::vector<Int> &ids) const
+{
+	ids.clear();
+	for (Int i = 0; m_roadTypes != nullptr && i < m_maxRoadTypes; ++i) ids.push_back(m_roadTypes[i].getUniqueID());
+}
+
+W3DRoadBuffer *W3DRoadBuffer::makeStreamGraph(const W3DRoadStreamSegment *segments, Int count, const std::vector<Int> &typeIds,
+	Int iniMaxRoadSegments)
+{
+	W3DRoadBuffer *g = MSGNEW("RoadBuffer") W3DRoadBuffer(typeIds, iniMaxRoadSegments, GraphOnly());
+	if (segments != nullptr && count > 0) g->m_streamSegments.assign(segments, segments + count);
+	if (g->m_streamSegments.empty()) {
+		W3DRoadStreamSegment none = { 0, 0, 0, 0, nullptr };	// "streaming, no roads": still not the map's own
+		g->m_streamSegments.push_back(none);
+	}
+	g->buildStreamGraph();
+	return g;
+}
+
+void W3DRoadBuffer::adoptStreamGraph(W3DRoadBuffer *g)
+{
+	if (g == nullptr) return;
+	if (!m_initialized || m_roadTypes == nullptr) {
+		delete g;
+		return;
+	}
+	clearAllRoads();
+	m_streamSegments.swap(g->m_streamSegments);		// kept: a device reset builds them again (loadRoads)
+	RoadSegment *roads = m_roads;
+	m_roads = g->m_roads;
+	g->m_roads = roads;										// the old array goes with the graph
+	const Int maxSegments = m_maxRoadSegments;
+	m_maxRoadSegments = g->m_maxRoadSegments;
+	g->m_maxRoadSegments = maxSegments;
+	m_numRoads = g->m_numRoads;
+	g->m_numRoads = 0;
+	m_segmentsFull = g->m_segmentsFull;
+	m_mapRoadPairs = g->m_mapRoadPairs;
+	m_refusedRoadPairs = g->m_refusedRoadPairs;
+	// the stacking the build worked out (adjustStacking), by type
+	for (Int i = 0; i < m_maxRoadTypes; ++i) {
+		for (Int j = 0; j < g->m_maxRoadTypes; ++j) {
+			if (g->m_roadTypes[j].getUniqueID() == m_roadTypes[i].getUniqueID()) {
+				m_roadTypes[i].setStacking(g->m_roadTypes[j].getStacking());
+				break;
+			}
+		}
+	}
+	const Bool preloaded = g->m_gxPreloaded;
+	delete g;
+	finishStreamRoads(!preloaded);
+}
+
+Bool W3DRoadBuffer::preloadStreamGraphSome(const W3DRoadBuffer *like, double budgetMs)
+{
+	if (m_gxPreloaded) return true;
+	if (m_map == nullptr && like != nullptr && like->m_map != nullptr) REF_PTR_SET(m_map, like->m_map);
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	Int n = 0;
+	// as preloadRoadsInVertexAndIndexBuffers: the segments, curves, Ys, Hs, tees and joins in turn, then the lighting
+	while (m_gxPass < 7) {
+		if (m_gxIndex >= m_numRoads) {
+			++m_gxPass;
+			m_gxIndex = 0;
+			continue;
+		}
+		RoadSegment *r = &m_roads[m_gxIndex++];
+		switch (m_gxPass) {
+			case 0: if (r->m_type == SEGMENT) preloadRoadSegment(r); break;
+			case 1: if (r->m_type == CURVE) loadCurve(r, r->m_pt1.loc, r->m_pt2.loc, r->m_scale); break;
+			case 2: if (r->m_type == THREE_WAY_Y) loadY(r, r->m_pt1.loc, r->m_pt2.loc, r->m_scale); break;
+			case 3:
+				if (r->m_type == THREE_WAY_H || r->m_type == THREE_WAY_H_FLIP)
+					loadH(r, r->m_pt1.loc, r->m_pt2.loc, r->m_type == THREE_WAY_H_FLIP, r->m_scale);
+				break;
+			case 4: if (r->m_type == TEE || r->m_type == FOUR_WAY) loadTee(r, r->m_pt1.loc, r->m_pt2.loc, r->m_type == FOUR_WAY, r->m_scale); break;
+			case 5: if (r->m_type == ALPHA_JOIN) loadAlphaJoin(r, r->m_pt1.loc, r->m_pt2.loc, r->m_scale); break;
+			default: r->updateSegLighting(); break;
+		}
+		if ((++n & 31) == 0 &&
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs)
+			return false;
+	}
+	m_gxPreloaded = true;
+	return true;
+}
+
+void W3DRoadBuffer::finishStreamRoads(Bool preload)
+{
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	if (preload) preloadRoadsInVertexAndIndexBuffers();
+	else m_updateBuffers = true;
+	const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 	sizeRoadTypeBuffers();
 	m_maxRebuildDropped = 0;
 	m_updateBuffers = true;
-	fprintf(stderr, "[GXROADS] stream pieces=%d segments=%d cap=%d full=%d\n", (Int)m_streamSegments.size(), m_numRoads,
-		m_maxRoadSegments, m_segmentsFull ? 1 : 0);
+	fprintf(stderr, "[GXROADS] stream pieces=%d segments=%d cap=%d full=%d preload_ms=%.1f size_ms=%.1f\n", (Int)m_streamSegments.size(),
+		m_numRoads, m_maxRoadSegments, m_segmentsFull ? 1 : 0, std::chrono::duration<double, std::milli>(t1 - t0).count(),
+		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
+	// GeneralsX @feature ZeroHourEarth 04/12/2026 (the owner: long straight strips across the hills, "two points of a road
+	// pulled together"), with ZHE_ROADCHECK: every built segment - the tees, curves and joins the build adds too - checked once: one longer
+	// than kLong, a vertex far from its own end points, or an index past its own vertices is said ([GXROADS] odd)
+	static Int s_oddSaid = getenv("ZHE_ROADCHECK") != nullptr ? 0 : 40;	// (04/12/2026: a test aid now - it walks every vertex)
+	const Real kLong = 1500.0f;
+	for (Int i = 0; i < m_numRoads && s_oddSaid < 40; ++i) {
+		RoadSegment &r = m_roads[i];
+		const Vector2 d = r.m_pt2.loc - r.m_pt1.loc;
+		const Real len = d.Length();
+		Real offMax = 0.0f;
+		const VertexFormatXYZDUV1 *vb = r.GetVertexData();
+		for (Int v = 0; vb != nullptr && v < r.GetNumVertex(); ++v) {
+			const Real ax = vb[v].x - r.m_pt1.loc.X, ay = vb[v].y - r.m_pt1.loc.Y;
+			const Real bx = vb[v].x - r.m_pt2.loc.X, by = vb[v].y - r.m_pt2.loc.Y;
+			Real e = sqrtf(ax * ax + ay * ay), e2 = sqrtf(bx * bx + by * by);
+			if (e2 < e) e = e2;
+			if (e > offMax) offMax = e;
+		}
+		Int badIndex = 0;
+		const UnsignedShort *ib = r.GetIndexData();
+		for (Int k = 0; ib != nullptr && k < r.GetNumIndex(); ++k) {
+			if (ib[k] >= r.GetNumVertex()) ++badIndex;
+		}
+		if (len > kLong || offMax > len + 8.0f * r.m_scale + 200.0f || badIndex > 0) {
+			++s_oddSaid;
+			fprintf(stderr, "[GXROADS] odd segment %d type=%d corner=%d len=%.0f vertex_off=%.0f bad_index=%d %.0f,%.0f -> %.0f,%.0f scale=%.1f\n",
+				i, r.m_uniqueID, (Int)r.m_type, len, offMax, badIndex, r.m_pt1.loc.X, r.m_pt1.loc.Y, r.m_pt2.loc.X, r.m_pt2.loc.Y, r.m_scale);
+		}
+	}
 }
 
 /** GeneralsX @feature ZeroHourEarth The streamed pieces as addMapObjects' first pass reads a map's road point pairs. */
@@ -4100,6 +4281,7 @@ void W3DRoadBuffer::updateCenter()
 void W3DRoadBuffer::drawRoads(CameraClass * camera, TextureClass *cloudTexture, TextureClass *noiseTexture, Bool wireframe,
 															Int minX, Int maxX, Int minY, Int maxY, RefRenderObjListIterator *pDynamicLightsIterator)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::ROADS);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	IRegion2D bounds;
 	bounds.lo.x = minX*MAP_XY_FACTOR;
 	bounds.hi.x = maxX*MAP_XY_FACTOR;

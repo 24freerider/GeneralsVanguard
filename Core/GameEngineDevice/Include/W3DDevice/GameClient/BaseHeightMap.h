@@ -152,6 +152,10 @@ public:
 	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed window's roads (W3DRoadBuffer::loadStreamRoads);
 	/// count < 0 = World Exploration ended, back to the map's own roads. Returns the road pieces now in the buffer.
 	Int streamSetRoads(const W3DRoadStreamSegment *segments, Int count);
+	/// 04/12/2026: the road worker's graph (W3DRoadBuffer::makeStreamGraph) taken in, and the road type ids it is made with
+	Int streamAdoptRoads(W3DRoadBuffer *graph);
+	void streamRoadTypeIds(std::vector<Int> &ids);
+	Bool streamPreloadRoads(W3DRoadBuffer *graph, double budgetMs);	///< its draw data a part at a time: TRUE when made
 	void streamTranslateRoads(Real dx, Real dy);	///< the window slid: move the drawn roads with it
 	/// The streamed window's bridges: every bridge of the map is replaced by these (deck end points, Roads.ini bridge
 	/// names). Each is a real game bridge - model, GenericBridge object and pathfinder layer. Returns how many stand.

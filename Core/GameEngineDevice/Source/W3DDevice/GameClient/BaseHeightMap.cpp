@@ -325,6 +325,18 @@ void BaseHeightMapRenderObjClass::gxMakeBlastTexture()
 				const Real fleck = gxBlastNoise(dx * 40.0f + 9.0f, dy * 40.0f + 9.0f, 2, 53);
 				if (r < edge * 0.7f && fleck > 0.8f) { cR += 40.0f; cG += 40.0f; cB += 42.0f; }
 				cR *= 0.8f + 0.4f * mottle; cG *= 0.8f + 0.4f * mottle; cB *= 0.8f + 0.4f * mottle;
+				// ZeroHourEarth 03/12/2026: the fused middle - the sand melted to a dark olive glass (as at Trinity), smooth
+				// where the soot around it is mottled, with pale glints where the glass caught and cracked
+				const Real glassR = edge * 0.38f;
+				if (r < glassR) {
+					const Real g = 1.0f - (r / glassR) * (r / glassR);		// 1 in the middle, 0 at the glass's edge
+					const Real sheen = gxBlastNoise(dx * 14.0f + 21.0f, dy * 14.0f + 21.0f, 3, 71);
+					const Real gR = 14.0f + 16.0f * sheen, gG = 19.0f + 20.0f * sheen, gB = 11.0f + 10.0f * sheen;
+					cR += (gR - cR) * g; cG += (gG - cG) * g; cB += (gB - cB) * g;
+					const Real glint = gxBlastNoise(dx * 70.0f + 5.0f, dy * 70.0f + 5.0f, 2, 89);
+					if (glint > 0.82f) { const Real k = (glint - 0.82f) / 0.18f * g; cR += 55.0f * k; cG += 62.0f * k; cB += 48.0f * k; }
+					alpha = alpha + (1.0f - alpha) * g;
+				}
 				const Color c = GameMakeColor((Int)cR, (Int)cG, (Int)cB, (Int)(alpha * 255.0f));
 				surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(desc.Format, c), bpp, bits, pitch);
 			}
@@ -2408,7 +2420,22 @@ void BaseHeightMapRenderObjClass::updateScorches()
 					curVb->v1 = v;
 					curVb->x = X;
 					curVb->y = Y;
-					curVb->z = lift + ((float)getClipHeight(i+m_map->getBorderSizeInline(),j+m_map->getBorderSizeInline())*m_map->getHeightScale());
+					// ZeroHourEarth 03/12/2026: the highest ground within half a cell, not the ground at the point - a
+					// coarse grid's edge cut under the bumps between its points, and grass showed through the mark
+					// in patches. (Strided past 8 ground cells a side: <= ~100 samples a point, only on a rebuild.)
+					Int hMax = getClipHeight(i+m_map->getBorderSizeInline(),j+m_map->getBorderSizeInline());
+					if (s > 1) {
+						const Int half = s / 2 + 1, st = s > 8 ? s / 4 : 1;
+						const Int x0 = i - half < minX ? minX : i - half, x1 = i + half > maxX - 1 ? maxX - 1 : i + half;
+						const Int y0 = j - half < minY ? minY : j - half, y1 = j + half > maxY - 1 ? maxY - 1 : j + half;
+						for (Int sy = y0; sy <= y1; sy += st) {
+							for (Int sx = x0; sx <= x1; sx += st) {
+								const Int h = getClipHeight(sx+m_map->getBorderSizeInline(),sy+m_map->getBorderSizeInline());
+								if (h > hMax) hMax = h;
+							}
+						}
+					}
+					curVb->z = lift + ((float)hMax*m_map->getHeightScale());
 					curVb++;
 					m_curNumScorchVertices++;
 				}
@@ -3352,6 +3379,27 @@ Int BaseHeightMapRenderObjClass::streamSetRoads(const W3DRoadStreamSegment *segm
 	}
 	m_roadBuffer->loadStreamRoads(segments, count);
 	return m_roadBuffer->getNumRoadSegments();
+}
+
+Int BaseHeightMapRenderObjClass::streamAdoptRoads(W3DRoadBuffer *graph)
+{
+	if (m_roadBuffer == nullptr) {
+		delete graph;
+		return 0;
+	}
+	m_roadBuffer->adoptStreamGraph(graph);
+	return m_roadBuffer->getNumRoadSegments();
+}
+
+Bool BaseHeightMapRenderObjClass::streamPreloadRoads(W3DRoadBuffer *graph, double budgetMs)
+{
+	return graph == nullptr || graph->preloadStreamGraphSome(m_roadBuffer, budgetMs);
+}
+
+void BaseHeightMapRenderObjClass::streamRoadTypeIds(std::vector<Int> &ids)
+{
+	ids.clear();
+	if (m_roadBuffer != nullptr) m_roadBuffer->streamTypeIds(ids);
 }
 
 void BaseHeightMapRenderObjClass::streamTranslateRoads(Real dx, Real dy)

@@ -31,6 +31,7 @@
 #include "Common/GameType.h"
 #include "GameClient/GXWorldStream.h"
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -49,8 +50,10 @@ public:
 	virtual Bool frontSettled() const = 0;
 	/// where the roads cross the segment a-b: x, y, the road's heading, its rank (0 asphalt, 1 cobbles, 2 gravel); along a-b
 	virtual Int frontRoadsAcross(const Coord3D &a, const Coord3D &b, Real *out, Int max) const = 0;
-	/// the window's side (window units)
+	/// the battlefield's side (window units): the window less the real world round it
 	virtual Real frontWindowSize() const = 0;
+	/// where the battlefield starts in the window, on x and y alike (window units; 0: the battlefield is the window)
+	virtual Real frontPlayOrigin() const = 0;
 	/// what stands within radius of c: trees, buildings, props 1 each, a road 4, water 100 (0: an open field)
 	virtual Int frontClutter(const Coord3D &c, Real radius) const = 0;
 	/// a compound's pad levelled and laid with `padClass` (a ground class), an earth berm `berm` high round it (0: none;
@@ -73,6 +76,9 @@ public:
 	void update();								///< every logic frame
 	void drawHud(Bool debugOverlay);
 	Bool active() const { return m_active; }
+	/// a hit that took health off victim (Weapon.h g_gxOnDamaged): one of the FrontLine's units hit from beyond its reach
+	/// goes for whoever did it, with the nearest two or three of its line
+	void onDamaged(Object *victim, Object *damager);
 
 private:
 	enum { USA = 0, GLA = 1, SIDES = 2 };
@@ -113,6 +119,7 @@ private:
 		ObjectID unit = INVALID_ID;
 		UnsignedInt orderedAt = 0;
 		Int assault = -1;							///< its unit is in this assault (Assault::id): the commander leaves it be
+		UnsignedInt reactUntil = 0;		///< its unit goes for who hit it from afar (onDamaged): the commander leaves it be till then
 	};
 	/// AN ASSAULT (28/11/2026, the owner: smaller attacks, spread out - not the whole line waiting, then all at once): a
 	/// group of a sector's units (or a probe of its light ones) at the enemy's line across from it; back when bled out
@@ -160,7 +167,8 @@ private:
 	Real m_halfWidth = 4000.0f;					///< the lines' half width
 	Real m_lineDist = 2800.0f;					///< a line's start from the objective (by the window's size)
 	Real m_hqDist = 8800.0f;						///< an HQ's distance from the objective (by the window's size)
-	Real m_window = 0.0f;
+	Real m_window = 0.0f;							///< the battlefield's side
+	Real m_origin = 0.0f;							///< its lower corner in the window (x and y; the real world round it)
 	Side m_sides[SIDES];
 	std::vector<Assault> m_assaults;
 	Int m_nextAssaultId = 1;
@@ -179,6 +187,7 @@ private:
 	};
 	std::vector<Project> m_projects;
 	std::vector<ObjectID> m_workers;		///< the GLA's builders (idle ones take the next project)
+	std::map<ObjectID, UnsignedInt> m_reactedAt;	///< onDamaged: a unit's last answer to a hit from afar (once in 6 s)
 	Int m_projectsDone = 0, m_projectsStarted = 0;
 	UnsignedInt m_nextProject = 0;
 	void expand();									///< every command: the GLA's projects on, a new one when due
@@ -199,6 +208,7 @@ private:
 	void notice(const UnicodeString &text, Int seconds);
 	Player *sidePlayer(Int side) const;
 	Bool inside(const Coord3D &p, Real margin) const;
+	void leash();											///< aircraft far over the real world round the battlefield: sent back
 	Coord3D along(Int side, Real dist, Real across) const;	///< the objective + dir * dist + the right * across
 	Coord3D right(Int side) const;
 	Real facing(Int side) const;				///< towards the enemy

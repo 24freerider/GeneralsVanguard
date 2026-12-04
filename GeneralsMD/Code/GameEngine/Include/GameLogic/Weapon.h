@@ -720,7 +720,11 @@ public:
 	DeathType getDeathType() const { return m_template->getDeathType(); }
 	Real getContinueAttackRange() const { return m_template->getContinueAttackRange(); }
 	Bool isShowsAmmoPips() const { return m_template->isShowsAmmoPips(); }
-	Int getClipSize() const { return m_template->getClipSize(); }
+	// GeneralsX @feature ZeroHourEarth 4/12/2026: plus the level's extra rounds (g_gxWeaponClipExtra; 0 outside a world)
+	Int getClipSize() const { const Int c = m_template->getClipSize(); return c > 0 ? c + m_gxClipExtra : c; }
+	void gxSetClipExtra(Int n) { m_gxClipExtra = n > 0 ? n : 0; }
+	/// the rounds a level up adds, into a clip being used now (an empty one waits for its reload, which fills it)
+	void gxAddRounds(Int n) { const Int clip = getClipSize(); if (n > 0 && clip > 0 && m_ammoInClip > 0 && m_ammoInClip < (UnsignedInt)clip) { m_ammoInClip += n; if (m_ammoInClip > (UnsignedInt)clip) m_ammoInClip = clip; } }
 	// Contact weapons (like car bombs) need to basically collide with their target.
 	Bool isContactWeapon() const { return m_template->isContactWeapon(); }
 
@@ -806,6 +810,7 @@ private:
 	WeaponSlotType						m_wslot;										///< are we primary, secondary, etc. weapon? (used for projectile placement on reload)
 	mutable WeaponStatus			m_status;										///< weapon status
 	UnsignedInt								m_ammoInClip;								///< how many shots left in current clip
+	Int												m_gxClipExtra = 0;						///< GeneralsX @feature ZeroHourEarth: the level's extra rounds (getClipSize)
 	UnsignedInt								m_whenWeCanFireAgain;				///< the first frame the weapon can fire again
 	UnsignedInt								m_whenPreAttackFinished;		///< the frame the pre attack will complete.
 	UnsignedInt								m_whenLastReloadStarted;		///< the frame the current reload/between-shots began. (only valid if status is RELOADING_CLIP or BETWEEN_FIRING_SHOTS)
@@ -914,3 +919,29 @@ extern WeaponStore *TheWeaponStore;
 // skirmish never does) a vehicle's armour-piercing shell bursts: the men within ~1.5 m of it die, those within ~5.5 m are
 // hurt (allies of the firer spared). FALSE: the game's own rules.
 extern Bool g_gxShellBlast;
+
+// ZeroHourEarth 4/12/2026, the owner: "tanks should shoot as in World of Tanks, not lob it like a parachute". The game's
+// direct-fire shells (DumbProjectileBehavior, both heights 20 or less: the tank guns, not the artillery) arced 2.5 m over
+// the HIGHEST ground between gun and target - over a real hill, a lob - at 75..100 m/s. While a world is streamed: straight
+// at the target at 600 m/s or more, with gravity's drop, and a hill in the way takes the shell. FALSE: the game's own.
+extern Bool g_gxDirectFire;
+// ZeroHourEarth 4/12/2026: a missile that hits the ground bursts there (MissileAIUpdate). The game let one that met the
+// ground far from and above its aim point go on ("somewhere else"): the unit view's missiles, aimed far over a hill, sank
+// into it. FALSE: the game's own rule.
+extern Bool g_gxGroundDetonates;
+
+/// GeneralsX @feature ZeroHourEarth 4/12/2026: the levels (GXUnitLevels) - the last word on a weapon's bonus (after the
+/// game's own), and the extra rounds its clip holds at its owner's level; nullptr: none
+extern void (*g_gxWeaponLevelBonus)( const Object *source, const WeaponTemplate *tmpl, WeaponBonus &bonus );
+extern Int (*g_gxWeaponClipExtra)( const Object *source, const WeaponTemplate *tmpl );
+
+// ZeroHourEarth 29/11/2026, the owner: "shot at from afar, a unit should come for me (it stood)". Told of every hit
+// that took health off a living object, and who did it (ActiveBody::attemptDamage). Set by GXWorldStream while a world
+// is streamed (the FrontLine answers it), nullptr otherwise.
+extern void (*g_gxOnDamaged)( Object *victim, Object *damager );
+// ZeroHourEarth 4/12/2026, the owner: "in the first person the bullets do not come out of the gun I see". A weapon's fire
+// FX (its tracer, flash, shells, light) are played by the drawable at its gun's bone - the played infantryman's body is
+// hidden in the first person, and his gun is the picture low on the right. TRUE: the unit view played them itself (from
+// the picture's muzzle); FALSE or nullptr: the game's own. Only what is seen: the shot itself is the game's.
+class FXList;
+extern Bool (*g_gxFireFX)( const Object *source, const FXList *fx, Real speed, const Coord3D *target, Real radius );

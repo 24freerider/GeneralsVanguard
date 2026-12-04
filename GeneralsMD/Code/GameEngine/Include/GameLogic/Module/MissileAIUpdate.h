@@ -97,6 +97,8 @@ public:
 	virtual void setFramesTillCountermeasureDiversionOccurs( UnsignedInt frames ) override; ///< Number of frames till missile diverts to countermeasures.
 	virtual void projectileNowJammed() override;///< We lose our Object target and scatter to the ground
 	virtual void gxProjectileHomeOn( Object *victim ) override;	///< ZeroHourEarth: follow victim (UpdateModule.h)
+	virtual void gxProjectileFuelFor( UnsignedInt frames ) override	///< ZeroHourEarth (UpdateModule.h): kept past its ignition
+		{ m_gxFuelFrames = frames; m_fuelExpirationDate = TheGameLogic->getFrame() + frames; }
 
 	virtual Bool processCollision(PhysicsBehavior *physics, Object *other) override; ///< Returns true if the physics collide should apply the force.  Normally not.  jba.
 
@@ -116,6 +118,7 @@ private:
 	ObjectID							m_launcherID;							///< ID of object that launched us (INVALID_ID if not yet launched)
 	ObjectID							m_victimID;								///< ID of object that I am rocketing towards (INVALID_ID if not yet launched)
 	UnsignedInt						m_fuelExpirationDate;			///< how long 'til we run out of fuel
+	UnsignedInt						m_gxFuelFrames = 0;				///< ZeroHourEarth: the played unit's - its fuel from ignition (0: its INI's; not saved)
 	Real									m_noTurnDistLeft;					///< when zero, ok to start turning
 	Real									m_maxAccel;
 	Coord3D								m_originalTargetPos;			///< When firing uphill, we aim high to clear the brow of the hill.  jba.

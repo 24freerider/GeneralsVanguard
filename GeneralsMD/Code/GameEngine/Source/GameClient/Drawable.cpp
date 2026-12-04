@@ -2452,6 +2452,19 @@ void Drawable::calcPhysicsXformHoverOrWings( const Locomotor *locomotor, Physics
 	info.m_totalPitch = m_locoInfo->m_pitch + m_locoInfo->m_accelerationPitch;
 	info.m_totalRoll = m_locoInfo->m_roll + m_locoInfo->m_accelerationRoll;
 
+	// ZeroHourEarth 03/12/2026 (the owner: the played helicopter turned upside down in a turn): the pitch and roll from
+	// speed (below) have no limit - retail aircraft were slow enough. The played unit flies up to 4x its speed (Shift +
+	// wheel) and does not brake, so a WASD turn gave it a lateral speed that rolled it past 90 degrees. Only the played
+	// unit is held (skirmish, multiplayer and AI aircraft look as before); this is drawing only, the logic is untouched
+	const Bool gxHeld = obj->getID() == g_gxPlayedUnit;
+	const Real GX_MAX_PITCH = 25.0f * PI / 180.0f;
+	const Real GX_MAX_ROLL = 35.0f * PI / 180.0f;
+	if (gxHeld)
+	{
+		info.m_totalPitch = info.m_totalPitch > GX_MAX_PITCH ? GX_MAX_PITCH : info.m_totalPitch < -GX_MAX_PITCH ? -GX_MAX_PITCH : info.m_totalPitch;
+		info.m_totalRoll = info.m_totalRoll > GX_MAX_ROLL ? GX_MAX_ROLL : info.m_totalRoll < -GX_MAX_ROLL ? -GX_MAX_ROLL : info.m_totalRoll;
+	}
+
 	if (physics->isMotive())
   {
 		if (Z_VEL_PITCH_COEFF != 0.0f)
@@ -2491,7 +2504,15 @@ void Drawable::calcPhysicsXformHoverOrWings( const Locomotor *locomotor, Physics
 	else if (m_locoInfo->m_accelerationRoll < -ACCEL_PITCH_LIMIT)
 		m_locoInfo->m_accelerationRoll = -ACCEL_PITCH_LIMIT;
 
-
+	// ZeroHourEarth 03/12/2026: the played unit's speed pitch and roll held at the limit too, and their rate stopped
+	// when it pushes outward, so the model rests at the limit instead of shaking against it
+	if (gxHeld)
+	{
+		if (m_locoInfo->m_pitch > GX_MAX_PITCH) { m_locoInfo->m_pitch = GX_MAX_PITCH; if (m_locoInfo->m_pitchRate > 0.0f) m_locoInfo->m_pitchRate = 0.0f; }
+		else if (m_locoInfo->m_pitch < -GX_MAX_PITCH) { m_locoInfo->m_pitch = -GX_MAX_PITCH; if (m_locoInfo->m_pitchRate < 0.0f) m_locoInfo->m_pitchRate = 0.0f; }
+		if (m_locoInfo->m_roll > GX_MAX_ROLL) { m_locoInfo->m_roll = GX_MAX_ROLL; if (m_locoInfo->m_rollRate > 0.0f) m_locoInfo->m_rollRate = 0.0f; }
+		else if (m_locoInfo->m_roll < -GX_MAX_ROLL) { m_locoInfo->m_roll = -GX_MAX_ROLL; if (m_locoInfo->m_rollRate < 0.0f) m_locoInfo->m_rollRate = 0.0f; }
+	}
 
 	const Real RUDDER_CORRECTION_DEGREE   = locomotor->getRudderCorrectionDegree();
 	const Real RUDDER_CORRECTION_RATE     = locomotor->getRudderCorrectionRate();
@@ -4752,6 +4773,8 @@ void Drawable::drawCaption( const IRegion2D *healthBarRegion )
 // ------------------------------------------------------------------------------------------------
 /** Draw any veterency markers that should be displayed */
 // ------------------------------------------------------------------------------------------------
+Bool (*g_gxLevelBadge)( const Object *obj, Int left, Int top, Int height ) = nullptr;	///< GeneralsX @feature ZeroHourEarth (Drawable.h)
+
 void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
 {
 	// get object from drawable
@@ -4777,7 +4800,7 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
 		if (vetVariant >= 0 && level >= 1 && level <= 3)
 			image = s_veterancyHD[vetVariant][level];
 	}
-	if (!image)
+	if (!image && g_gxLevelBadge == nullptr)	// GeneralsX @feature ZeroHourEarth: a level between the ranks has no chevron
 		return;
 
 	Real scale = 1.3f/CLAMP_ICON_ZOOM_FACTOR( TheTacticalView->getRetailReferenceZoom() );
@@ -4788,8 +4811,8 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
 #endif
 
 
-	Real vetBoxWidth  = image->getImageWidth()*objScale;
-	Real vetBoxHeight = image->getImageHeight()*objScale;
+	Real vetBoxWidth  = image ? image->getImageWidth()*objScale : 0.0f;
+	Real vetBoxHeight = image ? image->getImageHeight()*objScale : 0.0f;
 
 	//
 	// take the center position of the object, go down to it's bottom extent, and project
@@ -4831,8 +4854,12 @@ void Drawable::drawVeterancy( const IRegion2D *healthBarRegion )
 	}
 
 	// draw the image
-	TheDisplay->drawImage(image, vetLeft, vetTop, vetLeft + vetBoxWidth, vetTop + vetBoxHeight);
+	if (image)
+		TheDisplay->drawImage(image, vetLeft, vetTop, vetLeft + vetBoxWidth, vetTop + vetBoxHeight);
 
+	// GeneralsX @feature ZeroHourEarth: the level ("Lv 7") right of the chevron (GXUnitLevels)
+	if (g_gxLevelBadge)
+		g_gxLevelBadge( obj, vetLeft + (Int)vetBoxWidth, vetTop, (Int)vetBoxHeight );
 }
 
 // ------------------------------------------------------------------------------------------------

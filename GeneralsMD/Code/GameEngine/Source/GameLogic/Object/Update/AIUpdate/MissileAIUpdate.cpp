@@ -317,7 +317,8 @@ Bool MissileAIUpdate::projectileHandleCollision( Object *other )
 	if (projectileIsArmed() == false)
 		return true;
 
-	if (other==nullptr) {
+	// (GeneralsX @feature ZeroHourEarth 4/12/2026: while a world streams every ground hit bursts - Weapon.h, g_gxGroundDetonates)
+	if (other==nullptr && !g_gxGroundDetonates) {
 		// we hit the ground.  Check to see if we hit something unexpected.
 		Coord3D goal = *getGoalPosition();
 		Coord3D pos = *obj->getPosition();
@@ -505,6 +506,7 @@ void MissileAIUpdate::doIgnitionState()
 	m_isArmed = true;
 	UnsignedInt now = TheGameLogic->getFrame();
 	m_fuelExpirationDate = d->m_fuelLifetime ? (now + d->m_fuelLifetime) : 0x7fffffff;
+	if (m_gxFuelFrames > 0) m_fuelExpirationDate = now + m_gxFuelFrames;		// ZeroHourEarth: the played unit's (gxProjectileFuelFor)
 
 	switchToState(ATTACK_NOTURN);
 }

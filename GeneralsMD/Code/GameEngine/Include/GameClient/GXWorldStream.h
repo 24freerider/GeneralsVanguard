@@ -58,7 +58,12 @@ struct GXWorldSettings
 	Int window;						///< chunks a side of the streamed window, odd, 3..25 (7 = about 1.1 km, 25 = 4 km)
 	Int spawnMode;				///< SpawnMode: RTS / free camera with a scout (default), or the test vehicle
 	Bool followCamera;		///< SPAWN_VEHICLE: the camera follows the vehicle and the window moves with it
-	Bool buildings;
+	Bool buildings;				///< buildingMode != BUILDINGS_OFF
+	/// (04/12/2026, the owner: the town vanished past the objects' ring) BUILDINGS_NEAR: the town only round the camera
+	/// (game objects); BUILDINGS_FAR: past that, out to the area's edge, its buildings stand as models only (drawn, no
+	/// game object behind them: no logic, no pathfinder; nearest first, at most kFarModelsMax)
+	enum BuildingMode { BUILDINGS_OFF = 0, BUILDINGS_NEAR = 1, BUILDINGS_FAR = 2 };
+	Int buildingMode;
 	Bool roads;
 	Bool trees;						///< trees and bushes are generated (server side): treeMode != TREES_OFF
 	/// TREES_OPTIMIZED: every tree near the camera, a third of them farther out, no bushes there, at most kOptimizedTrees;
@@ -109,7 +114,7 @@ struct GXWorldSettings
 	Int frontLineUnits;		///< both sides' units at once: 200 / 400 / 700 / 1000
 	Int frontLineBases;		///< bases a side, the HQ among them: 2..5
 	Bool frontLineExplore;
-	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), roads(TRUE),
+	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), buildingMode(BUILDINGS_FAR), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
 		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65), clouds(CLOUDS_FEW),
 		traffic(TRUE), ambience(TRUE), zombieDifficulty(Z_NORMAL), zombieAreaMetres(1000), nukeFree(FALSE),

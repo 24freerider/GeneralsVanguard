@@ -85,6 +85,7 @@ public:
 	// UpdateModuleInterface
 	virtual UpdateSleepTime update() override;
 	virtual ProjectileUpdateInterface* getProjectileUpdateInterface() override { return this; }
+	virtual void gxShiftWorld( Real dx, Real dy ) override;
 
 	// ProjectileUpdateInterface
 	virtual void projectileLaunchAtObjectOrPosition(const Object *victim, const Coord3D* victimPos, const Object *launcher, WeaponSlotType wslot, Int specificBarrelToUse, const WeaponTemplate* detWeap, const ParticleSystemTemplate* exhaustSysOverride) override;

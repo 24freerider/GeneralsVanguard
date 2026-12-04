@@ -33,6 +33,7 @@
 #include <algorithm>	// GX_TEST_CHEAT_SCRIPT: std::sort, std::min
 #include <chrono>	// GX_REPLAY_PAUSE: the held window's wall clock
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 #include "GameClient/DebugMenu.h"	// GeneralsX: DebugMenuForgetTarget
 #include "GameClient/GameClient.h"
 #include "GameClient/GXOrderDriver.h"
@@ -3596,6 +3597,7 @@ static void gxTestProRulesTrigger()
 
 void GameClient::update()
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::CLIENT);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	USE_PERF_TIMER(GameClient_update)
 	// GeneralsX: render-split step 1: render calls a time-frozen logic update queued (it skips
 	// step) are replayed before anything below reads them. Nothing queued: a branch (GXRenderSplit.h).
@@ -3816,6 +3818,8 @@ void GameClient::update()
 		while (draw)
 		{	// update() could free the Drawable, so go ahead and grab 'next'
 			Drawable* next = draw->getNextDrawable();
+			// GeneralsX @feature ZeroHourEarth 04/12/2026 a still model (no object) past its first updates: drawn only
+			if (draw->testDrawableStatus(DRAWABLE_STATUS_GX_STILL) && draw->getObject() == nullptr && draw->gxStillSettled()) { draw = next; continue; }
 #if ENABLE_CONFIGURABLE_SHROUD
 			// GeneralsX: retail gate, with or without GX_NOSHROUD. getShroudedStatus() is a lazy cache
 			// (PartitionData::m_shroudedness / m_everSeenByPlayer) that logic reads back, so it must recompute on the same

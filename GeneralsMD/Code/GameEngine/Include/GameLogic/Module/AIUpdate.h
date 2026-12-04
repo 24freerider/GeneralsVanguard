@@ -226,6 +226,11 @@ enum AIFreeToExitType CPP_11(: Int) // Note - written out in save/load xfer, don
 	WAIT_TO_EXIT=2
 };
 
+// ZeroHourEarth 29/11/2026, the owner: "a unit I take over - no moves of the AI's, ONLY I control it". The unit played in
+// the first / third person (GXUnitView sets it, INVALID_ID otherwise): it picks no target by itself (getNextMoodTarget -
+// idle, guard, its turret), goes for no crate, and the FrontLine's commander leaves it be.
+extern ObjectID g_gxPlayedUnit;
+
 //-------------------------------------------------------------------------------------------------
 /**
  * The AIUpdateInterface module contains the interface to the AI system,

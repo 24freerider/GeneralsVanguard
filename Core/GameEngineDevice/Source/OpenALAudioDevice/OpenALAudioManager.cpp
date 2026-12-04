@@ -68,6 +68,11 @@
 #include "Common/file.h"
 
 #include <AL/alext.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>	// TARGET_OS_IPHONE (gx3DSampleCap)
+#endif
+#include <AL/efx.h>		// GeneralsX @feature ZeroHourEarth: the height's low pass (gxOpenAltitude)
+#include "OpenALAudioDevice/GXAltitudeAmbience.h"
 
 #include <atomic>
 #include <chrono>
@@ -661,6 +666,7 @@ void OpenALAudioManager::update()
 	}
 #endif
 	setDeviceListenerPosition();
+	gxUpdateAltitude();		// GeneralsX @feature ZeroHourEarth 03/12/2026: the sound of height
 	processRequestList();
 	processPlayingList();
 	processFadingList();
@@ -1650,11 +1656,124 @@ void OpenALAudioManager::openDevice(void)
 	}
 
 	initDelayFilter();
+	gxOpenAltitude();
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 03/12/2026 (the owner: zoomed out to space, the sound stayed by the ground): the sound
+// of height. AudioManager::update fades the world's 3D sounds by the eye's height; here they are muffled as well - one
+// EFX low pass (openal-soft has it on every platform; without it they only fade) - and the air of the height is laid
+// over them (GXAltitudeAmbience). Nothing of it outside the open world: gxAltitude() is null there and the muffle 0.
+static LPALGENFILTERS s_gxGenFilters = nullptr;
+static LPALDELETEFILTERS s_gxDeleteFilters = nullptr;
+static LPALFILTERI s_gxFilteri = nullptr;
+static LPALFILTERF s_gxFilterf = nullptr;
+
+void OpenALAudioManager::gxOpenAltitude()
+{
+	if (m_alcDevice != nullptr && alcIsExtensionPresent(m_alcDevice, "ALC_EXT_EFX") == ALC_TRUE) {
+		s_gxGenFilters = (LPALGENFILTERS)alGetProcAddress("alGenFilters");
+		s_gxDeleteFilters = (LPALDELETEFILTERS)alGetProcAddress("alDeleteFilters");
+		s_gxFilteri = (LPALFILTERI)alGetProcAddress("alFilteri");
+		s_gxFilterf = (LPALFILTERF)alGetProcAddress("alFilterf");
+		if (s_gxGenFilters != nullptr && s_gxDeleteFilters != nullptr && s_gxFilteri != nullptr && s_gxFilterf != nullptr) {
+			alGetError();
+			s_gxGenFilters(1, &m_gxLowpass);
+			s_gxFilteri(m_gxLowpass, AL_FILTER_TYPE, AL_FILTER_LOWPASS);
+			s_gxFilterf(m_gxLowpass, AL_LOWPASS_GAIN, 1.0f);
+			s_gxFilterf(m_gxLowpass, AL_LOWPASS_GAINHF, 1.0f);
+			if (alGetError() != AL_NO_ERROR) {
+				if (m_gxLowpass != 0) s_gxDeleteFilters(1, &m_gxLowpass);
+				m_gxLowpass = 0;
+			}
+		}
+	}
+	m_gxLowpassMuffle = 0.0f;
+	fprintf(stderr, "[GXAUDIO] height: low pass %s\n", m_gxLowpass != 0 ? "on" : "off (no EFX: the height only fades the world)");
+	m_gxAmbience = new GXAltitudeAmbience();
+	if (!m_gxAmbience->ok()) {
+		delete m_gxAmbience;
+		m_gxAmbience = nullptr;
+	}
+	gxAudioDistantBlast = m_gxAmbience != nullptr ? &GXAltitudeAmbience::distantBlast : nullptr;
+	m_gxBattle = new GXBattleAmbience();
+	if (!m_gxBattle->ok()) {
+		delete m_gxBattle;
+		m_gxBattle = nullptr;
+	}
+	gxAudioBattle = m_gxBattle != nullptr ? &GXBattleAmbience::report : nullptr;
+}
+
+void OpenALAudioManager::gxCloseAltitude()
+{
+	gxAudioDistantBlast = nullptr;
+	gxAudioBattle = nullptr;
+	delete m_gxAmbience;
+	m_gxAmbience = nullptr;
+	delete m_gxBattle;
+	m_gxBattle = nullptr;
+	if (m_gxLowpass != 0 && s_gxDeleteFilters != nullptr) {
+		// (a source still holding the filter keeps its own copy; the filter object can go)
+		s_gxDeleteFilters(1, &m_gxLowpass);
+		alGetError();
+	}
+	m_gxLowpass = 0;
+}
+
+// GeneralsX @feature ZeroHourEarth 03/12/2026: and the air's (the owner: a battle from up high) - the farther a world sound
+// is, the duller: none of it to 150 m, then the highs as 1 / (1 + (d - 150 m) / 500 m) (a third left at 1 km, a sixth at
+// 2.5). The filter object is one: a source takes a copy of it when set, so it is set for each source and then attached.
+void OpenALAudioManager::gxFilterSource(ALuint source, Bool world)
+{
+	if (m_gxLowpass == 0 || source == 0) return;
+	Real highs = world ? powf(0.03f, m_gxLowpassMuffle) : 1.0f;
+	const GXAudioAltitude *alt = gxAltitude();
+	if (world && alt != nullptr) {
+		ALint relative = AL_FALSE;
+		alGetSourcei(source, AL_SOURCE_RELATIVE, &relative);
+		if (relative == AL_FALSE) {
+			ALfloat x = 0.0f, y = 0.0f, z = 0.0f;
+			alGetSource3f(source, AL_POSITION, &x, &y, &z);
+			const Real dx = x - m_listenerPosition.x, dy = y - m_listenerPosition.y, dz = z - m_listenerPosition.z;
+			const Real metres = sqrtf(dx * dx + dy * dy + dz * dz) / (alt->unitsPerMetre > 0.0f ? alt->unitsPerMetre : 4.0f);
+			if (metres > 150.0f) highs *= 1.0f / (1.0f + (metres - 150.0f) / 500.0f);
+		}
+	}
+	if (highs > 0.99f) {
+		alSourcei(source, AL_DIRECT_FILTER, (ALint)AL_FILTER_NULL);
+		return;
+	}
+	s_gxFilterf(m_gxLowpass, AL_LOWPASS_GAINHF, highs);
+	alSourcei(source, AL_DIRECT_FILTER, (ALint)m_gxLowpass);
+}
+
+void OpenALAudioManager::gxUpdateAltitude()
+{
+	if (m_gxLowpass != 0) {
+		const Real muffle = gxWorldMuffle();
+		// a source takes a copy of the filter when it is set: a change is set again on every playing 3D sound (a few
+		// dozen calls, only while the height changes)
+		// (what is left of the highs by height: 1 at the ground, 0.17 halfway (~2 km), 0.03 from 12 km up - gxFilterSource)
+		// laid again on every playing 3D sound when the height changes, and a few times a second for the air (the sounds and
+		// the microphone move): a few dozen calls
+		const Bool heightMoved = fabsf(muffle - m_gxLowpassMuffle) > 0.01f || (muffle <= 0.0f && m_gxLowpassMuffle > 0.0f);
+		if (heightMoved || (gxAltitude() != nullptr && ++m_gxAirFrame >= 15)) {
+			m_gxLowpassMuffle = muffle;
+			m_gxAirFrame = 0;
+			for (PlayingAudio *playing : m_playing3DSounds)
+				if (playing != nullptr) gxFilterSource(playing->m_source, TRUE);
+		}
+	}
+	if (m_gxAmbience != nullptr)
+		m_gxAmbience->update(gxAltitude(), m_soundVolume);
+	if (m_gxBattle != nullptr)
+		m_gxBattle->update(m_listenerPosition, gxAltitude(), m_sound3DVolume, gxWorldGain());
 }
 
 //-------------------------------------------------------------------------------------------------
 void OpenALAudioManager::closeDevice(void)
 {
+	gxCloseAltitude();
 #if defined(ALC_SOFT_system_events) && defined(ALC_SOFT_reopen_device)
 	if (s_alcReopenDeviceSOFT) {
 		const ALCenum evt = ALC_EVENT_TYPE_DEFAULT_DEVICE_CHANGED_SOFT;
@@ -1952,7 +2071,20 @@ UnsignedInt OpenALAudioManager::getNum2DSamples(void) const
 //-------------------------------------------------------------------------------------------------
 UnsignedInt OpenALAudioManager::getNum3DSamples(void) const
 {
-	return m_num3DSamples;
+	return gx3DSampleCap();
+}
+
+// GeneralsX @feature ZeroHourEarth 03/12/2026 (the owner: every unit of the front heard at once): the open world plays
+// up to 96 world sounds together (64 on an iPhone/iPad: its mixer's per-source cost, sinc resampling); the game's own
+// count elsewhere. The mixing is the OpenAL thread's, not the game loop's.
+UnsignedInt OpenALAudioManager::gx3DSampleCap() const
+{
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+	const UnsignedInt kOpenWorld = 64;
+#else
+	const UnsignedInt kOpenWorld = 96;
+#endif
+	return gxAltitude() != nullptr && m_num3DSamples < kOpenWorld ? kOpenWorld : m_num3DSamples;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1980,9 +2112,10 @@ UnsignedInt OpenALAudioManager::getNumAvailable2DSamples(void) const
 UnsignedInt OpenALAudioManager::getNumAvailable3DSamples(void) const
 {
 	const size_t playing = m_playing3DSounds.size();
-	if (playing >= (size_t)m_num3DSamples)
+	const UnsignedInt cap = gx3DSampleCap();
+	if (playing >= (size_t)cap)
 		return 0;
-	return (UnsignedInt)((size_t)m_num3DSamples - playing);
+	return (UnsignedInt)((size_t)cap - playing);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1991,6 +2124,12 @@ Bool OpenALAudioManager::doesViolateLimit(AudioEventRTS* event) const
 	Int limit = event->getAudioEventInfo()->m_limit;
 	if (limit == 0) {
 		return false;
+	}
+	// GeneralsX @feature ZeroHourEarth 03/12/2026: in the open world many more of one gun or blast at once (the front's
+	// thirty rifles are thirty, not the INI's two or three)
+	if (gxAltitude() != nullptr) {
+		const Int kind = gxBattleKind(event->getAudioEventInfo());
+		limit *= kind == GXBATTLE_GUN ? 4 : kind == GXBATTLE_BLAST ? 3 : 1;
 	}
 
 	Int totalCount = 0;
@@ -2425,8 +2564,20 @@ void OpenALAudioManager::removeAllDisabledAudio()
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 03/12/2026: a request's delay counts down in real time, measured between the calls
+// (it was a logic frame's 33 ms a call, and the list is gone through every drawn frame: at 144 Hz a delay ran out ~5
+// times too soon - the sound of a far blast, late by the speed of sound, came too early)
+static Real s_gxRequestStepMs = MSEC_PER_LOGICFRAME_REAL;
+
 void OpenALAudioManager::processRequestList(void)
 {
+	{
+		static std::chrono::steady_clock::time_point s_last;
+		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+		Real ms = s_last.time_since_epoch().count() != 0 ? std::chrono::duration<Real, std::milli>(now - s_last).count() : MSEC_PER_LOGICFRAME_REAL;
+		s_last = now;
+		s_gxRequestStepMs = ms < 0.0f ? 0.0f : ms > 100.0f ? 100.0f : ms;
+	}
 	std::list<AudioRequest*>::iterator it;
 	for (it = m_audioRequests.begin(); it != m_audioRequests.end(); /* empty */) {
 		AudioRequest* req = (*it);
@@ -2565,10 +2716,15 @@ void OpenALAudioManager::processPlayingList(void)
 					// rather than divided back out, which keeps a 0% setting expressible.
 					Real volForConsideration = getEffectiveVolume(playing->m_audioEventRTS, FALSE);
 					volForConsideration /= (m_sound3DVolume > 0.0f ? m_soundVolume : 1.0f);
+					// GeneralsX @feature ZeroHourEarth 03/12/2026: the eye's height quietens, it does not release (gxWorldGain)
+					volForConsideration /= gxWorldGain();
 					// GeneralsX: guard against null getAudioEventInfo()
 				const AudioEventInfo* pai = (playing->m_audioEventRTS ? playing->m_audioEventRTS->getAudioEventInfo() : nullptr);
 				Bool playAnyways = pai && (BitIsSet(pai->m_type, ST_GLOBAL) || pai->m_priority == AP_CRITICAL);
-					if (volForConsideration < m_audioSettings->m_minVolume && !playAnyways)
+					// GeneralsX @feature ZeroHourEarth 03/12/2026: in the open world a far sound is quiet, not gone - released
+					// only past its reach (gxFarthest), where its loudness is 0
+					const Bool gxOpen = pai != nullptr && gxFarthest(pai) > 0.0f;
+					if ((gxOpen ? volForConsideration <= 0.0f : volForConsideration < m_audioSettings->m_minVolume) && !playAnyways)
 					{
 						// don't want to get an additional callback for this sample
 						//AIL_register_3D_EOS_callback(playing->m_3DSample, NULL);
@@ -2787,7 +2943,7 @@ Bool OpenALAudioManager::shouldProcessRequestThisFrame(AudioRequest* req) const
 		return true;
 	}
 
-	if (req->m_pendingEvent->getDelay() < MSEC_PER_LOGICFRAME_REAL) {
+	if (req->m_pendingEvent->getDelay() < s_gxRequestStepMs) {
 		return true;
 	}
 
@@ -2801,7 +2957,7 @@ void OpenALAudioManager::adjustRequest(AudioRequest* req)
 		return;
 	}
 
-	req->m_pendingEvent->decrementDelay(MSEC_PER_LOGICFRAME_REAL);
+	req->m_pendingEvent->decrementDelay(s_gxRequestStepMs);
 	req->m_requiresCheckForSample = true;
 }
 
@@ -3042,10 +3198,16 @@ Real OpenALAudioManager::getEffectiveVolume(AudioEventRTS* event, Bool applyShel
 				delta.y = soundPos->y - m_listenerPosition.y;
 				delta.z = soundPos->z - m_listenerPosition.z;
 				const Real objDistance = delta.length();
+				// GeneralsX @feature ZeroHourEarth 03/12/2026: the open world's distance (GameAudio.h gxDistanceGain); the source
+				// has no rolloff of its own then (playSample3D)
 
 				// A zero-width band would divide by zero; upstream cannot hit it because Miles
 				// rejects such an event earlier, and this backend does not, so it is guarded here.
-				if (objDistance >= objMaxDistance)
+				if (gxFarthest(info) > 0.0f)
+				{
+					volume *= gxDistanceGain(info, objDistance);
+				}
+				else if (objDistance >= objMaxDistance)
 				{
 					volume = 0.0f;
 				}
@@ -3194,10 +3356,13 @@ ALuint OpenALAudioManager::playSample3D(AudioEventRTS* event, PlayingAudio* samp
 					alSourcef(source, AL_MAX_DISTANCE, event->getAudioEventInfo()->m_maxDistance);
 				}
 
-				alSourcef(source, AL_ROLLOFF_FACTOR, 0.5f);
+				// GeneralsX @feature ZeroHourEarth: the open world's distance (getEffectiveVolume's curve: no rolloff here)
+				const Bool gxFar = gxFarthest(event->getAudioEventInfo()) > 0.0f;
+				alSourcef(source, AL_ROLLOFF_FACTOR, gxFar ? 0.0f : 0.5f);
 				alSource3f(source, AL_POSITION, x, y, z);
 			}
 			alSourcei(source, AL_BUFFER, handle);
+			gxFilterSource(source, TRUE);		// GeneralsX @feature ZeroHourEarth: muffled by the eye's height
 			DEBUG_LOG(("Playing 3D sample '%s' at %f, %f, %f\n", event->getEventName().str(), x, y, z));
 
 			// Start playback

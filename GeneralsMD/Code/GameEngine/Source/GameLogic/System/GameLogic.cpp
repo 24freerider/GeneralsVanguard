@@ -28,6 +28,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 
 #ifndef _WIN32
 #include <fenv.h>
@@ -4556,6 +4557,7 @@ void gxAiCompProbe(UnsignedInt f)
 // ------------------------------------------------------------------------------------------------
 void GameLogic::update()
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::LOGIC);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	USE_PERF_TIMER(GameLogic_update)
 	PROFILER_SECTION_COLOR(0x4CAF50);
 

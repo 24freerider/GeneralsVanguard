@@ -647,6 +647,9 @@ void ActiveBody::attemptDamage( DamageInfo *damageInfo )
 
 				d->onDamage( damageInfo );
 			}
+			// ZeroHourEarth: the FrontLine's answer to a hit from afar (Weapon.h)
+			if (g_gxOnDamaged != nullptr && damager != nullptr && damager != obj && !obj->isEffectivelyDead())
+				g_gxOnDamaged( obj, damager );
 		}
 
 		if (m_curDamageState != oldState)
@@ -792,6 +795,10 @@ Bool ActiveBody::shouldRetaliate(Object *obj)
 {
 	// Cannot retaliate objects dont. [8/25/2003]
 	if (obj->isKindOf(KINDOF_CANNOT_RETALIATE)) {
+		return false;
+	}
+	// ZeroHourEarth: the unit the player plays - only he moves it (AIUpdate.h)
+	if (obj->getID() == g_gxPlayedUnit) {
 		return false;
 	}
 	if (obj->isKindOf( KINDOF_IMMOBILE )) {

@@ -50,6 +50,7 @@
 #include "W3DDevice/GameClient/GXConquest.h"
 
 #include "Common/Energy.h"
+#include "Common/GameAudio.h"		// GXAudioAltitude: the eye's height (the objective's label)
 #include "Common/GameCommon.h"
 #include "Common/GlobalData.h"
 #include "Common/Money.h"
@@ -369,7 +370,8 @@ Player *GXFrontLine::sidePlayer(Int side) const
 
 Bool GXFrontLine::inside(const Coord3D &p, Real margin) const
 {
-	return p.x >= margin && p.y >= margin && p.x <= m_window - margin && p.y <= m_window - margin;
+	const Real lo = m_origin + margin, hi = m_origin + m_window - margin;
+	return p.x >= lo && p.y >= lo && p.x <= hi && p.y <= hi;
 }
 
 Coord3D GXFrontLine::right(Int side) const
@@ -461,7 +463,8 @@ Bool GXFrontLine::findSpot(const Coord3D &around, Real minR, Real maxR, Real hal
 Bool GXFrontLine::managed(Object *o) const
 {
 	AIUpdateInterface *ai = o != nullptr ? o->getAIUpdateInterface() : nullptr;
-	return ai != nullptr && ai->getLastCommandSource() != CMD_FROM_PLAYER;
+	// (the unit the player plays: his, whatever its last order was - AIUpdate.h)
+	return ai != nullptr && ai->getLastCommandSource() != CMD_FROM_PLAYER && o->getID() != g_gxPlayedUnit;
 }
 
 // ------------------------------------------------------------------------------------------------ start / end
@@ -507,6 +510,7 @@ void GXFrontLine::end()
 	m_assaults.clear();
 	m_projects.clear();
 	m_workers.clear();
+	m_reactedAt.clear();
 	m_projectsDone = m_projectsStarted = 0;
 	m_nextProject = 0;
 	m_active = FALSE;
@@ -514,15 +518,106 @@ void GXFrontLine::end()
 	m_front = nullptr;
 }
 
+/** HIT FROM AFAR (ZeroHourEarth 29/11/2026, the owner: "shot from afar, a unit should come for me - it stood"): one of
+the FrontLine's line units hit by an enemy beyond its own weapon's reach goes for it - attacks it, chasing - with the
+nearest two or three of its side's free units within 75 m that can hit it too; for 25 s the commander leaves them be,
+then they go back to their places. A unit answers once in 6 s (a burst of rockets is one answer); a building, a unit in
+a house, the played unit and the player's own ones never. */
+void GXFrontLine::onDamaged(Object *victim, Object *damager)
+{
+	if (!m_active || m_stage < STAGE_ARMY || victim == nullptr || damager == nullptr) return;
+	if (victim->isKindOf(KINDOF_STRUCTURE) || victim->isKindOf(KINDOF_IMMOBILE) || victim->getContainedBy() != nullptr) return;
+	if (victim->getID() == g_gxPlayedUnit || !managed(victim)) return;
+	Int s = -1;
+	for (Int k = 0; k < SIDES; ++k) if (victim->getControllingPlayer() == m_sides[k].player) s = k;
+	if (s < 0 || damager->getRelationship(victim) != ENEMIES || damager->isEffectivelyDead()) return;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	std::map<ObjectID, UnsignedInt>::iterator was = m_reactedAt.find(victim->getID());
+	if (was != m_reactedAt.end() && now - was->second < 6 * kSecond) return;
+	// well beyond its reach - its longest weapon's, 1.4 times it and 60 m at least? (nearer, it fights back as it would:
+	// the first build answered every exchange of the lines at 40 m)
+	Real reach = 0.0f;
+	for (Int slot = PRIMARY_WEAPON; slot <= TERTIARY_WEAPON; ++slot) {
+		const Weapon *w = victim->getWeaponInWeaponSlot((WeaponSlotType)slot);
+		const Real r = w != nullptr ? w->getAttackRange(victim) : 0.0f;
+		reach = r > reach ? r : reach;
+	}
+	const Real dx = damager->getPosition()->x - victim->getPosition()->x, dy = damager->getPosition()->y - victim->getPosition()->y;
+	const Real farOff = reach * 1.4f > 240.0f ? reach * 1.4f : 240.0f;
+	if (reach <= 0.0f || dx * dx + dy * dy <= farOff * farOff) return;
+	if (m_reactedAt.size() > 4000) m_reactedAt.clear();
+	m_reactedAt[victim->getID()] = now;
+	// it and the nearest free ones of its side's line around it
+	Side &side = m_sides[s];
+	std::vector<std::pair<Real, size_t> > mates;
+	size_t own = side.slots.size();
+	for (size_t i = 0; i < side.slots.size(); ++i) {
+		const Slot &slot = side.slots[i];
+		if (slot.unit == INVALID_ID || slot.role == ROLE_DEFENCE || slot.role == ROLE_AIR) continue;
+		if (slot.unit == victim->getID()) { own = i; continue; }
+		if (slot.reactUntil > now) continue;
+		Object *o = TheGameLogic->findObjectByID(slot.unit);
+		if (o == nullptr || o->isEffectivelyDead() || o->getContainedBy() != nullptr || !managed(o)) continue;
+		const Real d2 = dist2(*o->getPosition(), *victim->getPosition());
+		if (d2 > 300.0f * 300.0f) continue;
+		mates.push_back(std::make_pair(d2, i));
+	}
+	if (own == side.slots.size()) return;		// (not one of the line's: a garrison, a defence)
+	std::sort(mates.begin(), mates.end());
+	if (mates.size() > 3) mates.resize(3);
+	mates.insert(mates.begin(), std::make_pair(0.0f, own));
+	Int went = 0;
+	for (size_t k = 0; k < mates.size(); ++k) {
+		Slot &slot = side.slots[mates[k].second];
+		Object *o = TheGameLogic->findObjectByID(slot.unit);
+		AIUpdateInterface *ai = o != nullptr ? o->getAIUpdateInterface() : nullptr;
+		if (ai == nullptr) continue;
+		const CanAttackResult can = o->getAbleToAttackSpecificObject(ATTACK_NEW_TARGET, damager, CMD_FROM_AI);
+		if (can != ATTACKRESULT_POSSIBLE && can != ATTACKRESULT_POSSIBLE_AFTER_MOVING) continue;
+		ai->aiAttackObject(damager, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+		slot.reactUntil = now + 25 * kSecond;
+		slot.orderedAt = now;
+		m_reactedAt[o->getID()] = now;
+		++went;
+	}
+	if (went > 0) log("frontline: %s %s hit from %.0f m by %s - %d go for it", s == USA ? "USA" : "GLA",
+		victim->getTemplate()->getName().str(), sqrtf(dx * dx + dy * dy) / 4.0f, damager->getTemplate()->getName().str(), went);
+}
+
+/** THE REAL WORLD ROUND THE BATTLEFIELD (4/12/2026, the owner): drawn, out of bounds. The ground cannot go there (its
+pathfinder cells are impassable); an aircraft over it more than 300 m past the edge is sent back over the battlefield.
+Not a support power's plane (EMP hardened, not selectable: it comes in from the map's edge and leaves by it). */
+void GXFrontLine::leash()
+{
+	if (m_origin <= 0.0f) return;
+	const Real kOut = 1200.0f;			// 300 m past the edge
+	const Real kBack = 800.0f;			// sent to 200 m inside it
+	const Real lo = m_origin + kBack, hi = m_origin + m_window - kBack;
+	for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
+		if (!o->isKindOf(KINDOF_AIRCRAFT) || o->isKindOf(KINDOF_EMP_HARDENED) || !o->isSelectable() || o->isEffectivelyDead()) continue;
+		if (!o->isAirborneTarget()) continue;
+		const Coord3D *p = o->getPosition();
+		if (inside(*p, -kOut)) continue;
+		AIUpdateInterface *ai = o->getAIUpdateInterface();
+		if (ai == nullptr) continue;
+		Coord3D back = *p;
+		back.x = back.x < lo ? lo : back.x > hi ? hi : back.x;
+		back.y = back.y < lo ? lo : back.y > hi ? hi : back.y;
+		back.z = TheTerrainLogic->getGroundHeight(back.x, back.y);
+		ai->aiMoveToPosition(&back, CMD_FROM_AI);
+	}
+}
+
 // ------------------------------------------------------------------------------------------------ the layout
 /** The axis along the main road through the objective, the lines and the bases' sites. */
 void GXFrontLine::plan()
 {
 	m_window = m_front->frontWindowSize();
+	m_origin = m_front->frontPlayOrigin();
 	double sx = 0.0, sy = 0.0;
 	m_host->conquestSpawnPoint(&sx, &sy);
 	if (!m_host->conquestToWindow(sx, sy, 0.0f, &m_target)) {
-		m_target.x = m_target.y = m_window * 0.5f;
+		m_target.x = m_target.y = m_origin + m_window * 0.5f;
 	}
 	// the distances by the window's size (the WORLD tab's AREA, 28/11/2026 the owner): the HQ 2.2 km out where there is
 	// room (6.4 km and more), else 1.1 km short of the edge; the lines a third of the way out, 400..700 m
@@ -534,7 +629,7 @@ void GXFrontLine::plan()
 	m_halfWidth = m_halfWidth > 4000.0f ? 4000.0f : m_halfWidth < 2400.0f ? 2400.0f : m_halfWidth;
 	// the objective must leave room for both sides: within the middle of the window
 	const Real lim = m_window * 0.5f - m_hqDist - 600.0f;
-	const Real mid = m_window * 0.5f;
+	const Real mid = m_origin + m_window * 0.5f;
 	if (lim > 0.0f) {
 		m_target.x = m_target.x < mid - lim ? mid - lim : m_target.x > mid + lim ? mid + lim : m_target.x;
 		m_target.y = m_target.y < mid - lim ? mid - lim : m_target.y > mid + lim ? mid + lim : m_target.y;
@@ -1973,7 +2068,20 @@ void GXFrontLine::command()
 			if (slot.role != ROLE_DEFENCE) ++onLine;
 			if (o->getContainedBy() != nullptr || slot.assault >= 0) continue;		// in a house: it holds it; in an assault
 			AIUpdateInterface *ai = o->getAIUpdateInterface();
-			if (ai == nullptr || !ai->isIdle()) continue;
+			if (ai == nullptr) continue;
+			// gone for who hit it from afar (onDamaged): left be till its time is up, then back to its place
+			if (slot.reactUntil != 0) {
+				if (now < slot.reactUntil && !ai->isIdle()) continue;
+				slot.reactUntil = 0;
+				if (!ai->isIdle()) {
+					const Coord3D home = slotPos(s, slot);
+					ai->aiAttackMoveToPosition(&home, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
+					slot.orderedAt = now;
+					continue;
+				}
+				slot.orderedAt = 0;
+			}
+			if (!ai->isIdle()) continue;
 			if (now - slot.orderedAt < 4 * kSecond) continue;
 			const Coord3D want = slotPos(s, slot);
 			const Coord3D *at = o->getPosition();
@@ -2242,7 +2350,7 @@ void GXFrontLine::assaultsUpdate()
 			++alive;
 			if (dist2(*o->getPosition(), a.goal) < 600.0f * 600.0f) ++atGoal;
 			AIUpdateInterface *ai = o->getAIUpdateInterface();
-			if (ai != nullptr && ai->isIdle() && dist2(*o->getPosition(), a.goal) > 300.0f * 300.0f)
+			if (ai != nullptr && managed(o) && ai->isIdle() && dist2(*o->getPosition(), a.goal) > 300.0f * 300.0f)
 				ai->aiAttackMoveToPosition(&a.goal, NO_MAX_SHOTS_LIMIT, CMD_FROM_AI);
 		}
 		Int outcome = 2;		// (2: going on)
@@ -2270,7 +2378,7 @@ void GXFrontLine::endAssault(size_t index, Int outcome)
 		if (slot.assault != a.id) continue;
 		slot.assault = -1;
 		Object *o = slot.unit != INVALID_ID ? TheGameLogic->findObjectByID(slot.unit) : nullptr;
-		if (o == nullptr || o->isEffectivelyDead() || o->getAIUpdateInterface() == nullptr) continue;
+		if (o == nullptr || o->isEffectivelyDead() || o->getAIUpdateInterface() == nullptr || !managed(o)) continue;
 		const Coord3D want = slotPos(a.side, slot);
 		// bled out: a retreat (a move, not a fight); else back to the line fighting
 		if (outcome < 0) o->getAIUpdateInterface()->aiMoveToPosition(&want, CMD_FROM_AI);
@@ -2547,6 +2655,7 @@ void GXFrontLine::update()
 			if (now - m_lastCommand >= 2 * kSecond) {
 				m_lastCommand = now;
 				command();
+				leash();
 				checkObjective();
 				checkEnd();
 			}
@@ -2626,12 +2735,16 @@ void GXFrontLine::drawHud(Bool debugOverlay)
 			Coord3D p = m_target;
 			p.z = TheTerrainLogic->getGroundHeight(p.x, p.y) + 160.0f;
 			ICoord2D sp;
-			if (TheTacticalView->worldToScreenTriReturn(&p, &sp) == View::WTS_INSIDE_FRUSTUM) {
+			// (03/12/2026, the owner: it hung over Europe from orbit) gone as the eye rises from 1.5 to 2 km
+			const GXAudioAltitude *eye = TheAudio != nullptr ? TheAudio->gxAltitude() : nullptr;
+			const Real high = eye != nullptr ? (eye->metres - 1500.0f) / 500.0f : 0.0f;
+			const UnsignedInt alpha = high <= 0.0f ? 255u : high >= 1.0f ? 0u : (UnsignedInt)(255.0f * (1.0f - high));
+			if (alpha > 0u && TheTacticalView->worldToScreenTriReturn(&p, &sp) == View::WTS_INSIDE_FRUSTUM) {
 				UnicodeString label;
 				label.format(L"OBJECTIVE%ls%ls", m_objectiveOwner >= 0 ? L" - " : L"", m_objectiveOwner >= 0 ? kSideName[m_objectiveOwner] : L"");
 				m_objectiveLabel->setText(label);
 				const UnsignedInt colour = m_objectiveOwner == USA ? 0xFF60A0FF : m_objectiveOwner == GLA ? 0xFFFF5040 : 0xFFFFDC28;
-				m_objectiveLabel->draw(sp.x - m_objectiveLabel->getWidth() / 2, sp.y, colour, 0xFF000000);
+				m_objectiveLabel->draw(sp.x - m_objectiveLabel->getWidth() / 2, sp.y, (colour & 0x00FFFFFFu) | (alpha << 24), alpha << 24);
 			}
 		}
 	}

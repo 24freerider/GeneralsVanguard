@@ -312,6 +312,10 @@ protected:
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern Radar *TheRadar;  ///< the radar singleton extern
 
+/// ZeroHourEarth 29/11/2026, the owner: "zoom out on the minimap". The wheel over the radar window (LeftHUDInput),
+/// +1 a notch up (closer), -1 down (farther): TRUE if it was taken. Set by GXWorldStream while a world is streamed.
+extern Bool (*gxRadarWheel)( Int notches );
+
 // TheSuperHackers @feature helmutbuhler 10/04/2025
 // Radar that does nothing. Used for Headless Mode.
 class RadarDummy : public Radar

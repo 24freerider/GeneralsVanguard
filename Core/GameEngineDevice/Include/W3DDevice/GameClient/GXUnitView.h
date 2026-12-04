@@ -32,6 +32,7 @@
 class GameMessage;
 class Object;
 class DisplayString;
+class FXList;
 
 class GXUnitView
 {
@@ -49,6 +50,7 @@ public:
 	static Bool eye(Coord3D *eye, Coord3D *dir, Real *fov);	///< gxCameraEye (View.h)
 	static Bool ear(Coord3D *ear, Coord3D *forward);				///< gxAudioEar (View.h): the microphone, as the view last drew
 	static Bool hideBar(const Object *obj);									///< gxHideHealthBarOf (View.h): the unit played as
+	static Bool fireFX(const Object *source, const FXList *fx, Real speed, const Coord3D *target, Real radius);	///< g_gxFireFX (Weapon.h)
 
 private:
 	void setMode(Mode mode, Object *unit);
@@ -72,12 +74,20 @@ private:
 	double m_hitWatchUntil = 0.0;
 	Bool m_barHidden = FALSE;							///< the control bar put away for the first person's mouselook
 	Real m_bob = 0.0f;										///< the walk's sway of the weapon (its phase)
+	Bool m_podsHeld = FALSE;		///< F was held (the rocket pods' weapon locked) last frame
 	DisplayString *m_ammo = nullptr;
+	DisplayString *m_ammoSlot[3] = { nullptr, nullptr, nullptr };	///< an aircraft's: each weapon's rounds and reload (29/11/2026)
 	DisplayString *m_hpName = nullptr, *m_hpValue = nullptr;	///< the health's line: the unit's name, its hit points
+	DisplayString *m_level = nullptr;			///< its level and experience under the health (GXUnitLevels; 4/12/2026)
+	Bool m_triggerWas = FALSE;					///< the left button was down last update (a new click)
+	Bool m_shotQueued = FALSE;					///< an aircraft's click not fired yet (its missile waits for the weapon)
+	UnsignedInt m_lastMissileFrame = 0;	///< an aircraft's last missile (held: one each kMissileHoldSeconds)
 	Bool barrelView(const Object *u) const;
 	void onShot(Object *u, Object *target);	///< a shot went: the recoil, the spread, a hit watched for	///< a vehicle's first person: from behind its turret, its gun in view
 	Coord3D m_eyePos = { 0.0f, 0.0f, 0.0f }, m_eyeDir = { 1.0f, 0.0f, 0.0f };	///< the sight's ray, as last drawn
 	Bool m_eyeValid = FALSE;
+	Real m_muzzleNX = 0.0f, m_muzzleNY = 0.0f;	///< the first person's gun picture's muzzle on screen (-1..1, y up), as last drawn
+	Bool m_muzzleValid = FALSE;
 	ObjectID m_lockTarget = INVALID_ID;		///< an aircraft's lock: what it is on, and how far (1: locked)
 	Real m_lockProgress = 0.0f;
 	Bool scopeView(const Object *u) const;
