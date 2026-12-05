@@ -35,7 +35,10 @@ class Object;
 
 namespace GXUnitLevels
 {
-	void start();		///< a world session began: the hooks on
+	void start();
+	/// (6/12/2026, the owner: the FrontLine's units shoot farther - 1.5x) every weapon's reach times this, but the long
+	/// ones (artillery, superweapons: 600 units and more) as they are; 1 outside the FrontLine. end() puts it back.
+	void setRangeScale(Real scale);		///< a world session began: the hooks on
 	void end();			///< it ended: the hooks off, the badges freed
 
 	/// an object's level and the way to the next (GXUnitView's HUD, 4/12/2026: the played unit's bar - and its badge - are hidden)

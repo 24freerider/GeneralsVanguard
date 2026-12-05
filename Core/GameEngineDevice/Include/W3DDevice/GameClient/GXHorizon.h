@@ -55,6 +55,7 @@ namespace GXHorizon
 	};
 
 	void setActive(Bool on);				///< drawn or not (the grids are kept)
+	Bool isActive();						///< World Exploration's horizon is on (its world is up)
 	void reset();										///< a world ends or starts: everything goes
 	/// The window's south-west chunk (grid chunks): a grid at chunk (ccx, ccy) is drawn (ccx - winCx) chunks east of
 	/// the window's origin. A shift only moves the meshes.
@@ -90,6 +91,8 @@ namespace GXHorizon
 	/// smoothly: the scene, then drawFarViewOver with that much of the far land.
 	Real farViewAmount(Real heightAboveGround);
 	Real farViewLast();							///< the amount this frame's view used (0 off the world); the clouds follow it
+	/// (6/12/2026) where it takes over: FALSE ~1.5..2.6 km (the light one), TRUE ~3..4.5 km (GXWorldSettings::farViewHigh)
+	void setFarViewHigh(Bool high);
 	/// THE CLOUDS (ZeroHourEarth 27/11/2026, the owner: clouds up high, "as realistic as possible"): a deck of cumulus
 	/// ~1.75 km over the ground (7000 units up, 600 m thick; overcast: a flatter, thinner, closed deck), made of
 	/// horizontal slices of one cloud field (the higher a slice, the less of the field it holds: flat bases, domed tops),
@@ -125,6 +128,16 @@ namespace GXHorizon
 	void drawFarViewOver(CameraClass &camera, Real amount);
 	/// Instead of the scene: the haze's colour, the depth cleared, the levels (the camera applied first).
 	void drawFarView(CameraClass &camera);
+	// ZeroHourEarth 05/12/2026 (the owner: the mushroom over the satellite picture too): the particles (smoke, fire, a nuke's
+	// mushroom) over the far land. While it fades in over the scene the scene leaves them out (particlesLate) and they are
+	// drawn after the far land's overlay, so it does not cover them; drawn whole, the far view draws them itself.
+	void setParticlesLate(Bool late);
+	// ZeroHourEarth 05/12/2026 (the owner: the nuke's flash was a stutter - the script fade steps with the logic, 133 ms a
+	// step in the nuke's slow motion): a white flash on real time, eased in and out; flashValue: its strength now (0..1)
+	void flash(Real strength);
+	Real flashValue();
+	Bool particlesLate();
+	void drawParticles(CameraClass &camera);
 
 	/// The haze: the tactical scene's fog (the engine's linear vertex fog, by distance from the eye), clear at the eye
 	/// and all haze at `visibilityUnits`. The scene fogs its meshes, the terrain its own passes (ShaderClass's forced

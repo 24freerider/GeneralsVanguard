@@ -187,6 +187,8 @@ private:
 	};
 	std::vector<Project> m_projects;
 	std::vector<ObjectID> m_workers;		///< the GLA's builders (idle ones take the next project)
+	std::set<ObjectID> m_sighted;				///< widenSight's, once a unit
+	static constexpr Real kSightScale = 1.5f;
 	std::map<ObjectID, UnsignedInt> m_reactedAt;	///< onDamaged: a unit's last answer to a hit from afar (once in 6 s)
 	Int m_projectsDone = 0, m_projectsStarted = 0;
 	UnsignedInt m_nextProject = 0;
@@ -213,6 +215,7 @@ private:
 	Coord3D right(Int side) const;
 	Real facing(Int side) const;				///< towards the enemy
 	Object *spawn(const char *tmpl, Player *owner, const Coord3D &at, Real angle);
+	void widenSight(Object *o);					///< the sight 1.5 times (the weapons' reach is: GXUnitLevels::setRangeScale)
 	Bool clearSpot(const Coord3D &c, Real half) const;
 	Bool findSpot(const Coord3D &around, Real minR, Real maxR, Real half, Coord3D *out);
 	Real footprint(const char *tmpl) const;	///< a template's radius (its geometry's bounding circle)

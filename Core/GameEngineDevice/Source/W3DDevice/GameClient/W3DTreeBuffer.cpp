@@ -1496,7 +1496,7 @@ void W3DTreeBuffer::addTree(DrawableID id, Coord3D location, Real scale, Real an
 	}
 	if (data->m_framesToMoveOutward > 2 || data->m_doTopple) {
 		// Trees/grass that topples or gets pushed aside (outward) gets put in the area partition. jba [7/7/2003]
-		Short bucket = getPartitionBucket(location);
+		Int bucket = getPartitionBucket(location);
 		m_trees[m_numTrees].nextInPartition = m_areaPartition[bucket];
 		m_areaPartition[bucket] = m_numTrees;
 	} else {

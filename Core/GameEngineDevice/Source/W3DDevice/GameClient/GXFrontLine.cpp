@@ -406,6 +406,15 @@ Real GXFrontLine::footprint(const char *tmplName) const
 	return r > 8.0f ? r : 8.0f;
 }
 
+/** (6/12/2026) the weapons reach 1.5 times as far in the FrontLine (GXUnitLevels::setRangeScale): the sight too, or a
+unit would not see what it could hit - once a unit, the line's and the bases' defences. */
+void GXFrontLine::widenSight(Object *o)
+{
+	if (o == nullptr || !m_sighted.insert(o->getID()).second) return;
+	o->setVisionRange(o->getVisionRange() * kSightScale);
+	o->setShroudClearingRange(o->getShroudClearingRange() * kSightScale);
+}
+
 Object *GXFrontLine::spawn(const char *tmplName, Player *owner, const Coord3D &at, Real angle)
 {
 	const ThingTemplate *tmpl = TheThingFactory != nullptr ? TheThingFactory->findTemplate(AsciiString(tmplName), FALSE) : nullptr;
@@ -421,6 +430,7 @@ Object *GXFrontLine::spawn(const char *tmplName, Player *owner, const Coord3D &a
 	obj->setPosition(&p);
 	if (obj->isKindOf(KINDOF_STRUCTURE) && TheAI != nullptr && TheAI->pathfinder() != nullptr)
 		TheAI->pathfinder()->addObjectToPathfindMap(obj);
+	widenSight(obj);
 	return obj;
 }
 
@@ -511,6 +521,7 @@ void GXFrontLine::end()
 	m_projects.clear();
 	m_workers.clear();
 	m_reactedAt.clear();
+	m_sighted.clear();
 	m_projectsDone = m_projectsStarted = 0;
 	m_nextProject = 0;
 	m_active = FALSE;
@@ -533,9 +544,14 @@ void GXFrontLine::onDamaged(Object *victim, Object *damager)
 	if (s < 0 || damager->getRelationship(victim) != ENEMIES || damager->isEffectivelyDead()) return;
 	const UnsignedInt now = TheGameLogic->getFrame();
 	std::map<ObjectID, UnsignedInt>::iterator was = m_reactedAt.find(victim->getID());
-	if (was != m_reactedAt.end() && now - was->second < 6 * kSecond) return;
-	// well beyond its reach - its longest weapon's, 1.4 times it and 60 m at least? (nearer, it fights back as it would:
-	// the first build answered every exchange of the lines at 40 m)
+	if (was != m_reactedAt.end() && now - was->second < 4 * kSecond) return;
+	// (6/12/2026, the owner: "I shoot from afar and often they do not even start") not only well beyond its reach: any hit
+	// it does not answer already - its own target that one, or no target at all (the game's own retaliation left many
+	// standing: out of their sight, or busy moving along the line). One busy with another enemy keeps it.
+	{
+		AIUpdateInterface *vai = victim->getAIUpdateInterface();
+		if (vai != nullptr && vai->isAttacking()) return;
+	}
 	Real reach = 0.0f;
 	for (Int slot = PRIMARY_WEAPON; slot <= TERTIARY_WEAPON; ++slot) {
 		const Weapon *w = victim->getWeaponInWeaponSlot((WeaponSlotType)slot);
@@ -543,8 +559,7 @@ void GXFrontLine::onDamaged(Object *victim, Object *damager)
 		reach = r > reach ? r : reach;
 	}
 	const Real dx = damager->getPosition()->x - victim->getPosition()->x, dy = damager->getPosition()->y - victim->getPosition()->y;
-	const Real farOff = reach * 1.4f > 240.0f ? reach * 1.4f : 240.0f;
-	if (reach <= 0.0f || dx * dx + dy * dy <= farOff * farOff) return;
+	if (reach <= 0.0f) return;
 	if (m_reactedAt.size() > 4000) m_reactedAt.clear();
 	m_reactedAt[victim->getID()] = now;
 	// it and the nearest free ones of its side's line around it
@@ -559,12 +574,12 @@ void GXFrontLine::onDamaged(Object *victim, Object *damager)
 		Object *o = TheGameLogic->findObjectByID(slot.unit);
 		if (o == nullptr || o->isEffectivelyDead() || o->getContainedBy() != nullptr || !managed(o)) continue;
 		const Real d2 = dist2(*o->getPosition(), *victim->getPosition());
-		if (d2 > 300.0f * 300.0f) continue;
+		if (d2 > 600.0f * 600.0f) continue;		// 150 m round it
 		mates.push_back(std::make_pair(d2, i));
 	}
 	if (own == side.slots.size()) return;		// (not one of the line's: a garrison, a defence)
 	std::sort(mates.begin(), mates.end());
-	if (mates.size() > 3) mates.resize(3);
+	if (mates.size() > 5) mates.resize(5);
 	mates.insert(mates.begin(), std::make_pair(0.0f, own));
 	Int went = 0;
 	for (size_t k = 0; k < mates.size(); ++k) {
@@ -2064,6 +2079,7 @@ void GXFrontLine::command()
 			Object *o = TheGameLogic->findObjectByID(slot.unit);
 			if (o == nullptr || o->isEffectivelyDead()) { slot.unit = INVALID_ID; slot.assault = -1; ++side.lost; side.due += 2; continue; }
 			if (!managed(o)) { slot.unit = INVALID_ID; slot.assault = -1; continue; }		// the player took it: his now
+			widenSight(o);
 			++alive;
 			if (slot.role != ROLE_DEFENCE) ++onLine;
 			if (o->getContainedBy() != nullptr || slot.assault >= 0) continue;		// in a house: it holds it; in an assault

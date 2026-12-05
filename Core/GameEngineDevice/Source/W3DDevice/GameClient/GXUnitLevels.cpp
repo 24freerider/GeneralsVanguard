@@ -104,9 +104,14 @@ Int weaponClipExtra(const Object *source, const WeaponTemplate *tmpl)
 	return clipExtra(tmpl->getClipSize(), levelOf(source) - 1);
 }
 
+static Real s_rangeScale = 1.0f;		///< setRangeScale
+static const Real kRangeScaleBelow = 600.0f;	///< weapons reaching this far or farther keep their reach
+
 void weaponBonus(const Object *source, const WeaponTemplate *tmpl, WeaponBonus &bonus)
 {
 	if (!s_on || source == nullptr || tmpl == nullptr) return;
+	if (s_rangeScale != 1.0f && tmpl->getUnmodifiedAttackRange() < kRangeScaleBelow)
+		bonus.setField(WeaponBonus::RANGE, bonus.getField(WeaponBonus::RANGE) * s_rangeScale);
 	const Int n = levelOf(source) - 1;
 	if (n <= 0) return;
 	bonus.setField(WeaponBonus::DAMAGE, bonus.getField(WeaponBonus::DAMAGE) * (1.0f + 0.02f * (Real)n));
@@ -207,9 +212,15 @@ void GXUnitLevels::start()
 	g_gxLevelBadge = &drawBadge;
 }
 
+void GXUnitLevels::setRangeScale(Real scale)
+{
+	s_rangeScale = scale > 0.0f ? scale : 1.0f;
+}
+
 void GXUnitLevels::end()
 {
 	s_on = FALSE;
+	s_rangeScale = 1.0f;
 	g_gxExperienceChanged = nullptr;
 	g_gxWeaponLevelBonus = nullptr;
 	g_gxWeaponClipExtra = nullptr;

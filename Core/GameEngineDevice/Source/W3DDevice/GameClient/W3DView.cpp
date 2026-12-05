@@ -1560,10 +1560,15 @@ static void drawAudioRadii( const Drawable * drawable )
 //-------------------------------------------------------------------------------------------------
 /** An opportunity to draw something after all drawables have been drawn once */
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix ZeroHourEarth 6/12/2026 (the owner, from space: "Building: 0%", "Lv2" over the globe): the units'
+// icons (health, construction percent, levels, captions) near only: not in the far view or the orbit (they hung in
+// space), and not from the RTS camera over kIconsMaxHeight (the owner: "near").
+static Bool s_gxIconsHidden = FALSE;
+
 static void drawablePostDraw( Drawable *draw, void *userData )
 {
 	Real FXPitch = TheTacticalView->getFXPitch();
-	if (draw->isDrawableEffectivelyHidden() || FXPitch < 0.0f)
+	if (s_gxIconsHidden || draw->isDrawableEffectivelyHidden() || FXPitch < 0.0f)
 		return;
 
 	Object* obj = draw->getObject();
@@ -2695,11 +2700,16 @@ void W3DView::draw()
 		// smoke over the far land), here after it only if its pass did not get there
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
 			GXHorizon::armFarLand(m_3DCamera);
+		GXHorizon::setParticlesLate(gxFarView > 0.0f);
 		W3DDisplay::m_3DScene->doRender( m_3DCamera );
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
 			GXHorizon::drawArmedFarLand(nullptr);
 		if (gxFarView > 0.0f)
+		{
 			GXHorizon::drawFarViewOver(*m_3DCamera, gxFarView);
+			GXHorizon::drawParticles(*m_3DCamera);		// (left out of the scene: over the far land's overlay)
+		}
+		GXHorizon::setParticlesLate(FALSE);
 		// ZeroHourEarth 27/11/2026: the cloud deck, over the scene and the far land
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
 			GXHorizon::drawCloudsAfterScene(*m_3DCamera);
@@ -2941,6 +2951,12 @@ void W3DView::draw()
 	//
 	TheGameClient->resetRenderedObjectCount();
 
+	// (the owner: "near only") the RTS camera over ~375 m: none either (a played unit's camera: its own eye, not this)
+	static const Real kIconsMaxHeight = 1500.0f;
+	// (05/12/2026, the owner, flying a Raptor: "I don't need the levels, Building and the other units' info, nor their
+	// rocket pips") a played unit's view: none - its own weapons are on its HUD, bottom right (GXUnitView)
+	s_gxIconsHidden = GXHorizon::farViewLast() > 0.0f || GXHorizon::orbitHeight() > 0.0f || gxCameraEye != nullptr ||
+		getHeightAboveGround() > kIconsMaxHeight;
 	TheDisplay->beginBatch();
 	// GeneralsX: Upstream TheSuperHackers PR #2044 (open) attacks the same
 	// double walk with a retained list fed from GameLogic; this is a client-only subset. If no drawable
@@ -4821,6 +4837,20 @@ bool W3DView::getDesiredTerrainDrawSize(ICoord2D &dimensions) const
 		const Int tilesH = static_cast<Int>(ceilf((dimensions.y - 1) * heightRatio / (Real)tileLen));
 		dimensions.x = 1 + tilesW * tileLen;
 		dimensions.y = 1 + tilesH * tileLen;
+	}
+
+	// GeneralsX @fix ZeroHourEarth 05/12/2026 (the owner: black ground at the window's edge, trees and roads on it): the
+	// draw square is centred ahead of the look's pivot (updateCenter), so from high up with a flat look the ground under
+	// the eye fell out of it - on a 41..51 chunk window the 5400 ceiling's square (~2250 cells) is smaller than the map.
+	// World Exploration's map is the window itself: drawn whole (the tiles are frustum-culled; at the ceiling it was most
+	// of it anyway). Not via m_drawEntireTerrain: that also sets a 100,000 far plane and the water's sky reflection.
+	if (m_isUserControlled && GXHorizon::isActive())
+	{
+		if (const WorldHeightMap *heightMap = TheTerrainRenderObject != nullptr ? TheTerrainRenderObject->getMap() : nullptr)
+		{
+			dimensions.x = heightMap->getXExtent();
+			dimensions.y = heightMap->getYExtent();
+		}
 	}
 
 	return true;

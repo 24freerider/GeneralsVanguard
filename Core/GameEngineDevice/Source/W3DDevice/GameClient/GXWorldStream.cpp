@@ -53,6 +53,7 @@
 
 #if RTS_ZEROHOUR	// the interface and the menu are Zero Hour's; this file is listed for both games
 
+#include "GameClient/FXList.h"		// the nuke's look (skyNukeUpdate)
 #include "GameClient/GXWorldStream.h"
 
 #include "W3DDevice/GameClient/GXWorldStreamNet.h"
@@ -62,10 +63,13 @@
 #endif
 #include "W3DDevice/GameClient/GXConquest.h"
 #include "W3DDevice/GameClient/GXFrontLine.h"
+#include "W3DDevice/GameClient/GXMapEvents.h"
+#include "W3DDevice/GameClient/GXTerrainWork.h"
 #include "W3DDevice/GameClient/GXUnitLevels.h"
 #include "W3DDevice/GameClient/GXUnitView.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
 #include "W3DDevice/GameClient/BaseHeightMap.h"
+#include "W3DDevice/GameClient/W3DTreeBuffer.h"	// GX_TREE_MAX_TREES
 #include "W3DDevice/Common/W3DRadar.h"		// gxRadarSetStreamPicture: the minimap's picture
 #include "Common/GXParallel.h"
 
@@ -93,6 +97,7 @@
 #include "GameLogic/AI.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Damage.h"
+#include "GameLogic/ScriptEngine.h"
 #include "Common/FramePacer.h"		// the sky nuke's slow motion (the logic time scale)
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Weapon.h"
@@ -119,6 +124,8 @@
 
 #include "Common/GameEngine.h"
 #include "Common/GameAudio.h"		// gxAudioAltitude, gxAudioDistantBlast (the sound of height)
+#include "Common/AudioEventRTS.h"
+#include "W3DDevice/GameClient/W3DWorldSeam.h"	// the sound wave's ripple
 #include "GameClient/KeyDefs.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
 
@@ -163,6 +170,7 @@ bool GXWorldKeyDown(GXWorldKey key)
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 extern Int (*gxRadarStreamDots)(Coord3D *pos, Bool *always, Int max);	// W3DRadar.cpp: the player's units off its shown part
@@ -209,6 +217,11 @@ const double kTerrainBatch = 0.25;			// s: late chunks' drawn terrain gathered t
 const double kRadarInterval = 0.25;			// s between radar rebuilds for late chunks (at most 4 a second)
 const Real kFreeCameraMaxHeight = 8000.0f;
 const Real kWorldMaxCameraHeight = 5400.0f;	// the camera's ceiling in the world: over the district map's 4500 (GXConquestMap; 28/11/2026: 4500 -> 5400)
+// 05/12/2026 (the owner: "SATELLITE FROM 4.5 km does nothing, the same height"): past the ceiling the wheel only raises the orbit,
+// the near scene stays at the ceiling - with the far view from 3 km (GXHorizon::setFarViewHigh) several notches did nothing. With
+// SATELLITE FROM 4.5 KM the game's own camera rises to where the far view is whole (GXHorizon kFarViewFull 18000), the orbit past it
+const Real kWorldMaxCameraHeightHigh = 18000.0f;
+static Real worldCeiling(const GXWorldSettings &s) { return s.farViewHigh && !s.conquest() ? kWorldMaxCameraHeightHigh : kWorldMaxCameraHeight; }
 const Int kMaxBridges = 12;							// the pathfinder has 13 bridge layers (LAYER_GROUND+1 .. LAYER_WALL-1)
 const Real kBridgeNearChunks = 5.0f;			// a bridge left out this near the camera (Manhattan, chunks) takes a place in the set
 // the traffic (TRAFFIC below)
@@ -417,7 +430,9 @@ struct Chunk
 	UnsignedInt parkedAt;								///< when it was parked (a serial), for dropping the oldest
 	Bool incomplete;										///< the server lacked some map data (asked again: retryIncomplete)
 	double askedAt;											///< when it came, or was last asked for again
+	size_t cratersGroundDone = 0;				///< (of them, those in its ground: a nuke's dirt waits for its black mark, craterGroundDue)
 	size_t cratersDone = 0;							///< the nuke craters (m_craters) already dug into its heights and ground
+	Bool earthDone = FALSE;							///< the earthworks' saved ground (m_earthEdits) put back into it
 	Bool farModels = FALSE;							///< its buildings' models (far past the objects' ring) are queued or stand
 	Chunk() :cx(0), cy(0), n(0), applied(FALSE), populated(FALSE), parkedAt(0), incomplete(FALSE), askedAt(0.0) {}
 };
@@ -667,6 +682,7 @@ struct RoadJob
 	unsigned int serial = 0;			///< GXWorldStream::m_roadSerial when it was made: an older result is thrown away
 	unsigned int epoch = 0;				///< GXWorldStream::m_roadEpoch (the window as it is): past a shift it is no use
 	std::vector<Real> holes;			///< x y r per nuke crater, window units
+	std::unordered_set<long long> cut;	///< (6/12/2026) the window's cells the earthworks dug or heaped: no road on them (cutKey)
 	struct Line { TerrainRoadType *type; Real ox, oy; std::vector<Real> xyz; };
 	std::vector<Line> lines;
 	std::vector<Int> typeIds;			///< (04/12/2026) the road buffer's type ids: the worker makes the graph too
@@ -686,6 +702,9 @@ struct RoadResult
 /** The road pieces of a job: the points where a road leaves one chunk and enters the next are welded into one (the
 buffer links pieces by equal points), and a road is cut where it enters a crater and goes on past it. Runs on the road
 worker (or on the game thread at the start of the world): only the job's own data. */
+static long long cutKey(Int i, Int j) { return ((long long)i << 32) ^ (long long)(unsigned int)j; }
+static Int floorDiv(Int a, Int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
 void buildRoadSegments(const RoadJob &job, std::vector<W3DRoadStreamSegment> &segments)
 {
 	PointWelder welder;
@@ -717,6 +736,26 @@ void buildRoadSegments(const RoadJob &job, std::vector<W3DRoadStreamSegment> &se
 			}
 			keep.swap(next);
 		}
+		// (6/12/2026, the owner: "let it destroy the roads and paths") where the earthworks changed the ground the road is
+		// gone: each kept part walked in steps of a quarter cell, the runs over worked cells taken out
+		if (!job.cut.empty() && len2 > 0.0f) {
+			const Real len = sqrtf(len2), step = MAP_XY_FACTOR * 0.25f;
+			std::vector<std::pair<Real, Real> > next;
+			for (size_t q = 0; q < keep.size(); ++q) {
+				const Real a = keep[q].first, b = keep[q].second;
+				const Int n = (Int)ceilf((b - a) * len / step);
+				Real runStart = -1.0f;
+				for (Int k = 0; k <= n; ++k) {
+					const Real t = n > 0 ? a + (b - a) * (Real)k / (Real)n : a;
+					const Real px = x1 + dx * t, py = y1 + dy * t;
+					const Bool gone = job.cut.count(cutKey((Int)floorf(px / MAP_XY_FACTOR + 0.5f), (Int)floorf(py / MAP_XY_FACTOR + 0.5f))) != 0;
+					if (!gone && runStart < 0.0f) runStart = t;
+					if (gone && runStart >= 0.0f) { next.push_back(std::make_pair(runStart, t)); runStart = -1.0f; }
+				}
+				if (runStart >= 0.0f) next.push_back(std::make_pair(runStart, b));
+			}
+			keep.swap(next);
+		}
 		for (size_t q = 0; q < keep.size(); ++q) {
 			if ((keep[q].second - keep[q].first) * (keep[q].second - keep[q].first) * len2 < 1.0f) continue;
 			W3DRoadStreamSegment s;
@@ -743,7 +782,7 @@ void buildRoadSegments(const RoadJob &job, std::vector<W3DRoadStreamSegment> &se
 } // namespace
 
 // ================================================================================================
-class GXWorldStream : public GXWorldStreamInterface, public GXConquestHost, public GXFrontLineHost
+class GXWorldStream : public GXWorldStreamInterface, public GXConquestHost, public GXFrontLineHost, public GXTerrainHost
 {
 public:
 	GXWorldStream();
@@ -933,6 +972,24 @@ private:
 
 	// ---- the FrontLine (GXFrontLine.cpp): this window is its host too
 	GXFrontLine m_frontLine;
+	GXMapEvents m_mapEvents;		///< the events on the map (GXMapEvents.cpp)
+	// ---- the earthworks (GXTerrainWork.cpp): the dozers' levelling and ramps; this window is their host
+	GXTerrainWork m_terrainWork;
+	const Chunk *terrainChunk(Int cx, Int cy) const;
+	virtual void terrainOrigin(Int *i, Int *j) const override { *i = m_winCx * m_n; *j = m_winCy * m_n; }
+	virtual Bool terrainRead(Int i0, Int j0, Int w, Int h, Real *out) const override;
+	virtual Bool terrainWrite(Int i0, Int j0, Int w, Int h, const Real *z, Bool paths) override;
+	virtual void terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned char *mask, Bool roads) override;
+	virtual void terrainTreeFelled(Real x, Real y) override;
+	// (6/12/2026, the owner: "do everything needed") what the earthworks changed stays for the session: a chunk dropped
+	// and streamed in again gets its worked heights and dirt back (applyTerrain), its pushed-over trees stay gone
+	struct EarthEdit { std::vector<Real> heights; std::vector<UnsignedByte> ground; size_t craters, cratersGround; };
+	std::map<ChunkKey, EarthEdit> m_earthEdits;
+	std::map<std::pair<Int, Int>, std::vector<std::pair<double, double> > > m_earthFelled;	///< by 20-unit cell, absolute
+	std::set<std::pair<Int, Int> > m_earthCut;		///< the cells they worked, absolute: the roads over them are gone (rebuildRoads)
+	void earthSave(const Chunk *c);
+	void earthRestore(Chunk *c);
+	Bool earthFelledTree(double ax, double ay) const;
 	virtual Bool frontSettled() const override;
 	virtual Int frontRoadsAcross(const Coord3D &a, const Coord3D &b, Real *out, Int max) const override;
 	virtual Int frontClutter(const Coord3D &c, Real radius) const override;
@@ -1199,9 +1256,11 @@ private:
 	// chunks' own heights and ground (applyTerrain), so a chunk that comes again - from memory or the server - has it too.
 	/// markStart (28/11/2026): the frame its blast mark began to spread with the shock wave (the dozer's nuke; 0: drawn whole)
 	/// felled (28/11/2026, the owner: the shock wave flattens the forest): how far out its trees have been knocked down
-	struct Crater { double ax, ay; Real radius, depth; UnsignedInt markStart = 0; Real felled = 0.0f; UnsignedInt waveStart = 0; };
+	struct Crater { double ax, ay; Real radius, depth; UnsignedInt markStart = 0; Real felled = 0.0f; UnsignedInt waveStart = 0;
+		Real groundPainted = -1.0f; };	///< (5/12/2026) a nuke's dirt painted out to that radius (its radii), with its shock wave; < 0: whole
 	Real craterMarkRadius(const Crater &k) const;		///< its blast mark's radius now (spreading, or whole)
-	static Real craterMarkFull(const Crater &k);		///< its blast mark's radius when whole
+	static Real craterMarkFull(const Crater &k);
+	static Real craterWaveReach(Real t);				///< the damage's shock wave t s after the landing, units		///< its blast mark's radius when whole
 	static Bool craterFells(const Crater &k, double ax, double ay);	///< a tree there (absolute) goes down in its shock wave
 	Bool felledTree(double ax, double ay) const;		///< a tree there was knocked down by a crater's wave (not drawn again)
 	void fellTreesUpdate();								///< every other frame: the trees the waves have reached since
@@ -1217,6 +1276,11 @@ private:
 	struct BlastWave { Coord3D at; Real radius; UnsignedInt start; Real reached; };
 	std::vector<BlastWave> m_blastWaves;
 	void blastWavesUpdate();
+	/// THE SOUND WAVE (7/12/2026, the owner): a dome out from the blast at the speed of sound (skynuke.ini EARTH_NukeSoundDome);
+	/// the bang, the shake and a ripple of the picture when it gets to the eye - not at the flash
+	struct SoundWave { Coord3D at; UnsignedInt start; };
+	std::vector<SoundWave> m_soundWaves;
+	void soundWavesUpdate();
 	void hurtAroundBlast(const Coord3D &ground, Real blastRadius, Real from, Real to);
 	Bool m_slowOn = FALSE;									///< the slow motion is on (TheFramePacer's logic time scale)
 	double m_slowSince = 0.0;								///< it began (wsNow)
@@ -1226,6 +1290,9 @@ private:
 	void slowMotionUpdate();								///< every draw: eased back, then off
 	void slowMotionEnd();
 	void addCrater(const Coord3D &pos, Real blastRadius);
+	Bool craterGroundDue(const Crater &k) const;		///< its dirt may be painted (a nuke's: once its black mark has spread)
+	void craterGroundStep(Crater &k);				///< every other frame: its dirt painted on out to its shock wave; whole: all its chunks
+	void craterZoneClasses(Int zoneClass[3]) const;	///< the ground classes of its zones (ash, burnt soil, scorched grass), -1: none
 	void craterChunk(Chunk *c);						///< the craters this chunk has not had yet, into its heights and ground
 	static void craterPhases(const Crater &k, Real phase[3]);	///< its edge noise's phases (the same for every chunk)
 	void addCraterScorches(const Crater &k);	///< its black, at its place in the window now
@@ -1237,10 +1304,22 @@ private:
 	// and the wrecks stay, kFrontHulks at most (the oldest sink)
 	static void impactHit(const Coord3D *pos, Real radius, Int damageType, ObjectID sourceID);	///< g_gxImpact
 	static Bool keepHulk(Object *hulk);			///< g_gxKeepHulk
-	void digDent(const Coord3D &pos, Real radius);
+	// BATTLE CRATERS (6/12/2026, the owner: "craters from the shells, in the FrontLine or another mode whose world is
+	// limited"): every blast queued (nothing dropped), a few dug a logic frame; the dirt, the pathfinder and the roads
+	// once a second (battleFlush)
+	struct BattleCrater { Coord3D at; Real R, depth; Real scorchR; Int scorch; };
+	std::deque<BattleCrater> m_battleQueue;
+	std::unordered_map<long long, Real> m_battleOrig;		///< each cell a crater touched: its height before the battle
+	Bool m_terrainNow = FALSE;								///< cells written that must be drawn this frame (not gathered)
+	std::vector<IRegion2D> m_battlePaths;						///< window cells the pathfinder must hear of (deep craters)
+	Bool m_battleRoads = FALSE;
+	double m_battleFlushAt = 0.0;
+	void digCrater(const BattleCrater &k);
+	void battleCratersUpdate();
+	void battleFlush();
 	std::deque<ObjectID> m_keptHulks;
-	Real m_dentTokens = 0.0f;
-	double m_dentAt = 0.0;
+	std::unordered_set<ObjectID> m_keptSet;
+	std::unordered_set<ObjectID> m_hulksLetGo;	///< the oldest, killed past the cap: not taken again while they sink		///< (the same: the physics asks every frame while it rests)
 	UnsignedInt m_impactCount = 0;
 	UnsignedInt m_dentCount = 0;
 	const W3DTreeDrawModuleData *treeDataOf(const std::string &name);	///< m_treeData's, looked up once
@@ -1573,8 +1652,7 @@ AsciiString GXWorldStream::getBaseMapPath() const
 	AsciiString path;
 	if (m_settings.enemyMap()) {
 		// the conquest mode: one per army ("C<A|C|G>": the player of that faction and the Enemy side); the FrontLine: USA
-		const Int a = m_settings.frontLine() ? 0 : m_settings.conquestArmy;
-		const char army = "ACG"[a >= 0 && a <= 2 ? a : 0];
+		const char army = "ACG"[m_settings.enemyMapArmy()];
 		path.format("Maps\\WorldExploration%dC%c\\WorldExploration%dC%c.map", window, army, window, army);
 	} else if (m_settings.zombies()) {
 		path.format("Maps\\WorldExploration%dZ\\WorldExploration%dZ.map", window, window);
@@ -1591,8 +1669,7 @@ AsciiString GXWorldStream::getBaseMapPath() const
 static unsigned char openLayersConquest(const GXWorldSettings &s)
 {
 	if (!s.enemyMap()) return 0;
-	const Int army = s.frontLine() ? 0 : s.conquestArmy >= 0 && s.conquestArmy <= 2 ? s.conquestArmy : 0;
-	return (unsigned char)(LAYER_CONQUEST | (army << 5));
+	return (unsigned char)(LAYER_CONQUEST | (s.enemyMapArmy() << 5));
 }
 
 void GXWorldStream::connect()
@@ -2185,6 +2262,7 @@ void GXWorldStream::requestAround(Int ring)
 void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 {
 	const double a0 = wsNow();
+	earthRestore(c);		// (before the craters: one fallen since the work is dug into it after)
 	craterChunk(c);
 	const Int x0 = (c->cx - m_winCx) * m_n, y0 = (c->cy - m_winCy) * m_n;
 	map->streamWriteHeights(x0, y0, m_n, m_n, c->heights.data());
@@ -2242,9 +2320,24 @@ static const Real kScorchMin = 6.0f;					///< (a tank's shell has no reach: its 
 static const Real kScorchMax = 55.0f;
 static const Real kImpactAirborne = 25.0f;		///< a hit higher over the ground than this (an aircraft's): no mark
 static const Real kImpactNukeSized = 200.0f;		///< a nuke's reach: its crater's own mark (addCrater)
-static const Real kDentFloor = 20.0f;				///< a blast of this reach and more digs a dent (artillery, bombs, big missiles)
-static const Real kDentRate = 4.0f;					///< dents a second at most (a barrage: its first ones)
-static const size_t kFrontHulks = 150;				///< the FrontLine's wrecks kept at once (the oldest sink)
+// the battle's craters (settings.cratersOn): radius 8 + 0.6 of the blast's reach (a tank's shell ~4 m across, artillery
+// ~10-15 m, a bomb up to ~28 m), depth a fifth of it (0.5 to 1.75 m). (6/12/2026, the owner: "not 5 m deep, smoother - a
+// King Raptor's six missiles on one spot left a sharp pit") the bowl is laid against the ground as it was before the
+// battle: a hit in a crater deepens it a little only (kCraterRedig of its depth), never past kCraterBelow; one smoothing
+// pass over it after
+static const Real kCraterRMin = 8.0f, kCraterRMax = 55.0f;
+static const Real kCraterDepthMin = 2.0f, kCraterDepthMax = 7.0f;
+static const Real kCraterBelow = 7.0f;			///< 1.75 m
+static const Real kCraterRedig = 0.15f;
+static const Real kCraterRimMax = 2.0f;
+static const Real kBattleRim = 1.35f;				///< the rim out to this (radii)
+static const Real kCraterBig = 14.0f;				///< a radius of this and more: the roads over it go, its trees fall
+static const Real kCraterPathDepth = 6.0f;		///< a depth of this and more: the pathfinder hears of it (a cliff can come of it)
+static const Int kCratersPerFrame = 6;
+static const size_t kCraterQueueMax = 512;
+// (6/12/2026, the owner: "let the destroyed wrecks stay on the map") 150 -> 600: past that the oldest still sink (each
+// is a model drawn - a battle of 1000 units would otherwise leave thousands)
+static const size_t kFrontHulks = 600;				///< the FrontLine's wrecks kept at once (the oldest sink)
 
 void GXWorldStream::impactHit(const Coord3D *pos, Real radius, Int damageType, ObjectID sourceID)
 {
@@ -2267,80 +2360,157 @@ void GXWorldStream::impactHit(const Coord3D *pos, Real radius, Int damageType, O
 	Real r = radius * kScorchShare;
 	r = r < kScorchMin ? kScorchMin : r > kScorchMax ? kScorchMax : r;
 	const UnsignedInt h = (UnsignedInt)(++self->m_impactCount * 2654435761u) ^ (UnsignedInt)((Int)pos->x * 73856093);
-	TheTerrainRenderObject->addScorch(Vector3(pos->x, pos->y, ground), r, (Scorches)(SCORCH_1 + (Int)((h >> 13) % 4)));
+	const Scorches type = (Scorches)(SCORCH_1 + (Int)((h >> 13) % 4));
+	// (6/12/2026) with the craters the black mark is laid when its crater is dug (digCrater: at once, on the new ground -
+	// a mark laid first stays at the old ground's height); the dirt comes later, a few chunks a second
+	if (!self->m_settings.cratersOn())
+		TheTerrainRenderObject->addScorch(Vector3(pos->x, pos->y, ground), r, type);
 	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
 	if (s_trace && (self->m_impactCount % 100) == 0)
 		wsLog("marks: %u scorches laid, %u dents dug, %u wrecks kept", self->m_impactCount, self->m_dentCount, (UnsignedInt)self->m_keptHulks.size());
-	if (self->m_settings.lockedWindow() && radius >= kDentFloor) {
-		Coord3D at = *pos;
-		at.z = ground;
-		self->digDent(at, radius);
+	if (self->m_settings.cratersOn()) {
+		BattleCrater k;
+		k.at = *pos;
+		k.at.z = ground;
+		k.R = kCraterRMin + radius * 0.6f;
+		k.R = k.R > kCraterRMax ? kCraterRMax : k.R;
+		k.depth = k.R * 0.2f;
+		k.depth = k.depth < kCraterDepthMin ? kCraterDepthMin : k.depth > kCraterDepthMax ? kCraterDepthMax : k.depth;
+		// (6/12/2026, the owner: "the black mark bigger") it covers its crater and a bit round it
+		k.scorchR = k.R * 1.3f > r ? k.R * 1.3f : r;
+		k.scorchR = k.scorchR > 70.0f ? 70.0f : k.scorchR;
+		k.scorch = (Int)type;
+		if (self->m_battleQueue.size() >= kCraterQueueMax) self->m_battleQueue.pop_front();		// (a flood: the oldest give way)
+		self->m_battleQueue.push_back(k);
 	}
 }
 
-/** A blast's dent in the FrontLine's ground: a bowl of 0.6 of its reach (15..45 units), a sixth of that deep (2.5..7),
-a low rim - into the chunks' heights (they keep it) and the map's, the drawn terrain round it rebuilt (terrainChanged);
-what stands on the ground there kept on it. The pathfinder is left as it is: a dent this shallow is no cliff. */
-void GXWorldStream::digDent(const Coord3D &pos, Real radius)
+/** A battle crater: a bowl (cos^2) of radius R, its rim to kBattleRim radii - into the cells as they are now (a crater in
+a crater: deeper), never more than kCraterBelow under the ground as it was before the battle nor kCraterRimMax over it;
+by a building's foundations it fades out (15 units from its footprint). Written as the earthworks write (terrainWrite:
+the chunks, the map, the cliffs, the drawn cells); what stands there is kept on the ground. */
+void GXWorldStream::digCrater(const BattleCrater &k)
 {
-	const double now = wsNow();
-	m_dentTokens += (Real)(now - m_dentAt) * kDentRate;
-	m_dentTokens = m_dentTokens > kDentRate ? kDentRate : m_dentTokens;
-	m_dentAt = now;
-	if (m_dentTokens < 1.0f) return;
-	m_dentTokens -= 1.0f;
-	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
-	if (map == nullptr) return;
-	Real R = radius * 0.6f;
-	R = R < 15.0f ? 15.0f : R > 45.0f ? 45.0f : R;
-	Real depth = R * 0.16f;
-	depth = depth < 2.5f ? 2.5f : depth > 7.0f ? 7.0f : depth;
-	const Real kRim = 1.35f, reach = R * kRim;
-	const Real chunkUnits = m_n * MAP_XY_FACTOR;
-	std::vector<Real> buf;
-	Int written = 0;
-	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
-		Chunk *c = it->second;
-		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
-		const Int n = c->n;
-		if (n != m_n || c->heights.size() < (size_t)n * n) continue;
-		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
-		Int i0 = (Int)floorf((pos.x - reach - ox) / MAP_XY_FACTOR), i1 = (Int)ceilf((pos.x + reach - ox) / MAP_XY_FACTOR);
-		Int j0 = (Int)floorf((pos.y - reach - oy) / MAP_XY_FACTOR), j1 = (Int)ceilf((pos.y + reach - oy) / MAP_XY_FACTOR);
-		i0 = i0 < 0 ? 0 : i0; j0 = j0 < 0 ? 0 : j0;
-		i1 = i1 > n - 1 ? n - 1 : i1; j1 = j1 > n - 1 ? n - 1 : j1;
-		if (i0 > i1 || j0 > j1) continue;
-		const Int w = i1 - i0 + 1, h = j1 - j0 + 1;
-		buf.resize((size_t)w * h);
-		for (Int j = j0; j <= j1; ++j) {
-			for (Int i = i0; i <= i1; ++i) {
-				const Real dx = ox + i * MAP_XY_FACTOR - pos.x, dy = oy + j * MAP_XY_FACTOR - pos.y;
-				const Real r = sqrtf(dx * dx + dy * dy) / R;
-				Real &z = c->heights[(size_t)j * n + i];
-				if (r < 1.0f) {
-					const Real s = cosf(r * 3.14159265f * 0.5f);
-					z -= depth * s * s;
-				} else if (r < kRim) {
-					z += depth * 0.2f * sinf((r - 1.0f) / (kRim - 1.0f) * 3.14159265f);
+	const Real R = k.R, depth = k.depth, reach = R * kBattleRim + MAP_XY_FACTOR;		// (a cell more: the smoothing's)
+	const Int oi = m_winCx * m_n, oj = m_winCy * m_n;
+	const Int i0 = oi + (Int)floorf((k.at.x - reach) / MAP_XY_FACTOR), i1 = oi + (Int)ceilf((k.at.x + reach) / MAP_XY_FACTOR);
+	const Int j0 = oj + (Int)floorf((k.at.y - reach) / MAP_XY_FACTOR), j1 = oj + (Int)ceilf((k.at.y + reach) / MAP_XY_FACTOR);
+	const Int w = i1 - i0 + 1, h = j1 - j0 + 1;
+	if (w <= 0 || h <= 0) return;
+	std::vector<Real> z((size_t)w * h);
+	if (!terrainRead(i0, j0, w, h, z.data())) return;
+	// the buildings near: their footprints keep their ground
+	struct Foot { Real x, y, r; };
+	std::vector<Foot> feet;
+	if (ThePartitionManager != nullptr) {
+		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&k.at, reach + 80.0f, FROM_CENTER_2D, nullptr);
+		MemoryPoolObjectHolder hold(iter);
+		for (Object *obj = iter->first(); obj != nullptr; obj = iter->next()) {
+			if (!obj->isKindOf(KINDOF_STRUCTURE)) continue;
+			Foot f;
+			f.x = obj->getPosition()->x; f.y = obj->getPosition()->y;
+			f.r = obj->getGeometryInfo().getBoundingCircleRadius();
+			feet.push_back(f);
+		}
+	}
+	const Bool big = R >= kCraterBig;
+	Bool any = FALSE;
+	std::vector<std::pair<Int, Int> > dirtCells;		// (absolute)
+	for (Int j = 0; j < h; ++j) {
+		for (Int i = 0; i < w; ++i) {
+			const Real x = (Real)(i0 + i - oi) * MAP_XY_FACTOR, y = (Real)(j0 + j - oj) * MAP_XY_FACTOR;
+			const Real dx = x - k.at.x, dy = y - k.at.y;
+			const Real r = sqrtf(dx * dx + dy * dy) / R;
+			if (r >= kBattleRim) continue;
+			Real scale = 1.0f;
+			for (size_t f = 0; f < feet.size() && scale > 0.0f; ++f) {
+				const Real fd = sqrtf((x - feet[f].x) * (x - feet[f].x) + (y - feet[f].y) * (y - feet[f].y)) - feet[f].r;
+				const Real fs = fd <= 0.0f ? 0.0f : fd < 15.0f ? fd / 15.0f : 1.0f;
+				scale = fs < scale ? fs : scale;
+			}
+			if (scale <= 0.0f) continue;
+			Real &cz = z[(size_t)j * w + i];
+			const long long key = cutKey(i0 + i, j0 + j);
+			std::unordered_map<long long, Real>::iterator it = m_battleOrig.find(key);
+			if (it == m_battleOrig.end()) it = m_battleOrig.insert(std::make_pair(key, cz)).first;
+			const Real orig = it->second;
+			if (r < 1.0f) {
+				const Real c = cosf(r * 3.14159265f * 0.5f), bowl = depth * c * c * scale;
+				// its bowl in the ground as it was; already deeper there (an older crater): a little more
+				Real target = orig - bowl;
+				if (cz - bowl * kCraterRedig < target) target = cz - bowl * kCraterRedig;
+				if (target < orig - kCraterBelow) target = orig - kCraterBelow;
+				if (target < cz - 0.05f) { cz = target; any = TRUE; }
+				if (r < 0.75f && scale > 0.5f) {
+					dirtCells.push_back(std::make_pair(i0 + i, j0 + j));
+					if (big && r < 0.8f) m_earthCut.insert(std::make_pair(i0 + i, j0 + j));		// (the road over it: gone)
 				}
-				buf[(size_t)(j - j0) * w + (i - i0)] = z;
+			} else {
+				if (r >= kBattleRim) continue;
+				Real target = orig + depth * 0.12f * sinf((r - 1.0f) / (kBattleRim - 1.0f) * 3.14159265f) * scale;
+				if (target > orig + kCraterRimMax) target = orig + kCraterRimMax;
+				if (target > cz + 0.05f && cz >= orig - 0.5f) { cz = target; any = TRUE; }	// (not into an older bowl)
 			}
 		}
-		const Int x0 = (c->cx - m_winCx) * m_n, y0 = (c->cy - m_winCy) * m_n;
-		map->streamWriteHeights(x0 + i0, y0 + j0, w, h, buf.data());
-		map->streamRecomputeCliffs(x0 + i0 - 1, y0 + j0 - 1, x0 + i1 + 1, y0 + j1 + 1);
-		IRegion2D cells;
-		cells.lo.x = x0 + i0 - 3; cells.lo.y = y0 + j0 - 3;
-		cells.hi.x = x0 + i1 + 3; cells.hi.y = y0 + j1 + 3;
-		m_terrainCells.push_back(cells);
-		++written;
 	}
-	if (written == 0) return;
+	if (!any) return;
+	// one smoothing pass over it (not its outer ring of cells: they meet the ground round it as they are)
+	{
+		const std::vector<Real> was(z);
+		for (Int j = 1; j + 1 < h; ++j) {
+			for (Int i = 1; i + 1 < w; ++i) {
+				const Real x = (Real)(i0 + i - oi) * MAP_XY_FACTOR, y = (Real)(j0 + j - oj) * MAP_XY_FACTOR;
+				const Real dx = x - k.at.x, dy = y - k.at.y;
+				if (dx * dx + dy * dy >= (R * kBattleRim) * (R * kBattleRim)) continue;
+				const size_t q = (size_t)j * w + i;
+				const Real avg = 0.25f * (was[q - 1] + was[q + 1] + was[q - w] + was[q + w]);
+				z[q] = 0.6f * was[q] + 0.4f * avg;
+			}
+		}
+	}
+	terrainWrite(i0, j0, w, h, z.data(), FALSE);
 	++m_dentCount;
-	m_terrainDirty = TRUE;
+	// (6/12/2026, the owner: "the texture is drawn too slowly") its dirt now, into the chunks and the map's cells only (no
+	// whole chunk again), drawn with its heights in the same rebuild of the cells (m_terrainNow: not gathered)
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	// (6/12/2026, the owner: the units' craters in the nuke's outer soil, not its grey middle) the burnt soil
+	Int dirt = groundClassOf("DirtMediumType1");
+	if (dirt < 0) dirt = groundClassOf("DirtMediumType2");
+	if (map != nullptr && dirt >= 0 && !dirtCells.empty() && !m_classToTexture.empty()) {
+		const UnsignedByte cls = (UnsignedByte)dirt;
+		for (size_t d = 0; d < dirtCells.size(); ++d) {
+			const Int ai = dirtCells[d].first, aj = dirtCells[d].second;
+			const UnsignedInt hh = (UnsignedInt)(ai * 73856093) ^ (UnsignedInt)(aj * 19349663);
+			if ((hh % 7) == 0) continue;		// (its edge ragged: now and then a cell left)
+			const Int cx = floorDiv(ai, m_n), cy = floorDiv(aj, m_n);
+			Chunk *c = const_cast<Chunk *>(terrainChunk(cx, cy));
+			if (c == nullptr || c->ground.size() < (size_t)m_n * m_n) continue;
+			c->ground[(size_t)(aj - cy * m_n) * m_n + (ai - cx * m_n)] = cls;
+			map->streamWriteGround(ai - oi, aj - oj, 1, 1, &cls, m_classToTexture.data(), (Int)m_classToTexture.size());
+		}
+		if (!m_texturePriority.empty())
+			map->streamBlendGround(i0 - oi, j0 - oj, i1 - oi, j1 - oj, m_texturePriority.data(), (Int)m_texturePriority.size());
+	}
+	m_terrainNow = TRUE;
+	if (depth >= kCraterPathDepth) {
+		IRegion2D cells;
+		cells.lo.x = i0 - oi - 2; cells.lo.y = j0 - oj - 2;
+		cells.hi.x = i1 - oi + 2; cells.hi.y = j1 - oj + 2;
+		m_battlePaths.push_back(cells);
+	}
+	if (big) {
+		m_battleRoads = TRUE;
+		// its trees fall (and stay down)
+		if (TheTerrainRenderObject != nullptr) {
+			TheTerrainRenderObject->gxToppleTrees(k.at, 0.0f, R * 1.1f, [](void *p, Real x, Real y) -> Bool {
+				static_cast<GXWorldStream *>(p)->terrainTreeFelled(x, y);
+				return TRUE;
+			}, this);
+		}
+	}
 	// what stands there stays on the ground (not the buildings: their foundations hold; nor what flies)
 	if (ThePartitionManager != nullptr) {
-		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&pos, reach, FROM_CENTER_2D, nullptr);
+		ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange(&k.at, reach, FROM_CENTER_2D, nullptr);
 		MemoryPoolObjectHolder hold(iter);
 		for (Object *obj = iter->first(); obj != nullptr; obj = iter->next()) {
 			if (obj->isKindOf(KINDOF_STRUCTURE) || obj->isKindOf(KINDOF_AIRCRAFT) || obj->isKindOf(KINDOF_PROJECTILE) ||
@@ -2352,7 +2522,69 @@ void GXWorldStream::digDent(const Coord3D &pos, Real radius)
 	}
 }
 
-/** A hulk's lifetime is up: in the FrontLine it stays (kFrontHulks at most - past them the oldest is killed: it sinks as
+/** Every logic frame: a few of the queued craters dug; once a second their dirt, the pathfinder, the roads. */
+void GXWorldStream::battleCratersUpdate()
+{
+	if (!m_settings.cratersOn()) {
+		m_battleQueue.clear();
+		return;
+	}
+	const double t0 = wsNow();
+	Int dug = 0;
+	while (!m_battleQueue.empty() && dug < kCratersPerFrame) {
+		const BattleCrater k = m_battleQueue.front();
+		m_battleQueue.pop_front();
+		digCrater(k);
+		// its black mark at once, on the ground as the crater left it (the dirt comes with the next flushes)
+		if (TheTerrainRenderObject != nullptr && TheTerrainLogic != nullptr)
+			TheTerrainRenderObject->addScorch(Vector3(k.at.x, k.at.y, TheTerrainLogic->getGroundHeight(k.at.x, k.at.y)), k.scorchR, (Scorches)k.scorch);
+		++dug;
+	}
+	const double now = wsNow();
+	if (now >= m_battleFlushAt) {
+		m_battleFlushAt = now + 1.0;
+		battleFlush();
+	}
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr || getenv("ZHE_CRATERLOG") != nullptr;
+	static double s_worst = 0.0;
+	const double ms = (wsNow() - t0) * 1000.0;
+	static UnsignedInt s_logged = 0;
+	if (s_trace && m_dentCount >= s_logged + 50) {
+		s_logged = m_dentCount;
+		wsLog("craters: %u dug in all, this frame %d in %.2f ms, %d queued", m_dentCount, dug, ms, (Int)m_battleQueue.size());
+	}
+	if (s_trace && ms > s_worst + 0.5) {
+		s_worst = ms;
+		wsLog("craters: %d dug this frame in %.2f ms (worst yet), %d queued, %u in all", dug, ms, (Int)m_battleQueue.size(), m_dentCount);
+	}
+}
+
+void GXWorldStream::battleFlush()
+{
+	// the pathfinder: the deep ones' cells
+	Pathfinder *pf = TheAI != nullptr ? TheAI->pathfinder() : nullptr;
+	if (pf != nullptr) {
+		for (size_t k = 0; k < m_battlePaths.size(); ++k) {
+			IRegion2D cells = m_battlePaths[k];
+			if (!pf->gxUpdateTerrainRegion(cells)) {
+				pf->invalidateTerrainCache(&cells);
+				if (!m_pathsDirty) m_pathsDue = wsNow();
+				m_pathsDirty = TRUE;
+				m_pathsFull = TRUE;
+			}
+		}
+	}
+	m_battlePaths.clear();
+	// the roads over the big ones
+	if (m_battleRoads) {
+		m_battleRoads = FALSE;
+		if (!m_roadsDirty) m_roadDue = wsNow();
+		m_roadsDirty = TRUE;
+	}
+}
+
+/** A hulk's lifetime is up, or it came to rest (its physics' KillWhenRestingOnGround - most tanks' wrecks: they sank
+then, 6/12/2026): in the FrontLine it stays (kFrontHulks at most - past them the oldest is killed: it sinks as
 always). A falling aircraft's hulk is left to the game. */
 Bool GXWorldStream::keepHulk(Object *hulk)
 {
@@ -2360,19 +2592,30 @@ Bool GXWorldStream::keepHulk(Object *hulk)
 	if (self == nullptr || !self->m_active || hulk == nullptr || !self->m_settings.lockedWindow()) return FALSE;
 	if (hulk->isKindOf(KINDOF_AIRCRAFT) || hulk->isAirborneTarget() || hulk->isSignificantlyAboveTerrain()) return FALSE;
 	std::deque<ObjectID> &kept = self->m_keptHulks;
+	// (a hulk has no body of its own: its InactiveBody marks it effectively dead from its birth - that is no sign of it
+	// being let go; the ones killed past the cap are in m_hulksLetGo)
+	if (self->m_keptSet.count(hulk->getID()) != 0) return TRUE;
+	if (self->m_hulksLetGo.count(hulk->getID()) != 0) return FALSE;
 	if (kept.size() >= kFrontHulks) {		// (the ones gone meanwhile - crushed, blown away - first)
 		std::deque<ObjectID> live;
 		for (size_t i = 0; i < kept.size(); ++i) {
 			if (TheGameLogic->findObjectByID(kept[i]) != nullptr) live.push_back(kept[i]);
 		}
 		kept.swap(live);
+		self->m_keptSet.clear();
+		self->m_keptSet.insert(kept.begin(), kept.end());
+		for (auto it = self->m_hulksLetGo.begin(); it != self->m_hulksLetGo.end(); ) {	// (the sunk ones gone)
+			if (TheGameLogic->findObjectByID(*it) == nullptr) it = self->m_hulksLetGo.erase(it); else ++it;
+		}
 	}
 	while (kept.size() >= kFrontHulks) {
 		Object *old = TheGameLogic->findObjectByID(kept.front());
+		self->m_keptSet.erase(kept.front());
 		kept.pop_front();
-		if (old != nullptr && !old->isEffectivelyDead()) old->kill();
+		if (old != nullptr) { self->m_hulksLetGo.insert(old->getID()); old->kill(); }
 	}
 	kept.push_back(hulk->getID());
+	self->m_keptSet.insert(hulk->getID());
 	return TRUE;
 }
 
@@ -2393,6 +2636,21 @@ void GXWorldStream::nukeDetonated(const Coord3D *groundPos, Real blastRadius)
 		w.start = TheGameLogic->getFrame();
 		w.reached = blastRadius;		// (inside it: the rings of skynuke.ini)
 		self->m_blastWaves.push_back(w);
+		SoundWave sw;
+		sw.at = *groundPos;
+		sw.start = TheGameLogic->getFrame();
+		self->m_soundWaves.push_back(sw);
+		W3DWorldSeam::rippleArm(40.0f);	// the world through the seam from now: no target made the frame the ripple starts
+		// (5/12/2026, the owner) its flash: the screen white for a moment, the less the farther the eye looks from it (none
+		// past ~20 km, nor from space); on real time, eased in and out (GXHorizon::flash - the owner: it was a stutter)
+		if (TheScriptEngine != nullptr && TheTacticalView != nullptr && GXHorizon::orbitHeight() <= 0.0f) {
+			const Coord3D &eye = TheTacticalView->getPosition();
+			const Real dx = eye.x - groundPos->x, dy = eye.y - groundPos->y;
+			const Real d = sqrtf(dx * dx + dy * dy);
+			const Real kNear = 4000.0f, kFar = 20000.0f;
+			const Real strength = d <= kNear ? 0.75f : d >= kFar ? 0.0f : 0.75f * (kFar - d) / (kFar - kNear);
+			if (strength > 0.05f) GXHorizon::flash(strength);
+		}
 	}
 }
 
@@ -2416,6 +2674,56 @@ void GXWorldStream::blastWavesUpdate()
 	}
 }
 
+// The sound wave: out from the blast at the speed of sound - ~1400 units a second of game time (343 m/s; the slow motion
+// stretches it as all the rest), the dome of skynuke.ini at the same speed. Where it gets to the eye: the nuke's bang (taken
+// out of EARTH_FX_SkyNuke, which played it at the flash), louder the nearer; the camera shaken, harder the nearer; and the
+// picture rippled (W3DWorldSeam::ripple), the band running away from the blast. Past kSoundReach, or from space: nothing
+// (the high eye has its own late rumble: gxAudioDistantBlast).
+void GXWorldStream::soundWavesUpdate()
+{
+	const Real kSoundSpeed = 1400.0f;		// units a second of game time
+	const Real kSoundReach = 25000.0f;
+	for (size_t i = 0; i < m_soundWaves.size();) {
+		const SoundWave &w = m_soundWaves[i];
+		const Real r = (Real)(TheGameLogic->getFrame() - w.start) / (Real)LOGICFRAMES_PER_SECOND * kSoundSpeed;
+		Bool done = r > kSoundReach || TheTacticalView == nullptr || GXHorizon::orbitHeight() > 0.0f;
+		if (!done) {
+			const Coord3D eye = TheTacticalView->get3DCameraPosition();
+			const Real dx = eye.x - w.at.x, dy = eye.y - w.at.y, dz = eye.z - w.at.z;
+			const Real d = sqrtf(dx * dx + dy * dy + dz * dz);
+			if (r >= d) {
+				done = TRUE;
+				const Real nearness = d >= kSoundReach ? 0.0f : 1.0f - d / kSoundReach;		// 1 at the blast, 0 at the reach
+				// (7/12/2026, the owner: "shake the picture more, and the bang heard the moment it shakes") the bang AT the
+				// listener (in the open world the camera itself - GameAudio update): the ground under the eye was its height
+				// away, and the open world's fall-off (gxDistanceGain) took most of it
+				if (TheAudio != nullptr) {
+					AudioEventRTS bang("ExplosionNeutron");
+					const Coord3D *ear = TheAudio->getListenerPosition();
+					bang.setPosition(ear != nullptr ? ear : &eye);
+					bang.setVolume(0.5f + 0.5f * nearness);
+					TheAudio->addAudioEvent(&bang);
+				}
+				const Coord3D &look = TheTacticalView->getPosition();
+				TheTacticalView->shake(&look, d < 9000.0f ? View::SHAKE_SEVERE : d < 16000.0f ? View::SHAKE_STRONG : View::SHAKE_NORMAL);
+				// the old shake moves the camera a few units for a quarter second - nothing seen from a height; the camera
+				// shaker turns it (degrees: a jitter of up to 1.5x that on each axis, every frame), at the eye with a reach far
+				// past any flight of the camera in its life so its own fall-off is nil, dying out over 1.5-3 s
+				TheTacticalView->Add_Camera_Shake(eye, 100000.0f, 1500.0f + 1500.0f * nearness, 0.3f + 1.2f * nearness);
+				// the blast's way on the screen, from the eye's own axes (behind the eye too): right is +x, ahead is up (-y)
+				const Real fx = look.x - eye.x, fy = look.y - eye.y, fl = sqrtf(fx * fx + fy * fy);
+				const Real ux = fl > 1.0f ? fx / fl : 1.0f, uy = fl > 1.0f ? fy / fl : 0.0f;
+				const Real bx = w.at.x - eye.x, by = w.at.y - eye.y;
+				const Real side = bx * uy - by * ux, ahead = bx * ux + by * uy;
+				W3DWorldSeam::ripple(0.35f + 0.65f * nearness, side, -ahead);
+				wsLog("sky nuke: the sound wave at the eye, %.0f away", d);
+			}
+		}
+		if (done) { m_soundWaves[i] = m_soundWaves.back(); m_soundWaves.pop_back(); }
+		else ++i;
+	}
+}
+
 // ------------------------------------------------------------------------------------------------ the nuke from the sky
 void GXWorldStream::skyNukeUpdate()
 {
@@ -2426,11 +2734,13 @@ void GXWorldStream::skyNukeUpdate()
 		s_looked = TRUE;
 	}
 	if (TheGameLogic != nullptr && !m_blastWaves.empty()) blastWavesUpdate();
+	if (TheGameLogic != nullptr && !m_soundWaves.empty()) soundWavesUpdate();
 	// the blast marks spreading with their shock waves (craterMarkRadius), every other frame; whole: done
 	if (TheGameLogic != nullptr && TheTerrainRenderObject != nullptr && (TheGameLogic->getFrame() & 1u) == 0) {
 		fellTreesUpdate();
 		for (size_t i = 0; i < m_craters.size(); ++i) {
 			Crater &k = m_craters[i];
+			if (k.groundPainted >= 0.0f) craterGroundStep(k);
 			if (k.markStart == 0) continue;
 			const Real r = craterMarkRadius(k);
 			const Real full = k.radius * 2.7f;
@@ -2462,7 +2772,8 @@ void GXWorldStream::skyNukeUpdate()
 				SpecialPowerModuleInterface *sp = o->findSpecialPowerModuleInterface(SPECIAL_BATTLESHIP_BOMBARDMENT);
 				if (sp == nullptr) continue;
 				Coord3D at = TheTacticalView->getPosition();
-				at.x += 2000.0f;
+				// (ZHE_TESTSKYNUKE_DX: how far east of the camera's spot, units - 0: where it looks; default 2000)
+				at.x += getenv("ZHE_TESTSKYNUKE_DX") != nullptr ? (Real)atof(getenv("ZHE_TESTSKYNUKE_DX")) : 2000.0f;
 				at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
 				wsLog("sky nuke: test - %s fires at %.0f,%.0f (ready %d, weapon %s)", o->getTemplate()->getName().str(), at.x, at.y,
 					(Int)sp->isReady(), TheWeaponStore->findWeaponTemplate("EARTH_SkyNukeWeapon") != nullptr ? "found" : "MISSING");
@@ -2481,8 +2792,8 @@ void GXWorldStream::skyNukeUpdate()
 	if (!m_craters.empty() && (TheGameLogic->getFrame() & 7u) == 4) {
 		for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
 			const AsciiString &what = o->getTemplate()->getName();		// (and the fires and smoke left in it: skynuke.ini)
-			if (what != "NukeRadiationFieldWeapon" && what != "EARTH_CraterFire" && what != "EARTH_CraterSmoke" &&
-					what != "EARTH_CraterSmoulder" && what != "EARTH_CraterEmbers") continue;
+			if (what != "NukeRadiationFieldWeapon" && what != "EARTH_RadiationPatch" && what != "EARTH_CraterFire" && what != "EARTH_CraterSmoke" &&
+					what != "EARTH_CraterSmoulder" && what != "EARTH_CraterEmbers" && what != "EARTH_NukeGroundFire") continue;
 			Coord3D p = *o->getPosition();
 			const Real ground = TheTerrainLogic->getGroundHeight(p.x, p.y);
 			if (fabsf(p.z - ground) > 2.0f) { p.z = ground; o->setPosition(&p); }
@@ -2507,6 +2818,47 @@ void GXWorldStream::skyNukeUpdate()
 			it->second = 1.0f;
 			slowMotionStart();
 			wsLog("sky nuke: landed at %.0f,%.0f", o->getPosition()->x, o->getPosition()->y);
+			// THE NUKE'S LOOK (7/12/2026): the mushroom of the style chosen before the game (GXWorldSettings::nukeStyle), at
+			// the blast's own scale (skynuke.ini: the slow death's GXFXScale); the rest of the blast is EARTH_FX_SkyNuke's
+			{
+				const Bool suction = m_settings.nukeStyle == GXWorldSettings::NUKE_SUCTION;
+				const FXList *look = TheFXListStore != nullptr ? TheFXListStore->findFXList(suction ? "EARTH_FX_SkyNukeSuction" : "EARTH_FX_SkyNukeClassic") : nullptr;
+				if (look != nullptr) {
+					Coord3D at = *o->getPosition();
+					at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
+					const Real oldScale = g_gxFXScale;
+					g_gxFXScale = 5.0f;
+					FXList::doFXPos(look, &at);
+					g_gxFXScale = oldScale;
+				}
+				wsLog("sky nuke: look %s (%s)", suction ? "suction" : "classic", look != nullptr ? "found" : "MISSING");
+			}
+			// THE GROUND ON FIRE (7/12/2026, the owner: "after the shock wave a wave of fire, then the burning a MiG or an
+			// Inferno cannon leaves - that one is the finest"): the fire wave is skynuke.ini's (EARTH_NukeFireWave/Ring); here
+			// kNukeGroundFires patches of the Inferno cannon's ground fire (EARTH_NukeGroundFire, harmless) spread over the
+			// blast on a golden-angle spiral - no random draw, the same on every machine; each lights 1.5..3 s on (its
+			// particles' InitialDelay), after the wave has passed. A fixed count: no stutter however many buildings stand.
+			{
+				static const ThingTemplate *s_groundFire = nullptr;
+				if (s_groundFire == nullptr) s_groundFire = TheThingFactory->findTemplate(AsciiString("EARTH_NukeGroundFire"), FALSE);
+				Player *civ = ThePlayerList->findPlayerWithNameKey(NAMEKEY("PlyrCivilian"));
+				if (civ == nullptr) civ = ThePlayerList->getNeutralPlayer();
+				const Int kNukeGroundFires = 18;
+				const Real kNukeReach = 1890.0f;		// (skynuke.ini: the blast's reach)
+				const Real turn = fmodf(o->getPosition()->x * 0.013f + o->getPosition()->y * 0.007f, 6.2832f);
+				Int lit = 0;
+				for (Int i = 0; s_groundFire != nullptr && civ != nullptr && i < kNukeGroundFires; ++i) {
+					const Real a = turn + 2.39996f * (Real)i;
+					const Real r = kNukeReach * (0.25f + 0.7f * sqrtf(((Real)i + 0.5f) / (Real)kNukeGroundFires));
+					Coord3D p = *o->getPosition();
+					p.x += r * cosf(a);
+					p.y += r * sinf(a);
+					p.z = TheTerrainLogic->getGroundHeight(p.x, p.y);
+					Object *fire = TheThingFactory->newObject(s_groundFire, civ->getDefaultTeam());
+					if (fire != nullptr) { fire->setPosition(&p); ++lit; }
+				}
+				wsLog("sky nuke: %d ground fire(s)", lit);
+			}
 		}
 	}
 	// gone (a world end, a kill elsewhere): forgotten
@@ -2540,6 +2892,38 @@ void GXWorldStream::hurtAroundBlast(const Coord3D &ground, Real blastRadius, Rea
 		info.in.m_amount = most;
 		o->attemptDamage(&info);
 		++hurt;
+		// SET ON FIRE (7/12/2026, the owner: "a burning like China's MiGs' napalm, on some buildings but not all, so it does
+		// not stutter"): one building in three the wave hurts, the nearer half of its reach, at most kBlastFiresMost a
+		// blast - a fire of its own on it (skynuke.ini EARTH_BuildingFire: napalm flames and smoke, harmless, out in a minute)
+		static UnsignedInt s_firesFrame = 0;
+		static Int s_fires = 0;
+		// (7/12/2026, the owner after a test: "some buildings, not all, and longer; I see no flames, a fiery opaque mass") -
+		// over the whole reach now, two smaller fires apart on the building's footprint (flames, not one blob); no cap on how
+		// many (the owner: "take away all the limits at the nuke" - every third building hurt burns); out in 90..150 s
+		const Int kBlastFiresMost = 1000000;
+		const UnsignedInt frameNow = TheGameLogic->getFrame();
+		if (frameNow - s_firesFrame > (UnsignedInt)(10 * LOGICFRAMES_PER_SECOND)) s_fires = 0;
+		s_firesFrame = frameNow;
+		if (s_fires < kBlastFiresMost && ((UnsignedInt)o->getID() % 3u) == 0u) {
+			static const ThingTemplate *s_fire = nullptr;
+			if (s_fire == nullptr) s_fire = TheThingFactory->findTemplate(AsciiString("EARTH_BuildingFire"), FALSE);
+			Player *civ = ThePlayerList->findPlayerWithNameKey(NAMEKEY("PlyrCivilian"));
+			if (civ == nullptr) civ = ThePlayerList->getNeutralPlayer();
+			const GeometryInfo &geo = o->getGeometryInfo();
+			const Real a = o->getOrientation();
+			const Real reachX = geo.getMajorRadius() * 0.45f, reachY = (geo.getMinorRadius() > 0.0f ? geo.getMinorRadius() : geo.getMajorRadius()) * 0.3f;
+			for (Int k = 0; k < 2 && s_fire != nullptr && civ != nullptr; ++k) {
+				Object *fire = TheThingFactory->newObject(s_fire, civ->getDefaultTeam());
+				if (fire == nullptr) break;
+				const Real lx = k == 0 ? reachX : -reachX, ly = k == 0 ? reachY : -reachY;
+				Coord3D at = *o->getPosition();
+				at.x += lx * cosf(a) - ly * sinf(a);
+				at.y += lx * sinf(a) + ly * cosf(a);
+				at.z += geo.getMaxHeightAbovePosition() * (k == 0 ? 0.6f : 0.4f);
+				fire->setPosition(&at);
+			}
+			++s_fires;
+		}
 	}
 	if (hurt > 0) wsLog("sky nuke: the shock wave at %.0f - %d building(s) hurt", to, hurt);
 }
@@ -2620,37 +3004,72 @@ static Real craterBlobNoise(long long gx, long long gy, Int salt)
 	return s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s;
 }
 
-void GXWorldStream::craterChunk(Chunk *c)
+void GXWorldStream::craterZoneClasses(Int zoneClass[kCraterZones]) const
 {
-	if (c->cratersDone >= m_craters.size()) return;
-	const double cu = (double)m_n * MAP_XY_FACTOR;
-	const double cx0 = c->cx * cu, cy0 = c->cy * cu;
-	// THE GROUND: three zones (chunkgen.py G_BURNT, G_DIRT, G_SCORCHED; the first and last are in no chunk) - ash in
-	// the middle, burnt soil around it, scorched grass outside - their edges ragged (an angular noise of the crater's
-	// own) and patchy (each cell taken with a chance falling off across a band), so no edge is a circle. A cell keeps
-	// what is more burnt (overlapping craters). A server without the classes: bare rock in the middle only.
 	auto classOf = [&](const char *name) -> Int {
 		for (size_t i = 0; i < m_groundClasses.size(); ++i) {
 			if (m_groundClasses[i] == name && i < m_classToTexture.size() && m_classToTexture[i] >= 0) return (Int)i;
 		}
 		return -1;
 	};
-	Int zoneClass[kCraterZones] = { classOf("DirtMediumType2"), classOf("DirtMediumType1"), classOf("GrassMediumType23brown") };
+	zoneClass[0] = classOf("DirtMediumType2");
+	zoneClass[1] = classOf("DirtMediumType1");
+	zoneClass[2] = classOf("GrassMediumType23brown");
 	if (zoneClass[0] < 0) zoneClass[0] = classOf("RocksMediumType1");
 	if (zoneClass[2] < 0) zoneClass[1] = zoneClass[2] = -1;		// an old server: no zones, as before
 	// (the owner, 28/11/2026: the scorched grass's tile repeated plainly over the whole ring - it is not painted any more;
 	// the blast mark's soot burns that ring instead, BaseHeightMap::gxAddBlastMark)
 	zoneClass[2] = -1;
-	auto rankOf = [&](Int cls) -> Int {
-		for (Int z = 0; z < kCraterZones; ++z) {
-			if (cls >= 0 && zoneClass[z] == cls) return kCraterZones - z;
-		}
-		return 0;
-	};
+}
+
+/// how burnt a ground class is (a cell keeps the more burnt one: overlapping craters); 0: none of the zones'
+static Int craterZoneRank(Int cls, const Int zoneClass[kCraterZones])
+{
+	for (Int z = 0; z < kCraterZones; ++z) {
+		if (cls >= 0 && zoneClass[z] == cls) return kCraterZones - z;
+	}
+	return 0;
+}
+
+/** The class a crater leaves at a cell (r: its distance in the crater's radii; dx, dy: from its middle, units; gx, gy:
+the cell, absolute), -1: none. The zones' edges ragged (an angular noise of the crater's own) and patchy (28/11/2026, the
+owner: the band was a speckle of single cells - now a smooth noise of blobs ~7 cells across, so the zones meet in patches) */
+static Int craterCellClass(Real r, double dx, double dy, long long gx, long long gy, const Real phase[3], const Int zoneClass[kCraterZones])
+{
+	const Real a = (Real)atan2(dy, dx);
+	const Real re = r / (1.0f + 0.10f * sinf(3.0f * a + phase[0]) + 0.07f * sinf(7.0f * a + phase[1]) +
+		0.05f * sinf(13.0f * a + phase[2]));
+	for (Int zone = 0; zone < kCraterZones; ++zone) {
+		const Real edge = kCraterZoneEdge[zone], lo = edge - kCraterZoneBand * 0.5f, hi = edge + kCraterZoneBand * 0.5f;
+		const Real chance = craterBlobNoise(gx, gy, zone);
+		if (re < lo || (re < hi && chance < (hi - re) / kCraterZoneBand)) return zoneClass[zone];
+	}
+	return -1;
+}
+
+void GXWorldStream::craterChunk(Chunk *c)
+{
+	if (c->cratersDone >= m_craters.size() && c->cratersGroundDone >= m_craters.size()) return;
+	const double cu = (double)m_n * MAP_XY_FACTOR;
+	const double cx0 = c->cx * cu, cy0 = c->cy * cu;
+	// THE GROUND: three zones (chunkgen.py G_BURNT, G_DIRT, G_SCORCHED; the first and last are in no chunk) - ash in
+	// the middle, burnt soil around it, scorched grass outside - their edges ragged (an angular noise of the crater's
+	// own) and patchy (each cell taken with a chance falling off across a band), so no edge is a circle. A cell keeps
+	// what is more burnt (overlapping craters). A server without the classes: bare rock in the middle only.
+	Int zoneClass[kCraterZones];
+	craterZoneClasses(zoneClass);
 	const Int n = c->n;
-	const Bool hasGround = c->ground.size() >= (size_t)n * n;
-	for (size_t k = c->cratersDone; k < m_craters.size(); ++k) {
+	// (6/12/2026, the owner: the nuke's dirt was painted at the blast's moment, past where the blast had got) the heights
+	// at once, the ground of a crater only once it is due (its black mark spread first) - in order: one not due yet holds
+	// the later ones back
+	size_t groundLimit = c->cratersGroundDone;
+	while (groundLimit < m_craters.size() && craterGroundDue(m_craters[groundLimit])) ++groundLimit;
+	const size_t from = c->cratersDone < c->cratersGroundDone ? c->cratersDone : c->cratersGroundDone;
+	for (size_t k = from; k < m_craters.size(); ++k) {
 		const Crater &cr = m_craters[k];
+		const Bool digIt = k >= c->cratersDone;
+		const Bool hasGround = k >= c->cratersGroundDone && k < groundLimit && c->ground.size() >= (size_t)n * n;
+		if (!digIt && !hasGround) continue;
 		const double reach = cr.radius * kCraterGroundReach;
 		if (cr.ax + reach < cx0 || cr.ax - reach > cx0 + cu || cr.ay + reach < cy0 || cr.ay - reach > cy0 + cu) continue;
 		Real phase[3];
@@ -2660,7 +3079,7 @@ void GXWorldStream::craterChunk(Chunk *c)
 				const double dx = cx0 + i * MAP_XY_FACTOR - cr.ax, dy = cy0 + j * MAP_XY_FACTOR - cr.ay;
 				const Real r = (Real)(sqrt(dx * dx + dy * dy) / cr.radius);
 				if (r >= kCraterGroundReach) continue;
-				if (r < kCraterRim) {
+				if (digIt && r < kCraterRim) {
 					Real &z = c->heights[(size_t)j * n + i];
 					if (r < 1.0f) {
 						const Real s = cosf(r * 3.14159265f * 0.5f);
@@ -2669,26 +3088,102 @@ void GXWorldStream::craterChunk(Chunk *c)
 						z += cr.depth * 0.15f * sinf((r - 1.0f) / (kCraterRim - 1.0f) * 3.14159265f);
 					}
 				}
-				if (!hasGround) continue;
-				const Real a = (Real)atan2(dy, dx);
-				const Real re = r / (1.0f + 0.10f * sinf(3.0f * a + phase[0]) + 0.07f * sinf(7.0f * a + phase[1]) +
-					0.05f * sinf(13.0f * a + phase[2]));
-				const long long gx = (long long)c->cx * n + i, gy = (long long)c->cy * n + j;
-				for (Int zone = 0; zone < kCraterZones; ++zone) {
-					const Real edge = kCraterZoneEdge[zone], lo = edge - kCraterZoneBand * 0.5f, hi = edge + kCraterZoneBand * 0.5f;
-					// (28/11/2026, the owner: the band was a speckle of single cells - a chance a cell; now a smooth noise of
-					// blobs ~7 cells across, so the zones meet in patches)
-					const Real chance = craterBlobNoise(gx, gy, zone);
-					if (re < lo || (re < hi && chance < (hi - re) / kCraterZoneBand)) {
-						UnsignedByte &g = c->ground[(size_t)j * n + i];
-						if (zoneClass[zone] >= 0 && rankOf(zoneClass[zone]) > rankOf((Int)g)) g = (UnsignedByte)zoneClass[zone];
-						break;
-					}
-				}
+					if (!hasGround) continue;
+				const Int cls = craterCellClass(r, dx, dy, (long long)c->cx * n + i, (long long)c->cy * n + j, phase, zoneClass);
+				UnsignedByte &g = c->ground[(size_t)j * n + i];
+				if (cls >= 0 && craterZoneRank(cls, zoneClass) > craterZoneRank((Int)g, zoneClass)) g = (UnsignedByte)cls;
 			}
 		}
 	}
 	c->cratersDone = m_craters.size();
+	c->cratersGroundDone = groundLimit;
+}
+
+Bool GXWorldStream::craterGroundDue(const Crater &k) const
+{
+	return k.groundPainted < 0.0f;
+}
+
+/** (5/12/2026, the owner: "the burnt ground painted along with the shock wave") a nuke's dirt, every other frame: the
+cells of the window between where it was painted to and where the wave is now - into their chunks and the map's cells
+(as digCrater: no chunk written again), blended and redrawn in tiles round the ring only. Whole (the wave past its
+outer zone): the chunks under it take it as theirs (craterChunk) - those out of the window too. */
+void GXWorldStream::craterGroundStep(Crater &k)
+{
+	static const Real kGroundBehind = 120.0f;		// units behind the black mark's edge (craterWaveReach: the same pace)
+	static const Int kBlendTile = 32, kDrawTile = 64;
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	const Real t = TheGameLogic != nullptr ? (Real)(TheGameLogic->getFrame() - k.waveStart) / (Real)LOGICFRAMES_PER_SECOND : 1.0e6f;
+	Real to = (craterWaveReach(t) - kGroundBehind) / k.radius;
+	const Bool canPaint = map != nullptr && !m_classToTexture.empty() && m_n > 0;
+	const Bool whole = to >= kCraterGroundReach || !canPaint;
+	if (to > kCraterGroundReach) to = kCraterGroundReach;
+	const double cu = (double)m_n * MAP_XY_FACTOR;
+	const Int oi = m_winCx * m_n, oj = m_winCy * m_n;
+	std::set<std::pair<Int, Int> > blendTiles, drawTiles;
+	if (canPaint && to > k.groundPainted) {
+		Int zoneClass[kCraterZones];
+		craterZoneClasses(zoneClass);
+		Real phase[3];
+		craterPhases(k, phase);
+		const double rIn = (double)k.groundPainted * k.radius, rOut = (double)to * k.radius;
+		const Int gi0 = (Int)floor((k.ax - rOut) / MAP_XY_FACTOR), gi1 = (Int)ceil((k.ax + rOut) / MAP_XY_FACTOR);
+		const Int gj0 = (Int)floor((k.ay - rOut) / MAP_XY_FACTOR), gj1 = (Int)ceil((k.ay + rOut) / MAP_XY_FACTOR);
+		for (Int gj = gj0; gj <= gj1; ++gj) {
+			const double dy = gj * MAP_XY_FACTOR - k.ay;
+			for (Int gi = gi0; gi <= gi1; ++gi) {
+				const double dx = gi * MAP_XY_FACTOR - k.ax, d2 = dx * dx + dy * dy;
+				if (d2 < rIn * rIn || d2 >= rOut * rOut) continue;
+				const Int cls = craterCellClass((Real)(sqrt(d2) / k.radius), dx, dy, gi, gj, phase, zoneClass);
+				if (cls < 0) continue;
+				const Int cx = floorDiv(gi, m_n), cy = floorDiv(gj, m_n);
+				Chunk *c = const_cast<Chunk *>(terrainChunk(cx, cy));
+				if (c == nullptr || c->ground.size() < (size_t)m_n * m_n) continue;
+				UnsignedByte &g = c->ground[(size_t)(gj - cy * m_n) * m_n + (gi - cx * m_n)];
+				if (craterZoneRank(cls, zoneClass) <= craterZoneRank((Int)g, zoneClass)) continue;
+				g = (UnsignedByte)cls;
+				map->streamWriteGround(gi - oi, gj - oj, 1, 1, &g, m_classToTexture.data(), (Int)m_classToTexture.size());
+				blendTiles.insert(std::make_pair(floorDiv(gi, kBlendTile), floorDiv(gj, kBlendTile)));
+				drawTiles.insert(std::make_pair(floorDiv(gi, kDrawTile), floorDiv(gj, kDrawTile)));
+			}
+		}
+		k.groundPainted = to;
+	}
+	if (whole) {
+		k.groundPainted = -1.0f;
+		// the chunks under it: theirs now (the window's: what this missed - one come into it meanwhile - written too)
+		const double reach = k.radius * kCraterGroundReach;
+		std::vector<UnsignedByte> was;
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			Chunk *c = it->second;
+			const double cx0 = c->cx * cu, cy0 = c->cy * cu;
+			if (k.ax + reach < cx0 || k.ax - reach > cx0 + cu || k.ay + reach < cy0 || k.ay - reach > cy0 + cu) continue;
+			const Bool shown = canPaint && c->applied && inWindow(c->cx, c->cy) && c->n == m_n && c->ground.size() >= (size_t)m_n * m_n;
+			if (shown) was = c->ground;
+			craterChunk(c);
+			if (!shown || was == c->ground) continue;
+			map->streamWriteGround(c->cx * m_n - oi, c->cy * m_n - oj, m_n, m_n, c->ground.data(), m_classToTexture.data(), (Int)m_classToTexture.size());
+			for (Int tj = floorDiv(c->cy * m_n, kBlendTile); tj <= floorDiv(c->cy * m_n + m_n - 1, kBlendTile); ++tj)
+				for (Int ti = floorDiv(c->cx * m_n, kBlendTile); ti <= floorDiv(c->cx * m_n + m_n - 1, kBlendTile); ++ti) blendTiles.insert(std::make_pair(ti, tj));
+			for (Int tj = floorDiv(c->cy * m_n, kDrawTile); tj <= floorDiv(c->cy * m_n + m_n - 1, kDrawTile); ++tj)
+				for (Int ti = floorDiv(c->cx * m_n, kDrawTile); ti <= floorDiv(c->cx * m_n + m_n - 1, kDrawTile); ++ti) drawTiles.insert(std::make_pair(ti, tj));
+		}
+	}
+	if (blendTiles.empty() || map == nullptr) return;
+	if (!m_texturePriority.empty()) {
+		for (std::set<std::pair<Int, Int> >::const_iterator it = blendTiles.begin(); it != blendTiles.end(); ++it) {
+			const Int x0 = it->first * kBlendTile - oi, y0 = it->second * kBlendTile - oj;
+			map->streamBlendGround(x0 - 1, y0 - 1, x0 + kBlendTile, y0 + kBlendTile, m_texturePriority.data(), (Int)m_texturePriority.size());
+		}
+	}
+	for (std::set<std::pair<Int, Int> >::const_iterator it = drawTiles.begin(); it != drawTiles.end(); ++it) {
+		IRegion2D cells;
+		cells.lo.x = it->first * kDrawTile - oi - 2; cells.lo.y = it->second * kDrawTile - oj - 2;
+		cells.hi.x = cells.lo.x + kDrawTile + 3; cells.hi.y = cells.lo.y + kDrawTile + 3;
+		m_terrainCells.push_back(cells);
+	}
+	m_terrainDirty = TRUE;
+	m_terrainNow = TRUE;
 }
 
 void GXWorldStream::craterPhases(const Crater &k, Real phase[3])
@@ -2812,12 +3307,22 @@ void GXWorldStream::fellTreesUpdate()
 	}
 }
 
+/** (5/12/2026, the owner: "the painting still faster than the shock wave" - the mark grew at ~1520 units a second with a
+head start) how far the damage's shock wave is t seconds after the landing, units: skynuke.ini's rings - the first 210 out
+0.25 s after it, then 210 every 0.2 s (1050 a second) - and blastWavesUpdate's wave on at that pace past the blast. The
+blast mark and the burnt ground go with it: nothing black where the buildings still stand. */
+Real GXWorldStream::craterWaveReach(Real t)
+{
+	const Real r = 210.0f + 1050.0f * (t - 0.25f);
+	return r > 0.0f ? r : 0.0f;
+}
+
 Real GXWorldStream::craterMarkRadius(const Crater &k) const
 {
 	const Real full = craterMarkFull(k);
 	if (k.markStart == 0 || TheGameLogic == nullptr) return full;
 	const Real t = (Real)(TheGameLogic->getFrame() - k.markStart) / (Real)LOGICFRAMES_PER_SECOND;
-	const Real grown = 1050.0f * (t + 0.25f) / 0.69f;
+	const Real grown = craterWaveReach(t);
 	return grown < full ? grown : full;
 }
 
@@ -2845,6 +3350,8 @@ void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
 	k.depth = k.radius * 0.25f < kCraterDeepest ? k.radius * 0.25f : kCraterDeepest;
 	if (blastRadius >= kSkyNukeBlastFloor && TheGameLogic != nullptr) k.markStart = TheGameLogic->getFrame() > 0 ? TheGameLogic->getFrame() : 1;
 	k.waveStart = k.markStart;
+	// (5/12/2026, the owner) its dirt painted out with its shock wave (craterGroundStep), its bowl dug now
+	if (k.markStart != 0) k.groundPainted = 0.0f;
 	m_craters.push_back(k);
 	// the chunks of the window under it are written again (applyTerrain digs it in first), out to its scorched grass
 	const double reach = k.radius * kCraterGroundReach;
@@ -3197,6 +3704,7 @@ void GXWorldStream::flushTerrainSlices(Int n)
 void GXWorldStream::terrainChanged(Bool rebuildPaths)
 {
 	m_terrainDirty = FALSE;
+	m_terrainNow = FALSE;
 	// the water first: the pathfinder classifies cells under water as water
 	if (m_waterDirty) rebuildWater();
 	const double t0 = wsNow();
@@ -3266,6 +3774,12 @@ void GXWorldStream::rebuildRoads(Bool now)
 			job->holes.push_back((Real)(m_craters[k].ax - m_winCx * (double)chunkUnits));
 			job->holes.push_back((Real)(m_craters[k].ay - m_winCy * (double)chunkUnits));
 			job->holes.push_back(m_craters[k].radius * kCraterClear);
+		}
+		// the earthworks' cells, the window's (absolute less its origin)
+		for (std::set<std::pair<Int, Int> >::const_iterator it = m_earthCut.begin(); it != m_earthCut.end(); ++it) {
+			const Int i = it->first - m_winCx * m_n, j = it->second - m_winCy * m_n;
+			if (i < 0 || j < 0 || i >= m_window * m_n || j >= m_window * m_n) continue;
+			job->cut.insert(cutKey(i, j));
 		}
 		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 			Chunk *c = it->second;
@@ -3725,6 +4239,7 @@ void GXWorldStream::applyHaze()
 	if (on) wsLog("haze %d%%: all haze at %.0f km, colour %06X", m_settings.hazeStrength, m_settings.hazeVisibilityMetres() / 1000.0f, m_hazeRgb);
 	// the cloud deck (ZeroHourEarth 27/11/2026), lit by this world's sun
 	GXHorizon::setClouds(m_active ? m_settings.clouds : 0, m_horizonLook, unitsPerMetre);
+	GXHorizon::setFarViewHigh(m_settings.farViewHigh);		// SATELLITE FROM (WORLD)
 }
 
 /** Ask for a level's grid round the window's middle when there is none, when the window has moved more than
@@ -4127,9 +4642,12 @@ thousands cost little; they sway, but do not block or burn. After a shift (they 
 buffer is filled again from the window's chunks, nearest the camera first:
 	TREES_OPTIMIZED - every tree within two chunks of the window's middle, one in three farther out, no bushes there,
 	                  at most kOptimizedTrees;
-	TREES_UNLIMITED - every tree and bush, up to the buffer's 32,000. */
+	TREES_UNLIMITED - every tree and bush near; when the window holds more than the buffer (64,000; the iPad 32,000), the
+	                  chunks past kTreesFullRing thinned evenly - just as much as it takes - so the forest reaches the
+	                  window's edge (6/12/2026, the owner: they vanished far off) */
 static const Int kOptimizedTrees = 12000;
-static const Int kUnlimitedTrees = 32000;
+static const Int kUnlimitedTrees = GX_TREE_MAX_TREES;
+static const Int kTreesFullRing = 3;			///< UNLIMITED: chunks this near the middle never thinned
 
 const W3DTreeDrawModuleData *GXWorldStream::treeDataOf(const std::string &name)
 {
@@ -4175,9 +4693,27 @@ void GXWorldStream::rebuildTrees()
 	}
 	std::stable_sort(order.begin(), order.end(),
 		[](const std::pair<Int, Chunk *> &a, const std::pair<Int, Chunk *> &b) { return a.first < b.first; });
+	// UNLIMITED: the far chunks' stride - 1 while all of them fit, else the least that does (bushes go first)
+	Int farStride = 1;
+	if (!optimized) {
+		Int nearTrees = 0, farTrees = 0;
+		for (size_t k = 0; k < order.size(); ++k) {
+			const Chunk *c = order[k].second;
+			Int n = 0;
+			for (size_t i = 0; i < c->objects.size(); ++i) if (c->objects[i].kind == KIND_TREE) ++n;
+			(order[k].first > kTreesFullRing ? farTrees : nearTrees) += n;
+		}
+		while (farStride < 8 && nearTrees + farTrees / farStride > cap) ++farStride;
+		static Int s_said = -1;
+		if (s_said != farStride) {
+			s_said = farStride;
+			wsLog("trees: %d near, %d far - the far ones every %d%s", nearTrees, farTrees, farStride, farStride > 1 ? " (no bushes)" : "");
+		}
+	}
 	for (size_t k = 0; k < order.size(); ++k) {
 		Chunk *c = order[k].second;
 		const Bool thin = optimized && order[k].first > 2;
+		const Int stride = !optimized && order[k].first > kTreesFullRing ? farStride : 1;
 		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
 		std::vector<const W3DTreeDrawModuleData *> data(c->strings.size(), nullptr);
 		std::vector<char> looked(c->strings.size(), 0), bush(c->strings.size(), 0);
@@ -4185,6 +4721,8 @@ void GXWorldStream::rebuildTrees()
 			const ChunkObject &o = c->objects[i];
 			if (o.kind != KIND_TREE || (o.flags & OBJECT_FLAG_DESTROYED)) continue;
 			Bool felled = FALSE;
+			// (6/12/2026) a tree a dozer pushed over: gone (it lies under the earth it moved)
+			if (!m_earthFelled.empty() && earthFelledTree(c->cx * (double)chunkUnits + o.x, c->cy * (double)chunkUnits + o.y)) continue;
 			if (!m_craters.empty()) {
 				const double ax = c->cx * (double)chunkUnits + o.x, ay = c->cy * (double)chunkUnits + o.y;
 				if (insideCrater(ax, ay)) continue;
@@ -4201,6 +4739,7 @@ void GXWorldStream::rebuildTrees()
 			if (data[o.tmpl] == nullptr) continue;
 			if (felled && (bush[o.tmpl] || stumpData() == nullptr)) continue;	// (a bush burns away)
 			if (thin && (bush[o.tmpl] || (o.id % 3) != 0)) continue;		// thinned evenly: by the tree's own id
+			if (stride > 1 && (bush[o.tmpl] || (o.id % stride) != 0)) continue;
 			if (m_treesDrawn >= cap) break;
 			Coord3D at;
 			at.x = ox + o.x;
@@ -4982,7 +5521,7 @@ void GXWorldStream::setFreeCamera(Bool on)
 		m_savedMaxCameraHeight = TheGlobalData->m_maxCameraHeight;
 		m_savedEnforceMaxHeight = TheGlobalData->m_enforceMaxCameraHeight;
 		m_savedZoomLimited = TheTacticalView->isZoomLimited();
-		TheWritableGlobalData->m_maxCameraHeight = kFreeCameraMaxHeight;
+		TheWritableGlobalData->m_maxCameraHeight = kFreeCameraMaxHeight > worldCeiling(m_settings) ? kFreeCameraMaxHeight : worldCeiling(m_settings);
 		TheWritableGlobalData->m_enforceMaxCameraHeight = FALSE;
 		TheTacticalView->setZoomLimited(FALSE);
 	} else {
@@ -5327,11 +5866,12 @@ void GXWorldStream::onMapLoaded()
 		// heights) - a higher one of his own is kept. Given back when the world closes.
 		View::setWorldPitchOpen(TRUE);		// the tilt down to 5 degrees: out over the horizon (off when the world ends)
 		m_worldSavedMaxCamera = TheGlobalData->m_maxCameraHeight;
-		m_worldCameraRaised = TheGlobalData->m_maxCameraHeight < kWorldMaxCameraHeight;
+		const Real ceiling = worldCeiling(m_settings);
+		m_worldCameraRaised = TheGlobalData->m_maxCameraHeight < ceiling;
 		if (m_worldCameraRaised) {
-			TheWritableGlobalData->m_maxCameraHeight = kWorldMaxCameraHeight;
+			TheWritableGlobalData->m_maxCameraHeight = ceiling;
 			TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
-			wsLog("the camera's ceiling %.0f for the world (the player's %.0f)", kWorldMaxCameraHeight, m_worldSavedMaxCamera);
+			wsLog("the camera's ceiling %.0f for the world (the player's %.0f)", ceiling, m_worldSavedMaxCamera);
 		}
 	}
 	m_vehicleID = INVALID_ID;
@@ -5370,9 +5910,17 @@ void GXWorldStream::onMapLoaded()
 	g_gxImpact = s_marksOff ? nullptr : &GXWorldStream::impactHit;
 	g_gxKeepHulk = s_marksOff ? nullptr : &GXWorldStream::keepHulk;
 	m_keptHulks.clear();
+	m_keptSet.clear();
+	m_hulksLetGo.clear();
 	gxRadarStreamAreas = nullptr;		// (the zombie run's areas are gone: its towns are not framed)
 	m_conquest.start(this, m_settings);	// the conquest mode, if it is on (its towns framed on the radar)
-	m_frontLine.start(this, this, m_settings);	// the FrontLine, if it is on (laid out once the battlefield is in)
+	m_mapEvents.start(this, m_settings);	// the events on the map, if they are on
+	{
+		static const Bool s_earthOff = getenv("ZHE_EARTHWORKS") != nullptr && getenv("ZHE_EARTHWORKS")[0] == '0';
+		m_terrainWork.start(this, !s_earthOff);	// the dozers' earthworks (ZHE_EARTHWORKS=0: off)
+	}
+	m_frontLine.start(this, this, m_settings);
+	GXUnitLevels::setRangeScale(m_settings.frontLine() ? 1.5f : 1.0f);	// the FrontLine's longer reach (GXUnitLevels.h)	// the FrontLine, if it is on (laid out once the battlefield is in)
 	if (m_settings.traffic && m_settings.roads && !m_settings.zombies()) wsLog("traffic: up to %d cars and %d walkers round the camera", kTrafficCars, kTrafficWalkers);
 	// The game start puts the camera at the player's maximum height after this (thousands of units with a raised
 	// limit): a few frames into the game it is brought down to the spawn, once.
@@ -6118,6 +6666,183 @@ void GXWorldStream::conquestToAbsolute(const Coord3D &p, double *ax, double *ay)
 	const double chunkUnits = (double)m_n * MAP_XY_FACTOR;
 	*ax = (double)m_winCx * chunkUnits + p.x;
 	*ay = (double)m_winCy * chunkUnits + p.y;
+}
+
+// ------------------------------------------------------------------------------------------------ the earthworks' host
+// (5/12/2026) Cells absolute: cell (i, j) of chunk (cx, cy) is (cx * m_n + i, cy * m_n + j); in the window, minus
+// terrainOrigin. Only the window's applied chunks: what is not streamed in is neither read nor written.
+const Chunk *GXWorldStream::terrainChunk(Int cx, Int cy) const
+{
+	if (!inWindow(cx, cy)) return nullptr;
+	ChunkKey k; k.cx = cx; k.cy = cy;
+	std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.find(k);
+	if (it == m_chunks.end() || !it->second->applied || it->second->n != m_n || it->second->heights.size() < (size_t)m_n * m_n) return nullptr;
+	return it->second;
+}
+
+
+Bool GXWorldStream::terrainRead(Int i0, Int j0, Int w, Int h, Real *out) const
+{
+	if (m_n <= 0 || w <= 0 || h <= 0) return FALSE;
+	for (Int cy = floorDiv(j0, m_n); cy <= floorDiv(j0 + h - 1, m_n); ++cy) {
+		for (Int cx = floorDiv(i0, m_n); cx <= floorDiv(i0 + w - 1, m_n); ++cx) {
+			const Chunk *c = terrainChunk(cx, cy);
+			if (c == nullptr) return FALSE;
+			const Int bi = cx * m_n, bj = cy * m_n;
+			const Int a0 = i0 > bi ? i0 : bi, a1 = i0 + w < bi + m_n ? i0 + w : bi + m_n;
+			const Int b0 = j0 > bj ? j0 : bj, b1 = j0 + h < bj + m_n ? j0 + h : bj + m_n;
+			for (Int j = b0; j < b1; ++j) {
+				for (Int i = a0; i < a1; ++i) out[(size_t)(j - j0) * w + (i - i0)] = c->heights[(size_t)(j - bj) * m_n + (i - bi)];
+			}
+		}
+	}
+	return TRUE;
+}
+
+Bool GXWorldStream::terrainWrite(Int i0, Int j0, Int w, Int h, const Real *z, Bool paths)
+{
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	if (map == nullptr || m_n <= 0 || w <= 0 || h <= 0) return FALSE;
+	std::vector<Real> buf;
+	Bool all = TRUE;
+	Pathfinder *pf = paths && TheAI != nullptr ? TheAI->pathfinder() : nullptr;
+	for (Int cy = floorDiv(j0, m_n); cy <= floorDiv(j0 + h - 1, m_n); ++cy) {
+		for (Int cx = floorDiv(i0, m_n); cx <= floorDiv(i0 + w - 1, m_n); ++cx) {
+			Chunk *c = const_cast<Chunk *>(terrainChunk(cx, cy));
+			if (c == nullptr) { all = FALSE; continue; }
+			const Int bi = cx * m_n, bj = cy * m_n;
+			const Int a0 = i0 > bi ? i0 : bi, a1 = i0 + w < bi + m_n ? i0 + w : bi + m_n;
+			const Int b0 = j0 > bj ? j0 : bj, b1 = j0 + h < bj + m_n ? j0 + h : bj + m_n;
+			const Int cw = a1 - a0, ch = b1 - b0;
+			buf.resize((size_t)cw * ch);
+			for (Int j = b0; j < b1; ++j) {
+				for (Int i = a0; i < a1; ++i) {
+					const Real v = z[(size_t)(j - j0) * w + (i - i0)];
+					c->heights[(size_t)(j - bj) * m_n + (i - bi)] = v;
+					buf[(size_t)(j - b0) * cw + (i - a0)] = v;
+				}
+			}
+			// (the window's cells: the absolute ones less its origin)
+			const Int x0 = a0 - m_winCx * m_n, y0 = b0 - m_winCy * m_n;
+			earthSave(c);
+			map->streamWriteHeights(x0, y0, cw, ch, buf.data());
+			map->streamRecomputeCliffs(x0 - 1, y0 - 1, x0 + cw, y0 + ch);
+			IRegion2D cells;
+			cells.lo.x = x0 - 2; cells.lo.y = y0 - 2;
+			cells.hi.x = x0 + cw + 1; cells.hi.y = y0 + ch + 1;
+			m_terrainCells.push_back(cells);
+			if (pf != nullptr && !pf->gxUpdateTerrainRegion(cells)) {
+				pf->invalidateTerrainCache(&cells);
+				if (!m_pathsDirty) m_pathsDue = wsNow();
+				m_pathsDirty = TRUE;
+				m_pathsFull = TRUE;
+			}
+		}
+	}
+	m_terrainDirty = TRUE;
+	return all;
+}
+
+void GXWorldStream::terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned char *mask, Bool roads)
+{
+	// (6/12/2026, the owner: "let it destroy the roads and paths") a road over worked ground is taken up there
+	Bool newCut = FALSE;
+	for (Int j = 0; j < h; ++j) {
+		for (Int i = 0; i < w; ++i) {
+			if (mask[(size_t)j * w + i] && m_earthCut.insert(std::make_pair(i0 + i, j0 + j)).second) newCut = TRUE;
+		}
+	}
+	if (newCut) {
+		roads = TRUE;
+		static Int s_said = 0;
+		if (s_said++ < 6) wsLog("earthworks: %d cells worked in all - the roads over them taken up", (Int)m_earthCut.size());
+	}
+	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
+	Int dirt = groundClassOf("DirtMediumType1");
+	if (map != nullptr && dirt >= 0 && m_n > 0) {
+		for (Int cy = floorDiv(j0, m_n); cy <= floorDiv(j0 + h - 1, m_n); ++cy) {
+			for (Int cx = floorDiv(i0, m_n); cx <= floorDiv(i0 + w - 1, m_n); ++cx) {
+				Chunk *c = const_cast<Chunk *>(terrainChunk(cx, cy));
+				if (c == nullptr || c->ground.size() < (size_t)m_n * m_n) continue;
+				const Int bi = cx * m_n, bj = cy * m_n;
+				Bool touched = FALSE;
+				for (Int j = (j0 > bj ? j0 : bj); j < (j0 + h < bj + m_n ? j0 + h : bj + m_n); ++j) {
+					for (Int i = (i0 > bi ? i0 : bi); i < (i0 + w < bi + m_n ? i0 + w : bi + m_n); ++i) {
+						if (!mask[(size_t)(j - j0) * w + (i - i0)]) continue;
+						// (its edge ragged into the land round it: a cell next to an untouched one now and then left)
+						const UnsignedInt hh = (UnsignedInt)(i * 73856093) ^ (UnsignedInt)(j * 19349663);
+						const Bool edge = i == i0 || j == j0 || i == i0 + w - 1 || j == j0 + h - 1 ||
+							!mask[(size_t)(j - j0) * w + (i - i0 - 1)] || !mask[(size_t)(j - j0) * w + (i - i0 + 1)] ||
+							!mask[(size_t)(j - j0 - 1) * w + (i - i0)] || !mask[(size_t)(j - j0 + 1) * w + (i - i0)];
+						if (edge && (hh % 3) == 0) continue;
+						c->ground[(size_t)(j - bj) * m_n + (i - bi)] = (UnsignedByte)dirt;
+						touched = TRUE;
+					}
+				}
+				if (touched) { applyTerrain(c, map); earthSave(c); }
+			}
+		}
+		m_terrainDirty = TRUE;
+	}
+	if (!roads) return;
+	if (!m_roadsDirty) m_roadDue = wsNow();
+	m_roadsDirty = TRUE;
+}
+
+// (6/12/2026) A worked chunk's heights and ground are copied whole (m_n * m_n: 20 kB at 64) each time they change; the
+// blade writes a few chunks a pass, a copy is microseconds. Kept for the session (the world's own data is the server's).
+void GXWorldStream::earthSave(const Chunk *c)
+{
+	if (c == nullptr || c->heights.size() < (size_t)m_n * m_n) return;
+	ChunkKey k; k.cx = c->cx; k.cy = c->cy;
+	EarthEdit &e = m_earthEdits[k];
+	e.heights = c->heights;
+	e.ground = c->ground;
+	e.craters = c->cratersDone;
+	e.cratersGround = c->cratersGroundDone;
+}
+
+void GXWorldStream::earthRestore(Chunk *c)
+{
+	if (c->earthDone) return;
+	c->earthDone = TRUE;
+	if (m_earthEdits.empty()) return;
+	ChunkKey k; k.cx = c->cx; k.cy = c->cy;
+	std::map<ChunkKey, EarthEdit>::const_iterator it = m_earthEdits.find(k);
+	if (it == m_earthEdits.end() || it->second.heights.size() != c->heights.size()) return;
+	c->heights = it->second.heights;
+	if (it->second.ground.size() == c->ground.size()) c->ground = it->second.ground;
+	// (the craters already in the saved ground are not dug again; one fallen since is)
+	if (c->cratersDone < it->second.craters) c->cratersDone = it->second.craters;
+	if (c->cratersGroundDone < it->second.cratersGround) c->cratersGroundDone = it->second.cratersGround;
+	wsLog("earthworks: chunk %d,%d streamed in again with its worked ground", c->cx, c->cy);
+}
+
+void GXWorldStream::terrainTreeFelled(Real x, Real y)
+{
+	const double chunkUnits = (double)m_n * MAP_XY_FACTOR;
+	const double ax = (double)m_winCx * chunkUnits + x, ay = (double)m_winCy * chunkUnits + y;
+	if (earthFelledTree(ax, ay)) return;
+	m_earthFelled[std::make_pair((Int)floor(ax / 20.0), (Int)floor(ay / 20.0))].push_back(std::make_pair(ax, ay));
+}
+
+/** A tree there (absolute) was pushed over by the earthworks: within 1.5 units of one recorded (the window's float of
+a tree and its chunk's differ by a hair). */
+Bool GXWorldStream::earthFelledTree(double ax, double ay) const
+{
+	if (m_earthFelled.empty()) return FALSE;
+	const Int gx = (Int)floor(ax / 20.0), gy = (Int)floor(ay / 20.0);
+	for (Int y = gy - 1; y <= gy + 1; ++y) {
+		for (Int x = gx - 1; x <= gx + 1; ++x) {
+			std::map<std::pair<Int, Int>, std::vector<std::pair<double, double> > >::const_iterator it = m_earthFelled.find(std::make_pair(x, y));
+			if (it == m_earthFelled.end()) continue;
+			for (size_t i = 0; i < it->second.size(); ++i) {
+				const double dx = it->second[i].first - ax, dy = it->second[i].second - ay;
+				if (dx * dx + dy * dy < 2.25) return TRUE;
+			}
+		}
+	}
+	return FALSE;
 }
 
 /** Every chunk of the window within `radius` of an absolute point is applied (its ground and buildings are in). */
@@ -7763,6 +8488,8 @@ void GXWorldStream::onGameEnded()
 	m_unitView.end();
 	m_conquest.end();
 	m_frontLine.end();
+	m_mapEvents.end();
+	m_terrainWork.end();
 	Pathfinder::gxSetPlayArea(nullptr);
 	trafficClear(FALSE);
 	trainClear(FALSE);
@@ -7777,6 +8504,8 @@ void GXWorldStream::onGameEnded()
 	g_gxImpact = nullptr;
 	g_gxKeepHulk = nullptr;
 	m_keptHulks.clear();
+	m_keptSet.clear();
+	m_hulksLetGo.clear();
 	gxRadarWheel = nullptr;
 	gxRadarStreamAreas = nullptr;
 	gxRadarSetStreamPicture(nullptr, 0);		// the radar's own picture again
@@ -8201,7 +8930,7 @@ void GXWorldStream::logicUpdateBody()
 	if (late || paths || m_terrainDirty) {
 		// ZeroHourEarth 27/11/2026: late chunks only (no shift, no pathfinder): their drawn terrain gathered for up to
 		// kTerrainBatch s or 6 chunks (a whole rebuild past 8), one rebuild instead of one a chunk while the window fills
-		const Bool lateOnly = !paths && !m_terrainAll && m_terrainCells.size() < 16;
+		const Bool lateOnly = !paths && !m_terrainAll && !m_terrainNow && m_terrainCells.size() < 16;
 		if (m_terrainBatchSince <= 0.0) m_terrainBatchSince = now;
 		if (!lateOnly || now - m_terrainBatchSince >= kTerrainBatch) {
 			terrainChanged(paths);
@@ -8279,6 +9008,24 @@ void GXWorldStream::logicUpdateBody()
 			TheTacticalView->setHeightAboveGround(450.0f);
 			const Real maxH = TheTacticalView->getMaxHeightAboveGround();
 			if (maxH > 1.0f) TheTacticalView->setZoom(450.0f / maxH);
+		}
+	}
+
+	// ZHE_HOLDHEIGHT=<units>: a test aid - the camera held this high over the ground once the start's camera is set (the
+	// wheel past the ceiling's band can not be driven by a test); logged when it first holds
+	{
+		static const char *s_hold = getenv("ZHE_HOLDHEIGHT");
+		if (s_hold != nullptr && atof(s_hold) > 0.0 && TheTacticalView != nullptr && m_cameraFrames == 0) {
+			const Real want = (Real)atof(s_hold);
+			if (fabsf(TheTacticalView->getHeightAboveGround() - want) > 20.0f) {
+				// (setZoom takes a share of the zoom's reference height, not of the ceiling)
+				const Real ref = TheTacticalView->getZoomReferenceHeight();
+				if (ref > 1.0f) TheTacticalView->setZoom(want / ref);
+				TheTacticalView->setHeightAboveGround(want);
+				const Real maxH = TheTacticalView->getMaxHeightAboveGround();
+				static Int s_said = 0;
+				if (s_said++ < 3) fprintf(stderr, "[WORLD] hold height %.0f: now %.0f (max %.0f)\n", want, TheTacticalView->getHeightAboveGround(), maxH);
+			}
 		}
 	}
 
@@ -8544,6 +9291,9 @@ void GXWorldStream::logicUpdateBody()
 	m_unitView.update();
 	m_conquest.update();
 	m_frontLine.update();
+	m_mapEvents.update();
+	battleCratersUpdate();		// the battle's craters (a world that does not shift)
+	m_terrainWork.update();
 	if (TheGameLogic->getFrame() % 5 == 0) pocketUpdate();		// what the pocketed buildings made, out onto the map
 	trafficUpdate();
 	trainUpdate();
@@ -8615,6 +9365,8 @@ void GXWorldStream::drawOverlay()
 	if (m_active) drawZombieHud();
 	if (m_active) m_conquest.drawHud(m_settings.debugOverlay);
 	if (m_active) m_frontLine.drawHud(m_settings.debugOverlay);
+	if (m_active) m_mapEvents.drawHud();
+	if (m_active) m_terrainWork.drawHud();
 	if (m_active) m_unitView.drawHud();
 	// the satellite pictures' licence (CC BY-NC-SA 4.0) asks for their attribution where they are shown
 	if (m_active && GXHorizon::satelliteShown() && TheDisplay != nullptr && TheDisplayStringManager != nullptr && TheFontLibrary != nullptr) {

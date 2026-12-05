@@ -1811,6 +1811,10 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 {
 	GXDrawCost::Scope gxDrawCost(GXDrawCost::WATER);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	//USE_PERF_TIMER(Water)
+	{
+		static const Bool s_noWater = getenv("ZHE_FARDBG") != nullptr && atoi(getenv("ZHE_FARDBG")) == 5;	// a test aid: no water object
+		if (s_noWater) return;
+	}
 	if (TheTerrainRenderObject && !TheTerrainRenderObject->getMap())
 		return;	//no map has been loaded yet.
 
@@ -2036,6 +2040,10 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 void WaterRenderObjClass::renderSkyBox(RenderInfoClass & rinfo, Real dip)
 {
 	const Bool scriptSky = TheGlobalData && TheGlobalData->m_drawSkyBox;
+	{
+		static const Bool s_noSky = getenv("ZHE_FARDBG") != nullptr && atoi(getenv("ZHE_FARDBG")) == 3;	// a test aid: no sky
+		if (s_noSky) return;
+	}
 	if (m_skyBox && TheGlobalData && (scriptSky || (skyAlwaysOn() && !s_scriptSkyOff && !skyDrawIsDeferred(m_skyBox))))
 	{
 		// Retail ships one sky set per time of day but the model defaults to the morning one: point every face at the

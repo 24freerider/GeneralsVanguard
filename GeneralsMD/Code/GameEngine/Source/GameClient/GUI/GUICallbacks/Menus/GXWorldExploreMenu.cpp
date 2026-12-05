@@ -82,6 +82,8 @@ static GameWindow *s_layerTrees = nullptr;		///< cycles OFF / OPTIMIZED / UNLIMI
 static GameWindow *s_horizon = nullptr;			///< the far land past the window (GXHorizon)
 static GameWindow *s_traffic = nullptr;			///< civilian cars on the roads
 static GameWindow *s_ambience = nullptr;			///< the sounds of the place
+static GameWindow *s_farView = nullptr;			///< SATELLITE FROM: 2.6 / 4.5 km
+static GameWindow *s_events = nullptr;			///< the events on the map: off / rare / normal / frequent
 // HUMVEE: playing as the test vehicle (off: RTS / free camera), and the zombie run that needs it
 static GameWindow *s_mode = nullptr;					///< HUMVEE MODE: ON (test vehicle) / OFF (RTS / free camera)
 static GameWindow *s_follow = nullptr;				///< the camera follows the test vehicle
@@ -119,6 +121,8 @@ static GameWindow *s_fUnits = nullptr;				///< BATTLE SIZE: 200 / 400 / 700 / 10
 static GameWindow *s_fBases = nullptr;				///< BASES A SIDE: 2..5
 static GameWindow *s_fExplore = nullptr;			///< WORLD EXPLORATION: OFF (the fixed battlefield, the AREA) / ON
 static GameWindow *s_fNote = nullptr;
+static GameWindow *s_fCraters = nullptr;
+static GameWindow *s_nukeStyle = nullptr;		///< NUKE: CLASSIC / SUCTION (the dozer's nuke, every mode)		///< BATTLE CRATERS: every blast digs into the fixed battlefield
 static const Int kFrontUnits[] = { 200, 400, 700, 1000 };
 // DEVELOPER
 static GameWindow *s_debugOverlay = nullptr;
@@ -178,6 +182,19 @@ static void showSettings()
 	setToggle(s_traffic, L"TRAFFIC", s_settings.traffic && s_settings.roads);
 	if (s_traffic != nullptr) s_traffic->winEnable(s_settings.roads);
 	setToggle(s_ambience, L"AMBIENT SOUNDS", s_settings.ambience);
+	if (s_farView != nullptr)
+		GadgetButtonSetText(s_farView, UnicodeString(s_settings.farViewHigh ? L"SATELLITE FROM: 4.5 KM" : L"SATELLITE FROM: 2.6 KM"));
+	if (s_nukeStyle != nullptr)
+		GadgetButtonSetText(s_nukeStyle, UnicodeString(s_settings.nukeStyle == GXWorldSettings::NUKE_SUCTION ? L"NUKE: SUCTION" : L"NUKE: CLASSIC"));
+	if (s_events != nullptr)
+	{
+		static const WideChar *const freq[] = { L"OFF", L"RARE", L"NORMAL", L"FREQUENT" };
+		const Int f = s_settings.mapEvents >= 0 && s_settings.mapEvents <= 3 ? s_settings.mapEvents : 2;
+		UnicodeString text;
+		text.format(L"EVENTS: %ls", freq[f]);
+		GadgetButtonSetText(s_events, text);
+		s_events->winEnable(!s_settings.frontLineMode && !(s_settings.zombieMode && s_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE));
+	}
 	setToggle(s_follow, L"CAMERA FOLLOWS HUMVEE", s_settings.followCamera);
 	setToggle(s_keyDriving, L"ARROW KEYS DRIVE", s_settings.keyDriving);
 	if (s_follow != nullptr) s_follow->winEnable(vehicle);
@@ -273,6 +290,8 @@ static void showSettings()
 		}
 		setToggle(s_fExplore, L"WORLD EXPLORATION", s_settings.frontLineExplore);
 		if (s_fExplore != nullptr) s_fExplore->winEnable(on);
+		setToggle(s_fCraters, L"BATTLE CRATERS", s_settings.battleCraters);
+		if (s_fCraters != nullptr) s_fCraters->winEnable(on && !s_settings.frontLineExplore);
 		if (s_fNote != nullptr)
 		{
 			UnicodeString note;
@@ -408,8 +427,20 @@ static void settingsFromEnvironment()
 		s_settings.frontLineUnits = atoi(v) < 40 ? 40 : atoi(v) > 2000 ? 2000 : atoi(v);
 	if ((v = getenv("ZHE_FLBASES")) != nullptr && atoi(v) > 0)
 		s_settings.frontLineBases = atoi(v) < 2 ? 2 : atoi(v) > 5 ? 5 : atoi(v);
+	// ZHE_EVENTS=0..3 (the events on the map: off, rare, normal, frequent)
+	if ((v = getenv("ZHE_EVENTS")) != nullptr && v[0] >= '0' && v[0] <= '3')
+		s_settings.mapEvents = v[0] - '0';
 	if ((v = getenv("ZHE_FLEXPLORE")) != nullptr && v[0] != '\0')
 		s_settings.frontLineExplore = v[0] == '1';
+	// ZHE_FLCRATERS=0|1: the battle's craters in the ground
+	if ((v = getenv("ZHE_FLCRATERS")) != nullptr && v[0] != '\0')
+		s_settings.battleCraters = v[0] == '1';
+	// ZHE_FARVIEW_HIGH=0|1: SATELLITE FROM 2.6 / 4.5 km
+	if ((v = getenv("ZHE_FARVIEW_HIGH")) != nullptr && v[0] != '\0')
+		s_settings.farViewHigh = v[0] == '1';
+	// ZHE_NUKESTYLE=classic|suction (or 0|1): the dozer's nuke's look
+	if ((v = getenv("ZHE_NUKESTYLE")) != nullptr && v[0] != '\0')
+		s_settings.nukeStyle = (v[0] == 's' || v[0] == 'S' || v[0] == '1') ? GXWorldSettings::NUKE_SUCTION : GXWorldSettings::NUKE_CLASSIC;
 	// ZHE_TIMEOFDAY=map|morning|afternoon|evening|night
 	if ((v = getenv("ZHE_TIMEOFDAY")) != nullptr && v[0] != '\0')
 		s_settings.timeOfDay = (v[0] == 'm' && v[1] == 'o') ? 1 : v[0] == 'a' ? 2 : v[0] == 'e' ? 3 : v[0] == 'n' ? 4 : 0;
@@ -570,6 +601,8 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 			}
 			else if (control == s_fBases) { s_settings.frontLineBases = s_settings.frontLineBases >= 5 ? 2 : s_settings.frontLineBases + 1; showSettings(); }
 			else if (control == s_fExplore) { s_settings.frontLineExplore = !s_settings.frontLineExplore; showSettings(); }
+			else if (control == s_fCraters) { s_settings.battleCraters = !s_settings.battleCraters; showSettings(); }
+			else if (control == s_nukeStyle) { s_settings.nukeStyle = s_settings.nukeStyle == GXWorldSettings::NUKE_SUCTION ? GXWorldSettings::NUKE_CLASSIC : GXWorldSettings::NUKE_SUCTION; showSettings(); }
 			else if (control == s_cArmy) { s_settings.conquestArmy = (s_settings.conquestArmy + 1) % 3; showSettings(); }
 			else if (control == s_cEnemy) { s_settings.conquestEnemy = (s_settings.conquestEnemy + 1) % 4; showSettings(); }
 			else if (control == s_cDifficulty) { s_settings.conquestDifficulty = (s_settings.conquestDifficulty + 1) % 3; showSettings(); }
@@ -634,6 +667,8 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 				else if (control == s_haze) s_settings.haze = !s_settings.haze;
 				else if (control == s_traffic) s_settings.traffic = !s_settings.traffic;
 				else if (control == s_ambience) s_settings.ambience = !s_settings.ambience;
+				else if (control == s_farView) s_settings.farViewHigh = !s_settings.farViewHigh;
+				else if (control == s_events) s_settings.mapEvents = (s_settings.mapEvents + 1) % 4;
 				else if (control == s_follow) s_settings.followCamera = !s_settings.followCamera;
 				else if (control == s_keyDriving) s_settings.keyDriving = !s_settings.keyDriving;
 				else if (control == s_debugOverlay) s_settings.debugOverlay = !s_settings.debugOverlay;
@@ -720,7 +755,10 @@ static void openScreen()
 		L"Civilian cars drive the roads around the camera, on the right-hand lane, and people walk the footways.");
 	s_ambience = CodeGuiRetailButton(p, col2, at(3), half, row, "GXWorldExplore:Ambience", L"AMBIENT SOUNDS",
 		L"The sounds of the place around the camera: water, meadows, dogs in town, owls at night, wind up high.");
-	CodeGuiRetailLabel(p, pad, at(4), w - 2 * pad, row, nullptr, L"The world streams around where the camera looks.");
+	s_events = CodeGuiRetailButton(p, pad, at(4), half, row, "GXWorldExplore:Events", L"EVENTS",
+		L"Every few minutes something happens near you: a downed pilot to reach, an enemy convoy to stop, a SCUD to destroy. Not in the FrontLine nor the zombie run.");
+	s_farView = CodeGuiRetailButton(p, col2, at(4), half, row, "GXWorldExplore:FarView", L"SATELLITE FROM",
+		L"How high the camera goes before the buildings, trees and units give way to the satellite picture. 4.5 km: the whole area drawn in detail up there (needs a strong PC).");
 
 	// HUMVEE: the test vehicle and everything that goes with it, the zombie run too
 	p = s_pages[TAB_HUMVEE];
@@ -772,6 +810,8 @@ static void openScreen()
 		L"Off: a fixed battlefield (the WORLD tab's AREA), the land beyond it on the horizon. On: the world streams on as always (slower).");
 	s_fNote = CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:FNote", L"");
 	CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, nullptr, L"V plays the selected unit; the dozer at your HQ builds anything it can.");
+	s_fCraters = CodeGuiRetailButton(p, pad, at(4), half, row, "GXWorldExplore:FCraters", L"BATTLE CRATERS",
+		L"Every shell, rocket and bomb digs a crater into the battlefield; they add up into a torn land. Not with WORLD EXPLORATION on.");
 
 	// TIME & LOOK
 	p = s_pages[TAB_LOOK];
@@ -795,6 +835,8 @@ static void openScreen()
 	s_wireframe = CodeGuiRetailButton(p, col2, at(0), half, row, "GXWorldExplore:Wireframe", L"WIREFRAME");
 	CodeGuiRetailLabel(p, pad, at(1), w - 2 * pad, row, nullptr, L"Ctrl+F9 free camera, Ctrl+F10 overlay, PgUp / PgDn tilt.");
 	CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, nullptr, L"Logs: ZHE_FPSLOG=1 frame times, ZHE_TRACE=1 streaming.");
+	s_nukeStyle = CodeGuiRetailButton(p, pad, at(3), half, row, "GXWorldExplore:NukeStyle", L"NUKE",
+		L"How the dozer's nuke looks, in every mode. Classic: the mushroom. Suction: the smoke around it is drawn into a column that pushes the glowing cap up (no particle limit: dearer).");
 
 	if (s_darkSlider != nullptr) GadgetSliderSetPosition(s_darkSlider, s_settings.darkness);
 	if (s_hazeSlider != nullptr) GadgetSliderSetPosition(s_hazeSlider, s_settings.hazeStrength);
@@ -827,10 +869,10 @@ static void closeScreen()
 	s_screen = s_entry = s_list = s_status = s_search = s_start = s_back = nullptr;
 	s_grid = s_mode = s_follow = s_layerBuildings = s_layerRoads = s_layerTrees = s_debugOverlay = s_wireframe = nullptr;
 	s_zombie = s_worldView = s_darkLabel = s_darkSlider = s_capLabel = s_capSlider = s_keyDriving = s_horizon = nullptr;
-	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = s_clouds = nullptr;
+	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = s_clouds = s_events = s_farView = nullptr;
 	s_zDifficulty = s_zArea = s_nukePrice = nullptr;
 	s_conquest = s_cArmy = s_cEnemy = s_cDifficulty = s_cStart = s_cRegion = s_cCounter = s_cCapLabel = s_cCapSlider = nullptr;
-	s_front = s_fUnits = s_fBases = s_fExplore = s_fNote = nullptr;
+	s_front = s_fUnits = s_fBases = s_fExplore = s_fNote = s_fCraters = s_nukeStyle = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;

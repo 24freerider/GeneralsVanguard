@@ -51,6 +51,15 @@
 #include "Common/AsciiString.h"
 #include "Common/UnicodeString.h"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+static const Bool kFarViewHighDefault = FALSE;		///< GXWorldSettings::farViewHigh: the iPad, the light one
+#else
+static const Bool kFarViewHighDefault = TRUE;
+#endif
+
 /// The World Exploration screen's dev / sandbox settings (sent with the session, applied when the game starts).
 struct GXWorldSettings
 {
@@ -114,19 +123,40 @@ struct GXWorldSettings
 	Int frontLineUnits;		///< both sides' units at once: 200 / 400 / 700 / 1000
 	Int frontLineBases;		///< bases a side, the HQ among them: 2..5
 	Bool frontLineExplore;
+	/// BATTLE CRATERS (6/12/2026): in a world that does not shift (the FrontLine's battlefield), every shell, rocket and bomb
+	/// digs a crater into the ground; they add up
+	Bool battleCraters;
+	/// EVENTS ON THE MAP (GXMapEvents.h, 4/12/2026): 0 off, 1 rare, 2 normal, 3 frequent - not in the FrontLine nor the zombie
+	/// run; the free exploration plays on the base map's "C" variant for them (its Enemy side)
+	Int mapEvents;
+	/// SATELLITE FROM (6/12/2026, the owner: "the switch of the buildings to the satellite picture up at ~4.4 km"): FALSE
+	/// the far view takes over by ~2.6 km (the light one), TRUE by ~4.5 km - the whole detailed window drawn up to there
+	/// (frame time: the dearest view of the game; the iPad's default is the light one)
+	Bool farViewHigh;
+	/// THE NUKE'S LOOK (7/12/2026, the owner's pictures): CLASSIC - the mushroom of skynuke.ini's EARTH_FX_SkyNukeClassic;
+	/// SUCTION - EARTH_FX_SkyNukeSuction: a fireball turning to smoke, the smoke round it drawn into a column that rises
+	/// and pushes the glowing cap up, the ground glowing under it. No particle limit (ALWAYS_RENDER): the dearer one
+	enum { NUKE_CLASSIC = 0, NUKE_SUCTION = 1 };
+	Int nukeStyle;
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), buildingMode(BUILDINGS_FAR), roads(TRUE),
 		trees(TRUE), treeMode(TREES_OPTIMIZED), debugOverlay(FALSE), wireframe(FALSE), worldView(VIEW_REVEALED), darkness(0),
 		zombieMode(FALSE), zombieCap(300), keyDriving(TRUE), horizon(TRUE), timeOfDay(2), haze(TRUE), hazeStrength(65), clouds(CLOUDS_FEW),
 		traffic(TRUE), ambience(TRUE), zombieDifficulty(Z_NORMAL), zombieAreaMetres(1000), nukeFree(FALSE),
 		conquestMode(FALSE), conquestArmy(ARMY_USA), conquestEnemy(ENEMY_GLA), conquestDifficulty(Z_NORMAL),
 		conquestStart(START_BASE), conquestRegionKm(15), conquestCounter(TRUE), conquestEnemyCap(200),
-		frontLineMode(FALSE), frontLineUnits(400), frontLineBases(3), frontLineExplore(FALSE) {}
+		frontLineMode(FALSE), frontLineUnits(400), frontLineBases(3), frontLineExplore(FALSE), battleCraters(TRUE), mapEvents(2),
+		farViewHigh(kFarViewHighDefault), nukeStyle(NUKE_CLASSIC) {}
 	Bool conquest() const { return conquestMode && !frontLineMode; }
 	Bool frontLine() const { return frontLineMode; }
 	/// the window never shifts (the FrontLine's battlefield)
 	Bool lockedWindow() const { return frontLineMode && !frontLineExplore; }
+	/// the ground takes the battle's craters: a world that does not shift only (a shifting one would have to keep them)
+	Bool cratersOn() const { return lockedWindow() && battleCraters; }
 	/// the base map of the conquest's "C" variant: the player's army and the Enemy side (the FrontLine's too: USA)
-	Bool enemyMap() const { return conquest() || frontLineMode; }
+	Bool mapEventsOn() const { return mapEvents > 0 && !frontLineMode && !zombies(); }
+	Bool enemyMap() const { return conquest() || frontLineMode || mapEventsOn(); }
+	/// the base map's army: the conquest's choice; the FrontLine and the free exploration (its events) USA
+	Int enemyMapArmy() const { return conquest() && conquestArmy >= 0 && conquestArmy <= 2 ? conquestArmy : 0; }
 	Bool zombies() const { return zombieMode && spawnMode == SPAWN_VEHICLE && !conquestMode && !frontLineMode; }
 	/// The distance at which the land is all haze: 150 km at strength 0, 8 km at 100 (even steps on a log scale; the
 	/// haze grows linearly with distance up to it, the same on the near world and the horizon)

@@ -2399,13 +2399,21 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 					DX8Wrapper::_Get_D3D_Device8()->SetVertexShader(D3DFVF_XYZRHW |D3DFVF_DIFFUSE|D3DFVF_TEX2);
 				}
 #endif
-				if (Is_Hidden() == 0 && !isVBTileCulled(i, j, &rinfo.Camera)) {
+				static const Bool s_noGround = getenv("ZHE_FARDBG") != nullptr && atoi(getenv("ZHE_FARDBG")) == 6;	// a test aid
+				if (Is_Hidden() == 0 && !s_noGround && !isVBTileCulled(i, j, &rinfo.Camera)) {
 					DX8Wrapper::Draw_Triangles(0, HEIGHTMAP_POLYGON_NUM, 0, HEIGHTMAP_VERTEX_NUM);
 				}
 
 			}
 	}
 	DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);	// ZeroHourEarth: the passes below draw their own buffers, unshifted
+	static const Int s_gxFarDbgT = getenv("ZHE_FARDBG") != nullptr ? atoi(getenv("ZHE_FARDBG")) : 0;	// a test aid: 12 / 13
+	if (s_gxFarDbgT == 12 && !doMultiPassWireFrame && !ShaderClass::Is_Backface_Culling_Inverted())
+	{
+		GXHorizon::drawArmedFarLand(&rinfo.Camera);
+		ShaderClass::Invalidate();
+		DX8Wrapper::Set_Transform(D3DTS_WORLD,Transform);
+	}
 
 	if (!doMultiPassWireFrame)
 	{
@@ -2484,6 +2492,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		if (!ShaderClass::Is_Backface_Culling_Inverted())
 			renderHorizonEdge(&rinfo.Camera);
 		ShaderClass::Set_Force_Fog(false);
+		if (s_gxFarDbgT == 13 && !ShaderClass::Is_Backface_Culling_Inverted())
+		{
+			GXHorizon::drawArmedFarLand(&rinfo.Camera);
+			ShaderClass::Invalidate();
+		}
 
 		if (m_shroud && rinfo.Additional_Pass_Count())
 		{

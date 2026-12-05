@@ -49,4 +49,11 @@ namespace W3DWorldSeam
 	/// is drawn (terrain, objects, trees, shadows) and before water and every transparent. Inside the tactical view's push/pop only,
 	/// once per frame, never on a view-filter frame; a no-op unless the native device has a reader on (classic: always a no-op).
 	void opaqueDone();
+	/// ZeroHourEarth 7/12/2026 (the owner: the nuke's sound wave "a soft ripple of the picture, with the shake"): THE RIPPLE.
+	/// While armed (seconds of real time from now) the world goes through the seam even with GXUpscaler off (100 %, the
+	/// bilinear composite: one more full-screen copy), so the ripple needs no target made the frame it starts.
+	void rippleArm(Real seconds);
+	/// A ripple from now: a band of distortion sweeping across the world (the HUD is drawn after it) away from the screen
+	/// direction (dirX, dirY) the blast lies in, strength 0..1 (~7 px at 1080 lines), 0.9 s of real time.
+	void ripple(Real strength, Real dirX, Real dirY);
 }

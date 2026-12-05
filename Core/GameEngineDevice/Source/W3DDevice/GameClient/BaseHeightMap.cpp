@@ -98,6 +98,7 @@
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 #include "GameClient/GXRenderSplit.h"	// GeneralsX: render-split step 6: scorches from the tick
 #include "W3DDevice/GameClient/BaseHeightMap.h"
+#include "W3DDevice/GameClient/GXHorizon.h"	// ZeroHourEarth: no game cloud map under its own sky
 
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/FlatHeightMap.h"
@@ -2381,7 +2382,11 @@ void BaseHeightMapRenderObjClass::updateScorches()
 	// finer one than a big scorch's: the bowl and its rim are followed closer), the whole texture turned by the seed
 	m_gxBlastIndices = 0;
 	{
-		const Int kBlastCells = 64;		// (48 -> 64: the dozer's nuke's mark is ~5,600 units across - a cell ~90 at most)
+		// (48 -> 64: the dozer's nuke's mark is ~5,600 units across - a cell ~90 at most. 05/12/2026, the owner: the mark
+		// floated like a board over the hills, its edges straight - 96 now (a cell ~60), as long as the buffer holds it:
+		// the 16-bit index buffer (Draw_Triangles) takes one such mark; an older one, or one past the room, coarser)
+		const Int kBlastCells = 96;
+		static const Int kBlastTries[4] = { 96, 64, 48, 32 };
 		const Real lift = m_map->getHeightScale() / 10.0f + 1.5f;
 		for (Int b = m_gxNumBlasts - 1; b >= 0; b--) {
 			const GXBlastMark &mark = m_gxBlasts[b];
@@ -2397,13 +2402,21 @@ void BaseHeightMapRenderObjClass::updateScorches()
 			if (maxY > m_map->getYExtent()-m_map->getBorderSizeInline()) maxY = m_map->getYExtent()-m_map->getBorderSizeInline();
 			if (maxX - minX <= 1 || maxY - minY <= 1) continue;
 			Int s = 1;
-			while ((maxX - minX - 1) / s + 1 > kBlastCells || (maxY - minY - 1) / s + 1 > kBlastCells) s++;
 			Int xs[kBlastCells + 2], ys[kBlastCells + 2];
 			Int countX = 0, countY = 0;
-			for (Int c = minX; ; c += s) { if (c >= maxX - 1) { xs[countX++] = maxX - 1; break; } xs[countX++] = c; }
-			for (Int c = minY; ; c += s) { if (c >= maxY - 1) { ys[countY++] = maxY - 1; break; } ys[countY++] = c; }
-			if (m_curNumScorchVertices + countX * countY > MAX_SCORCH_VERTEX ||
-					m_curNumScorchIndices + 6 * (countX - 1) * (countY - 1) > MAX_SCORCH_INDEX) break;
+			Bool fits = FALSE;
+			for (Int t = 0; t < 4 && !fits; t++) {
+				const Int cells = kBlastTries[t];
+				s = 1;
+				while ((maxX - minX - 1) / s + 1 > cells || (maxY - minY - 1) / s + 1 > cells) s++;
+				countX = countY = 0;
+				for (Int c = minX; ; c += s) { if (c >= maxX - 1) { xs[countX++] = maxX - 1; break; } xs[countX++] = c; }
+				for (Int c = minY; ; c += s) { if (c >= maxY - 1) { ys[countY++] = maxY - 1; break; } ys[countY++] = c; }
+				// (the newest a fine grid; one more of them: its own share of what is left - the older marks keep room)
+				const Int roomI = MAX_SCORCH_INDEX - m_curNumScorchIndices - (b > 0 ? 6 * 33 * 33 : 0);
+				fits = m_curNumScorchVertices + countX * countY <= MAX_SCORCH_VERTEX && 6 * (countX - 1) * (countY - 1) <= roomI;
+			}
+			if (!fits) break;
 			const Real turn = (Real)(mark.seed % 3600u) * (6.2831853f / 3600.0f);
 			const Real ca = cosf(turn), sa = sinf(turn);
 			const Int startVertex = m_curNumScorchVertices;
@@ -2425,7 +2438,8 @@ void BaseHeightMapRenderObjClass::updateScorches()
 					// in patches. (Strided past 8 ground cells a side: <= ~100 samples a point, only on a rebuild.)
 					Int hMax = getClipHeight(i+m_map->getBorderSizeInline(),j+m_map->getBorderSizeInline());
 					if (s > 1) {
-						const Int half = s / 2 + 1, st = s > 8 ? s / 4 : 1;
+						// (05/12/2026: half a cell, not one more - the mark hugs the hills instead of floating over them)
+						const Int half = s / 2 > 1 ? s / 2 : 1, st = s > 8 ? s / 4 : 1;
 						const Int x0 = i - half < minX ? minX : i - half, x1 = i + half > maxX - 1 ? maxX - 1 : i + half;
 						const Int y0 = j - half < minY ? minY : j - half, y1 = j + half > maxY - 1 ? maxY - 1 : j + half;
 						for (Int sy = y0; sy <= y1; sy += st) {
@@ -4220,5 +4234,10 @@ void BaseHeightMapRenderObjClass::loadPostProcess()
 //=============================================================================
 Bool BaseHeightMapRenderObjClass::useCloud()
 {
+	// ZeroHourEarth 7/12/2026 (the owner: "the clouds' shadows on the ground look like one texture stamped over and over"):
+	// the game's own cloud map (TSCloudMed.tga, one tile scrolled over the whole map) is off in World Exploration - its
+	// sky has its own clouds and their own shadows (GXHorizon cloudShadowFor), drawn from the clouds that are there
+	if (GXHorizon::isActive())
+		return FALSE;
 	return gxGovCloudMap(TheGlobalData->m_useCloudMap) && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT;	// GeneralsX: S14 look governor (GameClient/GXLookGovernor.h): cloud step
 }

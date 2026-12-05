@@ -94,6 +94,9 @@ private:
 	Real m_scopeFov = 0.0f;								///< the scope's field of view as the wheel set it (0: its default)	///< a sniper: the right button looks through his scope
 	Bool m_turretAimed = FALSE;						///< its turret was turned to the sight (let go with the button)
 	Real m_flyHeight = 0.0f;							///< an aircraft's height, Space / C (0: its own)
+	Bool m_handDriven = FALSE;
+	Bool m_handMoving = FALSE;							///< ... and moving (its setting off idles its AI)							///< a dozer moved by hand (no pathfinder) since the last frame
+	Int m_helpDozer = 0;									///< which help line m_help holds (0: none yet)
 	Real m_speedScale = 1.0f;							///< an aircraft's speed, Shift + wheel: times its own (0.5..4; 28/11/2026)
 	UnsignedInt m_reloadAt[3] = { 0, 0, 0 };	///< an aircraft's empty weapon slot is full again at this frame (0: none due)
 	static Bool flies(const Object *u);		///< an aircraft, or anything on wings, thrust or hover

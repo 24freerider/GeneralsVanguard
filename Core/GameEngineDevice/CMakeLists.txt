@@ -206,6 +206,10 @@ set(GAMEENGINEDEVICE_SRC
     Source/W3DDevice/GameClient/GXWorldStream.cpp
     Include/W3DDevice/GameClient/GXConquest.h
     Source/W3DDevice/GameClient/GXConquest.cpp
+    Include/W3DDevice/GameClient/GXMapEvents.h
+    Include/W3DDevice/GameClient/GXTerrainWork.h
+    Source/W3DDevice/GameClient/GXMapEvents.cpp
+    Source/W3DDevice/GameClient/GXTerrainWork.cpp
     Source/W3DDevice/GameClient/GXConquestMap.cpp
     Include/W3DDevice/GameClient/GXFrontLine.h
     Source/W3DDevice/GameClient/GXFrontLine.cpp

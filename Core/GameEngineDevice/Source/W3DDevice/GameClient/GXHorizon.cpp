@@ -53,6 +53,8 @@
 #include "Common/GameAudio.h"						// GXAudioAltitude (audioAltitude)
 #include "W3DDevice/GameClient/W3DWater.h"	// the sky box over the far view (drawFarView)
 #include "d3dx8math.h"
+#include "WW3D2/sortingrenderer.h"
+#include "GameClient/ParticleSys.h"
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>		// TARGET_OS_IPHONE: the iPad's fewer, smaller cloud slices
@@ -776,6 +778,8 @@ void setActive(Bool on)
 	s_active = on;
 }
 
+Bool isActive() { return s_active; }
+
 static void orbitReset();
 
 void reset()
@@ -1082,7 +1086,27 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
 		}
+		{
+			// ZHE_LEVELTINT=1: a test aid - each level in one flat colour (0 red, 1 blue, the rest green)
+			static const Bool s_tint = getenv("ZHE_LEVELTINT") != nullptr;
+			if (s_tint) {
+				const UnsignedInt c = (fading ? fadeAlpha << 24 : 0xFF000000u) | (l == 0 ? 0xFF0000u : l == 1 ? 0x0000FFu : 0x00FF00u);
+				DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, c);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TFACTOR);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+				DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+			}
+		}
 		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, fading ? D3DZB_FALSE : D3DZB_TRUE);
+		{
+			// ZHE_FARDBG=1: a test aid - no stencil test for the far land; =2: no depth test either
+			static const Int s_farDbg = getenv("ZHE_FARDBG") != nullptr ? atoi(getenv("ZHE_FARDBG")) : 0;
+			if (s_farDbg >= 1) DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILENABLE, FALSE);
+			if (s_farDbg == 2) DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC, D3DCMP_ALWAYS);
+		}
 		DX8Wrapper::Set_Vertex_Buffer(lv.vb);
 		for (size_t p = 0; p < lv.ib.size(); ++p) {
 			if (lv.ib[p] == nullptr || lv.ibCount[p] < 3) continue;
@@ -1121,6 +1145,11 @@ void drawAfterScene(CameraClass &camera)
 	RenderViewport farVp = savedVp;
 	farVp.min_z = 1.0f;
 	farVp.max_z = 1.0f;
+	{
+		// ZHE_FARDBG=7: a test aid - the depth cleared before the far land
+		static const Bool s_clearZ = getenv("ZHE_FARDBG") != nullptr && atoi(getenv("ZHE_FARDBG")) == 7;
+		if (s_clearZ) dev->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
+	}
 	drawLevels(camera, camera.Get_Position(), farVp);
 	Renderer::Set_Viewport(savedVp);
 }
@@ -1164,7 +1193,9 @@ void drawCloudsAfterScene(CameraClass &camera)
 // 27/11/2026 (the owner): no switch - from kFarFadeFrom up the far land is drawn over the scene, more of it with the
 // height, and from kFarViewFull up alone. (The owner, again: gentler - 7500..9000 smoothstep -> 6000..10500 smootherstep,
 // flat at both ends: it starts and ends without a visible edge.)
-static const Real kFarFadeFrom = 6000.0f, kFarViewFull = 10500.0f;
+// (6/12/2026, the owner: up at ~4.4 km) setFarViewHigh: 12,000..18,000 - the detailed window drawn that high is the
+// game's dearest frame (an option, GXWorldSettings::farViewHigh)
+static Real kFarFadeFrom = 6000.0f, kFarViewFull = 10500.0f;
 static Real s_farLast = 0.0f;		// farViewAmount's last answer (the clouds of the passage follow it)
 static Real s_aboveGround = -1.0f;	// farViewAmount's height above the ground (the cloud deck's ground under the eye)
 
@@ -2593,6 +2624,12 @@ static void orbitReset()
 	s_cloudVis = 1.0f;
 }
 
+void setFarViewHigh(Bool high)
+{
+	kFarFadeFrom = high ? 12000.0f : 6000.0f;
+	kFarViewFull = high ? 18000.0f : 10500.0f;
+}
+
 Real farViewAmount(Real heightAboveGround)
 {
 	// the orbit over the game's camera counts as height (a wheel past the ceiling fades the far view in, then rises)
@@ -2633,6 +2670,41 @@ Real farViewAmount(Real heightAboveGround)
 			heightAboveGround);
 	}
 	return t;
+}
+
+static Real s_flashStrength = 0.0f;
+static std::chrono::steady_clock::time_point s_flashStart;
+void flash(Real strength)
+{
+	s_flashStrength = strength;
+	s_flashStart = std::chrono::steady_clock::now();
+}
+Real flashValue()
+{
+	if (s_flashStrength <= 0.0f) return 0.0f;
+	const Real t = std::chrono::duration<Real>(std::chrono::steady_clock::now() - s_flashStart).count();
+	// up in 0.12 s, held 0.1 s, down over 1.8 s - each end smoothed (no edge to see)
+	const Real kUp = 0.12f, kHold = 0.10f, kDown = 1.8f;
+	Real k;
+	if (t < kUp) { const Real u = t / kUp; k = u * u * (3.0f - 2.0f * u); }
+	else if (t < kUp + kHold) k = 1.0f;
+	else if (t < kUp + kHold + kDown) { const Real u = 1.0f - (t - kUp - kHold) / kDown; k = u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f); }
+	else { s_flashStrength = 0.0f; return 0.0f; }
+	return s_flashStrength * k;
+}
+
+static Bool s_particlesLate = FALSE;
+void setParticlesLate(Bool late) { s_particlesLate = late; }
+Bool particlesLate() { return s_particlesLate; }
+
+void drawParticles(CameraClass &camera)
+{
+	if (TheParticleSystemManager == nullptr) return;
+	TheDX8MeshRenderer.Flush();
+	TheParticleSystemManager->queueParticleRender();	// (the scene's pass queues them; it was not drawn, or left them out)
+	RenderInfoClass rinfo(camera);
+	TheParticleSystemManager->doParticles(rinfo);
+	SortingRendererClass::Flush();
 }
 
 void drawFarViewOver(CameraClass &camera, Real amount)
@@ -2721,6 +2793,8 @@ void drawFarView(CameraClass &gameCamera)
 			Renderer::Set_Viewport(vp);
 		}
 	}
+	// the smoke and the mushroom over the land, under the cloud deck (not from space: under a pixel there)
+	if (space < 0.999f) drawParticles(camera);
 	if (s_cloudVis > 0.004f) drawClouds(camera);
 	if (s_hazeOn) DX8Wrapper::Set_Fog(false, haze, 0.0f, 1.0f);
 	// the air round the rim, seen from space

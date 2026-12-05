@@ -48,6 +48,7 @@
 #include "Common/PlayerList.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/TerrainLogic.h"		// ZeroHourEarth: the underworld floor under the map only (gxDrawUnderworldFloor)
 #include "GameLogic/GhostObject.h"		// [GXDRAWCHECK]
 #include "GameLogic/PartitionManager.h"	// [GXDRAWCHECK]
 #include "GameClient/Drawable.h"
@@ -59,7 +60,8 @@
 #include <algorithm>	// [GXDRAWCHECK] std::find
 #include "GameClient/ParticleSys.h"
 #include "GameClient/Color.h"
-#include "GameClient/View.h"
+#include "GameClient/View.h"	// gxCameraEye: (ZeroHourEarth 6/12/2026, the owner: "remove the wall hack") no units' silhouettes through
+								// buildings from a played unit's camera (first / third person) - the RTS view keeps them
 #include "GameClient/GXGfxProbe.h"	// [GXSHADOW], [GXGFXF]
 #include "W3DDevice/GameClient/GXParallel.h"	// R-CPU pose pre-pass
 #include "W3DDevice/GameClient/GXHorizon.h"		// ZeroHourEarth: the far land before the translucent things
@@ -991,7 +993,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 							drawInfo->m_flags |= DrawableInfo::ERF_IS_TRANSLUCENT;
 							m_translucentObjectsBuffer[m_translucentObjectsCount++] = robj;
 						}
-						if (TheGlobalData->m_enableBehindBuildingMarkers && TheGameLogic && TheGameLogic->getShowBehindBuildingMarkers())
+						if (TheGlobalData->m_enableBehindBuildingMarkers && TheGameLogic && TheGameLogic->getShowBehindBuildingMarkers() && gxCameraEye == nullptr)
 						{
 							const Bool isTranslucent = (drawInfo->m_flags & DrawableInfo::ERF_IS_TRANSLUCENT) != 0;
 							//visible drawable. Check if it's either an occluder or occludee
@@ -1583,6 +1585,13 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 	// shadow draw calls. Originally just drawing shadows for trees would not properly prepare shadows.
 	PrepareShadows();
 
+	{
+		// ZHE_FARDBG=4: a test aid - the far land at the start of the flush (after the terrain, before the rest)
+		static const Bool s_farEarly = getenv("ZHE_FARDBG") != nullptr && atoi(getenv("ZHE_FARDBG")) == 4;
+		if (s_farEarly && m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+			GXHorizon::drawArmedFarLand(&rinfo.Camera);
+	}
+
 	//don't draw shadows in this mode because they interfere with destination alpha or are invisible (wireframe)
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
 		DoShadows(rinfo, false);	//draw all non-stencil shadows (decals) since they fall under other objects.
@@ -1645,7 +1654,8 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 		//USE_PERF_TIMER(translucentRender)
 
 		//don't draw transparent in this mode because they interfere with destination alpha
-		if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		// (ZeroHourEarth: not while the far land fades in over the scene - W3DView draws them after it, GXHorizon.h)
+		if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE && !GXHorizon::particlesLate())
 			DoParticles(rinfo);	//queue up particles for rendering.
 		gxGfxSubMark(GXSUB_PARTQ);
 
@@ -1715,7 +1725,7 @@ void RTS3DScene::updatePlayerColorPasses()
 #ifdef USE_NON_STENCIL_OCCLUSION
 	Vector3 hsv,rgb;
 
-	if (TheGlobalData->m_enableBehindBuildingMarkers && TheGameLogic->getShowBehindBuildingMarkers())
+	if (TheGlobalData->m_enableBehindBuildingMarkers && TheGameLogic->getShowBehindBuildingMarkers() && gxCameraEye == nullptr)
 	{
 		Int numPlayers=ThePlayerList->getPlayerCount();
 
@@ -1991,8 +2001,21 @@ static void gxDrawUnderworldFloor( RenderInfoClass &rinfo )
 			UnsignedShort *ib = lockib.Get_Index_Array();
 			if (vb != nullptr && ib != nullptr)
 			{
-				const Real xs[4] = { cam.X - HALF, cam.X + HALF, cam.X + HALF, cam.X - HALF };
-				const Real ys[4] = { cam.Y - HALF, cam.Y - HALF, cam.Y + HALF, cam.Y + HALF };
+				Real fx0 = cam.X - HALF, fx1 = cam.X + HALF, fy0 = cam.Y - HALF, fy1 = cam.Y + HALF;
+					// GeneralsX @bugfix ZeroHourEarth 05/12/2026: with World Exploration's far land round the map, the floor
+					// only under the map - the far land is drawn at the far depth, and the floor's depth out there kept it
+					// out of the whole lower part of a high view (black wedges, the owner)
+					if (GXHorizon::isActive() && TheTerrainLogic != nullptr)
+					{
+						Region3D ext;
+						TheTerrainLogic->getExtent(&ext);
+						if (ext.hi.x - ext.lo.x > 1.0f && ext.hi.y - ext.lo.y > 1.0f)
+						{
+							fx0 = ext.lo.x; fx1 = ext.hi.x; fy0 = ext.lo.y; fy1 = ext.hi.y;
+						}
+					}
+					const Real xs[4] = { fx0, fx1, fx1, fx0 };
+				const Real ys[4] = { fy0, fy0, fy1, fy1 };
 				for (Int i = 0; i < 4; ++i)
 				{
 					vb[i].x = xs[i]; vb[i].y = ys[i]; vb[i].z = FLOOR_Z;
@@ -2083,6 +2106,29 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
 		gxPrebuildPoses(RenderList);
 
 	//terrain needs to be rendered first
+	{
+		// ZHE_FARDBG=9: a test aid - once, the visible render objects outside the map or wider than 2 km
+		static const Bool s_gxList = getenv("ZHE_FARDBG") != nullptr && atoi(getenv("ZHE_FARDBG")) == 9;
+		static Int s_gxListFrame = 0;
+		if (s_gxList && m_customPassMode == SCENE_PASS_DEFAULT && ++s_gxListFrame == 4000)
+		{
+			RefRenderObjListIterator lit(&RenderList);
+			Int n = 0;
+			for (lit.First(); !lit.Is_Done(); lit.Next())
+			{
+				RenderObjClass *o = lit.Peek_Obj();
+				const SphereClass &s = o->Get_Bounding_Sphere();
+				++n;
+				if (o->Is_Really_Visible() && (s.Center.Y < 0.0f || s.Center.X < 0.0f || s.Radius > 2000.0f))
+					fprintf(stderr, "[FARDBG] robj class %d name '%s' centre %.0f,%.0f,%.0f radius %.0f\n", (Int)o->Class_ID(),
+						o->Get_Name() ? o->Get_Name() : "", s.Center.X, s.Center.Y, s.Center.Z, s.Radius);
+			}
+			fprintf(stderr, "[FARDBG] %d render objects\n", n);
+		}
+	}
+	static const Int s_gxFarDbg = getenv("ZHE_FARDBG") != nullptr ? atoi(getenv("ZHE_FARDBG")) : 0;	// a test aid: 10 after the terrain, 11 before it
+	if (s_gxFarDbg == 11 && m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		GXHorizon::drawArmedFarLand(&rinfo.Camera);
 	if (terrainObject)	// Don't check visibility - terrain is always visible. jba.
 	{
 		robj=terrainObject;
@@ -2107,6 +2153,8 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
 			&& !ShaderClass::Is_Backface_Culling_Inverted())
 			gxDrawUnderworldFloor(rinfo);
 	}
+	if (s_gxFarDbg == 10 && m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		GXHorizon::drawArmedFarLand(&rinfo.Camera);
 	gxGfxSubMark(GXSUB_TERR);
 
 	if (m_drawTerrainOnly) {
@@ -3742,7 +3790,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 						{	drawInfo->m_flags |= DrawableInfo::ERF_IS_TRANSLUCENT;	//object is translucent
 							m_translucentObjectsBuffer[m_translucentObjectsCount++] = robj;
 						}
-						if (TheGlobalData->m_enableBehindBuildingMarkers && TheGameLogic->getShowBehindBuildingMarkers())
+						if (TheGlobalData->m_enableBehindBuildingMarkers && TheGameLogic->getShowBehindBuildingMarkers() && gxCameraEye == nullptr)
 						{
 							//visible drawable. Check if it's either an occluder or occludee
 							if (draw->isKindOf(KINDOF_STRUCTURE) && m_numPotentialOccluders < TheGlobalData->m_maxVisibleOccluderObjects)
