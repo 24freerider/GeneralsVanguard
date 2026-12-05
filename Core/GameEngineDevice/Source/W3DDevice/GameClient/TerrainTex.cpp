@@ -83,6 +83,103 @@ static const float GXG_SHADE_ENC = 0.5f;	// shade atlas RGB = factor * this (fac
 // The preset that Options.ini GXGround = yes (or absent) draws:
 static const int kGxgKeyPreset[5] = { 100, 100, 100, 100, 50 };
 
+//=============================================================================
+// GeneralsX @feature ZeroHourEarth 07/12/2026 (the owner: "the ripples on the far fields - smooth them"): the terrain
+// atlases' mips past the third. The atlas packs each texture class (a block of size x size texels that the ground repeats)
+// with a 4-texel wrapped gutter, and kept 3 mips: a box filter past them averages neighbouring classes into each other
+// once the gutter is under a texel. So far ground, seen at a grazing angle, read the 16-texel-a-tile mip for what wants 2 or 4,
+// and the fine field art aliased into moire. The full chain now, and from `fromLevel` on every texel within a class's block
+// and gutter is that class's own repeating art averaged over the texel's footprint (a periodic box pyramid, sampled
+// bilinearly with wrap at the texel's centre) - never a neighbour's. Texels of no class keep the box filter's value.
+// Load time only (a few ms a map); the mips cost ~1/3 of level 0 either way. A8R8G8B8 only.
+//=============================================================================
+static void gxAtlasClassMips(IDirect3DTexture8 *tex, const std::vector<GXGroundClassRect> &classes, Int fromLevel)
+{
+	if (tex == nullptr || classes.empty()) return;
+	const Int levels = (Int)tex->GetLevelCount();
+	if (levels <= fromLevel) return;
+	D3DSURFACE_DESC d0;
+	if (FAILED(tex->GetLevelDesc(0, &d0)) || d0.Format != D3DFMT_A8R8G8B8) return;
+	const Int W = (Int)d0.Width, H = (Int)d0.Height;
+	std::vector<D3DLOCKED_RECT> lr(levels);
+	std::vector<Int> lw(levels), lh(levels);
+	Int locked = 0;
+	Bool ok = SUCCEEDED(tex->LockRect(0, &lr[0], nullptr, D3DLOCK_READONLY)) && lr[0].pBits != nullptr;
+	if (ok) locked = 1;
+	for (Int l = fromLevel; ok && l < levels; l++) {
+		D3DSURFACE_DESC d;
+		ok = SUCCEEDED(tex->GetLevelDesc(l, &d)) && d.Format == D3DFMT_A8R8G8B8 &&
+			SUCCEEDED(tex->LockRect(l, &lr[l], nullptr, 0)) && lr[l].pBits != nullptr;
+		if (ok) { lw[l] = (Int)d.Width; lh[l] = (Int)d.Height; locked = l + 1; }
+	}
+	if (ok) {
+		std::vector<UnsignedInt> sat;	// the class's summed-area table, 4 channels, (w+1) x (w+1)
+		std::vector<float> pyr;			// one level of the class's periodic pyramid, s x s x 4
+		for (const GXGroundClassRect &r : classes) {
+			const Int w = r.size;
+			if (w < 8 || r.x < 4 || r.y < 4 || r.x + w + 4 > W || r.y + w + 4 > H) continue;
+			const Int sw = w + 1;
+			sat.assign((size_t)sw * sw * 4, 0u);
+			for (Int y = 0; y < w; y++) {
+				const UnsignedByte *p = (const UnsignedByte *)lr[0].pBits + (size_t)(r.y + y) * lr[0].Pitch + (size_t)r.x * 4;
+				UnsignedInt row[4] = { 0, 0, 0, 0 };
+				for (Int x = 0; x < w; x++, p += 4) {
+					for (Int c = 0; c < 4; c++) {
+						row[c] += p[c];
+						sat[((size_t)(y + 1) * sw + (x + 1)) * 4 + c] = sat[((size_t)y * sw + (x + 1)) * 4 + c] + row[c];
+					}
+				}
+			}
+			auto box = [&](Int x0, Int y0, Int x1, Int y1, Int c) -> float {	// mean over [x0,x1) x [y0,y1)
+				const UnsignedInt s = sat[((size_t)y1 * sw + x1) * 4 + c] - sat[((size_t)y0 * sw + x1) * 4 + c] -
+					sat[((size_t)y1 * sw + x0) * 4 + c] + sat[((size_t)y0 * sw + x0) * 4 + c];
+				return (float)s / (float)((x1 - x0) * (y1 - y0));
+			};
+			for (Int l = fromLevel; l < levels; l++) {
+				// this level's density: level-0 texels per texel (W / width; exact for the power-of-two atlas)
+				const float kx = (float)W / (float)lw[l], ky = (float)H / (float)lh[l];
+				const Int s = (Int)((float)w / kx) > 0 ? (Int)((float)w / kx) : 1;	// the class's own size at this level
+				pyr.assign((size_t)s * s * 4, 0.0f);
+				for (Int j = 0; j < s; j++) {
+					const Int y0 = (Int)((long long)j * w / s), y1 = (Int)((long long)(j + 1) * w / s);
+					for (Int i = 0; i < s; i++) {
+						const Int x0 = (Int)((long long)i * w / s), x1 = (Int)((long long)(i + 1) * w / s);
+						for (Int c = 0; c < 4; c++) pyr[((size_t)j * s + i) * 4 + c] = box(x0, y0, x1, y1, c);
+					}
+				}
+				// the texels whose centres fall in the class's block or its gutter
+				const Int X0 = (Int)floorf((float)(r.x - 4) / kx), X1 = (Int)ceilf((float)(r.x + w + 4) / kx);
+				const Int Y0 = (Int)floorf((float)(r.y - 4) / ky), Y1 = (Int)ceilf((float)(r.y + w + 4) / ky);
+				for (Int Y = (Y0 > 0 ? Y0 : 0); Y < Y1 && Y < lh[l]; Y++) {
+					const float cy = ((float)Y + 0.5f) * ky;
+					if (cy < (float)(r.y - 4) || cy >= (float)(r.y + w + 4)) continue;
+					const float fv = (cy - (float)r.y) / (float)w * (float)s - 0.5f;	// in the pyramid's texels
+					const Int v0 = (Int)floorf(fv);
+					const float tv = fv - (float)v0;
+					const Int va = ((v0 % s) + s) % s, vb = (((v0 + 1) % s) + s) % s;
+					UnsignedByte *o = (UnsignedByte *)lr[l].pBits + (size_t)Y * lr[l].Pitch;
+					for (Int X = (X0 > 0 ? X0 : 0); X < X1 && X < lw[l]; X++) {
+						const float cx = ((float)X + 0.5f) * kx;
+						if (cx < (float)(r.x - 4) || cx >= (float)(r.x + w + 4)) continue;
+						const float fu = (cx - (float)r.x) / (float)w * (float)s - 0.5f;
+						const Int u0 = (Int)floorf(fu);
+						const float tu = fu - (float)u0;
+						const Int ua = ((u0 % s) + s) % s, ub = (((u0 + 1) % s) + s) % s;
+						for (Int c = 0; c < 4; c++) {
+							const float a = pyr[((size_t)va * s + ua) * 4 + c] * (1 - tu) + pyr[((size_t)va * s + ub) * 4 + c] * tu;
+							const float b = pyr[((size_t)vb * s + ua) * 4 + c] * (1 - tu) + pyr[((size_t)vb * s + ub) * 4 + c] * tu;
+							const float v = a * (1 - tv) + b * tv + 0.5f;
+							o[(size_t)X * 4 + c] = (UnsignedByte)(v < 0 ? 0 : (v > 255 ? 255 : v));
+						}
+					}
+				}
+			}
+		}
+	}
+	for (Int l = 0; l < locked; l++)
+		if (l == 0 || l >= fromLevel) tex->UnlockRect(l);
+}
+
 static std::vector<UnsignedByte> s_gxgLum;		// level-0 luminance of the owner atlas, width*height
 static Int s_gxgW = 0, s_gxgH = 0;
 static std::vector<GXGroundClassRect> s_gxgClasses;
@@ -418,7 +515,7 @@ static Bool gxgBake(IDirect3DDevice8 *device, const GXGroundLight *L, Int nl, fl
 	if (s_gxgLum.empty()) return false;
 	const auto t0 = std::chrono::steady_clock::now();
 	IDirect3DTexture8 *tex = nullptr;
-	if (FAILED(D3DXCreateTexture(device, s_gxgW, s_gxgH, (UINT)MIP_LEVELS_3, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr) {
+	if (FAILED(D3DXCreateTexture(device, s_gxgW, s_gxgH, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr) {	// all mips (gxAtlasClassMips)
 		fprintf(stderr, "[GXGROUND] shade atlas %dx%d: create failed, stock path\n", s_gxgW, s_gxgH);
 		fflush(stderr);
 		return false;
@@ -475,6 +572,7 @@ static Bool gxgBake(IDirect3DDevice8 *device, const GXGroundLight *L, Int nl, fl
 	}
 	tex->UnlockRect(0);
 	D3DXFilterTexture(tex, nullptr, 0, D3DX_FILTER_BOX);
+	gxAtlasClassMips(tex, s_gxgClasses, 3);	// ZeroHourEarth 07/12/2026: the far relief shading without moire, as the colours
 	s_gxgShade = tex;
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 	fprintf(stderr, "[GXGROUND] shade atlas %dx%d baked f=%u at=%s why=%s classes=%d lights=%d amb=%.3f sun=(%.3f,%.3f,%.3f) depth=%.1f shadow=%.2f cavity=%.2f flip=%d ms=%.1f\n",
@@ -942,7 +1040,8 @@ TerrainTextureClass::TerrainTextureClass(int height) :
 		return;
 	}
 	IDirect3DTexture8 *tex = nullptr;
-	if (FAILED(D3DXCreateTexture(device, TEXTURE_WIDTH, height, (UINT)MIP_LEVELS_3, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr) {
+	// (ZeroHourEarth 07/12/2026: the full mip chain, the levels past the third made class by class - gxAtlasClassMips)
+	if (FAILED(D3DXCreateTexture(device, TEXTURE_WIDTH, height, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr) {
 		return;
 	}
 	D3DSURFACE_DESC desc;
@@ -1156,6 +1255,20 @@ int TerrainTextureClass::update(WorldHeightMap *htMap)
 	surface_level->UnlockRect();
 	surface_level->Release();
 	DX8_ErrorCode(D3DXFilterTexture(Peek_D3D_Texture(), nullptr, 0, D3DX_FILTER_BOX));
+	// GeneralsX @feature ZeroHourEarth 07/12/2026: the levels past the third, class by class (gxAtlasClassMips)
+	if (is32Bit) {
+		std::vector<GXGroundClassRect> classes;
+		for (Int texClass = 0; texClass < htMap->m_numTextureClasses; texClass++) {
+			const ICoord2D origin = htMap->m_textureClasses[texClass].positionInTexture;
+			if (origin.x <= 0) continue;
+			classes.push_back({ origin.x, origin.y, htMap->m_textureClasses[texClass].width * TILE_PIXEL_EXTENT });
+		}
+		const auto t0 = std::chrono::steady_clock::now();
+		gxAtlasClassMips((IDirect3DTexture8 *)Peek_D3D_Texture(), classes, 3);
+		fprintf(stderr, "[GXATLAS] class mips: %d levels, %d classes, %.1f ms\n", (int)Peek_D3D_Texture()->GetLevelCount(),
+			(int)classes.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+		fflush(stderr);
+	}
 	if (WW3D::Get_Texture_Reduction()) {
 		Peek_D3D_Texture()->SetLOD(WW3D::Get_Texture_Reduction());
 	}

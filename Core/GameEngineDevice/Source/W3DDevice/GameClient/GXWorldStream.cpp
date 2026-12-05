@@ -1260,7 +1260,8 @@ private:
 		Real groundPainted = -1.0f; };	///< (5/12/2026) a nuke's dirt painted out to that radius (its radii), with its shock wave; < 0: whole
 	Real craterMarkRadius(const Crater &k) const;		///< its blast mark's radius now (spreading, or whole)
 	static Real craterMarkFull(const Crater &k);
-	static Real craterWaveReach(Real t);				///< the damage's shock wave t s after the landing, units		///< its blast mark's radius when whole
+	static Real craterWaveReach(Real t);
+	static Real craterFireEdge(Real t);				///< the fire wave's outer edge t s after the landing (skynuke.ini)				///< the damage's shock wave t s after the landing, units		///< its blast mark's radius when whole
 	static Bool craterFells(const Crater &k, double ax, double ay);	///< a tree there (absolute) goes down in its shock wave
 	Bool felledTree(double ax, double ay) const;		///< a tree there was knocked down by a crater's wave (not drawn again)
 	void fellTreesUpdate();								///< every other frame: the trees the waves have reached since
@@ -3110,11 +3111,14 @@ cells of the window between where it was painted to and where the wave is now - 
 outer zone): the chunks under it take it as theirs (craterChunk) - those out of the window too. */
 void GXWorldStream::craterGroundStep(Crater &k)
 {
-	static const Real kGroundBehind = 120.0f;		// units behind the black mark's edge (craterWaveReach: the same pace)
+	static const Real kGroundBehind = 60.0f;		// units behind the fire wave's edge (craterFireEdge): under its outer flames
 	static const Int kBlendTile = 32, kDrawTile = 64;
 	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
 	const Real t = TheGameLogic != nullptr ? (Real)(TheGameLogic->getFrame() - k.waveStart) / (Real)LOGICFRAMES_PER_SECOND : 1.0e6f;
-	Real to = (craterWaveReach(t) - kGroundBehind) / k.radius;
+	// (8/12/2026, the owner: the painted ground popped in after the fire had gone) under the flames' edge, on at the wave's
+	// pace once they are out (the last band, and a mark larger than the flames' reach)
+	const Real wave = craterWaveReach(t), fire = craterFireEdge(t) + 1050.0f * (t > 6.5f ? t - 6.5f : 0.0f);
+	Real to = ((fire < wave ? fire : wave) - kGroundBehind) / k.radius;
 	const Bool canPaint = map != nullptr && !m_classToTexture.empty() && m_n > 0;
 	const Bool whole = to >= kCraterGroundReach || !canPaint;
 	if (to > kCraterGroundReach) to = kCraterGroundReach;
@@ -3317,12 +3321,29 @@ Real GXWorldStream::craterWaveReach(Real t)
 	return r > 0.0f ? r : 0.0f;
 }
 
+/** (8/12/2026, the owner: "the burnt ground came sooner than it should", then "the fire flash no farther than where
+the blast's ground is painted") the outer edge of skynuke.ini's EARTH_NukeFireWave t seconds after the landing: born
+0.5 s on (its FX delay) 120 out, the fastest flames 29.5 units a particle frame (VelOutward 5.9 at GXFXScale 5) slowed
+0.98 a frame (VelocityDamping), 30 frames a second, for 180 frames (its Lifetime), and ~190 more for the flames' half
+width: ~1745 at the end, 90% of it by 4 s, the painted ground's edge (kCraterGroundReach 1.65 x the sky nuke's ~1058). The painted ground
+and the black mark's dark edge go behind it, never past the shock wave. Change those numbers there - change them here. */
+Real GXWorldStream::craterFireEdge(Real t)
+{
+	Real n = 30.0f * (t - 0.5f);
+	if (n <= 0.0f) return 0.0f;
+	if (n > 180.0f) n = 180.0f;
+	return 310.0f + 1475.0f * (1.0f - powf(0.98f, n));
+}
+
 Real GXWorldStream::craterMarkRadius(const Crater &k) const
 {
 	const Real full = craterMarkFull(k);
 	if (k.markStart == 0 || TheGameLogic == nullptr) return full;
 	const Real t = (Real)(TheGameLogic->getFrame() - k.markStart) / (Real)LOGICFRAMES_PER_SECOND;
-	const Real grown = craterWaveReach(t);
+	// its dark edge (~0.69 of its radius) at the fire's edge; past the fire's end on at the wave's pace to its whole size
+	const Real wave = craterWaveReach(t);
+	const Real fire = craterFireEdge(t) / 0.69f + 1050.0f * (t > 6.5f ? t - 6.5f : 0.0f);
+	const Real grown = fire < wave ? fire : wave;
 	return grown < full ? grown : full;
 }
 

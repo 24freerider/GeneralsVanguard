@@ -135,7 +135,8 @@ struct GXWorldSettings
 	Bool farViewHigh;
 	/// THE NUKE'S LOOK (7/12/2026, the owner's pictures): CLASSIC - the mushroom of skynuke.ini's EARTH_FX_SkyNukeClassic;
 	/// SUCTION - EARTH_FX_SkyNukeSuction: a fireball turning to smoke, the smoke round it drawn into a column that rises
-	/// and pushes the glowing cap up, the ground glowing under it. No particle limit (ALWAYS_RENDER): the dearer one
+	/// and pushes the glowing cap up, the ground glowing under it. No particle limit (ALWAYS_RENDER): the dearer one.
+	/// SUCTION by default (8/12/2026, the owner: "suction as the default")
 	enum { NUKE_CLASSIC = 0, NUKE_SUCTION = 1 };
 	Int nukeStyle;
 	GXWorldSettings() : window(25), spawnMode(SPAWN_FREE_CAMERA), followCamera(TRUE), buildings(TRUE), buildingMode(BUILDINGS_FAR), roads(TRUE),
@@ -145,7 +146,7 @@ struct GXWorldSettings
 		conquestMode(FALSE), conquestArmy(ARMY_USA), conquestEnemy(ENEMY_GLA), conquestDifficulty(Z_NORMAL),
 		conquestStart(START_BASE), conquestRegionKm(15), conquestCounter(TRUE), conquestEnemyCap(200),
 		frontLineMode(FALSE), frontLineUnits(400), frontLineBases(3), frontLineExplore(FALSE), battleCraters(TRUE), mapEvents(2),
-		farViewHigh(kFarViewHighDefault), nukeStyle(NUKE_CLASSIC) {}
+		farViewHigh(kFarViewHighDefault), nukeStyle(NUKE_SUCTION) {}
 	Bool conquest() const { return conquestMode && !frontLineMode; }
 	Bool frontLine() const { return frontLineMode; }
 	/// the window never shifts (the FrontLine's battlefield)
