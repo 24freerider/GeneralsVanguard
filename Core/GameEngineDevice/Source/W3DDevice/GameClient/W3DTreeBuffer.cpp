@@ -56,6 +56,7 @@ enum
 //-----------------------------------------------------------------------------
 
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 
 #include <cmath>
 #include <WW3D2/assetmgr.h>
@@ -1301,6 +1302,55 @@ void W3DTreeBuffer::clearAllTrees()
 	m_numTreeTypes = 0;
 }
 
+void W3DTreeBuffer::streamClearTrees()
+{
+	m_numTrees = 0;
+	for (Int b = 0; b < MAX_BUFFERS; b++) {
+		m_curNumTreeIndices[b] = 0;
+	}
+	m_anythingChanged = true;
+	m_updateAllKeys = true;
+	for (Int i = 0; i < PARTITION_WIDTH_HEIGHT*PARTITION_WIDTH_HEIGHT; i++) {
+		m_areaPartition[i] = END_OF_PARTITION;
+	}
+}
+
+Int W3DTreeBuffer::gxToppleRing(const Coord3D &c, Real rIn, Real rOut, Bool (*fells)(void *ctx, Real x, Real y), void *ctx)
+{
+	const Real in2 = rIn > 0.0f ? rIn * rIn : -1.0f, out2 = rOut * rOut;
+	Int fell = 0;
+	for (Int i = 0; i < m_numTrees; i++) {
+		TTree &t = m_trees[i];
+		if (t.treeType < 0 || t.treeType >= m_numTreeTypes || t.m_toppleState != TOPPLE_UPRIGHT) continue;
+		const Real dx = t.location.X - c.x, dy = t.location.Y - c.y;
+		const Real d2 = dx * dx + dy * dy;
+		if (d2 < in2 || d2 >= out2) continue;
+		if (fells != nullptr && !fells(ctx, t.location.X, t.location.Y)) continue;
+		const W3DTreeDrawModuleData *d = m_treeTypes[t.treeType].m_data;
+		if (d == nullptr) continue;
+		// away from the blast (straight up at its middle: any way), harder than a tank's push
+		t.m_toppleDirection.set(dx, dy, 0.0f);
+		if (d2 < 1.0f) t.m_toppleDirection.set(1.0f, 0.0f, 0.0f);
+		t.m_toppleDirection.normalize();
+		const Real speed = d->m_minimumToppleSpeed * 2.5f;
+		t.m_angularAccumulation = 0;
+		t.m_angularVelocity = speed * d->m_initialVelocityPercent;
+		t.m_angularAcceleration = speed * d->m_initialAccelPercent;
+		t.m_toppleState = TOPPLE_FALLING;
+		t.m_options = W3D_TOPPLE_OPTIONS_NO_FX;
+		t.m_mtx.Make_Identity();
+		t.m_mtx.Set_Translation(t.location);
+		if ((fell % 12) == 0) {
+			Coord3D pos;
+			pos.set(t.location.X, t.location.Y, t.location.Z);
+			FXList::doFXPos(d->m_toppleFX, &pos);
+		}
+		++fell;
+	}
+	if (fell > 0) m_anyPushChanged = true;
+	return fell;
+}
+
 //=============================================================================
 // W3DTreeBuffer::removeTree
 //=============================================================================
@@ -1424,6 +1474,13 @@ void W3DTreeBuffer::addTree(DrawableID id, Coord3D location, Real scale, Real an
 	Int treeType = DELETED_TREE_TYPE;
 	Int i;
 	for (i=0; i<m_numTreeTypes; i++) {
+		if (m_treeTypes[i].m_data == data) {		// GeneralsX @performance: the same template's data, no string compares
+			treeType = i;
+			break;
+		}
+	}
+	if (treeType < 0)
+	for (i=0; i<m_numTreeTypes; i++) {
 		if (m_treeTypes[i].m_data->m_modelName.compareNoCase(data->m_modelName)==0 &&
 				m_treeTypes[i].m_data->m_textureName.compareNoCase(data->m_textureName)==0) {
 			treeType = i;
@@ -1439,7 +1496,7 @@ void W3DTreeBuffer::addTree(DrawableID id, Coord3D location, Real scale, Real an
 	}
 	if (data->m_framesToMoveOutward > 2 || data->m_doTopple) {
 		// Trees/grass that topples or gets pushed aside (outward) gets put in the area partition. jba [7/7/2003]
-		Short bucket = getPartitionBucket(location);
+		Int bucket = getPartitionBucket(location);
 		m_trees[m_numTrees].nextInPartition = m_areaPartition[bucket];
 		m_areaPartition[bucket] = m_numTrees;
 	} else {
@@ -1554,6 +1611,7 @@ DECLARE_PERF_TIMER(Tree_Render)
 //=============================================================================
 void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pDynamicLightsIterator)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::TREES);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	USE_PERF_TIMER(Tree_Render)
 	if (!m_isTerrainPass) {
 		return;

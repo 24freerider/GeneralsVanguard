@@ -47,6 +47,7 @@
 //-----------------------------------------------------------------------------
 
 #include "W3DDevice/GameClient/W3DRoadBuffer.h"
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
@@ -665,6 +666,24 @@ void RoadSegment::SetIndexBuffer(UnsignedShort *ib, Int numIndex)
 }
 
 //=============================================================================
+// RoadSegment::translate
+//=============================================================================
+void RoadSegment::translate(Real dx, Real dy)
+{
+	const Vector2 d(dx, dy);
+	m_pt1.loc += d; m_pt1.top += d; m_pt1.bottom += d;
+	m_pt2.loc += d; m_pt2.top += d; m_pt2.bottom += d;
+	m_info.loc += d;
+	for (Int k = 0; k < NUM_CORNERS; k++) m_info.corners[k] += d;
+	for (Int i = 0; i < m_numVertex; i++) {
+		m_vb[i].x += dx;
+		m_vb[i].y += dy;
+	}
+	m_bounds.Center.X += dx;
+	m_bounds.Center.Y += dy;
+}
+
+//=============================================================================
 // RoadSegment::GetVertices
 //=============================================================================
 /** Copies vertex entries into destination_vb. */
@@ -1012,8 +1031,8 @@ void W3DRoadBuffer::loadFloat4PtSection(RoadSegment *pRoad, Vector2 loc,
 			nextColumn.lightGradient = false;
 			nextColumn.uIndex = i;
 
-			Real minHeight=m_map->getMaxHeightValue()*m_map->getHeightScale();
-			Real maxHeight = m_map->getMinHeightValue()*m_map->getHeightScale();
+			Real minHeight=K_HEIGHT_SAMPLE_CEILING;
+			Real maxHeight = -K_HEIGHT_SAMPLE_CEILING;
 			for (j=0; j<vCount; j++) {
 				Real jFactor = ((Real)j / (vCount-1));
 				Real jBarFactor = 1.0f-jFactor;
@@ -1239,8 +1258,8 @@ void W3DRoadBuffer::loadLit4PtSection(RoadSegment *pRoad, UnsignedShort *ib, Ver
 			nextColumn.lightGradient = false;
 			nextColumn.uIndex = i;
 
-			Real minHeight=m_map->getMaxHeightValue()*m_map->getHeightScale();
-			Real maxHeight = m_map->getMinHeightValue()*m_map->getHeightScale();
+			Real minHeight=K_HEIGHT_SAMPLE_CEILING;
+			Real maxHeight = -K_HEIGHT_SAMPLE_CEILING;
 			for (j=0; j<vCount; j++) {
 				Real jFactor = ((Real)j / (vCount-1));
 				Real jBarFactor = 1.0f-jFactor;
@@ -1743,8 +1762,8 @@ void W3DRoadBuffer::loadRoadSegment(UnsignedShort *ib, VertexFormatXYZDUV1 *vb, 
 	Int curVertex = m_curNumRoadVertices;
 	// GeneralsX @feature A segment that does not fit is counted for [GXROADS] (it is not drawn). The buffer
 	// holds at most MaxRoadVertex/Index, fewer when this type's roads need fewer.
-	if (curVertex+pRoad->GetNumVertex() >= m_maxRoadVertex || curVertex+pRoad->GetNumVertex() > m_curVertexCapacity ||
-		m_curNumRoadIndices+pRoad->GetNumIndex() >= m_maxRoadIndex || m_curNumRoadIndices+pRoad->GetNumIndex() > m_curIndexCapacity) {
+	if (curVertex+pRoad->GetNumVertex() >= roadVertexCap() || curVertex+pRoad->GetNumVertex() > m_curVertexCapacity ||
+		m_curNumRoadIndices+pRoad->GetNumIndex() >= roadIndexCap() || m_curNumRoadIndices+pRoad->GetNumIndex() > m_curIndexCapacity) {
 		m_rebuildDropped++;
 		return;
 	}
@@ -1985,7 +2004,10 @@ void W3DRoadBuffer::addMapObjects()
 	// the old array's order of those slots; the array is put back in that order at the end.
 	m_build->order.reset(m_maxRoadSegments);
 	m_build->ends.clear();
-	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext()) {
+	if (!m_streamSegments.empty()) {
+		addStreamSegments();	// GeneralsX @feature ZeroHourEarth: the streamed world's roads instead of the map's
+	}
+	for (pMapObj = m_streamSegments.empty() ? MapObject::getFirstMapObject() : nullptr; pMapObj; pMapObj = pMapObj->getNext()) {
 		if (m_numRoads >= m_maxRoadSegments) {
 			m_segmentsFull = true;
 			// GeneralsX @feature Full: count the pairs left out for [GXROADS].
@@ -3334,7 +3356,21 @@ void W3DRoadBuffer::miter(Int ndx1, Int ndx2)
 	LineSegClass offsetLine2(p1,p2);
 	Vector3 pInt1, pInt2;
 	Real nu; // not used.
-	if (offsetLine1.Find_Intersection(offsetLine2, &pInt1, &nu, &pInt2, &nu) ) {
+	// GeneralsX @bugfix ZeroHourEarth 04/12/2026 The offset edges meet where their (endless) lines cross: for two pieces
+	// almost in line, or at a sharp corner, that is far off - up to km - and the road's ribbon was pulled out to it, a long
+	// straight strip across the land (the owner's "two points pulled together"; [GXROADS] odd). A crossing more than
+	// kMiterLimit half widths from the joint is not taken: the pieces keep their own square ends there.
+	const Real kMiterLimit = 4.0f;
+	const Vector2 joint = m_roads[ndx1].m_pt1.loc;
+	Real half = m_roads[ndx1].m_widthInTexture * m_roads[ndx1].m_scale / 2.0f;
+	const Real half2 = m_roads[ndx2].m_widthInTexture * m_roads[ndx2].m_scale / 2.0f;
+	if (half2 > half) half = half2;
+	const Real limit2 = (kMiterLimit * half) * (kMiterLimit * half);
+	auto nearJoint = [&](const Vector3 &p) {
+		const Real dx = p.X - joint.X, dy = p.Y - joint.Y;
+		return dx * dx + dy * dy <= limit2;
+	};
+	if (offsetLine1.Find_Intersection(offsetLine2, &pInt1, &nu, &pInt2, &nu) && nearJoint(pInt1)) {
 		m_roads[ndx2].m_pt2.top.X = pInt1.X;
 		m_roads[ndx2].m_pt2.top.Y = pInt1.Y;
 		m_roads[ndx1].m_pt1.top.X = pInt1.X;
@@ -3346,7 +3382,7 @@ void W3DRoadBuffer::miter(Int ndx1, Int ndx2)
 	p1 = Vector3(m_roads[ndx2].m_pt1.bottom.X, m_roads[ndx2].m_pt1.bottom.Y, 0);
 	p2 = Vector3(m_roads[ndx2].m_pt2.bottom.X, m_roads[ndx2].m_pt2.bottom.Y, 0);
 	offsetLine2 = LineSegClass(p1,p2);
-	if (offsetLine1.Find_Intersection(offsetLine2, &pInt1, &nu, &pInt2, &nu) ) {
+	if (offsetLine1.Find_Intersection(offsetLine2, &pInt1, &nu, &pInt2, &nu) && nearJoint(pInt1)) {
 		m_roads[ndx2].m_pt2.bottom.X = pInt1.X;
 		m_roads[ndx2].m_pt2.bottom.Y = pInt1.Y;
 		m_roads[ndx1].m_pt1.bottom.X = pInt1.X;
@@ -3712,6 +3748,10 @@ void W3DRoadBuffer::loadRoads()
 	if (!m_initialized || m_roadTypes == nullptr) {
 		return;
 	}
+	if (!m_streamSegments.empty()) {
+		buildStreamRoads();		// GeneralsX: World Exploration's roads survive a device reset
+		return;
+	}
 	// Free any existing road segments.
 	clearAllRoads();
 	//Int ticks = ::GetTickCount();
@@ -3813,6 +3853,279 @@ void W3DRoadBuffer::loadRoads()
 }
 
 //=============================================================================
+// W3DRoadBuffer::loadStreamRoads
+//=============================================================================
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration (GXWorldStream.cpp): every road of the streamed
+window, as straight pieces whose shared end points are exactly equal. They go through the same build as a map's road
+objects (addMapObjects reads them instead of the map objects while they are set). Their draw buffers may reach the
+16-bit index ceiling (a town of 7 x 7 chunks draws far more than GameData.ini's MaxRoadVertex of a stock map), and
+the segment array grows until every piece fits. */
+//=============================================================================
+void W3DRoadBuffer::loadStreamRoads(const W3DRoadStreamSegment *segments, Int count)
+{
+	m_streamSegments.assign(segments, segments + count);
+	if (m_streamSegments.empty()) {
+		W3DRoadStreamSegment none = { 0, 0, 0, 0, nullptr };	// "streaming, no roads": still not the map's own
+		m_streamSegments.push_back(none);
+	}
+	buildStreamRoads();
+}
+
+void W3DRoadBuffer::translateStreamRoads(Real dx, Real dy)
+{
+	for (size_t k = 0; k < m_streamSegments.size(); ++k) {
+		m_streamSegments[k].x1 += dx; m_streamSegments[k].y1 += dy;
+		m_streamSegments[k].x2 += dx; m_streamSegments[k].y2 += dy;
+	}
+	if (m_roads == nullptr) return;
+	for (Int i = 0; i < m_numRoads; i++) {
+		m_roads[i].translate(dx, dy);
+	}
+	m_updateBuffers = true;
+}
+
+void W3DRoadBuffer::clearStreamRoads()
+{
+	m_streamSegments.clear();
+	clearAllRoads();
+}
+
+/** GeneralsX @feature ZeroHourEarth The draw buffer limits: GameData.ini's MaxRoadVertex/Index for a map, the 16-bit
+index ceiling for the streamed world. */
+Int W3DRoadBuffer::roadVertexCap() const
+{
+	return m_streamSegments.empty() ? m_maxRoadVertex : STREAM_ROAD_VERTEX_CAP;
+}
+
+Int W3DRoadBuffer::roadIndexCap() const
+{
+	return m_streamSegments.empty() ? m_maxRoadIndex : STREAM_ROAD_INDEX_CAP;
+}
+
+void W3DRoadBuffer::buildStreamRoads()
+{
+	if (!m_initialized || m_roadTypes == nullptr) {
+		return;
+	}
+	buildStreamGraph();
+	finishStreamRoads();
+}
+
+void W3DRoadBuffer::buildStreamGraph()
+{
+	clearAllRoads();
+	Int want = (Int)m_streamSegments.size()*SEGMENTS_PER_PAIR + 64;
+	if (want < MIN_ROAD_SEGMENTS) {
+		want = MIN_ROAD_SEGMENTS;
+	}
+	for (;;) {
+		sizeSegmentArray(want);
+		buildRoadSegments();
+		if (!m_segmentsFull || want >= STREAM_ROAD_SEGMENTS_MAX) {
+			break;
+		}
+		clearAllRoads();
+		want *= 2;
+	}
+}
+
+W3DRoadBuffer::W3DRoadBuffer(const std::vector<Int> &typeIds, Int iniMaxRoadSegments, GraphOnly) :
+	m_roadTypes(nullptr),
+	m_roads(nullptr),
+	m_numRoads(0),
+	m_initialized(false),
+	m_map(nullptr),
+	m_lightsIterator(nullptr),
+	m_curUniqueID(0),
+	m_curRoadType(0),
+#ifdef LOAD_TEST_ASSETS
+	m_maxUID(0),
+	m_curOpenRoad(0),
+#endif
+	m_maxRoadSegments(0),
+	m_maxRoadVertex(0),
+	m_maxRoadIndex(0),
+	m_maxRoadTypes((Int)typeIds.size()),
+	m_curNumRoadVertices(0),
+	m_curNumRoadIndices(0),
+	m_curVertexCapacity(0),
+	m_curIndexCapacity(0),
+	m_mapRoadPairs(0),
+	m_refusedRoadPairs(0),
+	m_rebuildDropped(0),
+	m_maxRebuildDropped(0),
+	m_iniMaxRoadSegments(iniMaxRoadSegments),
+	m_segmentsFull(false),
+	m_updateBuffers(false),
+	m_build(nullptr)
+{
+	if (m_maxRoadTypes > 0) {
+		m_roadTypes = MSGNEW("RoadBuffer") RoadType[m_maxRoadTypes];
+		for (Int i = 0; i < m_maxRoadTypes; ++i) m_roadTypes[i].gxSetUniqueID(typeIds[i]);
+	}
+}
+
+void W3DRoadBuffer::streamTypeIds(std::vector<Int> &ids) const
+{
+	ids.clear();
+	for (Int i = 0; m_roadTypes != nullptr && i < m_maxRoadTypes; ++i) ids.push_back(m_roadTypes[i].getUniqueID());
+}
+
+W3DRoadBuffer *W3DRoadBuffer::makeStreamGraph(const W3DRoadStreamSegment *segments, Int count, const std::vector<Int> &typeIds,
+	Int iniMaxRoadSegments)
+{
+	W3DRoadBuffer *g = MSGNEW("RoadBuffer") W3DRoadBuffer(typeIds, iniMaxRoadSegments, GraphOnly());
+	if (segments != nullptr && count > 0) g->m_streamSegments.assign(segments, segments + count);
+	if (g->m_streamSegments.empty()) {
+		W3DRoadStreamSegment none = { 0, 0, 0, 0, nullptr };	// "streaming, no roads": still not the map's own
+		g->m_streamSegments.push_back(none);
+	}
+	g->buildStreamGraph();
+	return g;
+}
+
+void W3DRoadBuffer::adoptStreamGraph(W3DRoadBuffer *g)
+{
+	if (g == nullptr) return;
+	if (!m_initialized || m_roadTypes == nullptr) {
+		delete g;
+		return;
+	}
+	clearAllRoads();
+	m_streamSegments.swap(g->m_streamSegments);		// kept: a device reset builds them again (loadRoads)
+	RoadSegment *roads = m_roads;
+	m_roads = g->m_roads;
+	g->m_roads = roads;										// the old array goes with the graph
+	const Int maxSegments = m_maxRoadSegments;
+	m_maxRoadSegments = g->m_maxRoadSegments;
+	g->m_maxRoadSegments = maxSegments;
+	m_numRoads = g->m_numRoads;
+	g->m_numRoads = 0;
+	m_segmentsFull = g->m_segmentsFull;
+	m_mapRoadPairs = g->m_mapRoadPairs;
+	m_refusedRoadPairs = g->m_refusedRoadPairs;
+	// the stacking the build worked out (adjustStacking), by type
+	for (Int i = 0; i < m_maxRoadTypes; ++i) {
+		for (Int j = 0; j < g->m_maxRoadTypes; ++j) {
+			if (g->m_roadTypes[j].getUniqueID() == m_roadTypes[i].getUniqueID()) {
+				m_roadTypes[i].setStacking(g->m_roadTypes[j].getStacking());
+				break;
+			}
+		}
+	}
+	const Bool preloaded = g->m_gxPreloaded;
+	delete g;
+	finishStreamRoads(!preloaded);
+}
+
+Bool W3DRoadBuffer::preloadStreamGraphSome(const W3DRoadBuffer *like, double budgetMs)
+{
+	if (m_gxPreloaded) return true;
+	if (m_map == nullptr && like != nullptr && like->m_map != nullptr) REF_PTR_SET(m_map, like->m_map);
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	Int n = 0;
+	// as preloadRoadsInVertexAndIndexBuffers: the segments, curves, Ys, Hs, tees and joins in turn, then the lighting
+	while (m_gxPass < 7) {
+		if (m_gxIndex >= m_numRoads) {
+			++m_gxPass;
+			m_gxIndex = 0;
+			continue;
+		}
+		RoadSegment *r = &m_roads[m_gxIndex++];
+		switch (m_gxPass) {
+			case 0: if (r->m_type == SEGMENT) preloadRoadSegment(r); break;
+			case 1: if (r->m_type == CURVE) loadCurve(r, r->m_pt1.loc, r->m_pt2.loc, r->m_scale); break;
+			case 2: if (r->m_type == THREE_WAY_Y) loadY(r, r->m_pt1.loc, r->m_pt2.loc, r->m_scale); break;
+			case 3:
+				if (r->m_type == THREE_WAY_H || r->m_type == THREE_WAY_H_FLIP)
+					loadH(r, r->m_pt1.loc, r->m_pt2.loc, r->m_type == THREE_WAY_H_FLIP, r->m_scale);
+				break;
+			case 4: if (r->m_type == TEE || r->m_type == FOUR_WAY) loadTee(r, r->m_pt1.loc, r->m_pt2.loc, r->m_type == FOUR_WAY, r->m_scale); break;
+			case 5: if (r->m_type == ALPHA_JOIN) loadAlphaJoin(r, r->m_pt1.loc, r->m_pt2.loc, r->m_scale); break;
+			default: r->updateSegLighting(); break;
+		}
+		if ((++n & 31) == 0 &&
+				std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs)
+			return false;
+	}
+	m_gxPreloaded = true;
+	return true;
+}
+
+void W3DRoadBuffer::finishStreamRoads(Bool preload)
+{
+	const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+	if (preload) preloadRoadsInVertexAndIndexBuffers();
+	else m_updateBuffers = true;
+	const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+	sizeRoadTypeBuffers();
+	m_maxRebuildDropped = 0;
+	m_updateBuffers = true;
+	fprintf(stderr, "[GXROADS] stream pieces=%d segments=%d cap=%d full=%d preload_ms=%.1f size_ms=%.1f\n", (Int)m_streamSegments.size(),
+		m_numRoads, m_maxRoadSegments, m_segmentsFull ? 1 : 0, std::chrono::duration<double, std::milli>(t1 - t0).count(),
+		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count());
+	// GeneralsX @feature ZeroHourEarth 04/12/2026 (the owner: long straight strips across the hills, "two points of a road
+	// pulled together"), with ZHE_ROADCHECK: every built segment - the tees, curves and joins the build adds too - checked once: one longer
+	// than kLong, a vertex far from its own end points, or an index past its own vertices is said ([GXROADS] odd)
+	static Int s_oddSaid = getenv("ZHE_ROADCHECK") != nullptr ? 0 : 40;	// (04/12/2026: a test aid now - it walks every vertex)
+	const Real kLong = 1500.0f;
+	for (Int i = 0; i < m_numRoads && s_oddSaid < 40; ++i) {
+		RoadSegment &r = m_roads[i];
+		const Vector2 d = r.m_pt2.loc - r.m_pt1.loc;
+		const Real len = d.Length();
+		Real offMax = 0.0f;
+		const VertexFormatXYZDUV1 *vb = r.GetVertexData();
+		for (Int v = 0; vb != nullptr && v < r.GetNumVertex(); ++v) {
+			const Real ax = vb[v].x - r.m_pt1.loc.X, ay = vb[v].y - r.m_pt1.loc.Y;
+			const Real bx = vb[v].x - r.m_pt2.loc.X, by = vb[v].y - r.m_pt2.loc.Y;
+			Real e = sqrtf(ax * ax + ay * ay), e2 = sqrtf(bx * bx + by * by);
+			if (e2 < e) e = e2;
+			if (e > offMax) offMax = e;
+		}
+		Int badIndex = 0;
+		const UnsignedShort *ib = r.GetIndexData();
+		for (Int k = 0; ib != nullptr && k < r.GetNumIndex(); ++k) {
+			if (ib[k] >= r.GetNumVertex()) ++badIndex;
+		}
+		if (len > kLong || offMax > len + 8.0f * r.m_scale + 200.0f || badIndex > 0) {
+			++s_oddSaid;
+			fprintf(stderr, "[GXROADS] odd segment %d type=%d corner=%d len=%.0f vertex_off=%.0f bad_index=%d %.0f,%.0f -> %.0f,%.0f scale=%.1f\n",
+				i, r.m_uniqueID, (Int)r.m_type, len, offMax, badIndex, r.m_pt1.loc.X, r.m_pt1.loc.Y, r.m_pt2.loc.X, r.m_pt2.loc.Y, r.m_scale);
+		}
+	}
+}
+
+/** GeneralsX @feature ZeroHourEarth The streamed pieces as addMapObjects' first pass reads a map's road point pairs. */
+void W3DRoadBuffer::addStreamSegments()
+{
+	for (size_t k = 0; k < m_streamSegments.size(); ++k) {
+		const W3DRoadStreamSegment &s = m_streamSegments[k];
+		if (s.type == nullptr) continue;
+		Vector2 loc1(s.x1, s.y1), loc2(s.x2, s.y2);
+		if (loc1.X == loc2.X && loc1.Y == loc2.Y) continue;
+		m_mapRoadPairs++;
+		if (m_numRoads >= m_maxRoadSegments) {
+			m_segmentsFull = true;
+			m_refusedRoadPairs++;
+			continue;
+		}
+		RoadSegment curRoad;
+		curRoad.m_scale = s.type->getRoadWidth();
+		curRoad.m_widthInTexture = s.type->getRoadWidthInTexture();
+		curRoad.m_uniqueID = s.type->getID();
+		curRoad.m_pt1.loc = loc1;
+		curRoad.m_pt1.isAngled = false;
+		curRoad.m_pt1.isJoin = false;
+		curRoad.m_pt2.loc = loc2;
+		curRoad.m_pt2.isAngled = false;
+		curRoad.m_pt2.isJoin = false;
+		curRoad.m_type = SEGMENT;
+		curRoad.m_curveRadius = CORNER_RADIUS;
+		addMapObject(&curRoad, m_numRoads, true);
+	}
+}
+
+//=============================================================================
 // W3DRoadBuffer::buildRoadSegments
 //=============================================================================
 /** Builds the road segments from the map objects into m_roads. */
@@ -3902,8 +4215,9 @@ void W3DRoadBuffer::sizeRoadTypeBuffers()
 		if (m_roadTypes[i].getUniqueID() < 0) {
 			numVertex[i] = numIndex[i] = 0;
 		}
-		m_roadTypes[i].sizeBuffers(numVertex[i] < m_maxRoadVertex ? numVertex[i] : m_maxRoadVertex,
-			numIndex[i] < m_maxRoadIndex ? numIndex[i] : m_maxRoadIndex);
+		const Int vertexCap = roadVertexCap(), indexCap = roadIndexCap();	// GeneralsX @feature ZeroHourEarth
+		m_roadTypes[i].sizeBuffers(numVertex[i] < vertexCap ? numVertex[i] : vertexCap,
+			numIndex[i] < indexCap ? numIndex[i] : indexCap);
 	}
 }
 
@@ -3967,6 +4281,7 @@ void W3DRoadBuffer::updateCenter()
 void W3DRoadBuffer::drawRoads(CameraClass * camera, TextureClass *cloudTexture, TextureClass *noiseTexture, Bool wireframe,
 															Int minX, Int maxX, Int minY, Int maxY, RefRenderObjListIterator *pDynamicLightsIterator)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::ROADS);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	IRegion2D bounds;
 	bounds.lo.x = minX*MAP_XY_FACTOR;
 	bounds.hi.x = maxX*MAP_XY_FACTOR;

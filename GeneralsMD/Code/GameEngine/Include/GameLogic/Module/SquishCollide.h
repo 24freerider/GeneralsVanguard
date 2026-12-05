@@ -34,6 +34,12 @@
 
 // FORWARD REFERENCES /////////////////////////////////////////////////////////////////////////////
 class Thing;
+class Object;
+
+// ZeroHourEarth 25/11/2026: World Exploration's civilian traffic squishes nobody (a neutral car is no ally, so it ran
+// over the player's marching infantry). Set by GXWorldStream while a world is streamed (nullptr otherwise): TRUE for a
+// crusher that must not squish.
+extern Bool (*g_gxNoSquishBy)( const Object *crusher );
 
 //-------------------------------------------------------------------------------------------------
 /** The tank collide module */

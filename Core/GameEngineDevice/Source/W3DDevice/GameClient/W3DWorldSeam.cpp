@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <chrono>
 
 namespace
 {
@@ -88,8 +89,32 @@ namespace
 		IGxSceneTap *tap = nullptr;
 		bool tapAsked = false;
 		bool tapFrame = false;	// this tactical frame may still be tapped (armed at push, spent by opaqueDone, cleared at pop)
+
+		// THE RIPPLE (W3DWorldSeam::ripple): real-time seconds (rippleNow)
+		double rippleArmedUntil = 0.0;
+		double rippleStart = -1.0;
+		float rippleStrength = 0.0f, rippleDirX = 0.0f, rippleDirY = 0.0f;
+		bool rippleFrame = false;	// this frame's world was pushed for the ripple alone (GXUpscaler off)
 	};
 	Seam s;
+
+	const double kRippleSeconds = 0.9;
+	double rippleNow()
+	{
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+	// the ripple's amplitude now, 0 when none runs
+	float rippleAmount(double now)
+	{
+		if (s.rippleStart < 0.0 || now - s.rippleStart >= kRippleSeconds)
+			return 0.0f;
+		return s.rippleStrength;
+	}
+	bool rippleWanted()
+	{
+		const double now = rippleNow();
+		return now < s.rippleArmedUntil || rippleAmount(now) > 0.0f;
+	}
 
 	// through TheSuperHackers' Renderer seam (render-seam-lint): the DX8 backend forwards it 1:1 (Backend/DX8Backend.cpp:90-100)
 	void setViewport(const D3DVIEWPORT8 &v)
@@ -375,6 +400,49 @@ namespace
 		DX8Wrapper::Set_Pixel_Shader(0);
 		DX8Wrapper::Set_Vertex_Shader(D3DFVF_XYZRHW | D3DFVF_TEX1);
 
+		// THE RIPPLE: the world over a grid whose texture coordinates are pushed along the wave's way inside a band that
+		// sweeps across the screen (linear filtering; clamped at the edges)
+		const double rnow = rippleNow();
+		const float ramp = rippleAmount(rnow);
+		if (ramp > 0.0f)
+		{
+			for (int i = 0; i < 2; ++i)
+				DX8Wrapper::Set_DX8_Texture_Stage_State(0, i == 0 ? D3DTSS_MAGFILTER : D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+			enum { GX = 48, GY = 27 };
+			struct RV { float x, y, z, rhw; float u, v; };
+			static RV grid[GX * GY * 6];
+			const float ox0 = (float)s.dst.left, oy0 = (float)s.dst.top;
+			const float ow = (float)(s.dst.right - s.dst.left), oh = (float)(s.dst.bottom - s.dst.top);
+			const float sw = (float)(src.right - src.left), sh = (float)(src.bottom - src.top);
+			const float t = (float)((rnow - s.rippleStart) / kRippleSeconds);	// 0..1
+			const float front = -1.6f + 3.2f * t;			// the band's middle, in half-heights from the centre along the way
+			const float amp = ramp * 7.0f * (oh / 1080.0f) * (1.0f - t) * (1.0f - t);	// pixels
+			const float ax = -s.rippleDirX, ay = -s.rippleDirY;	// the way the wave runs (away from the blast)
+			auto at = [&](int i, int j) {
+				const float px = (float)i / GX * ow, py = (float)j / GY * oh;
+				const float d = ((px - ow * 0.5f) * ax + (py - oh * 0.5f) * ay) / (oh * 0.5f) - front;
+				const float env = expf(-(d * d) / (0.22f * 0.22f));
+				const float push = amp * env * sinf(d * 3.14159f / 0.11f);
+				const float edge = (i == 0 || i == GX || j == 0 || j == GY) ? 0.0f : 1.0f;	// the edges stay put
+				const float qx = px + push * ax * edge, qy = py + push * ay * edge;
+				RV v = { ox0 + px - 0.5f, oy0 + py - 0.5f, 0.0f, 1.0f,
+					((float)src.left + qx * sw / ow) / (float)texW, ((float)src.top + qy * sh / oh) / (float)texH };
+				return v;
+			};
+			int n = 0;
+			for (int j = 0; j < GY; ++j)
+				for (int i = 0; i < GX; ++i)
+				{
+					const RV tl = at(i, j), tr = at(i + 1, j), bl = at(i, j + 1), br = at(i + 1, j + 1);
+					grid[n++] = tl; grid[n++] = tr; grid[n++] = bl;
+					grid[n++] = tr; grid[n++] = br; grid[n++] = bl;
+				}
+			dev->DrawPrimitiveUP(D3DPT_TRIANGLELIST, n / 3, grid, sizeof(RV));
+			DX8Wrapper::Record_Direct_Draw();	// [GXGFX] dc=
+			restoreState(dev, st);
+			return;
+		}
+
 		Seg sx[3], sy[3];
 		const int nx = axisSegments(s.dst.left, s.dst.right, src.left, src.right, texW, exact, sx);
 		const int ny = axisSegments(s.dst.top, s.dst.bottom, src.top, src.bottom, texH, exact, sy);
@@ -511,7 +579,14 @@ void W3DWorldSeam::push(CameraClass *camera, Bool viewFilterActive)
 	s.active = false;
 	if (s.failed)
 		return;
-	const Int up = GXGraphics::upscaler();
+	// (the ripple: with GXUpscaler off, the world through the seam at 100 % with the bilinear composite - its own path)
+	s.rippleFrame = false;
+	Int up = GXGraphics::upscaler();
+	if (up == GXGraphics::UPSCALER_OFF && rippleWanted())
+	{
+		up = GXGraphics::UPSCALER_BILINEAR;
+		s.rippleFrame = true;
+	}
 	if (up == GXGraphics::UPSCALER_OFF || TheGlobalData->m_headless || camera == nullptr)
 		return;
 	if (viewFilterActive)
@@ -553,7 +628,7 @@ void W3DWorldSeam::push(CameraClass *camera, Bool viewFilterActive)
 		logState("state=bypass (no colour or depth target)");
 		return;
 	}
-	const Int pct = GXGraphics::renderScalePercent();
+	const Int pct = s.rippleFrame ? 100 : GXGraphics::renderScalePercent();
 	const int rw = (curW * pct + 50) / 100 > 1 ? (curW * pct + 50) / 100 : 1;
 	const int rh = (curH * pct + 50) / 100 > 1 ? (curH * pct + 50) / 100 : 1;
 	const bool temporal = GXGraphics::upscalerIsTemporal(up);
@@ -738,6 +813,22 @@ void W3DWorldSeam::pop()
 	logState(state);
 	if ((s.engaged % 3600) == 0)
 		fprintf(stderr, "[GXSEAM] engaged=%u\n", s.engaged);
+}
+
+void W3DWorldSeam::rippleArm(Real seconds)
+{
+	const double until = rippleNow() + (double)seconds;
+	if (until > s.rippleArmedUntil)
+		s.rippleArmedUntil = until;
+}
+
+void W3DWorldSeam::ripple(Real strength, Real dirX, Real dirY)
+{
+	const float len = sqrtf(dirX * dirX + dirY * dirY);
+	s.rippleDirX = len > 1.0e-4f ? dirX / len : 0.0f;
+	s.rippleDirY = len > 1.0e-4f ? dirY / len : 1.0f;
+	s.rippleStrength = strength < 0.0f ? 0.0f : strength > 1.0f ? 1.0f : strength;
+	s.rippleStart = rippleNow();
 }
 
 void W3DWorldSeam::opaqueDone()

@@ -72,6 +72,11 @@
 
 #include "WWMath/matrix3d.h"
 
+#include <cmath>
+#include <cstdlib>	// getenv (ZHE_ALTAUDIO)
+#include <cstring>
+#include <cctype>
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 static const char* TheSpeakerTypes[] =
@@ -381,8 +386,98 @@ void AudioManager::noteOverrideLoad( AudioEventInfo *eventInfo, Bool created )
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 03/12/2026: the sound of height (GameAudio.h)
+Bool (*gxAudioAltitude)(GXAudioAltitude *out) = nullptr;
+void (*gxAudioDistantBlast)(Real blastRadius) = nullptr;
+void (*gxAudioBattle)(const Coord3D *at, Int kind, Real metres) = nullptr;
+
+// GeneralsX @feature ZeroHourEarth 03/12/2026: the sound of the battle (GameAudio.h GXBattleSound). The game's events have
+// no "loudness" of their own - their names say it (ExplosionTankShell, CrusaderTankWeapon, RangerAdvancedCombatRifleWeapon):
+// a blast first, then a gun. Only one-shot world sound effects (no loops: engines, ambients; no voices, UI, globals).
+Int AudioManager::gxBattleKind(const AudioEventInfo *info)
+{
+	if (info == nullptr) return GXBATTLE_NONE;
+	if (info->m_gxBattleKind >= 0) return info->m_gxBattleKind;
+	Int kind = GXBATTLE_NONE;
+	if (info->m_soundType == AT_SoundEffect && BitIsSet(info->m_type, ST_WORLD) && !BitIsSet(info->m_type, ST_GLOBAL) &&
+		!BitIsSet(info->m_type, ST_VOICE) && !BitIsSet(info->m_type, ST_UI) && !BitIsSet(info->m_control, AC_LOOP)) {
+		char name[128];
+		const char *src = info->m_audioName.str();
+		size_t n = 0;
+		for (; src != nullptr && src[n] != 0 && n < sizeof(name) - 1; ++n) name[n] = (char)tolower((unsigned char)src[n]);
+		name[n] = 0;
+		static const char *const kBlast[] = { "explosion", "explode", "nuke", "bomb", "blast", "artillery", "mortar", "detonat",
+			"scud", "impact", "shell", "demo", "boom", "collapse" };
+		static const char *const kGun[] = { "weapon", "gun", "rifle", "cannon", "shot", "fire", "rocket", "missile", "launch",
+			"flak", "gatling", "sniper", "mg", "howitzer", "laser" };
+		for (const char *k : kBlast) if (strstr(name, k) != nullptr) { kind = GXBATTLE_BLAST; break; }
+		if (kind == GXBATTLE_NONE)
+			for (const char *k : kGun) if (strstr(name, k) != nullptr) { kind = GXBATTLE_GUN; break; }
+	}
+	info->m_gxBattleKind = kind;
+	return kind;
+}
+
+Real AudioManager::gxFarthest(const AudioEventInfo *info) const
+{
+	if (!m_gxAltHave || info == nullptr || info->m_soundType != AT_SoundEffect || BitIsSet(info->m_type, ST_GLOBAL) ||
+		BitIsSet(info->m_type, ST_UI) || BitIsSet(info->m_type, ST_VOICE))
+		return 0.0f;
+	const Real upm = m_gxAlt.unitsPerMetre > 0.0f ? m_gxAlt.unitsPerMetre : 4.0f;
+	switch (gxBattleKind(info)) {
+		case GXBATTLE_BLAST: return 6000.0f * upm;
+		case GXBATTLE_GUN: return 2500.0f * upm;
+		default: {
+			// engines, footsteps, crumbling: twice the INI range, more as the camera rises (its height is part of the way)
+			const Real heightUnits = m_gxAlt.metres * upm;
+			const Real farthest = info->m_maxDistance * 2.0f * (1.0f + heightUnits / 2000.0f);
+			return farthest > 1.0f ? farthest : 1.0f;
+		}
+	}
+}
+
+Real AudioManager::gxDistanceGain(const AudioEventInfo *info, Real units) const
+{
+	const Real farthest = gxFarthest(info);
+	if (farthest <= 0.0f || units >= farthest) return farthest <= 0.0f ? 1.0f : 0.0f;
+	const Real upm = m_gxAlt.unitsPerMetre > 0.0f ? m_gxAlt.unitsPerMetre : 4.0f;
+	const Int kind = gxBattleKind(info);
+	const Real r = (kind == GXBATTLE_BLAST ? 500.0f : kind == GXBATTLE_GUN ? 200.0f : 80.0f) * upm;
+	const Real nearest = info->m_minDistance > 20.0f ? info->m_minDistance : 20.0f;
+	Real gain = units > nearest ? 1.0f / (1.0f + (units - nearest) / r) : 1.0f;
+	const Real edge = (units - 0.7f * farthest) / (0.3f * farthest);
+	if (edge > 0.0f) gain *= 1.0f - edge * edge * (3.0f - 2.0f * edge);
+	return gain;
+}
+
+static inline Real gxAudioSmooth(Real a, Real b, Real x)
+{
+	Real t = (x - a) / (b - a);
+	t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+	return t * t * (3.0f - 2.0f * t);
+}
+
+//-------------------------------------------------------------------------------------------------
 void AudioManager::update()
 {
+	// GeneralsX @feature ZeroHourEarth 03/12/2026: the eye's height this frame (the open world's; ZHE_ALTAUDIO=0: off)
+	{
+		static const Bool s_off = getenv("ZHE_ALTAUDIO") != nullptr && getenv("ZHE_ALTAUDIO")[0] == '0';
+		m_gxAltHave = !s_off && gxAudioAltitude != nullptr && gxAudioAltitude(&m_gxAlt);
+		m_gxMuffle = 0.0f;
+		m_gxWorldGain = 1.0f;
+	}
+	// GeneralsX @feature ZeroHourEarth 28/11/2026: playing as one unit - the microphone is its view's (View.h gxAudioEar),
+	// every frame, at full volume (the camera is next to it)
+	{
+		Coord3D ear, forward;
+		if (gxAudioEar != nullptr && gxAudioEar(&ear, &forward)) {
+			setListenerPosition( &ear, &forward );
+			m_zoomVolume = 1.0f;
+			set3DVolumeAdjustment( m_zoomVolume );
+			return;
+		}
+	}
 	Coord3D cameraPivot = TheTacticalView->getPosition();
 	Real angle = TheTacticalView->getAngle();
 	Matrix3D rot = Matrix3D::Identity;
@@ -429,6 +524,11 @@ void AudioManager::update()
 	microphonePos.set( cameraPivot );
 	microphonePos.add( groundToCameraVector );
 
+	// GeneralsX @feature ZeroHourEarth 03/12/2026 (the owner: every unit heard, as loud as it is far from the camera): in the
+	// open world the microphone is the camera - its height part of every sound's distance (gxDistanceGain)
+	if (m_gxAltHave)
+		microphonePos = cameraPos;
+
 	//Viola! A properly placed microphone.
 	setListenerPosition( &microphonePos, &lookTo );
 
@@ -460,6 +560,26 @@ void AudioManager::update()
 			Real scalar = (dist - minDist) / (maxDist - minDist);
 			m_zoomVolume = 1.0f - scalar * maxBoostScalar;
 		}
+	}
+
+	// GeneralsX @feature ZeroHourEarth 03/12/2026 (the owner: zoomed out to space, the battle still sounded close): the
+	// microphone stays by the ground (the game's), so the height is laid over it. Whole to 300 m, then about 300 m / the
+	// height (1.7 km: a fifth, over the clouds: a few percent - only the big blasts get through), nothing from 60 to
+	// 100 km; a cloud round the eye halves it. The device muffles it as well (gxWorldMuffle: its lowpass), from 300 m to
+	// 12 km on the log of the height, and in a cloud.
+	if (m_gxAltHave)
+	{
+		const Real h = m_gxAlt.metres;
+		const Real cloud = m_gxAlt.inCloud < 0.0f ? 0.0f : m_gxAlt.inCloud > 1.0f ? 1.0f : m_gxAlt.inCloud;
+		// (03/12/2026: whole to 3 km now - below that the camera's distance does it, the microphone being the camera)
+		Real gain = h > 3000.0f ? powf(3000.0f / h, 0.9f) : 1.0f;
+		gain *= 1.0f - gxAudioSmooth(60000.0f, 100000.0f, h);
+		gain *= 1.0f - 0.5f * cloud;
+		m_gxWorldGain = gain > 0.0005f ? gain : 0.0005f;		// (-66 dB: silent, but a sound is never released for it)
+		m_zoomVolume *= m_gxWorldGain;
+		Real muffle = h > 3000.0f ? logf(h / 3000.0f) / logf(13.0f) : 0.0f;		// (3 to 40 km; below, the air filter's distance)
+		muffle = muffle > 1.0f ? 1.0f : muffle;
+		m_gxMuffle = muffle > 0.6f * cloud ? muffle : 0.6f * cloud;
 	}
 
 	set3DVolumeAdjustment( m_zoomVolume );
@@ -637,6 +757,25 @@ AudioHandle AudioManager::addAudioEvent(const AudioEventRTS *eventToAdd)
 		{
 			releaseAudioEventRTS(audioEvent);
 			return AHSV_Muted;
+		}
+	}
+
+	// GeneralsX @feature ZeroHourEarth 03/12/2026: a gun or a blast in the open world - late by the speed of sound (343 m/s,
+	// past 60 m: a blast a kilometre off is seen 3 s before it is heard), and the battle's roar told of it (GameAudio.h)
+	if (m_gxAltHave && soundType == AT_SoundEffect && audioEvent->isPositionalAudio())
+	{
+		const Int kind = gxBattleKind(audioEvent->getAudioEventInfo());
+		const Coord3D *at = kind != GXBATTLE_NONE ? audioEvent->getCurrentPosition() : nullptr;
+		if (at != nullptr)
+		{
+			Coord3D d = *at;
+			d.sub(*getListenerPosition());
+			const Real upm = m_gxAlt.unitsPerMetre > 0.0f ? m_gxAlt.unitsPerMetre : 4.0f;
+			const Real metres = d.length() / upm;
+			if (metres > 60.0f)
+				audioEvent->decrementDelay(-(metres / 343.0f) * 1000.0f);		// (the delay is in ms)
+			if (gxAudioBattle != nullptr)
+				gxAudioBattle(at, kind, metres);
 		}
 	}
 

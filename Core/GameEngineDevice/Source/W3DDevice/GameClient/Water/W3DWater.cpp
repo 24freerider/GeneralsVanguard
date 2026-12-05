@@ -33,6 +33,7 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 
 #include "W3DDevice/GameClient/W3DWater.h"
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
 #include "W3DDevice/GameClient/W3DWaterTracks.h"
@@ -318,8 +319,71 @@ static Bool skyDrawIsDeferred(RenderObjClass *r)
 // the last SKY_BLACK_DEG toward the horizon - ground infinitely far away, seen only by a camera tilted up to the horizon.
 #define SKY_BLACK_DEG		3.0f
 #define SKY_BLACK_SIDES	32
+
+// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration's horizon. The streamed window ends a few hundred metres
+// past the camera and a free camera sees past it: black there reads as a hole in the world. While these are set (ARGB, 0 =
+// off; GXWorldStream sets them from the window's own ground) the cap below eye level is a distant land instead - haze at
+// the horizon fading into the land's colour, which then fills everything below it out to the box.
+UnsignedInt g_gxHorizonHaze = 0;
+UnsignedInt g_gxHorizonGround = 0;
+#define SKY_HAZE_DEG		1.5f
+#define SKY_GROUND_DEG	9.0f
+static void skyBelowHorizonLand(const Vector3 &eye, Real radius)
+{
+	const Real hazeDrop = radius * tanf(DEG_TO_RADF(SKY_HAZE_DEG));
+	const Real groundDrop = radius * tanf(DEG_TO_RADF(SKY_GROUND_DEG));
+	const Int N = SKY_BLACK_SIDES;
+	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, 3 * N + 1);
+	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8, 15 * N);
+	{
+		DynamicVBAccessClass::WriteLockClass lock(&vb_access);
+		DynamicIBAccessClass::WriteLockClass lockib(&ib_access);
+		VertexFormatXYZNDUV2 *v = lock.Get_Formatted_Vertex_Array();
+		UnsignedShort *ib = lockib.Get_Index_Array();
+		if (!v || !ib)
+			return;
+		memset(v, 0, sizeof(VertexFormatXYZNDUV2) * (3 * N + 1));
+		for (Int i = 0; i < N; ++i)
+		{
+			const Real a = 2.0f * PI * i / N;
+			const Real x = radius * cosf(a), y = radius * sinf(a);
+			v[3 * i].x = x;			v[3 * i].y = y;			v[3 * i].z = 0.0f;				v[3 * i].diffuse = g_gxHorizonHaze & 0x00FFFFFF;	// eye level: clear
+			v[3 * i + 1].x = x;	v[3 * i + 1].y = y;	v[3 * i + 1].z = -hazeDrop;	v[3 * i + 1].diffuse = g_gxHorizonHaze | 0xFF000000;	// haze
+			v[3 * i + 2].x = x;	v[3 * i + 2].y = y;	v[3 * i + 2].z = -groundDrop;	v[3 * i + 2].diffuse = g_gxHorizonGround | 0xFF000000;	// land
+			const Int j = (i + 1) % N;
+			UnsignedShort *t = ib + 15 * i;
+			t[0] = 3 * i;			t[1] = 3 * j;			t[2] = 3 * i + 1;
+			t[3] = 3 * i + 1;		t[4] = 3 * j;			t[5] = 3 * j + 1;
+			t[6] = 3 * i + 1;		t[7] = 3 * j + 1;		t[8] = 3 * i + 2;
+			t[9] = 3 * i + 2;		t[10] = 3 * j + 1;	t[11] = 3 * j + 2;
+			t[12] = 3 * i + 2;	t[13] = 3 * j + 2;	t[14] = 3 * N;
+		}
+		v[3 * N].z = -groundDrop * 4.0f;	// the disc's centre, straight down
+		v[3 * N].diffuse = g_gxHorizonGround | 0xFF000000;
+	}
+	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
+	DX8Wrapper::Set_Material(vmat);
+	REF_PTR_RELEASE(vmat);
+	ShaderClass shader = ShaderClass::_PresetAlphaShader;	// LEQUAL, no depth write, vertex alpha blend, no fog
+	shader.Set_Texturing(ShaderClass::TEXTURING_DISABLE);
+	shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
+	DX8Wrapper::Set_Shader(shader);
+	DX8Wrapper::Set_Texture(0, nullptr);
+	DX8Wrapper::Set_Index_Buffer(ib_access, 0);
+	DX8Wrapper::Set_Vertex_Buffer(vb_access);
+	Matrix3D tm(1);
+	tm.Set_Translation(eye);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD, tm);
+	DX8Wrapper::Draw_Triangles(0, 5 * N, 0, 3 * N + 1);
+}
+
 static void skyBelowHorizonBlack(const Vector3 &eye, Real radius)
 {
+	if (g_gxHorizonGround != 0)
+	{
+		skyBelowHorizonLand(eye, radius);
+		return;
+	}
 	const Real drop = radius * tanf(DEG_TO_RADF(SKY_BLACK_DEG));
 	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8, dynamic_fvf_type, 2 * SKY_BLACK_SIDES + 1);
 	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8, 9 * SKY_BLACK_SIDES);
@@ -1745,7 +1809,12 @@ void WaterRenderObjClass::renderMirror(CameraClass *cam)
 //DECLARE_PERF_TIMER(Water)
 void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 {
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::WATER);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	//USE_PERF_TIMER(Water)
+	{
+		static const Bool s_noWater = getenv("ZHE_FARDBG") != nullptr && atoi(getenv("ZHE_FARDBG")) == 5;	// a test aid: no water object
+		if (s_noWater) return;
+	}
 	if (TheTerrainRenderObject && !TheTerrainRenderObject->getMap())
 		return;	//no map has been loaded yet.
 
@@ -1952,7 +2021,29 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 			break;
 	}
 
+	renderSkyBox(rinfo);
+
+	//Clean up after any pixel shaders.
+	//Force render state apply so that the null texture gets applied to D3D, thus releasing shroud reference count.
+	DX8Wrapper::Apply_Render_State_Changes();
+	DX8Wrapper::Invalidate_Cached_Render_States();
+
+	if (m_waterTrackSystem)
+		m_waterTrackSystem->flush(rinfo);
+
+//	renderWaterMesh();
+//	renderWaterWave();
+}
+
+// ZeroHourEarth 27/11/2026: the sky box, out of Render so World Exploration's far view (GXHorizon::drawFarView: the scene
+// is not drawn there) can draw the same sky over its land
+void WaterRenderObjClass::renderSkyBox(RenderInfoClass & rinfo, Real dip)
+{
 	const Bool scriptSky = TheGlobalData && TheGlobalData->m_drawSkyBox;
+	{
+		static const Bool s_noSky = getenv("ZHE_FARDBG") != nullptr && atoi(getenv("ZHE_FARDBG")) == 3;	// a test aid: no sky
+		if (s_noSky) return;
+	}
 	if (m_skyBox && TheGlobalData && (scriptSky || (skyAlwaysOn() && !s_scriptSkyOff && !skyDrawIsDeferred(m_skyBox))))
 	{
 		// Retail ships one sky set per time of day but the model defaults to the morning one: point every face at the
@@ -2070,11 +2161,13 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 				skyVp.min_z = 1.0f;
 				skyVp.max_z = 1.0f;
 				Renderer::Set_Viewport(skyVp);
+				// the far view's dip: the box lowered so its horizon (on its faces, ~0.65 of its sphere out) is that far down
+				if (dip > 0.0f)
+					pos.Z -= m_skyBox->Get_Bounding_Sphere().Radius * 0.65f * tanf(dip);
 				m_skyBox->Set_Position(pos);
 				m_skyBox->Render(rinfo);
 				TheDX8MeshRenderer.Flush();
-				skyBelowHorizonBlack(pos, m_skyBox->Get_Bounding_Sphere().Radius);	// inside the far plane and the far depth
-				if (widened)
+				skyBelowHorizonBlack(pos, m_skyBox->Get_Bounding_Sphere().Radius);	// inside the far plane and the far depth				if (widened)
 				{
 					rinfo.Camera.Set_Clip_Planes(zNear, zFar);
 					rinfo.Camera.Apply();
@@ -2083,17 +2176,6 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 			}
 		}
 	}
-
-	//Clean up after any pixel shaders.
-	//Force render state apply so that the null texture gets applied to D3D, thus releasing shroud reference count.
-	DX8Wrapper::Apply_Render_State_Changes();
-	DX8Wrapper::Invalidate_Cached_Render_States();
-
-	if (m_waterTrackSystem)
-		m_waterTrackSystem->flush(rinfo);
-
-//	renderWaterMesh();
-//	renderWaterWave();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2425,7 +2507,13 @@ static void gxWaterCullReport()
 //-------------------------------------------------------------------------------------------------
 void WaterRenderObjClass::renderWater()
 {
-	for (PolygonTrigger *pTrig=PolygonTrigger::getFirstPolygonTrigger(); pTrig; pTrig = pTrig->getNext()) {
+	// GeneralsX @feature ZeroHourEarth: the map's water areas, then the streamed world's (a chain of their own)
+	for (Int gxList = 0; gxList < 2; ++gxList)
+#if RTS_ZEROHOUR
+	for (PolygonTrigger *pTrig = gxList == 0 ? PolygonTrigger::getFirstPolygonTrigger() : g_gxStreamWaterFirst; pTrig; pTrig = pTrig->getNext()) {
+#else
+	for (PolygonTrigger *pTrig = gxList == 0 ? PolygonTrigger::getFirstPolygonTrigger() : nullptr; pTrig; pTrig = pTrig->getNext()) {
+#endif
 		if (pTrig->isWaterArea()) {
 			if (pTrig->getNumPoints()>2) {
 				if (pTrig->isRiver()) {
@@ -3168,6 +3256,15 @@ Real WaterRenderObjClass::getWaterHeight(Real x, Real y)
 	iLoc.x = REAL_TO_INT_FLOOR( x + 0.5f );
 	iLoc.y = REAL_TO_INT_FLOOR( y + 0.5f );
 	iLoc.z = 0;
+
+#if RTS_ZEROHOUR
+	// GeneralsX @feature ZeroHourEarth: the streamed world keeps its water per chunk (PolygonTrigger.h)
+	if (g_gxStreamWaterLookup != nullptr)
+	{
+		PolygonTrigger *pTrig = g_gxStreamWaterLookup(x, y, FALSE);
+		return pTrig != nullptr ? (Real)pTrig->getPoint(0)->z : INVALID_WATER_HEIGHT;
+	}
+#endif
 
 	for( PolygonTrigger *pTrig = PolygonTrigger::getFirstPolygonTrigger(); pTrig; pTrig = pTrig->getNext() )
 	{

@@ -238,6 +238,9 @@ enum DrawableStatus CPP_11(: DrawableStatusBits)
 	DRAWABLE_STATUS_SHADOWS								=	0x00000002,		///< use setShadowsEnabled() access method
 	DRAWABLE_STATUS_NO_STATE_PARTICLES		= 0x00000008,		///< do *not* auto-create particle systems based on model condition
 	DRAWABLE_STATUS_NO_SAVE								= 0x00000010,		///< do *not* save this drawable (UI fluff only). ignored (error, actually) if attached to an object
+	/// GeneralsX @feature ZeroHourEarth 04/12/2026 A still model with no object (World Exploration's far buildings): it
+	/// is updated on its first frames only (GameClient::update), then only drawn - thousands of them cost no frame time
+	DRAWABLE_STATUS_GX_STILL							= 0x00000020,
 
 	DRAWABLE_STATUS_DEFAULT = DRAWABLE_STATUS_SHADOWS,
 };
@@ -289,6 +292,11 @@ enum TerrainDecalType CPP_11(: Int)
 constexpr const UnsignedInt InvalidShroudClearFrame = ~0u;
 
 const Int DRAWABLE_FRAMES_PER_FLASH = LOGICFRAMES_PER_SECOND / 2;
+
+/// GeneralsX @feature ZeroHourEarth 4/12/2026: draws an object's level by its chevron under the health bar (GXUnitLevels;
+/// left, top: where the chevron ends; height: the chevron's); TRUE if it drew. nullptr: none
+class Object;
+extern Bool (*g_gxLevelBadge)( const Object *obj, Int left, Int top, Int height );
 
 //-----------------------------------------------------------------------------
 /**
@@ -380,6 +388,8 @@ public:
 	void setDrawableStatus( DrawableStatus bit )  { BitSet( m_status, bit ); }
 	void clearDrawableStatus( DrawableStatus bit ) { BitClear( m_status, bit ); }
 	Bool testDrawableStatus( DrawableStatus bit ) const { return (m_status & bit) != 0; }
+	/// GeneralsX @feature ZeroHourEarth DRAWABLE_STATUS_GX_STILL: TRUE once it had its first updates (then it is skipped)
+	Bool gxStillSettled() { if (m_gxStillUpdates >= 3) return TRUE; ++m_gxStillUpdates; return FALSE; }
 
 	void setShroudClearFrame( UnsignedInt frame )  { m_shroudClearFrame = frame; }
 	UnsignedInt getShroudClearFrame() { return m_shroudClearFrame; }
@@ -746,6 +756,7 @@ private:
 	// Class-C animation gate: updateDrawable() runs once per main-loop iteration, not per logic frame, so frame-counted
 	// animations ran at the render rate. Per drawable: StealthUpdate calls updateDrawable() inside GameLogic::update().
 	// Compared with != because the frame counter resets between matches; starts at InvalidShroudClearFrame to step at once.
+	UnsignedByte	m_gxStillUpdates = 0;	///< GeneralsX: updates a GX_STILL drawable had (gxStillSettled)
 	UnsignedInt		m_lastLogicFrameUpdated;	///< frame at the previous updateDrawable(); see above
 	UnsignedInt		m_timeToFade;						///< how slowly am I fading
 

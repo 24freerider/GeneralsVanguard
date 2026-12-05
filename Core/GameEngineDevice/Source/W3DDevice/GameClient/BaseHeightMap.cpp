@@ -57,6 +57,10 @@
 #include <d3dx8core.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>		// GeneralsX: fprintf, memcmp (the stream's checks), named rather than left to the PCH
+#include <cstring>
+#include <vector>
 #include "Common/GlobalData.h"
 #include "GameClient/GXNoShroud.h"
 #include "Common/PerfTimer.h"
@@ -86,20 +90,28 @@
 #include "WW3D2/dx8wrapper.h"
 #include "WW3D2/light.h"
 #include "WW3D2/scene.h"
+#include "WW3D2/surfaceclass.h"		// ZeroHourEarth: the blast mark's texture (gxMakeBlastTexture)
+#include "WW3D2/texture.h"
 #include "W3DDevice/GameClient/W3DPoly.h"
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.
 #include "GameClient/GXRenderSplit.h"	// GeneralsX: render-split step 6: scorches from the tick
 #include "W3DDevice/GameClient/BaseHeightMap.h"
+#include "W3DDevice/GameClient/GXHorizon.h"	// ZeroHourEarth: no game cloud map under its own sky
 
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "W3DDevice/GameClient/FlatHeightMap.h"
 #include "W3DDevice/GameClient/W3DSmudge.h"
 #include "W3DDevice/GameClient/W3DSnow.h"
 #include "GameClient/GXLookGovernor.h"
-#include "GameClient/GXWaterLive.h"	// GeneralsX: live water: the foam rescans changed ground (flushTerrainHeightChanges)
-#include "GameClient/GXWaterRA3.h"	// GeneralsX: RA3 water: the depth LUT's shape and the shore tiles' tint pass
+#include "GameClient/GXWaterLive.h"	// GeneralsX @feature live water: the foam rescans changed ground (flushTerrainHeightChanges)
+#include "GameClient/GXWaterRA3.h"	// GeneralsX @feature RA3 water: the depth LUT's shape and the shore tiles' tint pass
+#if RTS_ZEROHOUR
+#include "Common/Dict.h"							// GeneralsX @feature ZeroHourEarth: streamSetBridges
+#include "GameLogic/AI.h"
+#include "W3DDevice/GameLogic/W3DTerrainLogic.h"
+#endif
 
 // GeneralsX: RA3 water: the shape key each depth LUT was last filled for (gxWaterRA3LutKey; 0 = retail),
 // per TEXTURE: HeightMap and FlatHeightMap each keep their own m_destAlphaTexture and adjustTerrainLOD swaps between them, so
@@ -222,10 +234,118 @@ void BaseHeightMapRenderObjClass::drawScorches()
 	DX8Wrapper::Set_Vertex_Buffer(m_vertexScorch);
 	DX8Wrapper::Set_Shader(ShaderClass::_PresetAlphaShader);
 
-	DX8Wrapper::Set_Texture(0,m_scorchTexture);
-	if (Is_Hidden() == 0) {
-		DX8Wrapper::Draw_Triangles(	0,m_curNumScorchIndices/3, 0,	m_curNumScorchVertices);
+	// ZeroHourEarth: the blast marks first (indices [0, m_gxBlastIndices)), on their own texture; the scorches after
+	if (m_gxBlastIndices > 0 && m_gxBlastTexture == nullptr) gxMakeBlastTexture();
+	if (m_gxBlastIndices > 0 && m_gxBlastTexture != nullptr && Is_Hidden() == 0) {
+		DX8Wrapper::Set_Texture(0,m_gxBlastTexture);
+		DX8Wrapper::Draw_Triangles(0, m_gxBlastIndices/3, 0, m_curNumScorchVertices);
 	}
+	DX8Wrapper::Set_Texture(0,m_scorchTexture);
+	if (Is_Hidden() == 0 && m_curNumScorchIndices > m_gxBlastIndices) {
+		DX8Wrapper::Draw_Triangles(	m_gxBlastIndices,(m_curNumScorchIndices-m_gxBlastIndices)/3, 0,	m_curNumScorchVertices);
+	}
+}
+
+//=============================================================================
+// GeneralsX @feature ZeroHourEarth 28/11/2026 the nuke's blast mark
+//=============================================================================
+static Real gxBlastHash(Int x, Int y, Int salt)
+{
+	UnsignedInt h = (UnsignedInt)x * 374761393u + (UnsignedInt)y * 668265263u + (UnsignedInt)salt * 2246822519u;
+	h = (h ^ (h >> 13)) * 1274126177u;
+	h ^= h >> 16;
+	return (Real)(h & 0xFFFFu) / 65535.0f;
+}
+
+/// smooth value noise at (x, y), period-free; octaves summed (0..1)
+static Real gxBlastNoise(Real x, Real y, Int octaves, Int salt)
+{
+	Real sum = 0.0f, amp = 0.5f, norm = 0.0f;
+	for (Int o = 0; o < octaves; ++o) {
+		const Int ix = (Int)floorf(x), iy = (Int)floorf(y);
+		Real fx = x - (Real)ix, fy = y - (Real)iy;
+		fx = fx * fx * (3.0f - 2.0f * fx);
+		fy = fy * fy * (3.0f - 2.0f * fy);
+		const Real a = gxBlastHash(ix, iy, salt + o), b = gxBlastHash(ix + 1, iy, salt + o);
+		const Real c = gxBlastHash(ix, iy + 1, salt + o), d = gxBlastHash(ix + 1, iy + 1, salt + o);
+		sum += amp * (a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy);
+		norm += amp;
+		amp *= 0.5f;
+		x *= 2.03f;
+		y *= 2.03f;
+	}
+	return sum / norm;
+}
+
+/** The blast mark's picture: soot black in the middle, mottled, its edge ragged, and rays thrown out past it (the blast
+swept the ground outward); transparent at the square's edge. Made once, on the render thread, the first time one is drawn. */
+void BaseHeightMapRenderObjClass::gxMakeBlastTexture()
+{
+	const Int n = kBlastTextureSize;
+	TextureClass *tex = MSGNEW("TextureClass") TextureClass(n, n, WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_1);
+	SurfaceClass *surface = tex != nullptr ? tex->Get_Surface_Level() : nullptr;
+	if (surface == nullptr) {
+		if (tex != nullptr) REF_PTR_RELEASE(tex);
+		return;
+	}
+	SurfaceClass::SurfaceDescription desc;
+	surface->Get_Description(desc);
+	int pitch = 0;
+	void *bits = surface->Lock(&pitch);
+	const unsigned int bpp = Get_Bytes_Per_Pixel(desc.Format);
+	if (bits != nullptr) {
+		const Real kTwoPi = 6.2831853f;
+		for (Int y = 0; y < n; ++y) {
+			for (Int x = 0; x < n; ++x) {
+				const Real dx = ((Real)x + 0.5f) / (Real)n * 2.0f - 1.0f, dy = ((Real)y + 0.5f) / (Real)n * 2.0f - 1.0f;
+				const Real r = sqrtf(dx * dx + dy * dy);
+				const Real a = atan2f(dy, dx) / kTwoPi + 0.5f;		// 0..1 round
+				// the edge: ragged by an angular noise (wrapped: the same at 0 and 1)
+				const Real edgeN = gxBlastNoise(cosf(a * kTwoPi) * 2.5f + 7.0f, sinf(a * kTwoPi) * 2.5f + 7.0f, 4, 11);
+				const Real edge = 0.58f + 0.22f * edgeN;
+				// the rays: thin streaks by angle, longer and fainter outward
+				const Real rayN = gxBlastNoise(cosf(a * kTwoPi) * 18.0f + 40.0f, sinf(a * kTwoPi) * 18.0f + 40.0f, 3, 23);
+				const Real ray = rayN > 0.52f ? (rayN - 0.52f) / 0.48f : 0.0f;
+				const Real rayReach = edge + 0.35f * ray;
+				// the ground's mottle (patches of soot, burnt soil showing through)
+				const Real mottle = gxBlastNoise(dx * 9.0f + 3.0f, dy * 9.0f + 3.0f, 5, 37);
+				Real alpha;
+				if (r < edge * 0.55f) alpha = 1.0f;
+				else if (r < edge) { const Real t = (r - edge * 0.55f) / (edge * 0.45f); alpha = 1.0f - 0.45f * t * t; }
+				else if (r < rayReach) { const Real t = (r - edge) / (rayReach - edge); alpha = 0.55f * ray * (1.0f - t); }
+				else alpha = 0.0f;
+				// a faint outer haze of soot past the edge (fades out to the square's rim)
+				const Real haze = r < 1.0f ? 0.22f * (1.0f - r) * (1.0f - r) * (0.6f + 0.8f * mottle) : 0.0f;
+				alpha = alpha > haze ? alpha : haze;
+				alpha *= 0.78f + 0.22f * mottle;
+				if (r > 0.97f) alpha = 0.0f;
+				alpha = alpha < 0.0f ? 0.0f : alpha > 1.0f ? 1.0f : alpha;
+				// the colour: black in the middle, a dark burnt brown out toward the edge, a few glassy grey flecks
+				const Real outer = r / (edge > 0.01f ? edge : 0.01f);
+				Real cR = 10.0f + 38.0f * (outer < 1.0f ? outer : 1.0f), cG = 8.0f + 26.0f * (outer < 1.0f ? outer : 1.0f), cB = 6.0f + 16.0f * (outer < 1.0f ? outer : 1.0f);
+				const Real fleck = gxBlastNoise(dx * 40.0f + 9.0f, dy * 40.0f + 9.0f, 2, 53);
+				if (r < edge * 0.7f && fleck > 0.8f) { cR += 40.0f; cG += 40.0f; cB += 42.0f; }
+				cR *= 0.8f + 0.4f * mottle; cG *= 0.8f + 0.4f * mottle; cB *= 0.8f + 0.4f * mottle;
+				// ZeroHourEarth 03/12/2026: the fused middle - the sand melted to a dark olive glass (as at Trinity), smooth
+				// where the soot around it is mottled, with pale glints where the glass caught and cracked
+				const Real glassR = edge * 0.38f;
+				if (r < glassR) {
+					const Real g = 1.0f - (r / glassR) * (r / glassR);		// 1 in the middle, 0 at the glass's edge
+					const Real sheen = gxBlastNoise(dx * 14.0f + 21.0f, dy * 14.0f + 21.0f, 3, 71);
+					const Real gR = 14.0f + 16.0f * sheen, gG = 19.0f + 20.0f * sheen, gB = 11.0f + 10.0f * sheen;
+					cR += (gR - cR) * g; cG += (gG - cG) * g; cB += (gB - cB) * g;
+					const Real glint = gxBlastNoise(dx * 70.0f + 5.0f, dy * 70.0f + 5.0f, 2, 89);
+					if (glint > 0.82f) { const Real k = (glint - 0.82f) / 0.18f * g; cR += 55.0f * k; cG += 62.0f * k; cB += 48.0f * k; }
+					alpha = alpha + (1.0f - alpha) * g;
+				}
+				const Color c = GameMakeColor((Int)cR, (Int)cG, (Int)cB, (Int)(alpha * 255.0f));
+				surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(desc.Format, c), bpp, bits, pitch);
+			}
+		}
+		surface->Unlock();
+	}
+	REF_PTR_RELEASE(surface);
+	m_gxBlastTexture = tex;
 }
 #endif
 
@@ -290,7 +410,7 @@ BaseHeightMapRenderObjClass::BaseHeightMapRenderObjClass()
 	m_updating = false;
 	//Set height to the maximum value that can be stored.
 	//We should refine this with actual value.
-	m_maxHeight=(pow(256.0, sizeof(HeightSampleType))-1.0)*MAP_HEIGHT_SCALE;
+	m_maxHeight=K_MAX_HEIGHT*MAP_HEIGHT_SCALE;	// a byte maps range, until a map is loaded
 	m_minHeight=0;
 	m_shoreLineTilePositions=nullptr;
 	m_numShoreLineTiles=0;
@@ -668,6 +788,121 @@ void BaseHeightMapRenderObjClass::doTheLight(VERTEX_FORMAT *vb, const Vector3*li
 }
 
 //=============================================================================
+// GeneralsX @feature ZeroHourEarth 20/11/2026 BaseHeightMapRenderObjClass::doTheLightArray
+//=============================================================================
+/** doTheLight with the scene's lights handed over as an array (gathered once from the list), so the vertices of
+different tiles can be lit on different threads: the list's iterator is one object and walks as it is read. The
+same arithmetic in the same order. */
+//=============================================================================
+void BaseHeightMapRenderObjClass::gatherTerrainLights(RefRenderObjListIterator *pLightsIterator, std::vector<GXTerrainLight> &out)
+{
+	out.clear();
+	if (pLightsIterator == nullptr) return;
+	for (pLightsIterator->First(); !pLightsIterator->Is_Done(); pLightsIterator->Next())
+	{
+		LightClass *pLight = (LightClass*)pLightsIterator->Peek_Obj();
+		GXTerrainLight l;
+		l.type = (Int)pLight->Get_Type();
+		l.position = pLight->Get_Position();
+		pLight->Get_Far_Attenuation_Range(l.midRange, l.range);
+		l.direction = pLight->Get_Transform().Get_Z_Vector();
+		pLight->Get_Diffuse(&l.diffuse);
+		pLight->Get_Ambient(&l.ambient);
+		out.push_back(l);
+	}
+}
+
+void BaseHeightMapRenderObjClass::doTheLightArray(VERTEX_FORMAT *vb, const Vector3 *light, Vector3 *normal, const GXTerrainLight *lights, Int numLights, UnsignedByte alpha) const
+{
+#ifdef USE_NORMALS
+	vb->nx = normal->X;
+	vb->ny = normal->Y;
+	vb->nz = normal->Z;
+#else
+	Real shadeR, shadeG, shadeB;
+	Real shade;
+	shadeR = TheGlobalData->m_terrainAmbient[0].red;	//only the first terrain light contributes to ambient
+	shadeG = TheGlobalData->m_terrainAmbient[0].green;
+	shadeB = TheGlobalData->m_terrainAmbient[0].blue;
+
+	for (Int k = 0; k < numLights; ++k)
+	{
+		const GXTerrainLight *pLight = &lights[k];
+		Vector3 lightDirection(vb->x, vb->y, vb->z);
+		Real factor = 1.0f;
+		switch(pLight->type) {
+		case LightClass::POINT:
+		case LightClass::SPOT: {
+				const Vector3 &lightLoc = pLight->position;
+				lightDirection -= lightLoc;
+				const double range = pLight->range, midRange = pLight->midRange;
+				if (vb->x < lightLoc.X-range) continue;
+				if (vb->x > lightLoc.X+range) continue;
+				if (vb->y < lightLoc.Y-range) continue;
+				if (vb->y > lightLoc.Y+range) continue;
+				Real dist = lightDirection.Length();
+				if (dist >= range) continue;
+				if (midRange < 0.1) continue;
+				factor = 1.0f - (dist - midRange) / (range - midRange);
+				factor = WWMath::Clamp(factor,0.0f,1.0f);
+			}
+			break;
+		case LightClass::DIRECTIONAL:
+			lightDirection = pLight->direction;
+			factor = 1.0;
+			break;
+		};
+		lightDirection.Normalize();
+		Vector3 lightRay(-lightDirection.X, -lightDirection.Y, -lightDirection.Z);
+		shade = Vector3::Dot_Product(lightRay, *normal);
+		shade *= factor;
+		const Vector3 &diffuse = pLight->diffuse;
+		const Vector3 &ambient = pLight->ambient;
+		if (shade > 1.0) shade = 1.0;
+		if(shade < 0.0f) shade = 0.0f;
+		shadeR += shade*diffuse.X;
+		shadeG += shade*diffuse.Y;
+		shadeB += shade*diffuse.Z;
+		shadeR += factor*ambient.X;
+		shadeG += factor*ambient.Y;
+		shadeB += factor*ambient.Z;
+	}
+	// Add in global diffuse value.
+	const RGBColor *terrainDiffuse;
+	for (Int lightIndex=0; lightIndex < TheGlobalData->m_numGlobalLights; lightIndex++)
+	{
+		shade = Vector3::Dot_Product(light[lightIndex], *normal);
+		if (shade > 1.0) shade = 1.0;
+		if(shade < 0.0f) shade = 0.0f;
+		terrainDiffuse=&TheGlobalData->m_terrainDiffuse[lightIndex];
+		shadeR += shade*terrainDiffuse->red;
+		shadeG += shade*terrainDiffuse->green;
+		shadeB += shade*terrainDiffuse->blue;
+	}
+
+	if (shadeR > 1.0) shadeR = 1.0;
+	if(shadeR < 0.0f) shadeR = 0.0f;
+	if (shadeG > 1.0) shadeG = 1.0;
+	if(shadeG < 0.0f) shadeG = 0.0f;
+	if (shadeB > 1.0) shadeB = 1.0;
+	if(shadeB < 0.0f) shadeB = 0.0f;
+
+	if (m_useDepthFade && vb->z <= TheGlobalData->m_waterPositionZ)
+	{	//height is below water level
+		float depthScale = (1.4f - vb->z)/TheGlobalData->m_waterPositionZ;
+		shadeR *= 1.0f - depthScale * (1.0f-m_depthFade.X);
+		shadeG *= 1.0f - depthScale * (1.0f-m_depthFade.Y);
+		shadeB *= 1.0f - depthScale * (1.0f-m_depthFade.Z);
+	}
+
+	shadeR*=255.0f;
+	shadeG*=255.0f;
+	shadeB*=255.0f;
+	vb->diffuse = REAL_TO_INT(shadeB) | (REAL_TO_INT(shadeG) << 8) | (REAL_TO_INT(shadeR) << 16) | ((Int)alpha << 24);
+#endif
+}
+
+//=============================================================================
 // BaseHeightMapRenderObjClass::updateMacroTexture
 //=============================================================================
 /** Updates the macro noise/lightmap texture (pass 3) */
@@ -764,8 +999,8 @@ bool BaseHeightMapRenderObjClass::Cast_Ray(RayCollisionTestClass & raytest)
 	const Int overhang = 2*VERTEX_BUFFER_TILE_LENGTH + borderSize; // Allow picking past the edge for scrolling & objects.
 
 	// The initial hit boxes are very rough and are only meant to narrow the search before the triangle intersection.
-	const Real mapMinHeight = heightScale * m_map->getMinHeightValue();
-	const Real mapMaxHeight = heightScale * m_map->getMaxHeightValue();
+	const Real mapMinHeight = MAP_HEIGHT_SCALE * (m_map->getMinSample() - 1.0f);
+	const Real mapMaxHeight = MAP_HEIGHT_SCALE * (m_map->getMaxSample() + 1.0f);
 	const Vector3 minPt(MAP_XY_FACTOR*(-overhang), MAP_XY_FACTOR*(-overhang), mapMinHeight);
 	const Vector3 maxPt(MAP_XY_FACTOR*(m_map->getXExtent()+overhang), MAP_XY_FACTOR*(m_map->getYExtent()+overhang), mapMaxHeight);
 	const MinMaxAABoxClass mmbox(minPt, maxPt);
@@ -828,14 +1063,13 @@ bool BaseHeightMapRenderObjClass::Cast_Ray(RayCollisionTestClass & raytest)
 		if (terrainIntersectionIteration == 2)
 			break;
 
-		Int i, j, minHt, maxHt;
-
-		minHt = m_map->getMaxHeightValue();
-		maxHt = 0;
+		Int i, j;
+		Real minHt = K_HEIGHT_SAMPLE_CEILING;
+		Real maxHt = -K_HEIGHT_SAMPLE_CEILING;
 
 		for (j=startCellY; j<=endCellY; j++) {
 			for (i=startCellX; i<=endCellX; i++) {
-				Short cur = getClipHeight(i+borderSize,j+borderSize);
+				Real cur = getClipHeight(i+borderSize,j+borderSize);
 				if (cur<minHt) minHt = cur;
 				if (maxHt<cur) maxHt = cur;
 			}
@@ -1013,7 +1247,7 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
 #line 994	// GeneralsX perf32: __LINE__ keeps its retail value below this Zero Hour block
 	}
 
-	const UnsignedByte* data = logicHeightMap->getDataPtr();
+	const HeightSample* data = logicHeightMap->getDataPtr();
 	int idx = ix + iy*xExtent;
 	float p0 = data[idx];
 	float p2 = data[idx + xExtent + 1];
@@ -1046,7 +1280,7 @@ Real BaseHeightMapRenderObjClass::getHeightMapHeight(Real x, Real y, Coord3D* no
  		int idx0 = ix + iy*xExtent;
  		int idx3 = ix + iy*xExtent+xExtent;
 		int idx9 = ix + (iy+2)*xExtent;
-		UnsignedByte d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11;
+		HeightSample d0, d1, d2, d3, d4, d5, d6, d7, d8, d9, d10, d11;
 		d0 = data[idx0];
 		d1 = data[idx0+1];
 		d2 = data[idx3+1];
@@ -1202,7 +1436,7 @@ Bool BaseHeightMapRenderObjClass::isClearLineOfSight(const Coord3D& pos, const C
 	Real zinc = dz * nsInv;
 
 	Bool result = true;
-	const UnsignedByte* data = logicHeightMap->getDataPtr();
+	const HeightSample* data = logicHeightMap->getDataPtr();
 	Int xExtent = logicHeightMap->getXExtent();
 	Int yExtent = logicHeightMap->getYExtent();
 	for (Int curpixel = 0; curpixel < numpixels; curpixel++)
@@ -1369,11 +1603,11 @@ Real BaseHeightMapRenderObjClass::getMaxCellHeight(Real x, Real y) const
 	if (iY >= (logicHeightMap->getYExtent()-1)) {
 		iY = logicHeightMap->getYExtent()-2;
 	}
-	UnsignedByte *data = logicHeightMap->getDataPtr();
-	p0=data[iX+iY*logicHeightMap->getXExtent()]*logicHeightMap->getHeightScale();
-	p1=data[(iX+offset)+iY*logicHeightMap->getXExtent()]*logicHeightMap->getHeightScale();
-	p2=data[(iX+offset)+(iY+offset)*logicHeightMap->getXExtent()]*logicHeightMap->getHeightScale();
-	p3=data[iX+(iY+offset)*logicHeightMap->getXExtent()]*logicHeightMap->getHeightScale();
+	const HeightSample *data = logicHeightMap->getDataPtr();
+	p0=data[iX+iY*logicHeightMap->getXExtent()]*MAP_HEIGHT_SCALE;
+	p1=data[(iX+offset)+iY*logicHeightMap->getXExtent()]*MAP_HEIGHT_SCALE;
+	p2=data[(iX+offset)+(iY+offset)*logicHeightMap->getXExtent()]*MAP_HEIGHT_SCALE;
+	p3=data[iX+(iY+offset)*logicHeightMap->getXExtent()]*MAP_HEIGHT_SCALE;
 
 	height=p0;
 	// GeneralsX: Replace __max with MAX (fighter19 pattern)
@@ -1456,7 +1690,7 @@ Bool BaseHeightMapRenderObjClass::evaluateAsVisibleCliff(Int xIndex, Int yIndex,
 
 	// Note: getHeight will protect us from going out of bounds by returning 0 if we give it
 	// a value outside of its bounds.
-	UnsignedByte bytes[4] =
+	HeightSample bytes[4] =
 	{
 		m_map->getHeight(xIndex + 0, yIndex + 0),
 		m_map->getHeight(xIndex + 1, yIndex + 0),
@@ -1752,6 +1986,19 @@ void BaseHeightMapRenderObjClass::recordShoreLineSortInfos()
 
 void BaseHeightMapRenderObjClass::updateShorelineTile(Int i, Int j, Int border, WorldHeightMap *pMap)
 {
+	const Real X0=(i-border)*MAP_XY_FACTOR;
+	const Real Y0=(j-border)*MAP_XY_FACTOR;
+	const Real X1=(i-border+1)*MAP_XY_FACTOR;
+	const Real Y1=(j-border+1)*MAP_XY_FACTOR;
+	const Real z0 = TheWaterRenderObj->getWaterHeight(X0,Y0);
+	const Real z1 = TheWaterRenderObj->getWaterHeight(X1,Y0);
+	const Real z2 = TheWaterRenderObj->getWaterHeight(X1,Y1);
+	const Real z3 = TheWaterRenderObj->getWaterHeight(X0,Y1);
+	updateShorelineTileZ(i, j, border, pMap, z0, z1, z2, z3);
+}
+
+void BaseHeightMapRenderObjClass::updateShorelineTileZ(Int i, Int j, Int border, WorldHeightMap *pMap, Real z0, Real z1, Real z2, Real z3)
+{
 	Int waterSide;
 	Real waterZ0,waterZ1,waterZ2,waterZ3;
 	Real terrainZ0, terrainZ1, terrainZ2, terrainZ3;
@@ -1764,12 +2011,12 @@ void BaseHeightMapRenderObjClass::updateShorelineTile(Int i, Int j, Int border, 
 
 	Real X0=(i-border)*MAP_XY_FACTOR;
 	Real Y0=(j-border)*MAP_XY_FACTOR;
-	waterSide=(waterZ0=TheWaterRenderObj->getWaterHeight(X0,Y0)) > ((terrainZ0=pMap->getHeightScale()*pMap->getHeight(i,j)));
+	waterSide=(waterZ0=z0) > ((terrainZ0=pMap->getHeightScale()*pMap->getHeight(i,j)));
 	Real X1=(i-border+1)*MAP_XY_FACTOR;
 	Real Y1=(j-border+1)*MAP_XY_FACTOR;
-	waterSide |=((waterZ1=TheWaterRenderObj->getWaterHeight(X1,Y0)) > ((terrainZ1=pMap->getHeightScale()*pMap->getHeight(i+1,j)))) << 1;
-	waterSide |=((waterZ2=TheWaterRenderObj->getWaterHeight(X1,Y1)) > ((terrainZ2=pMap->getHeightScale()*pMap->getHeight(i+1,j+1)))) << 2;
-	waterSide |=((waterZ3=TheWaterRenderObj->getWaterHeight(X0,Y1)) > ((terrainZ3=pMap->getHeightScale()*pMap->getHeight(i,j+1)))) << 3;
+	waterSide |=((waterZ1=z1) > ((terrainZ1=pMap->getHeightScale()*pMap->getHeight(i+1,j)))) << 1;
+	waterSide |=((waterZ2=z2) > ((terrainZ2=pMap->getHeightScale()*pMap->getHeight(i+1,j+1)))) << 2;
+	waterSide |=((waterZ3=z3) > ((terrainZ3=pMap->getHeightScale()*pMap->getHeight(i,j+1)))) << 3;
 
 	if (!waterSide || (waterZ0*waterZ1*waterZ2*waterZ3) <= 0)
 		return;	//all verts are on positive (surface) side of water so don't need blending.  Or one of them is outside the water plane bounds (waterHeight <= 0!)
@@ -1999,14 +2246,13 @@ Int BaseHeightMapRenderObjClass::initHeightData(Int x, Int y, WorldHeightMap *pM
 			//Find min/max values for all terrain heights, useful for rendering optimization
 			Int m_mapDX=pMap->getXExtent();
 			Int m_mapDY=pMap->getYExtent();
-			Int i, j, minHt, maxHt;
-
-			minHt = pMap->getMaxHeightValue();
-			maxHt = 0;
+			Int i, j;
+			Real minHt = K_HEIGHT_SAMPLE_CEILING;
+			Real maxHt = -K_HEIGHT_SAMPLE_CEILING;
 
 			for (j=0; j<m_mapDY; j++) {
 				for (i=0; i<m_mapDX; i++) {
-					Short cur = pMap->getHeight(i,j);
+					Real cur = pMap->getHeight(i,j);
 					if (cur<minHt) minHt = cur;
 					if (maxHt<cur) maxHt = cur;
 				}
@@ -2065,6 +2311,7 @@ void BaseHeightMapRenderObjClass::freeScorchBuffers()
 	REF_PTR_RELEASE(m_vertexScorch);
 	REF_PTR_RELEASE(m_indexScorch);
 	REF_PTR_RELEASE(m_scorchTexture);
+	REF_PTR_RELEASE(m_gxBlastTexture);
 }
 
 //=============================================================================
@@ -2100,7 +2347,9 @@ void BaseHeightMapRenderObjClass::updateScorches()
 	if (m_scorchesInBuffer > 0) {
 		return;
 	}
-	if (m_numScorches==0) {
+	if (m_numScorches==0 && m_gxNumBlasts==0) {
+		m_curNumScorchIndices = 0;
+		m_gxBlastIndices = 0;
 		return;
 	}
 	if (!m_indexScorch || !m_vertexScorch) {
@@ -2129,6 +2378,94 @@ void BaseHeightMapRenderObjClass::updateScorches()
 	Real shadeB = (TheGlobalData->m_terrainAmbient[0].blue + TheGlobalData->m_terrainDiffuse[0].blue) / 2.0f;
 	UnsignedInt diffuse = DX8Wrapper::Convert_Color_Clamp(Vector4(shadeR, shadeG, shadeB, 1.0f));
 	m_scorchesInBuffer = 0;
+	// ZeroHourEarth 28/11/2026: the blast marks first (gxAddBlastMark) - their own grid, at most kBlastCells a side (a
+	// finer one than a big scorch's: the bowl and its rim are followed closer), the whole texture turned by the seed
+	m_gxBlastIndices = 0;
+	{
+		// (48 -> 64: the dozer's nuke's mark is ~5,600 units across - a cell ~90 at most. 05/12/2026, the owner: the mark
+		// floated like a board over the hills, its edges straight - 96 now (a cell ~60), as long as the buffer holds it:
+		// the 16-bit index buffer (Draw_Triangles) takes one such mark; an older one, or one past the room, coarser)
+		const Int kBlastCells = 96;
+		static const Int kBlastTries[4] = { 96, 64, 48, 32 };
+		const Real lift = m_map->getHeightScale() / 10.0f + 1.5f;
+		for (Int b = m_gxNumBlasts - 1; b >= 0; b--) {
+			const GXBlastMark &mark = m_gxBlasts[b];
+			const Real radius = mark.radius;
+			const Vector3 loc = mark.location;
+			Int minX = REAL_TO_INT_FLOOR((loc.X-radius)/MAP_XY_FACTOR);
+			Int minY = REAL_TO_INT_FLOOR((loc.Y-radius)/MAP_XY_FACTOR);
+			if (minX<-m_map->getBorderSizeInline()) minX=-m_map->getBorderSizeInline();
+			if (minY<-m_map->getBorderSizeInline()) minY=-m_map->getBorderSizeInline();
+			Int maxX = REAL_TO_INT_CEIL((loc.X+radius)/MAP_XY_FACTOR) + 1;
+			Int maxY = REAL_TO_INT_CEIL((loc.Y+radius)/MAP_XY_FACTOR) + 1;
+			if (maxX > m_map->getXExtent()-m_map->getBorderSizeInline()) maxX = m_map->getXExtent()-m_map->getBorderSizeInline();
+			if (maxY > m_map->getYExtent()-m_map->getBorderSizeInline()) maxY = m_map->getYExtent()-m_map->getBorderSizeInline();
+			if (maxX - minX <= 1 || maxY - minY <= 1) continue;
+			Int s = 1;
+			Int xs[kBlastCells + 2], ys[kBlastCells + 2];
+			Int countX = 0, countY = 0;
+			Bool fits = FALSE;
+			for (Int t = 0; t < 4 && !fits; t++) {
+				const Int cells = kBlastTries[t];
+				s = 1;
+				while ((maxX - minX - 1) / s + 1 > cells || (maxY - minY - 1) / s + 1 > cells) s++;
+				countX = countY = 0;
+				for (Int c = minX; ; c += s) { if (c >= maxX - 1) { xs[countX++] = maxX - 1; break; } xs[countX++] = c; }
+				for (Int c = minY; ; c += s) { if (c >= maxY - 1) { ys[countY++] = maxY - 1; break; } ys[countY++] = c; }
+				// (the newest a fine grid; one more of them: its own share of what is left - the older marks keep room)
+				const Int roomI = MAX_SCORCH_INDEX - m_curNumScorchIndices - (b > 0 ? 6 * 33 * 33 : 0);
+				fits = m_curNumScorchVertices + countX * countY <= MAX_SCORCH_VERTEX && 6 * (countX - 1) * (countY - 1) <= roomI;
+			}
+			if (!fits) break;
+			const Real turn = (Real)(mark.seed % 3600u) * (6.2831853f / 3600.0f);
+			const Real ca = cosf(turn), sa = sinf(turn);
+			const Int startVertex = m_curNumScorchVertices;
+			for (Int jj = 0; jj < countY; jj++) {
+				for (Int ii = 0; ii < countX; ii++) {
+					const Int i = xs[ii], j = ys[jj];
+					const Real X = i*MAP_XY_FACTOR, Y = j*MAP_XY_FACTOR;
+					const Real ox = (X - loc.X) / (2.0f * radius), oy = (Y - loc.Y) / (2.0f * radius);
+					Real u = 0.5f + ca * ox - sa * oy, v = 0.5f + sa * ox + ca * oy;
+					u = u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u;		// (past the circle: the picture's clear corners)
+					v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+					curVb->diffuse = diffuse;
+					curVb->u1 = u;
+					curVb->v1 = v;
+					curVb->x = X;
+					curVb->y = Y;
+					// ZeroHourEarth 03/12/2026: the highest ground within half a cell, not the ground at the point - a
+					// coarse grid's edge cut under the bumps between its points, and grass showed through the mark
+					// in patches. (Strided past 8 ground cells a side: <= ~100 samples a point, only on a rebuild.)
+					Int hMax = getClipHeight(i+m_map->getBorderSizeInline(),j+m_map->getBorderSizeInline());
+					if (s > 1) {
+						// (05/12/2026: half a cell, not one more - the mark hugs the hills instead of floating over them)
+						const Int half = s / 2 > 1 ? s / 2 : 1, st = s > 8 ? s / 4 : 1;
+						const Int x0 = i - half < minX ? minX : i - half, x1 = i + half > maxX - 1 ? maxX - 1 : i + half;
+						const Int y0 = j - half < minY ? minY : j - half, y1 = j + half > maxY - 1 ? maxY - 1 : j + half;
+						for (Int sy = y0; sy <= y1; sy += st) {
+							for (Int sx = x0; sx <= x1; sx += st) {
+								const Int h = getClipHeight(sx+m_map->getBorderSizeInline(),sy+m_map->getBorderSizeInline());
+								if (h > hMax) hMax = h;
+							}
+						}
+					}
+					curVb->z = lift + ((float)hMax*m_map->getHeightScale());
+					curVb++;
+					m_curNumScorchVertices++;
+				}
+			}
+			for (Int j = 0; j < countY - 1; j++) {
+				for (Int i = 0; i < countX - 1; i++) {
+					const Int v0 = startVertex + j*countX + i;
+					*curIb++ = v0; *curIb++ = v0 + 1 + countX; *curIb++ = v0 + countX;
+					*curIb++ = v0; *curIb++ = v0 + 1; *curIb++ = v0 + 1 + countX;
+					m_curNumScorchIndices += 6;
+				}
+			}
+			m_scorchesInBuffer++;
+		}
+		m_gxBlastIndices = m_curNumScorchIndices;
+	}
 	// GeneralsX: Upstream PR #3114 (66804e109) draws the static list, then the volatile
 	// one, each newest first. Same order here over the one array. The two parts share one vertex buffer
 	// (upstream gives each list its own), so the static part goes first: when the buffer fills, what is left
@@ -2170,10 +2507,24 @@ void BaseHeightMapRenderObjClass::updateScorches()
 		// mark that hit the limit was left half-written: either vertices with no triangles, or triangles
 		// indexing vertices past m_curNumScorchVertices. A fully off-map clamp is now skipped rather
 		// than silently emitting a degenerate quad, and only a genuine buffer-full stops the rest.
-		const Int vertexCountX = maxX - minX;
-		const Int vertexCountY = maxY - minY;
-		if (vertexCountX <= 0 || vertexCountY <= 0) {
+		if (maxX - minX <= 0 || maxY - minY <= 0) {
 			continue;
+		}
+		// GeneralsX @bugfix ZeroHourEarth 28/11/2026: a big mark (World Exploration's nuke crater: radius ~770, 155 x 155
+		// cells, 140,000 indices) did not fit the shared buffer at all - it and every mark after it were dropped. A big one
+		// takes every s-th cell (at most kScorchCellsBig a side; its chords over the bowl float a little - amtToFloat - rather than cut
+		// in); the cells' own count, s = 1, for every mark of the game's own sizes.
+		Int s = 1;
+		while ((maxX - minX - 1) / s + 1 > kScorchCellsBig || (maxY - minY - 1) / s + 1 > kScorchCellsBig) s++;
+		Int xs[kScorchCellsBig + 2], ys[kScorchCellsBig + 2];
+		Int vertexCountX = 0, vertexCountY = 0;
+		for (Int c = minX; ; c += s) {
+			if (c >= maxX - 1) { xs[vertexCountX++] = maxX - 1; break; }
+			xs[vertexCountX++] = c;
+		}
+		for (Int c = minY; ; c += s) {
+			if (c >= maxY - 1) { ys[vertexCountY++] = maxY - 1; break; }
+			ys[vertexCountY++] = c;
 		}
 		const Int requiredVertices = vertexCountX * vertexCountY;
 		const Int requiredIndices = 6 * (vertexCountX-1) * (vertexCountY-1);
@@ -2184,8 +2535,10 @@ void BaseHeightMapRenderObjClass::updateScorches()
 
 		Int startVertex = m_curNumScorchVertices;
 		Int i, j;
-		for (j=minY; j<maxY; j++) {
-			for (i=minX; i<maxX; i++) {
+		for (Int jj=0; jj<vertexCountY; jj++) {
+			j = ys[jj];
+			for (Int ii=0; ii<vertexCountX; ii++) {
+				i = xs[ii];
 				curVb->diffuse = diffuse;
 				Real theZ;
 				theZ = amtToFloat+((float)getClipHeight(i+m_map->getBorderSizeInline(),j+m_map->getBorderSizeInline())*m_map->getHeightScale());
@@ -2203,11 +2556,11 @@ void BaseHeightMapRenderObjClass::updateScorches()
 				m_curNumScorchVertices++;
 			}
 		}
-		Int yOffset = maxX-minX;
-		for (j=0; j<maxY-minY-1; j++) {
-			for (i=0; i<maxX-minX-1; i++) {
-				Int xNdx = i+minX+m_map->getBorderSizeInline();
-				Int yNdx = j+minY+m_map->getBorderSizeInline();
+		Int yOffset = vertexCountX;
+		for (j=0; j<vertexCountY-1; j++) {
+			for (i=0; i<vertexCountX-1; i++) {
+				Int xNdx = xs[i]+m_map->getBorderSizeInline();
+				Int yNdx = ys[j]+m_map->getBorderSizeInline();
 				Bool flipForBlend = m_map->getFlipState(xNdx, yNdx);
 #if 0
 				UnsignedByte alpha[4];
@@ -2251,6 +2604,81 @@ void BaseHeightMapRenderObjClass::clearAllScorches()
 	m_numScorches=0;
 	m_numStaticScorches=0;
 	m_scorchesInBuffer=0;
+	m_gxNumBlasts=0;
+	m_gxBlastIndices=0;
+	m_curNumScorchIndices=0;		// ZeroHourEarth: nothing left drawn (updateScorches stops at none)
+#endif
+}
+
+void BaseHeightMapRenderObjClass::gxShiftScorches(Real dx, Real dy)
+{
+#ifdef DO_SCORCH
+	// (a shift is the world stream's own, at the frame's end - never deferred: the marks it moves are the ones written)
+	const Real limitX = m_map != nullptr ? m_map->getXExtent() * MAP_XY_FACTOR : 1.0e9f;
+	const Real limitY = m_map != nullptr ? m_map->getYExtent() * MAP_XY_FACTOR : 1.0e9f;
+	Int kept = 0, keptStatic = 0;
+	for (Int i = 0; i < m_numScorches; i++) {
+		TScorch s = m_scorches[i];
+		s.location.X += dx;
+		s.location.Y += dy;
+		const Real r = s.radius;
+		if (s.location.X < -r || s.location.Y < -r || s.location.X > limitX + r || s.location.Y > limitY + r) continue;
+		if (i < m_numStaticScorches) ++keptStatic;
+		m_scorches[kept++] = s;
+	}
+	m_numScorches = kept;
+	m_numStaticScorches = keptStatic;
+	m_scorchesInBuffer = 0;
+	m_gxNumBlasts = 0;
+	m_gxBlastIndices = 0;
+	m_curNumScorchIndices = 0;
+#endif
+}
+
+void BaseHeightMapRenderObjClass::gxSetBlastMarkRadius(UnsignedInt seed, Real radius)
+{
+	GXRenderSplit &split = GXRenderSplit::get();
+	if (split.simSide())
+	{
+		split.defer(GXRenderSplit::Fx, 0, [seed, radius]()
+		{
+			if (TheTerrainRenderObject)
+				TheTerrainRenderObject->gxSetBlastMarkRadius(seed, radius);
+		});
+		return;
+	}
+#ifdef DO_SCORCH
+	for (Int i = 0; i < m_gxNumBlasts; i++) {
+		if (m_gxBlasts[i].seed != seed || fabsf(m_gxBlasts[i].radius - radius) < 0.5f) continue;
+		m_gxBlasts[i].radius = radius;
+		m_scorchesInBuffer = 0;
+	}
+#endif
+}
+
+void BaseHeightMapRenderObjClass::gxAddBlastMark(Vector3 location, Real radius, UnsignedInt seed)
+{
+	// (as addScorch: from the tick, it goes in at the tick's end - the draw rebuilds the buffers from the list)
+	GXRenderSplit &split = GXRenderSplit::get();
+	if (split.simSide())
+	{
+		split.defer(GXRenderSplit::Fx, 0, [location, radius, seed]()
+		{
+			if (TheTerrainRenderObject)
+				TheTerrainRenderObject->gxAddBlastMark(location, radius, seed);
+		});
+		return;
+	}
+#ifdef DO_SCORCH
+	if (m_gxNumBlasts >= kMaxBlastMarks) {
+		for (Int i = 0; i < m_gxNumBlasts - 1; i++) m_gxBlasts[i] = m_gxBlasts[i + 1];
+		m_gxNumBlasts--;
+	}
+	m_gxBlasts[m_gxNumBlasts].location = location;
+	m_gxBlasts[m_gxNumBlasts].radius = radius;
+	m_gxBlasts[m_gxNumBlasts].seed = seed;
+	m_gxNumBlasts++;
+	m_scorchesInBuffer = 0;
 #endif
 }
 
@@ -2497,6 +2925,23 @@ void BaseHeightMapRenderObjClass::removeAllTrees()
 	}
 };
 
+void BaseHeightMapRenderObjClass::streamClearTrees()
+{
+	if (m_treeBuffer) {
+		m_treeBuffer->streamClearTrees();
+	}
+}
+
+Int BaseHeightMapRenderObjClass::streamTreeCount() const
+{
+	return m_treeBuffer ? m_treeBuffer->getNumTrees() : 0;
+}
+
+Int BaseHeightMapRenderObjClass::gxToppleTrees(const Coord3D &c, Real rIn, Real rOut, Bool (*fells)(void *ctx, Real x, Real y), void *ctx)
+{
+	return m_treeBuffer ? m_treeBuffer->gxToppleRing(c, rIn, rOut, fells, ctx) : 0;
+}
+
 //=============================================================================
 // BaseHeightMapRenderObjClass::updateTreePosition
 //=============================================================================
@@ -2652,6 +3097,384 @@ void BaseHeightMapRenderObjClass::staticLightingChanged()
 }
 
 //=============================================================================
+// BaseHeightMapRenderObjClass::streamTerrainChanged
+//=============================================================================
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration rewrote the height map (GXWorldStream.cpp): the
+window scrolled by a chunk, or a streamed chunk was written into it. The height range every box around "all of the
+terrain" is built from follows the map, pending dirty rectangles describe cells that have moved, and the drawn
+terrain is rebuilt whole on the next frame (the draw window is a few hundred cells a side: one frame's work). */
+//=============================================================================
+void BaseHeightMapRenderObjClass::streamTerrainChanged()
+{
+	if (m_map == nullptr) {
+		return;
+	}
+	m_minHeight = m_map->getMinSample() * MAP_HEIGHT_SCALE;
+	m_maxHeight = m_map->getMaxSample() * MAP_HEIGHT_SCALE;
+	m_numDirtyRegions = 0;
+	staticLightingChanged();
+	if (TheTacticalView) {
+		TheTacticalView->onHeightMapChanged();
+	}
+}
+
+void BaseHeightMapRenderObjClass::streamShiftCommon(Int dX, Int dY)
+{
+	if (m_map == nullptr) {
+		return;
+	}
+	m_minHeight = m_map->getMinSample() * MAP_HEIGHT_SCALE;
+	m_maxHeight = m_map->getMaxSample() * MAP_HEIGHT_SCALE;
+	// a rectangle still waiting is the same ground at new cells; one that slid off the map goes
+	const Int w = m_map->getXExtent(), h = m_map->getYExtent();
+	Int kept = 0;
+	for (Int i = 0; i < m_numDirtyRegions; i++) {
+		IRegion2D r = m_dirtyRegions[i];
+		r.lo.x -= dX; r.hi.x -= dX; r.lo.y -= dY; r.hi.y -= dY;
+		if (r.lo.x < 0) r.lo.x = 0;
+		if (r.lo.y < 0) r.lo.y = 0;
+		if (r.hi.x > w - 1) r.hi.x = w - 1;
+		if (r.hi.y > h - 1) r.hi.y = h - 1;
+		if (r.lo.x > r.hi.x || r.lo.y > r.hi.y) continue;
+		m_dirtyRegions[kept++] = r;
+	}
+	m_numDirtyRegions = kept;
+	// as staticLightingChanged does, without its full rebuild
+	gxWaterLiveTerrainReloaded();
+	m_scorchesInBuffer = 0;
+	m_curNumScorchVertices = 0;
+	m_curNumScorchIndices = 0;
+	if (m_roadBuffer)
+		m_roadBuffer->updateLighting();
+	if (TheTacticalView) {
+		TheTacticalView->onHeightMapChanged();
+	}
+}
+
+Bool BaseHeightMapRenderObjClass::streamTerrainRegionChanged(Int x0, Int y0, Int x1, Int y1)
+{
+	if (m_map == nullptr) {
+		return TRUE;
+	}
+	m_minHeight = m_map->getMinSample() * MAP_HEIGHT_SCALE;
+	m_maxHeight = m_map->getMaxSample() * MAP_HEIGHT_SCALE;
+	if (m_needFullUpdate) {
+		return TRUE;		// the whole terrain is rebuilt next frame anyway
+	}
+	// inside the map: a chunk on the window's edge plus its margin reaches past it, and doPartialUpdate's tile scan
+	// (getExtraAlphaUVData by y * width + x) would wrap a column past the edge onto the next row
+	const Int w = m_map->getXExtent(), h = m_map->getYExtent();
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > w - 1) x1 = w - 1;
+	if (y1 > h - 1) y1 = h - 1;
+	if (x0 > x1 || y0 > y1) {
+		return TRUE;
+	}
+	IRegion2D cells;
+	cells.lo.x = x0; cells.lo.y = y0;
+	cells.hi.x = x1; cells.hi.y = y1;
+	// a rectangle it touches takes it (neighbouring chunks of one frame), else a free one
+	Int target = -1;
+	for (Int i = 0; i < m_numDirtyRegions && target < 0; i++) {
+		const IRegion2D &r = m_dirtyRegions[i];
+		if (cells.lo.x <= r.hi.x + 1 && r.lo.x <= cells.hi.x + 1 && cells.lo.y <= r.hi.y + 1 && r.lo.y <= cells.hi.y + 1)
+			target = i;
+	}
+	if (target >= 0) {
+		IRegion2D &r = m_dirtyRegions[target];
+		if (cells.lo.x < r.lo.x) r.lo.x = cells.lo.x;
+		if (cells.lo.y < r.lo.y) r.lo.y = cells.lo.y;
+		if (cells.hi.x > r.hi.x) r.hi.x = cells.hi.x;
+		if (cells.hi.y > r.hi.y) r.hi.y = cells.hi.y;
+	} else if (m_numDirtyRegions < MAX_DIRTY_REGIONS) {
+		m_dirtyRegions[m_numDirtyRegions++] = cells;
+	} else {
+		// ZeroHourEarth 27/11/2026: every slot taken - the rectangle it enlarges least takes it (as terrainHeightChanged
+		// does), unless that one would grow past a quarter of the map: then the whole rebuild (FALSE), as before
+		Int best = -1;
+		long long bestGrowth = 0;
+		for (Int i = 0; i < m_numDirtyRegions; i++) {
+			const IRegion2D &r = m_dirtyRegions[i];
+			const long long gw = (r.hi.x > cells.hi.x ? r.hi.x : cells.hi.x) - (r.lo.x < cells.lo.x ? r.lo.x : cells.lo.x) + 1;
+			const long long gh = (r.hi.y > cells.hi.y ? r.hi.y : cells.hi.y) - (r.lo.y < cells.lo.y ? r.lo.y : cells.lo.y) + 1;
+			const long long growth = gw * gh - (long long)(r.hi.x - r.lo.x + 1) * (r.hi.y - r.lo.y + 1);
+			if (best < 0 || growth < bestGrowth) { best = i; bestGrowth = growth; }
+		}
+		IRegion2D &r = m_dirtyRegions[best];
+		IRegion2D u = r;
+		if (cells.lo.x < u.lo.x) u.lo.x = cells.lo.x;
+		if (cells.lo.y < u.lo.y) u.lo.y = cells.lo.y;
+		if (cells.hi.x > u.hi.x) u.hi.x = cells.hi.x;
+		if (cells.hi.y > u.hi.y) u.hi.y = cells.hi.y;
+		if ((long long)(u.hi.x - u.lo.x + 1) * (u.hi.y - u.lo.y + 1) * 4 > (long long)w * h) {
+			return FALSE;
+		}
+		r = u;
+	}
+	if (TheTacticalView) {
+		TheTacticalView->onHeightMapChanged();
+	}
+	return TRUE;
+}
+
+/** GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed water areas were made again (a shift, a chunk that
+came): the terrain tiles that blend softly into the water are found again - only under the water areas (`boxes`:
+x0 y0 x1 y1 world units each), a whole-map scan is ~330,000 tiles. */
+void BaseHeightMapRenderObjClass::streamWaterChanged(const Int *boxes, Int count)
+{
+	if (m_map == nullptr) {
+		return;
+	}
+	m_numShoreLineTiles = 0;
+	if (!m_shoreLineTilePositions) {
+		m_shoreLineTilePositions = NEW shoreLineTileInfo[DEFAULT_MAX_MAP_SHORELINE_TILES];
+		m_shoreLineTilePositionsSize = DEFAULT_MAX_MAP_SHORELINE_TILES;
+	}
+	m_gxShoreSeen.clear();
+	if (count > 0 && TheWaterTransparency->m_transparentWaterDepth != 0 && TheGlobalData->m_showSoftWaterEdge) {
+		// every tile under a box once (boxes of neighbouring brooks overlap), then one sort, as a full scan leaves them
+		const Int border = m_map->getBorderSizeInline();
+		const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
+		m_gxShoreSeen.assign((size_t)(w * h), 0);		// kept: streamWaterAdded adds to it
+		std::vector<UnsignedByte> &seen = m_gxShoreSeen;
+		// GeneralsX @perf ZeroHourEarth 25/11/2026: a box's corners' water heights looked up once each, when a tile first
+		// needs them (a corner is shared by four tiles; the lookup was most of this - 18-38 ms a shift); the tiles as before
+		std::vector<Real> corner;
+		const Real kUnknown = -1.0e30f;
+		for (Int k = 0; k < count; k++) {
+			const Int *b = boxes + 4 * k;
+			const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
+			const Int j0 = std::max((Int)(b[1] / MAP_XY_FACTOR) + border - 1, 0), j1 = std::min((Int)(b[3] / MAP_XY_FACTOR) + border + 2, h);
+			if (i0 >= i1 || j0 >= j1) continue;
+			const Int cw = i1 - i0 + 1;		// the box's corners: i0..i1, j0..j1
+			corner.assign((size_t)cw * (j1 - j0 + 1), kUnknown);
+			auto zAt = [&](Int vi, Int vj) -> Real {
+				Real &z = corner[(size_t)(vj - j0) * cw + (vi - i0)];
+				if (z == kUnknown) z = TheWaterRenderObj->getWaterHeight((vi - border) * MAP_XY_FACTOR, (vj - border) * MAP_XY_FACTOR);
+				return z;
+			};
+			for (Int j = j0; j < j1; j++) {
+				for (Int i = i0; i < i1; i++) {
+					UnsignedByte &s = seen[(size_t)(j * w + i)];
+					if (s) continue;
+					s = 1;
+					updateShorelineTileZ(i, j, border, m_map, zAt(i, j), zAt(i + 1, j), zAt(i + 1, j + 1), zAt(i, j + 1));
+				}
+			}
+		}
+		// ZHE_SHORECHECK=1 (a test aid): the tiles again by updateShorelineTile itself, compared byte for byte
+		static const Bool s_check = getenv("ZHE_SHORECHECK") != nullptr && getenv("ZHE_SHORECHECK")[0] == '1';
+		if (s_check) {
+			std::vector<shoreLineTileInfo> mine(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles);
+			m_numShoreLineTiles = 0;
+			std::vector<UnsignedByte> seen2((size_t)(w * h), 0);
+			for (Int k = 0; k < count; k++) {
+				const Int *b = boxes + 4 * k;
+				const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
+				const Int j0 = std::max((Int)(b[1] / MAP_XY_FACTOR) + border - 1, 0), j1 = std::min((Int)(b[3] / MAP_XY_FACTOR) + border + 2, h);
+				for (Int j = j0; j < j1; j++)
+					for (Int i = i0; i < i1; i++) {
+						if (seen2[(size_t)(j * w + i)]) continue;
+						seen2[(size_t)(j * w + i)] = 1;
+						updateShorelineTile(i, j, border, m_map);
+					}
+			}
+			const Bool same = (size_t)m_numShoreLineTiles == mine.size() &&
+				memcmp(mine.data(), m_shoreLineTilePositions, mine.size() * sizeof(shoreLineTileInfo)) == 0;
+			fprintf(stderr, "[WORLD] shoreline check: %d tiles, %s\n", (Int)mine.size(), same ? "the same" : "DIFFERENT");
+		}
+		const Bool xMajor = (m_map->getXExtent() - 1) > (m_map->getYExtent() - 1);
+		if (xMajor)
+			std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+				[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) {
+					const UnsignedInt ka = ((a.m_xy & 0xffff) << 16) | ((UnsignedInt)a.m_xy >> 16);
+					const UnsignedInt kb = ((b.m_xy & 0xffff) << 16) | ((UnsignedInt)b.m_xy >> 16);
+					return ka < kb;
+				});
+		else
+			std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+				[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) { return (UnsignedInt)a.m_xy < (UnsignedInt)b.m_xy; });
+	}
+	recordShoreLineSortInfos();
+}
+
+/** GeneralsX @perf ZeroHourEarth 28/11/2026: the world's shift - the ground slid dx, dy cells (toward lower indices), the
+water with it: every shore tile the same, dx, dy cells further down (its vertices as far in world units), those slid off
+dropped; the seen marks slid alike. The strip that came in is then streamWaterAdded's (its boxes' tiles not seen yet) -
+the whole scan again took ~24 ms of every shift. FALSE (nothing done): no list to slide - the caller scans it all. */
+Bool BaseHeightMapRenderObjClass::gxShiftShoreline(Int dx, Int dy)
+{
+	if (m_map == nullptr || m_shoreLineTilePositions == nullptr) {
+		return FALSE;
+	}
+	const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
+	if (m_gxShoreSeen.size() != (size_t)(w * h)) {
+		return FALSE;
+	}
+	const Real ox = (Real)dx * MAP_XY_FACTOR, oy = (Real)dy * MAP_XY_FACTOR;
+	// the seam with the strip that came: looked at again (its water areas and heights there changed with the strip - a
+	// test against the whole scan found a few tiles there off): kSeam cells on this side of it, and the strip itself
+	const Int kSeam = 4;
+	// (and the far side's edge: its water areas' chunks went out of the window - the whole scan's boxes no longer reach
+	// the tiles there; another test found those)
+	auto inFresh = [&](Int x, Int y) -> Bool {
+		if (dx > 0 && (x >= w - dx - kSeam || x < kSeam)) return TRUE;
+		if (dx < 0 && (x < -dx + kSeam || x >= w - kSeam)) return TRUE;
+		if (dy > 0 && (y >= h - dy - kSeam || y < kSeam)) return TRUE;
+		if (dy < 0 && (y < -dy + kSeam || y >= h - kSeam)) return TRUE;
+		return FALSE;
+	};
+	Int kept = 0;
+	for (Int t = 0; t < m_numShoreLineTiles; t++) {
+		shoreLineTileInfo s = m_shoreLineTilePositions[t];
+		const Int x = (s.m_xy & 0xffff) - dx, y = (Int)((UnsignedInt)s.m_xy >> 16) - dy;
+		if (x < 0 || y < 0 || x >= w || y >= h || inFresh(x, y)) continue;
+		s.m_xy = x | (y << 16);
+		for (Int v = 0; v < 4; v++) {
+			s.verts[v * 3] -= ox;
+			s.verts[v * 3 + 1] -= oy;
+		}
+		m_shoreLineTilePositions[kept++] = s;		// (kept <= t: in place, in order)
+	}
+	m_numShoreLineTiles = kept;
+	std::vector<UnsignedByte> seen((size_t)(w * h), 0);
+	for (Int j = 0; j < h; j++) {
+		const Int sj = j + dy;
+		if (sj < 0 || sj >= h) continue;
+		for (Int i = 0; i < w; i++) {
+			const Int si = i + dx;
+			if (si >= 0 && si < w && !inFresh(i, j)) seen[(size_t)(j * w + i)] = m_gxShoreSeen[(size_t)(sj * w + si)];
+		}
+	}
+	m_gxShoreSeen.swap(seen);
+	recordShoreLineSortInfos();
+	return TRUE;
+}
+
+/** GeneralsX @feature ZeroHourEarth 20/11/2026: water areas added since streamWaterChanged (a chunk that came late):
+only the tiles under the new boxes not seen yet are looked at, then the list is sorted again. */
+void BaseHeightMapRenderObjClass::streamWaterAdded(const Int *boxes, Int count)
+{
+	if (m_map == nullptr || m_shoreLineTilePositions == nullptr || count <= 0) {
+		return;
+	}
+	if (!(TheWaterTransparency->m_transparentWaterDepth != 0 && TheGlobalData->m_showSoftWaterEdge)) {
+		return;
+	}
+	const Int border = m_map->getBorderSizeInline();
+	const Int w = m_map->getXExtent() - 1, h = m_map->getYExtent() - 1;
+	if (m_gxShoreSeen.size() != (size_t)(w * h)) {
+		// no full scan of this map yet: the tiles already listed are the seen ones
+		m_gxShoreSeen.assign((size_t)(w * h), 0);
+		for (Int t = 0; t < m_numShoreLineTiles; t++) {
+			const Int x = m_shoreLineTilePositions[t].m_xy & 0xffff, y = (UnsignedInt)m_shoreLineTilePositions[t].m_xy >> 16;
+			if (x >= 0 && y >= 0 && x < w && y < h) m_gxShoreSeen[(size_t)(y * w + x)] = 1;
+		}
+	}
+	const Int before = m_numShoreLineTiles;
+	for (Int k = 0; k < count; k++) {
+		const Int *b = boxes + 4 * k;
+		const Int i0 = std::max((Int)(b[0] / MAP_XY_FACTOR) + border - 1, 0), i1 = std::min((Int)(b[2] / MAP_XY_FACTOR) + border + 2, w);
+		const Int j0 = std::max((Int)(b[1] / MAP_XY_FACTOR) + border - 1, 0), j1 = std::min((Int)(b[3] / MAP_XY_FACTOR) + border + 2, h);
+		for (Int j = j0; j < j1; j++) {
+			for (Int i = i0; i < i1; i++) {
+				UnsignedByte &s = m_gxShoreSeen[(size_t)(j * w + i)];
+				if (s) continue;
+				s = 1;
+				updateShorelineTile(i, j, border, m_map);
+			}
+		}
+	}
+	if (m_numShoreLineTiles == before) {
+		return;
+	}
+	const Bool xMajor = (m_map->getXExtent() - 1) > (m_map->getYExtent() - 1);
+	if (xMajor)
+		std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+			[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) {
+				const UnsignedInt ka = ((a.m_xy & 0xffff) << 16) | ((UnsignedInt)a.m_xy >> 16);
+				const UnsignedInt kb = ((b.m_xy & 0xffff) << 16) | ((UnsignedInt)b.m_xy >> 16);
+				return ka < kb;
+			});
+	else
+		std::sort(m_shoreLineTilePositions, m_shoreLineTilePositions + m_numShoreLineTiles,
+			[](const shoreLineTileInfo &a, const shoreLineTileInfo &b) { return (UnsignedInt)a.m_xy < (UnsignedInt)b.m_xy; });
+	recordShoreLineSortInfos();
+}
+
+#if RTS_ZEROHOUR
+//=============================================================================
+// BaseHeightMapRenderObjClass::streamSetRoads
+//=============================================================================
+Int BaseHeightMapRenderObjClass::streamSetRoads(const W3DRoadStreamSegment *segments, Int count)
+{
+	if (m_roadBuffer == nullptr) {
+		return 0;
+	}
+	if (count < 0) {
+		m_roadBuffer->clearStreamRoads();
+		return 0;
+	}
+	m_roadBuffer->loadStreamRoads(segments, count);
+	return m_roadBuffer->getNumRoadSegments();
+}
+
+Int BaseHeightMapRenderObjClass::streamAdoptRoads(W3DRoadBuffer *graph)
+{
+	if (m_roadBuffer == nullptr) {
+		delete graph;
+		return 0;
+	}
+	m_roadBuffer->adoptStreamGraph(graph);
+	return m_roadBuffer->getNumRoadSegments();
+}
+
+Bool BaseHeightMapRenderObjClass::streamPreloadRoads(W3DRoadBuffer *graph, double budgetMs)
+{
+	return graph == nullptr || graph->preloadStreamGraphSome(m_roadBuffer, budgetMs);
+}
+
+void BaseHeightMapRenderObjClass::streamRoadTypeIds(std::vector<Int> &ids)
+{
+	ids.clear();
+	if (m_roadBuffer != nullptr) m_roadBuffer->streamTypeIds(ids);
+}
+
+void BaseHeightMapRenderObjClass::streamTranslateRoads(Real dx, Real dy)
+{
+	if (m_roadBuffer != nullptr) {
+		m_roadBuffer->translateStreamRoads(dx, dy);
+	}
+}
+
+Int BaseHeightMapRenderObjClass::streamSetBridges(const W3DStreamBridge *bridges, Int count)
+{
+	if (m_bridgeBuffer == nullptr || TheTerrainLogic == nullptr || TheAI == nullptr || TheAI->pathfinder() == nullptr) {
+		return 0;
+	}
+	// the old ones: logic (and its GenericBridge object), pathfinder layer, model
+	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = TheTerrainLogic->getFirstBridge()) {
+		const PathfindLayerEnum layer = bridge->getLayer();
+		TheTerrainLogic->deleteBridge(bridge);
+		TheAI->pathfinder()->releaseBridgeLayer(layer);
+	}
+	m_bridgeBuffer->clearAllBridges();
+	Dict props;
+	for (Int i = 0; i < count; i++) {
+		const W3DStreamBridge &b = bridges[i];
+		m_bridgeBuffer->addBridge(Vector3(b.x1, b.y1, b.z1), Vector3(b.x2, b.y2, b.z2), AsciiString(b.name),
+			(W3DTerrainLogic *)TheTerrainLogic, &props, b.width);
+	}
+	Int standing = 0;
+	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = bridge->getNext()) {
+		++standing;
+	}
+	return standing;
+}
+#endif
+
+//=============================================================================
 // BaseHeightMapRenderObjClass::terrainHeightChanged
 //=============================================================================
 /** GeneralsX: One cell was lowered - a building foundation flattening its footprint
@@ -2728,8 +3551,15 @@ Int BaseHeightMapRenderObjClass::flushTerrainHeightChanges(RefRenderObjListItera
 	}
 	// GeneralsX: Live water's shoreline foam caches the ground it lies on: the cells in these
 	// rectangles are scanned again (GXWaterLiveGlue.inl). A partial update or a pending full one alike.
+	const std::chrono::steady_clock::time_point gxT0 = std::chrono::steady_clock::now();
 	for (Int i = 0; i < count; i++)
 		gxWaterLiveTerrainChanged(m_dirtyRegions[i].lo.x, m_dirtyRegions[i].lo.y, m_dirtyRegions[i].hi.x, m_dirtyRegions[i].hi.y);
+	{
+		static const Bool s_gxTrace = getenv("ZHE_TRACE") != nullptr;		// ZeroHourEarth: what a big flush costs
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gxT0).count();
+		if (s_gxTrace && ms >= 5.0)
+			fprintf(stderr, "[WORLD] flush terrain: live water foam %.1f ms for %d rectangle(s)\n", ms, count);
+	}
 	Int cells = 0;
 	if (!m_needFullUpdate) { // a pending full update rebuilds every vertex anyway
 		for (Int i = 0; i < count; i++) {
@@ -3404,5 +4234,10 @@ void BaseHeightMapRenderObjClass::loadPostProcess()
 //=============================================================================
 Bool BaseHeightMapRenderObjClass::useCloud()
 {
+	// ZeroHourEarth 7/12/2026 (the owner: "the clouds' shadows on the ground look like one texture stamped over and over"):
+	// the game's own cloud map (TSCloudMed.tga, one tile scrolled over the whole map) is off in World Exploration - its
+	// sky has its own clouds and their own shadows (GXHorizon cloudShadowFor), drawn from the clouds that are there
+	if (GXHorizon::isActive())
+		return FALSE;
 	return gxGovCloudMap(TheGlobalData->m_useCloudMap) && TheGlobalData->m_timeOfDay != TIME_OF_DAY_NIGHT;	// GeneralsX: S14 look governor (GameClient/GXLookGovernor.h): cloud step
 }

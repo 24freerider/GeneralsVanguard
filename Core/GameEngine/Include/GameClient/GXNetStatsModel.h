@@ -324,7 +324,7 @@ struct Metrics
 	int clockW;		///< the footer's clock
 };
 
-/// Which parts are drawn. Offline (no network game) leaves the ping row ("Offline") and the footer.
+/// Which parts are drawn. Offline (no network game) leaves only the footer.
 struct Parts
 {
 	bool ping, traffic, packets, loss, graph, perf, clock;
@@ -333,7 +333,9 @@ struct Parts
 inline Parts partsFor( const Settings &s, bool online, bool perfPref, bool clockPref )
 {
 	Parts p;
-	p.ping = rowShown( s, ROW_PING, true );
+	// ZeroHourEarth 27/11/2026: no "Offline" row outside a network game (World Exploration, a skirmish): players read it as
+	// a broken login. The footer (fps / tps, the clock) stays.
+	p.ping = online && rowShown( s, ROW_PING, true );
 	p.traffic = online && rowShown( s, ROW_TRAFFIC, true );
 	p.packets = online && rowShown( s, ROW_PACKETS, true );
 	p.loss = online && rowShown( s, ROW_LOSS, true );

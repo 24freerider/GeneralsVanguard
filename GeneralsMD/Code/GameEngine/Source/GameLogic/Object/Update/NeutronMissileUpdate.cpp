@@ -140,6 +140,18 @@ void NeutronMissileUpdate::onDelete()
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 4/12/2026: the ground moved under the rocket - its target and its point above it move
+// with it, and the red circle where it will land
+void NeutronMissileUpdate::gxShiftWorld( Real dx, Real dy )
+{
+	m_targetPos.x -= dx; m_targetPos.y -= dy;
+	m_intermedPos.x -= dx; m_intermedPos.y -= dy;
+	if (!m_deliveryDecal.isEmpty()) {
+		m_deliveryDecal.setPosition(m_targetPos);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 // Prepares the missile for launch via proper weapon-system channels.
 //-------------------------------------------------------------------------------------------------
 void NeutronMissileUpdate::projectileLaunchAtObjectOrPosition(const Object *victim, const Coord3D* victimPos, const Object *launcher, WeaponSlotType wslot, Int specificBarrelToUse, const WeaponTemplate* detWeap, const ParticleSystemTemplate* exhaustSysOverride)

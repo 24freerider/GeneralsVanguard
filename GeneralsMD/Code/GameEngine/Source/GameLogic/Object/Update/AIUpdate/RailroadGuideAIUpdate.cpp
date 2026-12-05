@@ -43,6 +43,7 @@
 #include "GameLogic/AIPathfind.h"
 
 #include "GameClient/Drawable.h"
+#include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth: World Exploration's trains are its own
 #include "GameClient/Statistics.h"
 
 
@@ -706,7 +707,11 @@ void RailroadBehavior::makeAWallOutOfThisTrain( Bool on )
 // %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 UpdateSleepTime RailroadBehavior::update()
 {
-
+	// GeneralsX @feature ZeroHourEarth 20/11/2026 World Exploration moves its trains itself along the streamed rails
+	// (GXWorldStream.cpp, TRAINS); the map's waypoints there are only the start's, which a locomotive would take for
+	// its track and snap to
+	if (TheWorldStream != nullptr && TheWorldStream->isActive())
+		return UPDATE_SLEEP_FOREVER;
 
 	// load the waypoint data if not loaded
 	if( m_trackDataLoaded == FALSE && m_isLocomotive )

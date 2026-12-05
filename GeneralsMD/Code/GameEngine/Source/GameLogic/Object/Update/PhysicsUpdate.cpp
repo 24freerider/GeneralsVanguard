@@ -39,6 +39,7 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/LifetimeUpdate.h"	// g_gxKeepHulk
 #include "GameLogic/Module/CrushDie.h"		// for CrushEnum
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Object.h"
@@ -980,7 +981,9 @@ UpdateSleepTime PhysicsBehavior::update()
 
 
 	// If we are effectively dead, we shouldn't recall kill.
-	if (d->m_killWhenRestingOnGround && !airborneAtEnd && isVerySmall3D(m_vel))
+	if (d->m_killWhenRestingOnGround && !airborneAtEnd && isVerySmall3D(m_vel)
+		// GeneralsX @feature ZeroHourEarth 6/12/2026 the FrontLine keeps its wrecks (LifetimeUpdate.h: g_gxKeepHulk)
+		&& !(g_gxKeepHulk != nullptr && obj->isKindOf(KINDOF_HULK) && g_gxKeepHulk(obj)))
 	{
 		if( !obj->isKindOf( KINDOF_DRONE ) || obj->isEffectivelyDead() || obj->isDisabledByType( DISABLED_UNMANNED ) )
 		{

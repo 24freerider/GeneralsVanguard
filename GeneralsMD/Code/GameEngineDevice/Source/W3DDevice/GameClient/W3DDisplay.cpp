@@ -35,6 +35,7 @@ static void drawFramerateBar();
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <numeric>
+#include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 #include <stdlib.h>
 #ifdef __APPLE__
 // TARGET_OS_IPHONE comes from here and NOWHERE ELSE. Without this include the macro is
@@ -3067,6 +3068,8 @@ static void gxWarmDrainedPoll(Display *display)
 
 void W3DDisplay::draw()
 {
+	GXDrawCost::frameEnd();		// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG: the last frame's line
+	GXDrawCost::Scope gxDrawCost(GXDrawCost::DISPLAY);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	//USE_PERF_TIMER(W3DDisplay_draw)
 
 	// GeneralsX: TEST-ONLY (GX_GPUTIME_DUMP, read once - no call at all when unset): the native device learns the

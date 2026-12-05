@@ -200,6 +200,25 @@ set(GAMEENGINEDEVICE_SRC
     Source/W3DDevice/GameClient/W3DTerrainBackground.cpp
     Source/W3DDevice/GameClient/W3DTerrainTracks.cpp
     Source/W3DDevice/GameClient/W3DTerrainVisual.cpp
+    # GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: the streaming window and its socket
+    Include/W3DDevice/GameClient/GXWorldStreamNet.h
+    Source/W3DDevice/GameClient/GXWorldStreamNet.cpp
+    Source/W3DDevice/GameClient/GXWorldStream.cpp
+    Include/W3DDevice/GameClient/GXConquest.h
+    Source/W3DDevice/GameClient/GXConquest.cpp
+    Include/W3DDevice/GameClient/GXMapEvents.h
+    Include/W3DDevice/GameClient/GXTerrainWork.h
+    Source/W3DDevice/GameClient/GXMapEvents.cpp
+    Source/W3DDevice/GameClient/GXTerrainWork.cpp
+    Source/W3DDevice/GameClient/GXConquestMap.cpp
+    Include/W3DDevice/GameClient/GXFrontLine.h
+    Source/W3DDevice/GameClient/GXFrontLine.cpp
+    Include/W3DDevice/GameClient/GXUnitLevels.h
+    Source/W3DDevice/GameClient/GXUnitLevels.cpp
+    Include/W3DDevice/GameClient/GXUnitView.h
+    Source/W3DDevice/GameClient/GXUnitView.cpp
+    Include/W3DDevice/GameClient/GXHorizon.h
+    Source/W3DDevice/GameClient/GXHorizon.cpp
     Source/W3DDevice/GameClient/W3DTreeBuffer.cpp
     Source/W3DDevice/GameClient/W3DVideoBuffer.cpp
     Source/W3DDevice/GameClient/W3DView.cpp
@@ -343,7 +362,9 @@ if(SAGE_USE_OPENAL)
         Include/OpenALAudioDevice/AudioDecoder.h
         Include/OpenALAudioDevice/OpenALAudioManager.h
         Include/OpenALAudioDevice/OpenALAudioStream.h
+        Include/OpenALAudioDevice/GXAltitudeAmbience.h
         Source/OpenALAudioDevice/AudioDecoder.cpp
+        Source/OpenALAudioDevice/GXAltitudeAmbience.cpp
         Source/OpenALAudioDevice/OpenALAudioManager.cpp
         Source/OpenALAudioDevice/OpenALAudioStream.cpp
         Source/OpenALAudioDevice/OpenALAudioCache.cpp

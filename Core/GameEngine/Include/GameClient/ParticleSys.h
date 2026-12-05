@@ -216,6 +216,12 @@ protected:
 	void computeColorRate();							///< compute color change to get to next key
 
 public:
+	// GeneralsX @feature ZeroHourEarth 28/11/2026: where it was, how big and how opaque, at its update before the last
+	// (Particle::update) - the draw blends from them to the current by the render phase, so particles move smoothly
+	// while the logic ticks slower than the screen draws (World Exploration's slow motion: 7.5 updates a second)
+	Coord3D						m_gxPrevPos;
+	Real							m_gxPrevSize;
+	Real							m_gxPrevAlpha;
 	Particle *				m_systemNext;
 	Particle *				m_systemPrev;
 	Particle *				m_overallNext;

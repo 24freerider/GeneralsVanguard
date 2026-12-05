@@ -226,6 +226,11 @@ enum AIFreeToExitType CPP_11(: Int) // Note - written out in save/load xfer, don
 	WAIT_TO_EXIT=2
 };
 
+// ZeroHourEarth 29/11/2026, the owner: "a unit I take over - no moves of the AI's, ONLY I control it". The unit played in
+// the first / third person (GXUnitView sets it, INVALID_ID otherwise): it picks no target by itself (getNextMoodTarget -
+// idle, guard, its turret), goes for no crate, and the FrontLine's commander leaves it be.
+extern ObjectID g_gxPlayedUnit;
+
 //-------------------------------------------------------------------------------------------------
 /**
  * The AIUpdateInterface module contains the interface to the AI system,
@@ -453,6 +458,9 @@ public:
 	void setTurretEnabled(WhichTurretType tur, Bool enabled);
 	void recenterTurret(WhichTurretType tur);
 	Bool isTurretEnabled( WhichTurretType tur ) const;
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: the turret itself (World Exploration's tank view turns it by the
+	/// mouse, its own AI off - an aimed turret AI fires at what it aims at)
+	TurretAI *gxGetTurretAI( WhichTurretType tur ) const { return (tur >= 0 && tur < MAX_TURRETS) ? m_turretAI[tur] : nullptr; }
 	Bool isTurretInNaturalPosition(WhichTurretType tur) const;
 
 	// "Planning Mode" -----------------------------------------------------------------------------------
@@ -577,6 +585,10 @@ public:
 
 	// This function is used to notify the unit that it may have a target of opportunity to attack.
 	void wakeUpAndAttemptToTarget();
+
+	/// GeneralsX @feature ZeroHourEarth: wake the AI's update now - World Exploration drives the Humvee with no AI order
+	/// (the AI idles, and its update sleeps), but gives its turret targets, which only that update turns the turret to
+	void gxWakeUp() { wakeUpNow(); }
 
 	void resetNextMoodCheckTime();
 

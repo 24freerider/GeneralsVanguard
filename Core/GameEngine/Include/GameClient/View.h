@@ -155,6 +155,8 @@ public:
 	/// The pitch range the player's camera may take now, in radians: the uncapped one (to 89.9) when it is set and
 	/// allowed here, else CameraPitchLo .. CameraPitchHi.
 	static void getPlayerPitchRange( Real *lo, Real *hi );
+	/// ZeroHourEarth: World Exploration open (the tilt as Uncap pitch: 5 .. 89.9) while its world runs
+	static void setWorldPitchOpen( Bool open ) { s_worldPitchOpen = open; }
 
 	virtual void setZoomLimited( Bool limit ) { m_zoomLimited = limit; }			///< limit the zoom height
 	virtual Bool isZoomLimited() const { return m_zoomLimited; }							///< get status of zoom limit
@@ -184,6 +186,15 @@ public:
 	virtual void forceRedraw() = 0;
 	virtual void onHeightMapChanged() {}
 	virtual void onBridgeChanged() {}
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration's camera. Free: no settling of the height above
+	/// the ground and no pivot-to-ground (the camera stays exactly where it is put). Area constraints off: the camera
+	/// may leave the map (the streamed window moves under it instead).
+	virtual void setFreeCamera( Bool on ) {}
+	virtual Bool isFreeCamera() const { return FALSE; }
+	virtual void setCameraAreaConstraintsEnabled( Bool on ) {}
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed world's edge where it is not downloaded yet: the look-at
+	/// point slows down as it nears it and stops there (nullptr = no limit; also forgets the last position, for a jump).
+	virtual void setStreamLimit( const Region2D *limit ) {}
 
 	virtual void lookAt( const Coord3D *o );														///< Center the view on the given coordinate
 	virtual void initHeightForMap() {};														///< Init the camera height for the map at the current position.
@@ -396,6 +407,7 @@ protected:
 	Real m_defaultAngle;																				///< Expected normalized
 	Real m_defaultPitch;																				///< Expected normalized
 	static Bool s_cameraPitchUncapped;																	///< GeneralsX: see isCameraPitchUncapped
+	static Bool s_worldPitchOpen;																				///< ZeroHourEarth: see setWorldPitchOpen
 	Real m_currentHeightAboveGround;														///< Actual camera height above ground, or rather height above ground at default pitch
 	Real m_terrainHeightAtPivot;																///< Actual terrain height at camera pivot
 
@@ -486,3 +498,19 @@ public:
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern View *TheTacticalView;		///< the main tactical interface to the game world
+
+/// GeneralsX @feature ZeroHourEarth 27/11/2026: World Exploration's unit camera (first / third person, GXUnitView.cpp).
+/// Asked on every draw of the tactical view after its own camera is built: TRUE puts the 3D camera at eye looking along
+/// dir with this horizontal field of view (radians) instead - the RTS camera's state (position, zoom, pitch) stays as it
+/// is underneath. Render only: nothing in the simulation reads it. nullptr (the default) changes nothing.
+extern Bool (*gxCameraEye)(Coord3D *eye, Coord3D *dir, Real *horizontalFov);
+
+/// GeneralsX @feature ZeroHourEarth 28/11/2026: the unit camera's ear (GXUnitView.cpp) - asked by AudioManager::update
+/// every frame: TRUE puts the microphone at ear facing forward (level), instead of between the RTS camera and its pivot,
+/// so the sounds keep up with a fast unit and their left / right is the view's. nullptr (the default) changes nothing.
+extern Bool (*gxAudioEar)(Coord3D *ear, Coord3D *forward);
+
+/// GeneralsX @feature ZeroHourEarth 28/11/2026: the unit played as (GXUnitView.cpp) draws its own health bar on the HUD;
+/// TRUE: the game's own bar and icons over this object are not drawn (Drawable's are placed by the RTS camera, not the
+/// view - they hung small far above it). nullptr (the default) changes nothing.
+extern Bool (*gxHideHealthBarOf)(const class Object *obj);

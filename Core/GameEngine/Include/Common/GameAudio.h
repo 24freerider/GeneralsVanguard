@@ -128,6 +128,31 @@ enum
 	-December 2002
 */
 
+// GeneralsX @feature ZeroHourEarth 03/12/2026 (the owner: zoomed out to space, the sound stayed by the ground): the sound
+// of height. The open world fills it in (GXHorizon::audioAltitude); the battle fades and muffles as the eye rises, and the
+// audio device lays the air over it (OpenALAudioDevice/GXAltitudeAmbience). Skirmish and multiplayer never set it.
+struct GXAudioAltitude
+{
+	Real metres;		///< the eye over the ground
+	Real inCloud;		///< 0..1: how deep the eye is in a cloud of the deck
+	Int cover;			///< the deck: 0 clear, 1 few, 2 scattered, 3 overcast
+	Real unitsPerMetre;	///< the world's scale (the battle's distances in metres)
+};
+/// FALSE (or not set): not the open world - the sound is the game's own. ZHE_ALTAUDIO=0: never asked.
+extern Bool (*gxAudioAltitude)(GXAudioAltitude *out);
+/// A nuke landed (GXWorldStream): from high up it is heard late and muffled (the audio device's; null without one)
+extern void (*gxAudioDistantBlast)(Real blastRadius);
+
+// GeneralsX @feature ZeroHourEarth 03/12/2026 (the owner: "from up here a blast, and I hear nothing - make it a battlefield",
+// then "every unit at once, as loud as it is far from the camera"): THE SOUND OF THE BATTLE. In the open world the
+// microphone is the camera, and a world sound is as loud as it is far from it (gxDistanceGain): a gun heard to 2.5 km, a
+// blast to 6 km, the rest about twice its INI range (more as the camera rises); late by the speed of sound and duller
+// with distance (the device's air filter); and every gun and blast feeds the battle's far roar (the device's
+// GXBattleAmbience). Skirmish and multiplayer: gxAltitude() is null - the game's own ranges and microphone.
+enum GXBattleSound { GXBATTLE_NONE = 0, GXBATTLE_GUN = 1, GXBATTLE_BLAST = 2 };
+/// A gun or a blast went off at `at`, `metres` from the microphone (the device's; null without one)
+extern void (*gxAudioBattle)(const Coord3D *at, Int kind, Real metres);
+
 class AudioManager : public SubsystemInterface
 {
 	public:
@@ -316,6 +341,21 @@ class AudioManager : public SubsystemInterface
 		void keepUntilShutdown( AudioEventInfo *eventInfo ) { m_keptUntilShutdown.push_back(eventInfo); }
 
 		Real getZoomVolume() const { return m_zoomVolume; }
+		/// GeneralsX @feature ZeroHourEarth 03/12/2026: this frame's height of the eye (null: not the open world)
+		const GXAudioAltitude *gxAltitude() const { return m_gxAltHave ? &m_gxAlt : nullptr; }
+		/// how muffled the world's 3D sounds are by height: 0 not at all .. 1 most (the device's lowpass)
+		Real gxWorldMuffle() const { return m_gxMuffle; }
+		/// the height's share of the 3D volume (1 by the ground; never 0: a device's m_minVolume cull divides it out, so the
+		/// height quietens sounds but never releases them - a released looping ambient would be asked for again every frame)
+		Real gxWorldGain() const { return m_gxWorldGain; }
+		/// what kind of battle sound an event is (GXBattleSound), from its name, kept on the info; NONE for anything not a
+		/// one-shot world sound effect
+		static Int gxBattleKind(const AudioEventInfo *info);
+		/// how far (world units) the event is heard here; 0: by its INI range (not the open world; global, UI, voice, music)
+		Real gxFarthest(const AudioEventInfo *info) const;
+		/// its loudness `units` from the microphone, 0..1 (only where gxFarthest is not 0): whole to its INI min range, then
+		/// 1 / (1 + d / R) - R a blast's 500 m, a gun's 200 m, the rest 80 m - faded to nothing over the last 30% of its reach
+		Real gxDistanceGain(const AudioEventInfo *info, Real units) const;
 
 		// GeneralsX: Extra attenuation for shell map world SFX only.
 		// Returns 1.0 unless we are in the shell game AND the event is an AT_SoundEffect marked
@@ -384,6 +424,10 @@ class AudioManager : public SubsystemInterface
 		Real m_systemSound3DVolume;
 		Real m_systemSpeechVolume;
 		Real m_zoomVolume;
+		GXAudioAltitude m_gxAlt = { 0.0f, 0.0f, 0, 4.0f };	///< GeneralsX @feature ZeroHourEarth: see gxAltitude()
+		Bool m_gxAltHave = FALSE;
+		Real m_gxMuffle = 0.0f;
+		Real m_gxWorldGain = 1.0f;
 
 
 		AudioEventRTS *m_silentAudioEvent;

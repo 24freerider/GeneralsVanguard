@@ -290,6 +290,15 @@ public:
 	virtual Bool projectileHandleCollision(Object *other) = 0;
 	virtual void setFramesTillCountermeasureDiversionOccurs( UnsignedInt frames ) = 0; ///< Number of frames till missile diverts to countermeasures.
 	virtual void projectileNowJammed() = 0;
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: home on victim from now on (the unit view's lock), whatever its INI's
+	/// TryToFollowTarget says; a projectile that cannot steer (a shell) ignores it
+	virtual void gxProjectileHomeOn( Object *victim ) { (void)victim; }
+	/// ZeroHourEarth 29/11/2026, the owner: the played unit's rockets reach as far as it aims - its fuel lasts `frames`
+	/// from now (a Comanche's burned out after 1 s and fell short); a projectile without fuel ignores it
+	virtual void gxProjectileFuelFor( UnsignedInt frames ) { (void)frames; }
+	/// ZeroHourEarth 4/12/2026, the owner: World Exploration moved the ground and every object by (-dx, -dy): the points
+	/// the projectile flies to (its target on the ground, its path) move with them - a nuke lands where it was aimed
+	virtual void gxShiftWorld( Real dx, Real dy ) { (void)dx; (void)dy; }
 };
 
 //-------------------------------------------------------------------------------------------------

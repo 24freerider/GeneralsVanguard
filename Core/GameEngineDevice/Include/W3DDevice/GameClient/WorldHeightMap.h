@@ -50,6 +50,29 @@ Not ref counted.  Do not store pointers to this class.  */
 #define K_MIN_HEIGHT  0
 #define K_MAX_HEIGHT  255
 
+// GeneralsX @feature ZeroHourEarth 13/11/2026 Terrain heights are no longer bytes.
+//
+// A height sample used to be an UnsignedByte: 256 steps of MAP_HEIGHT_SCALE (0.625 world units), so no map could
+// have more than 159 units of relief - about 40 m at the 1:1 scale real-world maps use - and every slope was a
+// staircase of 0.625-unit steps. A sample is now a float in the SAME unit (world z = sample * MAP_HEIGHT_SCALE),
+// so every existing use of "getHeight() * MAP_HEIGHT_SCALE" means what it always meant, a byte map loads to the
+// very same heights, and nothing bounds the relief or quantizes it any more. K_MIN_HEIGHT / K_MAX_HEIGHT remain
+// the range of a BYTE map (the editor's sliders); they are not limits of the terrain.
+//
+// HeightMapData version 5 has two layouts (see WorldHeightMap::readHeightSamples), told apart by the Int that
+// follows the boundaries: GeneralsX's own (0.9.74+) puts a height scale multiplier k (1..MAP_HEIGHT_SCALE_K_MAX)
+// there and keeps byte samples; Zero Hour Earth's puts dataSize there (always far more than any k) and follows it
+// with a format, a scale and an offset and 16-bit or float samples. Either is read into floats in units of
+// MAP_HEIGHT_SCALE, k folded in, so after loading every map has k = 1. Versions 1 to 4 are bytes, as before.
+typedef Real HeightSample;
+#ifndef K_HEIGHT_MAP_VERSION_5
+#define K_HEIGHT_MAP_VERSION_5 5		// GeneralsX's k, or Zero Hour Earth's 16-bit or float samples
+#endif
+#define K_HEIGHT_FORMAT_U16 1				// world z = zOffset + sample * zScale
+#define K_HEIGHT_FORMAT_F32 2				// world z = sample
+/// No terrain is higher than this (in samples). For "start a minimum search above everything".
+#define K_HEIGHT_SAMPLE_CEILING 1.0e9f
+
 #define NUM_SOURCE_TILES 1024
 #define NUM_BLEND_TILES 16192
 #define NUM_CLIFF_INFO 32384
@@ -134,9 +157,14 @@ protected:
 	Int m_borderSize;		///< Non-playable border area.
 	VecICoord2D m_boundaries;	///< the in-game boundaries
 	Int m_dataSize;			///< size of m_data.
-	UnsignedByte *m_data;	///< array of z(height) values in the height map.
-	Int m_heightScaleK;		///< GeneralsX: height scale multiplier k from a version 5 HeightMapData chunk, 1 for older maps.
-	Real m_heightScale;		///< GeneralsX: world units per height byte, MAP_HEIGHT_SCALE * k.
+	HeightSample *m_data;	///< array of z(height) values in the height map, in units of MAP_HEIGHT_SCALE.
+	HeightSample m_minSample = 0.0f;	///< no sample of m_data is below this
+	HeightSample m_maxSample = 0.0f;	///< no sample of m_data is above this
+	/// GeneralsX's height scale multiplier k and MAP_HEIGHT_SCALE * k. GeneralsX @feature ZeroHourEarth: the float
+	/// samples hold k already (readHeightSamples folds it in), so once a map is read these are always 1 and
+	/// MAP_HEIGHT_SCALE, and every "getHeight() * getHeightScale()" is the world z.
+	Int m_heightScaleK;
+	Real m_heightScale;
 
   UnsignedByte *m_seismicUpdateFlag;  ///< array of bits to prevent ovelapping physics-update regions from doubling effects on shared cells
   UnsignedInt   m_seismicUpdateWidth; ///< width of the array holding SeismicUpdateFlags
@@ -249,9 +277,54 @@ public:  // height map info.
 	static Int getMinHeightValue() {return K_MIN_HEIGHT;}
 	static Int getMaxHeightValue() {return K_MAX_HEIGHT;}
 
-	UnsignedByte *getDataPtr() {return m_data;}
-	Real getHeightScale() const {return m_heightScale;}	///< GeneralsX: world units per height byte on this map
-	Int getHeightScaleK() const {return m_heightScaleK;}	///< GeneralsX: 1..MAP_HEIGHT_SCALE_K_MAX
+	HeightSample *getDataPtr() {return m_data;}
+	Real getHeightScale() const {return m_heightScale;}	///< world units per sample: MAP_HEIGHT_SCALE once read (k folded in)
+	Int getHeightScaleK() const {return m_heightScaleK;}	///< 1 once read (k folded into the samples)
+	Int getDataSize() const {return m_dataSize;}	///< number of samples in getDataPtr()
+
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 Bounds of the samples, for boxes around "all of the terrain"
+	/// (ray casts, shadows) now that it is not 0..255. Conservative: a lowered or raised sample widens them at
+	/// once, they only tighten again in recomputeSampleRange().
+	HeightSample getMinSample() const {return m_minSample;}
+	HeightSample getMaxSample() const {return m_maxSample;}
+	void recomputeSampleRange();
+
+	// GeneralsX @feature ZeroHourEarth 13/11/2026 THE STREAMING WINDOW (World Exploration, GXWorldStream.cpp).
+	//
+	// In an open world this height map is a window that slides over the planet: the map keeps its size, its
+	// content scrolls as the player drives, and the strip that scrolled in is written from a chunk the world
+	// server sent. All coordinates are array cells (border included); nothing here touches render resources -
+	// the caller tells the terrain render object afterwards.
+	//
+	/// Index of the texture class named `name` in this map's palette (BlendTileData), or -1.
+	Int streamFindTextureClass(const char *name) const;
+	/// Slide the content: afterwards cell (x, y) holds what (x + dx, y + dy) held. Cells that scrolled in from
+	/// outside repeat the nearest old edge until their chunk is written, so the ground never shows a hole.
+	void streamScroll(Int dx, Int dy);
+	/// Write world-space heights (z in world units, row by row from y0 up) into the w * h block at (x0, y0).
+	void streamWriteHeights(Int x0, Int y0, Int w, Int h, const Real *worldZ);
+	/// Texture the w * h block of cells at (x0, y0): cls[] indexes classToTexture[] (a streamFindTextureClass
+	/// result per ground class; -1 = leave the cell as it is). No blends: one base tile per cell.
+	void streamWriteGround(Int x0, Int y0, Int w, Int h, const UnsignedByte *cls, const Int *classToTexture, Int numClasses);
+	/// Recompute the cliff flags of the cells in [x0, x1] x [y0, y1] from the heights (after writing them).
+	void streamRecomputeCliffs(Int x0, Int y0, Int x1, Int y1);
+	/// Soft edges between textures in [x0, x1] x [y0, y1], as World Builder's automatic blend makes them: a cell next
+	/// to a texture of higher priority (priority[] per texture class of this map, -1 = never blends) gets that texture
+	/// blended over it from that side or corner. Returns the number of cells blended.
+	Int streamBlendGround(Int x0, Int y0, Int x1, Int y1, const Int *priority, Int numClasses);
+	Int streamTextureClassOfCell(Int x, Int y) const;	///< the texture class of a cell's base tile, or -1
+	/// GeneralsX @feature ZeroHourEarth 20/11/2026 The average colour of a texture class (its tiles mipped to one pixel),
+	/// 0..1; FALSE when the class has no tiles. The horizon colours far land with it, so it matches the ground near by.
+	Bool streamTextureClassColor(Int textureClass, Real rgb[3]);
+
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 Reads the dataSize samples of a HeightMapData chunk of any version,
+	/// from just after its dataSize field, into a new[] array. The caller has checked dataSize against the map size.
+	/// heightScaleK: GeneralsX's k from the k layout of version 5 (1 otherwise), multiplied into every sample;
+	/// zheLayout: the Zero Hour Earth layout of version 5 (format, scale, offset after dataSize).
+	static HeightSample *readHeightSamples(DataChunkInput &file, DataChunkInfo *info, Int dataSize, Int heightScaleK, Bool zheLayout);
+	/// GeneralsX @feature ZeroHourEarth Reads the header ints of a HeightMapData chunk that follow the boundaries:
+	/// k (GeneralsX's version 5 layout only) and dataSize, telling the two version 5 layouts apart by the first Int.
+	static void readHeightHeader(DataChunkInput &file, DataChunkInfo *info, Int &dataSize, Int &heightScaleK, Bool &zheLayout);
 
 
 	Int getXExtent() const {return m_width;}	///<number of vertices in x
@@ -269,10 +342,10 @@ public:  // height map info.
 	virtual Int getBorderSize() override {return m_borderSize;}
   Int getBorderSizeInline() const { return m_borderSize; }
 	/// Get height with the offset that HeightMapRenderObjClass uses built in.
-	UnsignedByte getDisplayHeight(Int x, Int y) { return m_data[x+m_drawOriginX+m_width*(y+m_drawOriginY)];}
+	HeightSample getDisplayHeight(Int x, Int y) { return m_data[x+m_drawOriginX+m_width*(y+m_drawOriginY)];}
 
 	/// Get height in normal coordinates.
-	UnsignedByte getHeight(Int xIndex, Int yIndex)
+	HeightSample getHeight(Int xIndex, Int yIndex)
 	{
 		Int ndx = (yIndex*m_width)+xIndex;
 		if ((ndx>=0) && (ndx<m_dataSize) && m_data)
@@ -338,9 +411,13 @@ public:  // Flat tile texture info.
 	UnsignedByte *getRGBAlphaDataForWidth(Int width, TBlendTileInfo *pBlend);
 
 public:  // modify height value
-	void setRawHeight(Int xIndex, Int yIndex, UnsignedByte height) {
+	void setRawHeight(Int xIndex, Int yIndex, HeightSample height) {
 		Int ndx = (yIndex*m_width)+xIndex;
-		if ((ndx>=0) && (ndx<m_dataSize) && m_data) m_data[ndx]=height;
+		if ((ndx>=0) && (ndx<m_dataSize) && m_data) {
+			m_data[ndx]=height;
+			if (height < m_minSample) m_minSample = height;
+			if (height > m_maxSample) m_maxSample = height;
+		}
 	};
 public: // Read tile utilities. jba [7/9/2003]
 	static Bool readTiles(InputStream *pStrm, TileData **tiles, Int numRows);

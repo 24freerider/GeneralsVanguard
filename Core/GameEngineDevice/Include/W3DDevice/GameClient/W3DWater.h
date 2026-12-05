@@ -123,6 +123,9 @@ public:
 	inline Bool worldToGridSpace(Real worldX, Real worldY, Real &gridX, Real &gridY);	///<convert from world coordinates to grid's local coordinate system.
 
 	void replaceSkyboxTexture(const AsciiString& oldTexName, const AsciiString& newTextName);
+	/// the sky box alone, as Render draws it (World Exploration's far view); dip: its horizon this far below the eye's level
+	/// (radians: high up the Earth's horizon is below it)
+	void renderSkyBox(RenderInfoClass & rinfo, Real dip = 0.0f);
 
 protected:
 	DX8IndexBufferClass			*m_indexBuffer;	///<indices defining quad

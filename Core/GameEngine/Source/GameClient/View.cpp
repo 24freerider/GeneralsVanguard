@@ -208,9 +208,13 @@ void View::setPrefCameraPitchUncapped( OptionPreferences &prefs, Bool uncapped )
 		prefs.erase("UncapCameraPitch");
 }
 
+Bool View::s_worldPitchOpen = FALSE;
+
 void View::getPlayerPitchRange( Real *lo, Real *hi )
 {
-	if (isCameraPitchUncapped() && GXHostCamera::debugRangeAllowed())
+	// ZeroHourEarth 27/11/2026: World Exploration (single player, the view not simulated) opens the tilt as the Debug
+	// menu's Uncap pitch does - down to 5 degrees, to look out over the horizon (the owner)
+	if (s_worldPitchOpen || (isCameraPitchUncapped() && GXHostCamera::debugRangeAllowed()))
 	{
 		*lo = DEG_TO_RADF((Real)DebugCameraPitchLo);
 		*hi = DEG_TO_RADF(89.9f);	// setPitch's own ceiling
@@ -300,6 +304,10 @@ Real View::getPrefTerrainDrawDistanceScale( const OptionPreferences &prefs )
 	}
 	return TheGlobalData->m_terrainDrawDistanceScale;
 }
+
+Bool (*gxCameraEye)(Coord3D *eye, Coord3D *dir, Real *horizontalFov) = nullptr;		// View.h
+Bool (*gxAudioEar)(Coord3D *ear, Coord3D *forward) = nullptr;		// View.h
+Bool (*gxHideHealthBarOf)(const Object *obj) = nullptr;		// View.h
 
 void View::reset()
 {

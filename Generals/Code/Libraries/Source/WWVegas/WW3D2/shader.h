@@ -319,6 +319,11 @@ public:
 	// DX 8 state management routines
 	static void	Invalidate() { ShaderDirty=true; }
 
+	// GeneralsX @feature ZeroHourEarth 20/11/2026 World Exploration's haze (see the Zero Hour copy of this header)
+	static void	Set_Force_Fog(bool onoff) { if (ForceFog != onoff) { ForceFog = onoff; ShaderDirty = true; } }
+	static bool	Is_Force_Fog() { return ForceFog; }
+	static FogFuncType Fog_Func_For_Blend(unsigned int bits);
+
 	// Global backface culling invert.  This interface can be used to globally invert all backface
 	// culling.  This is a global setting and will affect everything being rendered.  Typically it
 	// should be left alone at the default setting.  Renegade uses this feature to render the entire
@@ -436,6 +441,7 @@ protected:
 
 	static bool ShaderDirty;
 	static unsigned long CurrentShader;
+	static bool ForceFog;
 };
 
 inline void ShaderClass::Reset()

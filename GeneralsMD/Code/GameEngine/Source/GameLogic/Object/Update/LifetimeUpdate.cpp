@@ -37,6 +37,8 @@
 #include "GameLogic/Object.h"
 
 
+Bool (*g_gxKeepHulk)( Object *hulk ) = nullptr;	///< ZeroHourEarth: LifetimeUpdate.h
+
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 LifetimeUpdate::LifetimeUpdate( Thing *thing, const ModuleData* moduleData ) : UpdateModule( thing, moduleData )
@@ -84,6 +86,9 @@ UnsignedInt LifetimeUpdate::calcSleepDelay(UnsignedInt minFrames, UnsignedInt ma
 //-------------------------------------------------------------------------------------------------
 UpdateSleepTime LifetimeUpdate::update()
 {
+	// ZeroHourEarth 4/12/2026: a wreck the world keeps stays where it was destroyed (LifetimeUpdate.h)
+	if (g_gxKeepHulk != nullptr && getObject()->isKindOf(KINDOF_HULK) && g_gxKeepHulk(getObject()))
+		return UPDATE_SLEEP_FOREVER;
 	// Kill (NOT destroy) if time is up
 	getObject()->kill();
 	return UPDATE_SLEEP_FOREVER;

@@ -35,7 +35,7 @@
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 
-
+void (*g_gxExperienceChanged)( Object *obj ) = nullptr;	///< GeneralsX @feature ZeroHourEarth (ExperienceTracker.h)
 
 //-------------------------------------------------------------------------------------------------
 ExperienceTracker::ExperienceTracker(Object *parent) :
@@ -202,6 +202,7 @@ void ExperienceTracker::addExperiencePoints( Int experienceGain, Bool canScaleFo
 		m_parent->onVeterancyLevelChanged( oldLevel, m_currentLevel );
 	}
 
+	if (g_gxExperienceChanged) g_gxExperienceChanged( m_parent );	// GeneralsX @feature ZeroHourEarth (the levels)
 }
 //-------------------------------------------------------------------------------------------------
 void ExperienceTracker::setExperienceAndLevel( Int experienceIn, Bool provideFeedback )
@@ -242,6 +243,7 @@ void ExperienceTracker::setExperienceAndLevel( Int experienceIn, Bool provideFee
 		m_parent->onVeterancyLevelChanged( oldLevel, m_currentLevel, provideFeedback ); //<<== paradox! this may be a level lost!
 	}
 
+	if (g_gxExperienceChanged) g_gxExperienceChanged( m_parent );	// GeneralsX @feature ZeroHourEarth (the levels)
 }
 
 //-----------------------------------------------------------------------------

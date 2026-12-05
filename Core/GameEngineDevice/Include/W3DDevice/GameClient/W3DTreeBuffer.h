@@ -60,6 +60,19 @@
 #include "Common/AsciiString.h"
 #include "Common/GlobalData.h"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+// GeneralsX @feature ZeroHourEarth 6/12/2026: the tree buffer's size - the iPad's as it was, the desktops' doubled /
+// more than doubled (UNLIMITED trees out to a 4 km window's edge; ~26,000 visible trees drawn: a 4 km forest from the RTS camera shows ~21,000)
+#if defined(__APPLE__) && defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#define GX_TREE_MAX_TREES 32000
+#define GX_TREE_MAX_BUFFERS 12
+#else
+#define GX_TREE_MAX_TREES 64000
+#define GX_TREE_MAX_BUFFERS 48
+#endif
+
 //-----------------------------------------------------------------------------
 //           Forward References
 //-----------------------------------------------------------------------------
@@ -194,6 +207,14 @@ public:
 	void setTextureLOD(Int lod);	///<used to adjust maximum mip level sent to hardware.
 	/// Empties the tree buffer.
 	void clearAllTrees();
+	/// GeneralsX @feature ZeroHourEarth: removes every tree but keeps the tree types (their models and the texture
+	/// they share): the streamed world puts its trees back after each shift.
+	void streamClearTrees();
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: a nuke's shock wave - every upright tree between rIn and rOut of c
+	/// that fells(ctx, x, y) chooses falls away from c (then sinks, as one a tank pushed over); one in a dozen with its
+	/// topple FX (thousands at once would flood the FX). Returns how many fell.
+	Int gxToppleRing(const Coord3D &c, Real rIn, Real rOut, Bool (*fells)(void *ctx, Real x, Real y), void *ctx);
+	Int getNumTrees() const { return m_numTrees; }
 	/// Empties the tree buffer.
 	void setBounds(const Region2D &bounds) {m_bounds = bounds;}
 	/// Draws the trees.  Uses camera for culling.
@@ -210,9 +231,12 @@ public:
 	void freeTreeBuffers();									 ///< Frees the index and vertex buffers.
 
 private:
+	// GeneralsX @feature ZeroHourEarth: MAX_TREES was 4000 - a streamed forest has tens of thousands. (6/12/2026, the
+	// owner: the trees of UNLIMITED vanished far off) 64,000 - the area partition holds Ints now (it was a Short: 32,000
+	// at most); the iPad 32,000. MAX_BUFFERS: the visible trees drawn at once, ~540 a buffer.
 	enum { MAX_TREE_VERTEX=30000,
 					MAX_TREE_INDEX=60000,
-					MAX_TREES=4000};
+					MAX_TREES=GX_TREE_MAX_TREES};
 	enum {MAX_TYPES = 64,
 				MAX_TILES = 512,
 				NUM_SWAY_ENTRIES = 100,
@@ -220,7 +244,7 @@ private:
 				// GeneralsX: Was 1: one 30000-vertex buffer holds roughly 730 trees, and the fill
 				// loop silently stopped drawing every visible tree past that. The draw and update loops already walk
 				// every buffer (Reforged 477a661 made the same change).
-				MAX_BUFFERS = 4,
+				MAX_BUFFERS = GX_TREE_MAX_BUFFERS,	// GeneralsX @feature ZeroHourEarth: was 4 (~2,900 visible trees), then 12
 				SORT_ITERATIONS_PER_FRAME=10};
 	enum {PARTITION_WIDTH_HEIGHT = 100};
 	DX8VertexBufferClass	*m_vertexTree[MAX_BUFFERS];	///<Tree vertex buffer.
@@ -228,7 +252,7 @@ private:
 	DWORD					m_dwTreePixelShader;	///<handle to D3D pixel shader
 	DWORD					m_dwTreeVertexShader;	///<handle to D3D vertex shader
 
-	Short		m_areaPartition[PARTITION_WIDTH_HEIGHT*PARTITION_WIDTH_HEIGHT];
+	Int		m_areaPartition[PARTITION_WIDTH_HEIGHT*PARTITION_WIDTH_HEIGHT];
 	Region2D m_bounds;
 
 	TextureClass *m_treeTexture;	///<Trees texture

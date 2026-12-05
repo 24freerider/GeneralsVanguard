@@ -27,7 +27,9 @@
 // Author: Michael S. Booth, November 2001
 
 #include "Common/GlobalData.h"
+#include "Common/GameCommon.h"		// ZeroHourEarth: BaseFps (the particles' blend)
 #include "Common/STLTypedefs.h"
+#include "GameLogic/GameLogic.h"
 #include "GameClient/Color.h"
 #include "W3DDevice/GameClient/W3DParticleSys.h"
 #include "W3DDevice/GameClient/W3DAssetManager.h"
@@ -154,6 +156,18 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 	// Number of particles/points being rendered.
 	UnsignedInt pointCount = 0;
 
+	// GeneralsX @feature ZeroHourEarth 28/11/2026: the particles blended between their last two updates by the render
+	// phase (as the units are, GXLogicPhase.h), while the draws blend at all - the slow motion's 7.5 logic updates a
+	// second stepped every cloud and flame. Particles update on the 30 Hz legacy cadence (ParticleSystemManager::update),
+	// every k-th logic frame: the phase across that step is (frame % k + logic phase) / k. 1 (the current state, as
+	// before) whenever the draw is pinned to the logic.
+	Real gxBlend = 1.0f;
+	if (TheDisplay != nullptr && TheGameLogic != nullptr && TheDisplay->isInterpolationActive()) {
+		const UnsignedInt k = (UnsignedInt)(LOGICFRAMES_PER_SECOND / BaseFps) > 0 ? (UnsignedInt)(LOGICFRAMES_PER_SECOND / BaseFps) : 1u;
+		gxBlend = ((Real)(TheGameLogic->getFrame() % k) + TheDisplay->getLogicPhase()) / (Real)k;
+		gxBlend = gxBlend < 0.0f ? 0.0f : gxBlend > 1.0f ? 1.0f : gxBlend;
+	}
+
 	// GeneralsX: Look each particle texture up once per frame, not once per
 	// on-screen system. Get_Texture by name allocates, lowercases and walks a hash whose key is four
 	// characters of the file name, and a Toxin Tractor fight puts thousands of trail and puddle systems on
@@ -279,9 +293,27 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			//@todo lorenzen sez: use pointer arithmetic for these arrays
 			personalities[pointCount] = p->getPersonality();
 
-			posArray[pointCount].X = pos->x;
-			posArray[pointCount].Y = pos->y;
-			posArray[pointCount].Z = pos->z;
+			Real palpha = p->getAlpha();
+			if (gxBlend < 1.0f) {
+				// (not across a jump: the world's shift moves every particle, a load sets them - drawn where they are)
+				const Coord3D &was = p->m_gxPrevPos;
+				const Real jx = pos->x - was.x, jy = pos->y - was.y, jz = pos->z - was.z;
+				if (jx * jx + jy * jy + jz * jz < 300.0f * 300.0f) {
+					posArray[pointCount].X = was.x + jx * gxBlend;
+					posArray[pointCount].Y = was.y + jy * gxBlend;
+					posArray[pointCount].Z = was.z + jz * gxBlend;
+					psize = p->m_gxPrevSize + (psize - p->m_gxPrevSize) * gxBlend;
+					palpha = p->m_gxPrevAlpha + (palpha - p->m_gxPrevAlpha) * gxBlend;
+				} else {
+					posArray[pointCount].X = pos->x;
+					posArray[pointCount].Y = pos->y;
+					posArray[pointCount].Z = pos->z;
+				}
+			} else {
+				posArray[pointCount].X = pos->x;
+				posArray[pointCount].Y = pos->y;
+				posArray[pointCount].Z = pos->z;
+			}
 
 			sizeArray[pointCount] = psize;
 
@@ -289,7 +321,7 @@ void W3DParticleSystemManager::doParticles(RenderInfoClass &rinfo)
 			RGBAArray[pointCount].X = color->red;
 			RGBAArray[pointCount].Y = color->green;
 			RGBAArray[pointCount].Z = color->blue;
-			RGBAArray[pointCount].W = p->getAlpha();
+			RGBAArray[pointCount].W = palpha;
 
 			angleArray[pointCount] = (uint8)(p->getAngle() * 255.0f / (2.0f * PI));
 

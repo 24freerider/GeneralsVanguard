@@ -338,6 +338,11 @@ Particle::Particle( ParticleSystem *system, const ParticleInfo *info )
 
 	m_colorScale = info->m_colorScale;
 
+	// ZeroHourEarth: born where it is (nothing to blend from)
+	m_gxPrevPos = m_pos;
+	m_gxPrevSize = m_size;
+	m_gxPrevAlpha = m_alpha;
+
 	m_inSystemList = m_inOverallList = FALSE;
 	m_systemPrev = m_systemNext = m_overallPrev = m_overallNext = nullptr;
 
@@ -394,6 +399,11 @@ void Particle::applyForce( const Coord3D *force )
 // ------------------------------------------------------------------------------------------------
 Bool Particle::update()
 {
+	// ZeroHourEarth: the state the draw blends from (ParticleSys.h m_gxPrevPos)
+	m_gxPrevPos = m_pos;
+	m_gxPrevSize = m_size;
+	m_gxPrevAlpha = m_alpha;
+
 	// integrate acceleration into velocity
 	m_vel.x += m_accel.x;
 	m_vel.y += m_accel.y;

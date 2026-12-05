@@ -155,6 +155,14 @@ static void parseAllVetLevelsPSys( INI* ini, void* /*instance*/, void * store, c
 // PUBLIC DATA ////////////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 WeaponStore *TheWeaponStore = nullptr;					///< the weapon store definition
+Bool g_gxShellBlast = FALSE;										///< ZeroHourEarth: Weapon.h
+Bool g_gxDirectFire = FALSE;										///< ZeroHourEarth: Weapon.h
+Bool g_gxGroundDetonates = FALSE;								///< ZeroHourEarth: Weapon.h
+void (*g_gxWeaponLevelBonus)( const Object *source, const WeaponTemplate *tmpl, WeaponBonus &bonus ) = nullptr;	///< ZeroHourEarth: Weapon.h
+Int (*g_gxWeaponClipExtra)( const Object *source, const WeaponTemplate *tmpl ) = nullptr;	///< ZeroHourEarth: Weapon.h
+Bool (*g_gxFireFX)( const Object *source, const FXList *fx, Real speed, const Coord3D *target, Real radius ) = nullptr;	///< ZeroHourEarth: Weapon.h
+void (*g_gxOnDamaged)( Object *victim, Object *damager ) = nullptr;	///< ZeroHourEarth: Weapon.h
+void (*g_gxImpact)( const Coord3D *pos, Real radius, Int damageType, ObjectID sourceID ) = nullptr;	///< ZeroHourEarth: Weapon.h
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -957,6 +965,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 		{
 			handled = TRUE;		// then let's just pretend like we did the fx by returning true
 		}
+		else if (g_gxFireFX != nullptr && !isContactWeapon() &&
+			g_gxFireFX(sourceObj, fx, getWeaponSpeed(), &targetPos, getPrimaryDamageRadius(bonus)))
+		{
+			handled = TRUE;		// ZeroHourEarth: the first person's gun played them (Weapon.h)
+		}
 		else
 		{
 			handled = sourceObj->getDrawable()->handleWeaponFireFX(wslot,
@@ -1397,6 +1410,8 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
+		if (g_gxImpact != nullptr && pos != nullptr)
+			g_gxImpact(pos, radius, (Int)damageType, sourceID);	// ZeroHourEarth: its mark on the ground (Weapon.h)
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);
@@ -1590,6 +1605,56 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 			//DEBUG_ASSERTLOG(damageInfo.out.m_noEffect, ("WeaponTemplate::dealDamageInternal: dealt to %s %08lx: attempted %f, actual %f (%f)",
 			//	curVictim->getTemplate()->getName().str(),curVictim,
 			//	damageInfo.in.m_amount, damageInfo.out.m_actualDamageDealt, damageInfo.out.m_actualDamageClipped));
+		}
+		// ZeroHourEarth: a tank shell's burst among the men (Weapon.h, g_gxShellBlast)
+		if (g_gxShellBlast && primaryDamage >= 15.0f && pos != nullptr)
+		{
+			Object *firer = source;
+			if (firer != nullptr && firer->isKindOf(KINDOF_PROJECTILE))
+			{
+				firer = nullptr;
+				for (BehaviorModule** u = source->getBehaviorModules(); *u; ++u)
+				{
+					ProjectileUpdateInterface* pui = (*u)->getProjectileUpdateInterface();
+					if (pui != nullptr)
+					{
+						firer = TheGameLogic->findObjectByID(pui->projectileGetLauncherID());
+						break;
+					}
+				}
+			}
+			// a vehicle's armour-piercing shell; and anything the played unit fires that hits hard - its rockets, its
+			// missiles (the owner, 29/11/2026: the burst in the first person too) - not a rifle's bullet
+			const Bool shell = firer != nullptr && damageType == DAMAGE_ARMOR_PIERCING && firer->isKindOf(KINDOF_VEHICLE);
+			const Bool played = firer != nullptr && firer->getID() == g_gxPlayedUnit && getProjectileTemplate() != nullptr;
+			if (shell || played)
+			{
+				static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+				Int killed = 0, hurt = 0;
+				const Real kLethal = 6.0f, kReach = 22.0f;		// world units (4 a metre)
+				Coord3D at = *pos;
+				SimpleObjectIterator *blast = ThePartitionManager->iterateObjectsInRange(&at, kReach, FROM_CENTER_2D);
+				MemoryPoolObjectHolder holdBlast(blast);
+				Real distSqr = 0.0f;
+				for (Object *man = blast->firstWithNumeric(&distSqr); man != nullptr; man = blast->nextWithNumeric(&distSqr))
+				{
+					if (!man->isKindOf(KINDOF_INFANTRY) || man->isEffectivelyDead() || man == firer) continue;
+					if (man != primaryVictim && man->getRelationship(firer) == ALLIES) continue;
+					if (man->isSignificantlyAboveTerrain()) continue;
+					const Real d = sqrtf(distSqr);
+					DamageInfo burst;
+					burst.in.m_damageType = DAMAGE_EXPLOSION;
+					burst.in.m_deathType = DEATH_EXPLODED;
+					burst.in.m_sourceID = firer->getID();
+					burst.in.m_sourcePlayerMask = firer->getControllingPlayer() != nullptr ? firer->getControllingPlayer()->getPlayerMask() : 0;
+					burst.in.m_amount = (man == primaryVictim || d <= kLethal) ? HUGE_DAMAGE_AMOUNT : 40.0f + 140.0f * (1.0f - (d - kLethal) / (kReach - kLethal));
+					man->attemptDamage(&burst);
+					if (man->isEffectivelyDead()) ++killed; else ++hurt;
+				}
+				if (s_trace && killed + hurt > 0)
+					fprintf(stderr, "[WORLD] shell burst: %s's %s at %.0f,%.0f - %d men killed, %d hurt%s\n", firer->getTemplate()->getName().str(),
+						getName().str(), at.x, at.y, killed, hurt, played ? " (played unit)" : "");
+			}
 		}
 	}
 	else
@@ -1892,6 +1957,12 @@ void WeaponStore::postProcessLoad()
 	if (weapon->m_projectileName.isNone())
 		weapon->m_projectileName.clear();
 
+	// GeneralsX @bugfix ZeroHourEarth 28/11/2026: a weapon a map.ini made had no projectile - its ProjectileObject is
+	// resolved by postProcessLoad, which runs for the startup INI only (World Exploration's dozer nuke fired nothing).
+	// The map's own objects above it in the file are known by now.
+	if (ini->getLoadType() == INI_LOAD_CREATE_OVERRIDES && weapon->m_projectileName.isNotEmpty() && TheThingFactory != nullptr)
+		weapon->m_projectileTmpl = TheThingFactory->findTemplate(weapon->m_projectileName);
+
 #if defined(RTS_DEBUG)
 	if (!weapon->getFireSound().getEventName().isEmpty() && weapon->getFireSound().getEventName().compareNoCase("NoSound") != 0)
 	{
@@ -2015,6 +2086,8 @@ void Weapon::computeBonus(const Object *source, WeaponBonusConditionFlags extraB
 			bonus.setField( WeaponBonus::RATE_OF_FIRE, 1.25f );
 	}
 #endif
+
+	if (g_gxWeaponLevelBonus) g_gxWeaponLevelBonus( source, m_template, bonus );	// GeneralsX @feature ZeroHourEarth (the levels)
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2045,10 +2118,10 @@ Int Weapon::getClipReloadTime(const Object *source) const
 //-------------------------------------------------------------------------------------------------
 void Weapon::setClipPercentFull(Real percent, Bool allowReduction)
 {
-	if (m_template->getClipSize() == 0)
+	if (getClipSize() == 0)
 		return;
 
-	Int ammo = REAL_TO_INT_FLOOR(m_template->getClipSize() * percent);
+	Int ammo = REAL_TO_INT_FLOOR(getClipSize() * percent);
 	if (ammo > m_ammoInClip || (allowReduction && ammo < m_ammoInClip))
 	{
 		m_ammoInClip = ammo;
@@ -2078,12 +2151,13 @@ void Weapon::rebuildScatterTargets()
 void Weapon::reloadWithBonus(const Object *sourceObj, const WeaponBonus& bonus, Bool loadInstantly)
 {
 	sourceObj->gxWakeWeaponStatusHelper();	// GeneralsX (perf61 R2): the clip and the wait move (gxIsStatusSettled)
-	if (m_template->getClipSize() > 0
-			&& m_ammoInClip == m_template->getClipSize()
+	m_gxClipExtra = g_gxWeaponClipExtra ? g_gxWeaponClipExtra( sourceObj, m_template ) : 0;	// GeneralsX @feature ZeroHourEarth (the levels)
+	if (getClipSize() > 0
+			&& m_ammoInClip == getClipSize()
 			&& !sourceObj->isReloadTimeShared())
 		return;	// don't restart our reload delay.
 
-	m_ammoInClip = m_template->getClipSize();
+	m_ammoInClip = getClipSize();
 	if (m_ammoInClip <= 0)
 		m_ammoInClip = 0x7fffffff;	// 0 == unlimited (or effectively so)
 
@@ -2916,6 +2990,18 @@ Bool Weapon::fireWeapon(const Object *source, const Coord3D* pos, ObjectID* proj
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 28/11/2026: the unit view's shots past the weapon's range
+Bool Weapon::gxFireWeaponNoRange(const Object *source, Object *target, ObjectID *projectileID)
+{
+	return privateFireWeapon( source, target, nullptr, false, true, 0, projectileID, TRUE );
+}
+
+Bool Weapon::gxFireWeaponNoRange(const Object *source, const Coord3D *pos, ObjectID *projectileID)
+{
+	return privateFireWeapon( source, nullptr, pos, false, true, 0, projectileID, TRUE );
+}
+
+//-------------------------------------------------------------------------------------------------
 void Weapon::fireProjectileDetonationWeapon(const Object *source, Object *target, WeaponBonusConditionFlags extraBonusFlags, Bool inflictDamage )
 {
 	//CRCDEBUG_LOG(("Weapon::fireProjectileDetonationWeapon() for %sat %s", DescribeObject(source).str(), DescribeObject(target).str()));
@@ -3045,7 +3131,7 @@ Int Weapon::getPreAttackDelay( const Object *source, const Object *victim ) cons
 	WeaponPrefireType type = m_template->getPrefireType();
 	if( type == PREFIRE_PER_CLIP )
 	{
-		if( m_template->getClipSize() > 0  &&  m_ammoInClip < m_template->getClipSize() )
+		if( getClipSize() > 0  &&  m_ammoInClip < getClipSize() )
 			return 0;// I only delay once a clip, and this is not the first shot
 	}
 	else if( type == PREFIRE_PER_ATTACK )

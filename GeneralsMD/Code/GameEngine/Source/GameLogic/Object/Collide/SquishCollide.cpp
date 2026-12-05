@@ -41,6 +41,7 @@
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/PartitionManager.h"
 
+Bool (*g_gxNoSquishBy)( const Object *crusher ) = nullptr;	// ZeroHourEarth: SquishCollide.h
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
@@ -89,7 +90,8 @@ void SquishCollide::onCollide( Object *other, const Coord3D *loc, const Coord3D 
 	}
 
 	// order matters: we want to know if IT considers ME to be an ally (a reversal of the usual situation)
-	if( other->getCrusherLevel() > 0 && other->getRelationship(getObject()) != ALLIES)
+	if( other->getCrusherLevel() > 0 && other->getRelationship(getObject()) != ALLIES
+		&& ( g_gxNoSquishBy == nullptr || !g_gxNoSquishBy( other ) ) )	// ZeroHourEarth: World Exploration's traffic
 	{
 		PhysicsBehavior *otherPhysics = other->getPhysics();
 		if (otherPhysics == nullptr)

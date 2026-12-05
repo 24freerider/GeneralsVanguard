@@ -120,6 +120,8 @@ public:
 
 	AudioType m_soundType;	// This should be either Music, Streaming or SoundEffect
 
+	mutable Int m_gxBattleKind = -1;	///< GeneralsX @feature ZeroHourEarth: AudioManager::gxBattleKind's answer (-1: not asked yet)
+
 
   // DynamicAudioEventInfo interfacing functions
   virtual Bool isLevelSpecific() const { return false; } ///< If true, this sound is only defined on the current level and can be deleted when that level ends

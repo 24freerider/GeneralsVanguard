@@ -175,7 +175,9 @@ Bool SoundManager::canPlayNow( AudioEventRTS *event )
 		if (pos)
 		{
 			distance.sub(*pos);
-			if (distance.length() >= event->getAudioEventInfo()->m_maxDistance)
+			// (GeneralsX @feature ZeroHourEarth: the open world's reach - GameAudio.h gxFarthest)
+			const Real gxFar = TheAudio->gxFarthest(event->getAudioEventInfo());
+			if (distance.length() >= (gxFar > 0.0f ? gxFar : event->getAudioEventInfo()->m_maxDistance))
 			{
 #ifdef INTENSIVE_AUDIO_DEBUG
 				DEBUG_LOG(("- culled due to distance (%.2f).", distance.length()));

@@ -42,6 +42,8 @@
 
 // USER INCLUDES //////////////////////////////////////////////////////////////////////////////////
 #include "Lib/BaseType.h"
+#include "W3DDevice/GameClient/GXHorizon.h"	// GeneralsX @feature ZeroHourEarth: the far land after the scene
+#include "W3DDevice/GameClient/GXConquest.h"	// GeneralsX @feature ZeroHourEarth: no scene under the district map
 
 #include "Common/BuildAssistant.h"
 #include "Common/FramePacer.h"
@@ -671,12 +673,77 @@ Bool W3DView::movePivotToGround()
 	return false;
 }
 
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed world's edge where the next chunks have not come yet.
+void W3DView::setStreamLimit( const Region2D *limit )
+{
+	if (limit == nullptr)
+	{
+		m_gxLimitOn = FALSE;
+		m_gxLimitPrevValid = FALSE;
+		return;
+	}
+	m_gxLimit = *limit;
+	m_gxLimitOn = TRUE;
+}
+
+/** Moving out toward a limit, the look-at point keeps less and less of each step over the last kSoft units (down to
+a crawl), then stops at the limit; moving back in is never slowed. */
+void W3DView::applyStreamLimit()
+{
+	if (!m_gxLimitOn)
+	{
+		m_gxLimitPrevValid = FALSE;
+		return;
+	}
+	const Real kSoft = 320.0f;		// half a chunk
+	const Real kCrawl = 0.08f;
+	Coord2D pos = getPosition2D();
+	const Coord2D before = pos;
+	if (m_gxLimitPrevValid)
+	{
+		const Coord2D prev = m_gxLimitPrev;
+		Real *p[2] = { &pos.x, &pos.y };
+		const Real q[2] = { prev.x, prev.y };
+		const Real lo[2] = { m_gxLimit.lo.x, m_gxLimit.lo.y };
+		const Real hi[2] = { m_gxLimit.hi.x, m_gxLimit.hi.y };
+		for (Int a = 0; a < 2; ++a)
+		{
+			const Real step = *p[a] - q[a];
+			Real room = 0.0f;
+			if (step > 0.0f) room = hi[a] - q[a];
+			else if (step < 0.0f) room = q[a] - lo[a];
+			else continue;
+			if (room >= kSoft) continue;
+			Real keep = room / kSoft;
+			if (keep < kCrawl) keep = kCrawl;
+			*p[a] = q[a] + step * keep;
+		}
+	}
+	if (pos.x > m_gxLimit.hi.x) pos.x = m_gxLimit.hi.x;
+	if (pos.x < m_gxLimit.lo.x) pos.x = m_gxLimit.lo.x;
+	if (pos.y > m_gxLimit.hi.y) pos.y = m_gxLimit.hi.y;
+	if (pos.y < m_gxLimit.lo.y) pos.y = m_gxLimit.lo.y;
+	if (pos.x != before.x || pos.y != before.y)
+	{
+		setPosition2D(pos);
+		m_recalcCamera = true;
+	}
+	m_gxLimitPrev = pos;
+	m_gxLimitPrevValid = TRUE;
+}
+
 void W3DView::updateCameraAreaConstraints()
 {
 #if defined(RTS_DEBUG)
 	if (!TheGlobalData->m_useCameraConstraints)
 		return;
 #endif
+	if (m_gxNoAreaConstraints)		// GeneralsX @feature ZeroHourEarth: the streamed window moves instead
+	{
+		applyStreamLimit();
+		return;
+	}
 
 	if (!m_cameraAreaConstraintsValid)
 	{
@@ -1493,10 +1560,15 @@ static void drawAudioRadii( const Drawable * drawable )
 //-------------------------------------------------------------------------------------------------
 /** An opportunity to draw something after all drawables have been drawn once */
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @bugfix ZeroHourEarth 6/12/2026 (the owner, from space: "Building: 0%", "Lv2" over the globe): the units'
+// icons (health, construction percent, levels, captions) near only: not in the far view or the orbit (they hung in
+// space), and not from the RTS camera over kIconsMaxHeight (the owner: "near").
+static Bool s_gxIconsHidden = FALSE;
+
 static void drawablePostDraw( Drawable *draw, void *userData )
 {
 	Real FXPitch = TheTacticalView->getFXPitch();
-	if (draw->isDrawableEffectivelyHidden() || FXPitch < 0.0f)
+	if (s_gxIconsHidden || draw->isDrawableEffectivelyHidden() || FXPitch < 0.0f)
 		return;
 
 	Object* obj = draw->getObject();
@@ -2120,7 +2192,12 @@ void W3DView::update()
 					m_snapImmediate = FALSE;
 
 				m_pos.z = objpos.z;
-				didScriptedMovement = true;
+				// GeneralsX @bugfix ZeroHourEarth 14/11/2026: a lock counted as scripted movement, which makes the view
+				// take its current height as the wanted one every frame - a wheel zoom on a locked unit (World
+				// Exploration's Humvee) was undone at once. Only a script's camera does that now; a lock the player has
+				// (user controlled, no scripted camera) settles to the height the wheel asks for, as a free view does.
+				if (!m_isUserControlled || isDoingScriptedCamera())
+					didScriptedMovement = true;
 				m_recalcCamera = true;
 			}
 		}
@@ -2206,7 +2283,7 @@ void W3DView::update()
 		// if not scrolling, settle toward desired height above ground
 		const Bool adjustZoomWhenNotScrolling = !isScrolling && !didScriptedMovement;
 
-		if (adjustZoomWhenScrolling || adjustZoomWhenNotScrolling)
+		if ((adjustZoomWhenScrolling || adjustZoomWhenNotScrolling) && !m_gxFreeCamera)	// GeneralsX: a free camera stays put
 		{
 			// TheSuperHackers @info The camera zoom has two modes:
 			// 1. Zoom by scaling the distance of the camera origin to the look-at target.
@@ -2303,6 +2380,28 @@ void W3DView::update()
 				TheGameLogic ? (unsigned)TheGameLogic->getFrame() : 0u, blended ? 1 : 0, (double)TheDisplay->getLogicPhase(), at.X, at.Y);
 		}
 	}
+	// GeneralsX @feature ZeroHourEarth 27/11/2026: the unit camera (View.h gxCameraEye) - every draw, over the camera built
+	// above; the RTS camera's own state is untouched, and once the eye is let go it is rebuilt from it (and its view plane)
+	{
+		static Bool s_eyeOn = FALSE;
+		static Real s_rtsFov = 0.0f;
+		Coord3D eye, dir;
+		Real fov = 0.0f;
+		if (this == TheTacticalView && gxCameraEye != nullptr && gxCameraEye(&eye, &dir, &fov)) {
+			if (!s_eyeOn) {
+				s_rtsFov = m_3DCamera->Get_Horizontal_FOV();
+				s_eyeOn = TRUE;
+			}
+			if (fov > 0.01f && fabsf(fov - m_3DCamera->Get_Horizontal_FOV()) > 1.0e-4f) m_3DCamera->Set_View_Plane(fov, -1);
+			Matrix3D eyeTransform;
+			eyeTransform.Look_At_Dir(Vector3(eye.x, eye.y, eye.z), Vector3(dir.x, dir.y, dir.z), 0.0f);
+			setCameraTransform(eyeTransform);
+		} else if (s_eyeOn && this == TheTacticalView) {
+			s_eyeOn = FALSE;
+			if (s_rtsFov > 0.01f) m_3DCamera->Set_View_Plane(s_rtsFov, -1);
+			updateCameraTransform();
+		}
+	}
 	// only when the drawn look-at moved: the blur keeps the last movement while the camera stands, as it always did, and an
 	// END_PAN normalises it (a zero vector there drew NaNs)
 	// the first draw of a game starts the history where the camera is, not at the last game's position, and so does
@@ -2354,14 +2453,35 @@ void W3DView::getAxisAlignedViewRegion(Region3D &axisAlignedRegion)
 	//  1-------2
 	//   \     /
 	//    4---3
-	Coord3D box[ 4 ];
-	if( getScreenCornerWorldPointsAtZ( &box[ 0 ], &box[ 1 ], &box[ 2 ], &box[ 3 ], 0.0f ) == PlaneClass::INSIDE_SEGMENT )
+	// ZeroHourEarth @bugfix 20/11/2026: the corners were projected onto z = 0, which is the ground on a retail map. World
+	// Exploration's ground stands thousands of units up (Poltar ~4,000), and z = 0 lies so far below it that the box slid
+	// past the screen: a dozer in the middle of the screen was outside it, so it got no client update (no animation, no
+	// turret turn) and no post-draw (no health bar, no construction percent). The corners are projected onto three planes:
+	// the ground under the look-at, kGxRegionSpan below it (lower ground, toward the far edge) and up to kGxRegionSpan
+	// above it but under the camera (hills, aircraft, toward the near edge; a plane above the camera is never hit). The
+	// box holds them all. On a retail map (ground near 0) the box is about as before.
+	Coord3D box[ 12 ];
+	Int numCorners = 0;
+	{
+		constexpr Real kGxRegionSpan = 800.0f;
+		const Real groundZ = TheTerrainLogic->getGroundHeight( m_pos.x, m_pos.y );
+		const Real cameraAbove = m_3DCamera != nullptr ? m_3DCamera->Get_Position().Z - groundZ : kGxRegionSpan;
+		const Real up = cameraAbove * 0.8f < kGxRegionSpan ? cameraAbove * 0.8f : kGxRegionSpan;
+		const Real planes[ 3 ] = { groundZ, groundZ - kGxRegionSpan, groundZ + (up > 0.0f ? up : 0.0f) };
+		for( Int i = 0; i < 3; ++i )
+		{
+			if( getScreenCornerWorldPointsAtZ( &box[ numCorners ], &box[ numCorners + 1 ], &box[ numCorners + 2 ],
+					&box[ numCorners + 3 ], planes[ i ] ) == PlaneClass::INSIDE_SEGMENT )
+				numCorners += 4;
+		}
+	}
+	if( numCorners > 0 )
 	{
 		//
 		// take those 4 corners projected into the world and create an axis aligned bounding
 		// box, we will use this box to iterate the drawables in 3D space
 		//
-		axisAlignedRegion.setXYFromPoints(box, ARRAY_SIZE(box));
+		axisAlignedRegion.setXYFromPoints(box, numCorners);
 	}
 	else
 	{
@@ -2522,7 +2642,10 @@ void W3DView::draw()
 	{
 		// Most likely will redirect rendering to a texture.
 		preRenderResult=W3DShaderManager::filterPreRender(m_viewFilter, skipRender, customScenePassMode);
-		if (!skipRender && getCameraLock())
+		// GeneralsX @bugfix ZeroHourEarth 14/11/2026: the locked unit is kept out of a real effect's pass (a motion blur)
+		// and drawn sharp after it - not under the default view, which is on all the time: hiding it every frame
+		// deselected it (Drawable::updateHiddenStatus), dropped its health bar and made it unclickable.
+		if (!skipRender && getCameraLock() && m_viewFilter != FT_VIEW_DEFAULT)
 		{
 			Object* cameraLockObj = TheGameLogic->findObjectByID(getCameraLock());
 			if (cameraLockObj)
@@ -2531,6 +2654,23 @@ void W3DView::draw()
 				drawable->setDrawableHidden(true);
 			}
 		}
+	}
+
+	// GeneralsX @feature ZeroHourEarth 25/11/2026: the conquest's district map fully up and opaque over the tactical
+	// view: its 3D scene is not drawn (none of it would show; at the map's height it is the dearest part of the frame)
+	if (!skipRender && this == TheTacticalView && GXConquest::mapCoversScreen())
+		skipRender = true;
+	// GeneralsX @perf ZeroHourEarth 27/11/2026: THE FAR VIEW - World Exploration's camera high above the ground: the
+	// window's detail (a 6.4 km window: 1681 chunks of terrain, 32,000 trees, 4,000 buildings - 10 fps at 13,000) is not
+	// drawn; the far land is, over the window too (GXHorizon::farViewWanted)
+	// (between, the scene and the far land over it - more of it the higher: a fade, not a switch)
+	Real gxFarView = 0.0f;
+	if (!skipRender && this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+		gxFarView = GXHorizon::farViewAmount(getHeightAboveGround());
+	if (gxFarView >= 1.0f)
+	{
+		skipRender = true;
+		GXHorizon::drawFarView(*m_3DCamera);		// the far land, the cloud deck over it (ZeroHourEarth 27/11/2026), in the haze
 	}
 
 	if (!skipRender)
@@ -2555,7 +2695,24 @@ void W3DView::draw()
 			GxShadowMapArmedCamera = m_3DCamera;
 			GxShadowMapArmedScene = W3DDisplay::m_3DScene;
 		}
+		// GeneralsX @feature ZeroHourEarth: World Exploration's far land, where the scene drew nothing (GXHorizon.h) - and
+		// the clouds' shadows on the window (27/11/2026): drawn by the scene before its translucent things (28/11/2026:
+		// smoke over the far land), here after it only if its pass did not get there
+		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+			GXHorizon::armFarLand(m_3DCamera);
+		GXHorizon::setParticlesLate(gxFarView > 0.0f);
 		W3DDisplay::m_3DScene->doRender( m_3DCamera );
+		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+			GXHorizon::drawArmedFarLand(nullptr);
+		if (gxFarView > 0.0f)
+		{
+			GXHorizon::drawFarViewOver(*m_3DCamera, gxFarView);
+			GXHorizon::drawParticles(*m_3DCamera);		// (left out of the scene: over the far land's overlay)
+		}
+		GXHorizon::setParticlesLate(FALSE);
+		// ZeroHourEarth 27/11/2026: the cloud deck, over the scene and the far land
+		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
+			GXHorizon::drawCloudsAfterScene(*m_3DCamera);
 		GxShadowMapArmedCamera = nullptr;	// never left armed past the pass (a scene that did not fire it starts no frame)
 		GxShadowMapArmedScene = nullptr;
 		if (gxShadowFrame)
@@ -2598,7 +2755,7 @@ void W3DView::draw()
 		Bool continueTheEffect = false;
 		if (preRenderResult)	//if prerender passed, do the post render.
 			continueTheEffect = W3DShaderManager::filterPostRender(m_viewFilter, m_viewFilterMode, deltaScroll,doExtraRender);
-		if (!skipRender && getCameraLock())
+		if (!skipRender && getCameraLock() && m_viewFilter != FT_VIEW_DEFAULT)	// as above: only a real effect hid it
 		{
 			Object* cameraLockObj = TheGameLogic->findObjectByID(getCameraLock());
 			if (cameraLockObj)
@@ -2794,6 +2951,12 @@ void W3DView::draw()
 	//
 	TheGameClient->resetRenderedObjectCount();
 
+	// (the owner: "near only") the RTS camera over ~375 m: none either (a played unit's camera: its own eye, not this)
+	static const Real kIconsMaxHeight = 1500.0f;
+	// (05/12/2026, the owner, flying a Raptor: "I don't need the levels, Building and the other units' info, nor their
+	// rocket pips") a played unit's view: none - its own weapons are on its HUD, bottom right (GXUnitView)
+	s_gxIconsHidden = GXHorizon::farViewLast() > 0.0f || GXHorizon::orbitHeight() > 0.0f || gxCameraEye != nullptr ||
+		getHeightAboveGround() > kIconsMaxHeight;
 	TheDisplay->beginBatch();
 	// GeneralsX: Upstream TheSuperHackers PR #2044 (open) attacks the same
 	// double walk with a retained list fed from GameLogic; this is a client-only subset. If no drawable
@@ -2840,6 +3003,53 @@ void W3DView::draw()
 		TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawablePostDraw, this );
 	}
 	TheDisplay->endBatch();
+
+	// ZeroHourEarth @debug 20/11/2026: [UIGATE] with ZHE_UITRACE=1, once a second: for each of the local player's selected,
+	// moused-over or under-construction objects, every gate the post-draw (drawablePostDraw / Drawable::drawIconUI) passes
+	// through before a health bar or a construction percent is drawn. Only the player's own objects.
+	{
+		static const Bool s_uiTrace = getenv("ZHE_UITRACE") != nullptr && atoi(getenv("ZHE_UITRACE")) != 0;
+		static UnsignedInt s_lastFrame = 0xffffffffu;
+		const UnsignedInt f = TheGameLogic != nullptr ? TheGameLogic->getFrame() : 0;
+		if (s_uiTrace && f % 30 == 0 && f != s_lastFrame && ThePlayerList != nullptr)
+		{
+			s_lastFrame = f;
+			const DrawableID over = TheInGameUI != nullptr ? TheInGameUI->getMousedOverDrawableID() : INVALID_DRAWABLE_ID;
+			const Int localIndex = rts::getObservedOrLocalPlayerIndex_Safe();
+			Int logged = 0;
+			for (Drawable *d = TheGameClient->getDrawableList(); d != nullptr && logged < 12; d = d->getNextDrawable())
+			{
+				Object *o = d->getObject();
+				if (o == nullptr || o->getControllingPlayer() != ThePlayerList->getLocalPlayer())
+					continue;
+				const Bool building = o->getStatusBits().test(OBJECT_STATUS_UNDER_CONSTRUCTION);
+				if (!d->isSelected() && d->getID() != over && !building)
+					continue;
+				++logged;
+				const Coord3D *p = d->getPosition();
+				const Bool inRegion = p->x >= axisAlignedRegion.lo.x && p->x <= axisAlignedRegion.hi.x && p->y >= axisAlignedRegion.lo.y
+					&& p->y <= axisAlignedRegion.hi.y && p->z >= axisAlignedRegion.lo.z && p->z <= axisAlignedRegion.hi.z;
+				Coord3D hb;
+				o->getHealthBoxPosition(hb);
+				ICoord2D sc = { -1, -1 };
+				const Bool onScreen = worldToScreen(&hb, &sc) != 0;
+				Real hbH = 0.0f, hbW = 0.0f;
+				const Bool hasBox = o->getHealthBoxDimensions(hbH, hbW);
+				BodyModuleInterface *body = o->getBodyModule();
+				fprintf(stderr, "[UIGATE] f=%u id=%u %s pos %.0f,%.0f,%.0f inRegion %d (region %.0f..%.0f x %.0f..%.0f) hidden %d fxPitch %.2f "
+					"shroud %d iconUI %d fade %d showHealth %d selected %d over %d screen %d (%d,%d) box %d %.0fx%.0f "
+					"health %.0f/%.0f building %d %.0f%% sold %d dead %d ignoredInGui %d\n",
+					f, (unsigned)d->getID(), o->getTemplate()->getName().str(), p->x, p->y, p->z, (int)inRegion,
+					axisAlignedRegion.lo.x, axisAlignedRegion.hi.x, axisAlignedRegion.lo.y, axisAlignedRegion.hi.y,
+					(int)d->isDrawableEffectivelyHidden(), getFXPitch(), (int)o->getShroudedStatus(localIndex),
+					(int)TheGameLogic->getDrawIconUI(), (int)TheScriptEngine->getFade(), (int)TheGlobalData->m_showObjectHealth,
+					(int)d->isSelected(), (int)(d->getID() == over), (int)onScreen, sc.x, sc.y, (int)hasBox, hbW, hbH,
+					body != nullptr ? body->getHealth() : -1.0f, body != nullptr ? body->getMaxHealth() : -1.0f,
+					(int)building, o->getConstructionPercent(), (int)o->getStatusBits().test(OBJECT_STATUS_SOLD),
+					(int)o->isEffectivelyDead(), (int)o->isKindOf(KINDOF_IGNORED_IN_GUI));
+			}
+		}
+	}
 
 	TheGameClient->flushTextBearingDrawables();
 
@@ -4627,6 +4837,20 @@ bool W3DView::getDesiredTerrainDrawSize(ICoord2D &dimensions) const
 		const Int tilesH = static_cast<Int>(ceilf((dimensions.y - 1) * heightRatio / (Real)tileLen));
 		dimensions.x = 1 + tilesW * tileLen;
 		dimensions.y = 1 + tilesH * tileLen;
+	}
+
+	// GeneralsX @fix ZeroHourEarth 05/12/2026 (the owner: black ground at the window's edge, trees and roads on it): the
+	// draw square is centred ahead of the look's pivot (updateCenter), so from high up with a flat look the ground under
+	// the eye fell out of it - on a 41..51 chunk window the 5400 ceiling's square (~2250 cells) is smaller than the map.
+	// World Exploration's map is the window itself: drawn whole (the tiles are frustum-culled; at the ceiling it was most
+	// of it anyway). Not via m_drawEntireTerrain: that also sets a 100,000 far plane and the water's sky reflection.
+	if (m_isUserControlled && GXHorizon::isActive())
+	{
+		if (const WorldHeightMap *heightMap = TheTerrainRenderObject != nullptr ? TheTerrainRenderObject->getMap() : nullptr)
+		{
+			dimensions.x = heightMap->getXExtent();
+			dimensions.y = heightMap->getYExtent();
+		}
 	}
 
 	return true;

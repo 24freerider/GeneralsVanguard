@@ -4380,8 +4380,18 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 
 			// translate from screen coordinates to terrain coords
 			Coord3D pos;
+			static const Bool s_gxClickTrace = getenv("ZHE_CLICKTRACE") != nullptr;
 			if( !TheTacticalView->screenToTerrain( &msg->getArgument( 0 )->pixel, &pos ) )
+			{
+				if (s_gxClickTrace) { fprintf(stderr, "[GXCLICK] left click %d,%d: no terrain under it\n", msg->getArgument( 0 )->pixel.x, msg->getArgument( 0 )->pixel.y); fflush(stderr); }
 				break;
+			}
+			if (s_gxClickTrace) {
+				fprintf(stderr, "[GXCLICK] left click %d,%d -> %.0f,%.0f,%.0f alt=%d region %dx%d controllable=%d\n", msg->getArgument( 0 )->pixel.x,
+					msg->getArgument( 0 )->pixel.y, pos.x, pos.y, pos.z, (int)TheGlobalData->m_useAlternateMouse,
+					msg->getArgument(0)->pixelRegion.width(), msg->getArgument(0)->pixelRegion.height(), (int)TheInGameUI->areSelectedObjectsControllable());
+				fflush(stderr);
+			}
 			s_gxPickClickPixel = msg->getArgument( 0 )->pixel;	// GeneralsX: [GXPICK]
 			s_gxPickClickValid = TRUE;
 
@@ -4415,10 +4425,15 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 					draw = nullptr;
 				}
 
+				GameMessage::Type gxDone = GameMessage::MSG_INVALID;
 				if (TheInGameUI->isInForceAttackMode()) {
 					evaluateForceAttack( draw, &pos, DO_COMMAND );
 				} else {
-					evaluateContextCommand( draw, &pos, DO_COMMAND );
+					gxDone = evaluateContextCommand( draw, &pos, DO_COMMAND );
+				}
+				if (s_gxClickTrace) {
+					fprintf(stderr, "[GXCLICK]   picked %s, command %d\n", draw && draw->getObject() ? draw->getObject()->getTemplate()->getName().str() : "nothing", (int)gxDone);
+					fflush(stderr);
 				}
 
 				disp = DESTROY_MESSAGE;

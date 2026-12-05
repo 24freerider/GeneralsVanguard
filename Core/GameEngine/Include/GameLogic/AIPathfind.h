@@ -35,6 +35,9 @@
 #include "GameLogic/LocomotorSet.h"
 #include "GameLogic/GameLogic.h"
 
+#include <vector>
+#include <unordered_map>
+
 class Bridge;
 class Object;
 class Weapon;
@@ -53,7 +56,10 @@ class PF27Kernel;	// GeneralsX PF27, AI/PF27Kernel.inl
 #undef RETAIL_COMPATIBLE_PATHFINDING_ALLOCATION
 #endif
 
-  typedef UnsignedShort zoneStorageType;
+  // ZeroHourEarth 27/11/2026: 16 -> 32 bits (the cell keeps 24 of them, PathfindCell::m_zone). World Exploration's
+  // window of 6.4 / 8 km needs ~70,000 - 150,000 raw zones; 16 bits held 65,000 and merged the rest into one id.
+  // Every map under the old cap gets the same ids as before.
+  typedef UnsignedInt zoneStorageType;
 
 
 //----------------------------------------------------------------------------------------------------------
@@ -389,6 +395,8 @@ inline UnsignedShort gxPathCost16(UnsignedInt cost)
 #endif
 }
 
+enum { PATHFIND_ZONE_FIELD_MAX = (1 << 24) - 1 };	///< ZeroHourEarth: the largest zone a cell holds (m_zone : 24)
+
 class PathfindCell
 {
 	friend class PF27Kernel;	// GeneralsX PF27 trace: reads m_info
@@ -423,6 +431,19 @@ public:
 	Bool setTypeAsObstacle( Object *obstacle, Bool isFence, const ICoord2D &pos );				///< flag this cell as an obstacle, from the given one
 	Bool removeObstacle( Object *obstacle );				///< unflag this cell as an obstacle, from the given one
 	void setType( CellType type );	///< set the cell type
+	/// ZeroHourEarth 28/11/2026: reset() then setType(type) and setPinched(pinched), for the world shift's parallel rebuild -
+	/// FALSE (nothing done) when the cell holds an info (reset() must give it back to its pool, on the game thread). No line
+	/// memo note: the caller notes once for the whole map.
+	Bool gxResetToType( CellType type, Bool pinched );
+	/// ZeroHourEarth 4/12/2026: what the terrain and the footprints made of the cell (type, pinched, fence, transparent:
+	/// bits 0-3, 4, 5, 6) and its obstacle - the world shift carries them over to the cell the ground moved to
+	UnsignedByte gxObstacleBits() const { return (UnsignedByte)(m_type | (m_pinched << 4) | (m_obstacleIsFence << 5) | (m_obstacleIsTransparent << 6)); }
+	ObjectID gxObstacleRaw() const { return m_obstacleID; }
+	void gxRestoreObstacle( UnsignedByte bits, ObjectID id )
+	{
+		m_type = bits & 15; m_pinched = (bits >> 4) & 1; m_obstacleIsFence = (bits >> 5) & 1; m_obstacleIsTransparent = (bits >> 6) & 1;
+		m_obstacleID = id;
+	}
 	CellType getType() const { return (CellType)m_type; }				///< get the cell type
 	CellFlags getFlags() const { return (CellFlags)m_flags; }				///< get the cell type
 	Bool isAircraftGoal() const {return m_aircraftGoal != 0;}
@@ -553,7 +574,9 @@ private:
 	// GeneralsX: 14 -> 16 bits: labelling hands out ids up to maxZones (24,000, AIPathfind.cpp) and
 	// a 14-bit field silently cut 16,384..23,999 to other zones; a 32-start map measured 15,876 before any building.
 	// Identical for every id below 16,384 (every shipped map: max 10,453 measured). The cell grows by up to 2 bytes.
-	zoneStorageType m_zone : 16;              ///< Zone. Each zone is a set of adjacent terrain type.  If from & to in the same zone, you can successfully pathfind.  If not,
+	// ZeroHourEarth 27/11/2026: 16 -> 24 bits (PATHFIND_ZONE_FIELD_MAX). An UnsignedInt field now, so it shares the
+	// 32 bits of the three flags above: the cell does not grow.
+	zoneStorageType m_zone : 24;              ///< Zone. Each zone is a set of adjacent terrain type.  If from & to in the same zone, you can successfully pathfind.  If not,
 	                                          /// you still may be able to if you can cross multiple terrain types.
 	UnsignedShort m_aircraftGoal : 1;         ///< This is an aircraft goal cell.
 	UnsignedShort m_pinched : 1;              ///< This cell is surrounded by obstacle cells.
@@ -581,6 +604,9 @@ public:
 	void reset();
 	Bool init(Bridge *theBridge, PathfindLayerEnum layer);
 	void allocateCells(const IRegion2D *extent);
+	Int gxCellCount() const { return m_width * m_height; }
+	Bool gxHasCells() const { return m_layerCells != nullptr; }	///< GeneralsX: a streamed bridge's layer gets its cells late (gxAllocateLayers)
+	void gxCellRegion(IRegion2D &r) const { r.lo.x = m_xOrigin; r.lo.y = m_yOrigin; r.hi.x = m_xOrigin + m_width - 1; r.hi.y = m_yOrigin + m_height - 1; }	///< GeneralsX: the ground cells it covers
 	void allocateCellsForWallLayer(const IRegion2D *extent, ObjectID *wallPieces, Int numPieces);
 	void classifyCells();
 	void classifyWallCells(ObjectID *wallPieces, Int numPieces);
@@ -695,6 +721,8 @@ public:
 	void markZonesDirty() ; ///< Called when the zones need to be recalculated.
 	void updateZonesForModify( PathfindCell **map,  PathfindLayer layers[], const IRegion2D &structureBounds, const IRegion2D &globalBounds ) ; ///< Called to recalculate an area when a structure has been removed.
 	void calculateZones(	PathfindCell **map, PathfindLayer layers[], const IRegion2D &bounds);	///< Does zone calculations.
+	/// ZeroHourEarth: calculateZones' parallel first pass - a block's own flag, from the block's own job only
+	void gxSetBlockBridge(Int xBlock, Int yBlock, Bool bridge);
 	zoneStorageType getEffectiveZone(LocomotorSurfaceTypeMask acceptableSurfaces, Bool crusher, zoneStorageType zone) const;
 	zoneStorageType getEffectiveTerrainZone(zoneStorageType zone) const;
 
@@ -728,7 +756,7 @@ private:
 	Bool					*m_passableBlocks;
 	ICoord2D			m_zoneBlockExtent;				///< Zone block extents. Not the same scale as the pathfind extents.
 
-	UnsignedShort m_maxZone;								///< Max zone used.
+	zoneStorageType m_maxZone;							///< Max zone used. (ZeroHourEarth: 32 bits, with the zones)
 	UnsignedInt		m_nextFrameToCalculateZones;		///< When should I recalculate, next?.
 	// GeneralsX: UnsignedShort -> UnsignedInt: allocateZones doubles it past m_maxZone,
 	// and with the 65,000-zone cap a short wrapped 32,768 * 2 to 0 and the doubling loop never ended.
@@ -833,6 +861,29 @@ public:
 #endif
 	void processPathfindQueue(); ///< Process some or all of the queued pathfinds.
 	void forceMapRecalculation();	///< Force pathfind map recomputation. If region is given, only that area is recomputed
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration moved the ground and every object by a chunk:
+	/// forget what each cell was (obstacles and unit positions included), classify the terrain again and put every
+	/// object's footprint back where the object is now.
+	void rebuildAfterWorldShift();
+	/// GeneralsX @perf ZeroHourEarth 4/12/2026 Only the set of bridges changed (GXWorldStream::rebuildBridges): the ground's
+	/// links to the old layers go, the new layers get their cells and are classified, the zones are worked out again -
+	/// no cell reset, no footprint (those are what made the whole rebuild 30-45 ms in a city).
+	void gxRebuildBridgeLayers();
+	void gxAllocateLayers();	///< bridges added since the map was made (streamSetBridges) get their layer's cells
+	/// The terrain classes of the cells (water / cliff / pinched) are cached; a shift moves the cache with the ground
+	/// (new cell i = old cell i + dx) and only the cells that came in, plus a margin, are classified again.
+	void shiftTerrainCache( Int dxCells, Int dyCells );
+	void invalidateTerrainCache( const IRegion2D *cells );	///< nullptr: all of it (a new map, a late chunk anywhere)
+	/// GeneralsX @feature ZeroHourEarth 4/12/2026 THE FRONTLINE's battlefield inside the real world drawn round it: every
+	/// ground cell outside `area` (world units) is impassable (as the map's own edge: the aircraft only); nullptr: none
+	static void gxSetPlayArea( const Region2D *area );
+	/// GeneralsX @feature ZeroHourEarth 20/11/2026 One streamed chunk was written into the ground in place (no shift):
+	/// its cells (and a margin) are classified again into the terrain cache and patched into the map where they hold
+	/// terrain only - a structure's, a bridge's or a wall's cells are theirs and are left alone - and the zones are
+	/// mended around them (a full zone pass follows within ZONE_UPDATE_FREQUENCY, as after a building is placed).
+	/// FALSE: there is no cache yet (before the first rebuildAfterWorldShift) - the caller rebuilds it all.
+	Bool gxUpdateTerrainRegion( const IRegion2D &cells );
+	void releaseBridgeLayer( PathfindLayerEnum layer );			///< the bridge on it was deleted: the layer is free again
 
 	/** Returns an aircraft path to the goal.  */
 	Path *getAircraftPath( const Object *obj, const Coord3D *to);
@@ -1065,6 +1116,33 @@ private:
 	PathfindCellList m_closedList;								///< Cells already explored
 
 	Bool m_isMapReady;														///< True if all cells of map have been classified
+	// GeneralsX @feature ZeroHourEarth: rebuildAfterWorldShift's terrain cache (see shiftTerrainCache)
+	std::vector<UnsignedByte> m_gxTerrain;				///< per cell: CellType (low 3 bits) | 8 = pinched; x-major like m_map
+	Int m_gxTerrainW = 0, m_gxTerrainH = 0;
+	std::vector<IRegion2D> m_gxTerrainDirty;			///< cells to classify again; a region of lo > hi = everything
+	void gxClassifyTerrainRegion( const IRegion2D &cells );
+	Bool m_gxDeferZones = false;									///< rebuildAfterWorldShift: footprints skip the per-object zone mend (one full pass follows)
+	// GeneralsX @perf ZeroHourEarth 4/12/2026: the shift's rebuild carries each cell's obstacles over to where the ground
+	// moved and puts back only the footprints near what changed (the strip that came in, new terrain, a building that
+	// went, came or moved) - see rebuildAfterWorldShift. Every footprint is remembered where it was put, in cells and
+	// world units counted from where the window was at the start (m_gxShiftX/Y: the cells the window moved since).
+	struct GXFoot { double x, y; Real angle; IRegion2D cells; UnsignedByte kind; Bool rubble; UnsignedInt seen; };
+	std::unordered_map<ObjectID, GXFoot> m_gxFoot;
+	Int m_gxShiftX = 0, m_gxShiftY = 0;						///< cells the window moved since the map started
+	Int m_gxPendX = 0, m_gxPendY = 0;							///< cells it moved since the last rebuild (the map's cells have not)
+	Bool m_gxPendBroken = false;									///< something the carried-over cells cannot follow: the next rebuild is whole
+	std::vector<IRegion2D> m_gxFreshOld;					///< cells written since a shift, before the rebuild: in the old cells' places
+	std::vector<IRegion2D> m_gxFreshNew;					///< cells to do again, in the new places
+	IRegion2D m_gxLastFoot;												///< the cells the last internal_classifyObjectFootprint / classifyFence touched
+	UnsignedInt m_gxFootEpoch = 0;
+	std::vector<UnsignedByte> m_gxSnapBits;				///< the rebuild's carried-over cells (gxObstacleBits; 0xFF: none)
+	std::vector<ObjectID> m_gxSnapId;
+	std::vector<UnsignedByte> m_gxFresh;					///< per cell: 1 = done again, not carried over
+	UnsignedByte gxFootprintKind( Object *obj );					///< 0 none, 1 fence, 2 footprint: what classifyObjectFootprint(obj, true) does
+	void gxNoteFootprint( Object *obj, Bool insert, Bool fence );
+	void gxResetCells( Bool restore );
+	Bool gxRebuildIncremental( std::vector<IRegion2D> &fresh, Int &footprints, Int &objects, double *partMs );
+	void gxClassifyAllLayers();
 	Bool m_isTunneling;														///< True if path started in an obstacle
 
 	Int m_frameToShowObstacles;										///< Time to redraw obstacles.  For debug output.

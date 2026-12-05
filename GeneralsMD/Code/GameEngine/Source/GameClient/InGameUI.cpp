@@ -7609,6 +7609,13 @@ void InGameUI::updateFloatingText()
 void InGameUI::drawFloatingText()
 {
 	FloatingTextData *ftd;
+	// ZeroHourEarth 03/12/2026 (the owner: "$20" floated over Europe seen from orbit): the money and the like only from
+	// close by - the eye within 250 m of the ground (GameAudio.h GXAudioAltitude: the open world's; elsewhere always)
+	{
+		const GXAudioAltitude *eye = TheAudio != nullptr ? TheAudio->gxAltitude() : nullptr;
+		if (eye != nullptr && eye->metres > 250.0f)
+			return;
+	}
 	// loop through and draw all the texts
 	for(FloatingTextListIt it = m_floatingTextList.begin(); it != m_floatingTextList.end(); ++it)
 	{

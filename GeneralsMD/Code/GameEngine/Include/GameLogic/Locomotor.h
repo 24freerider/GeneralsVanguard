@@ -311,6 +311,10 @@ public:
 		DEBUG_ASSERTCRASH(!(speed <= 0.0f && m_template->m_appearance == LOCO_THRUST), ("THRUST locos may not have zero speeds!"));
 		m_maxSpeed = speed;
 	}
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026 World Exploration's unit view (Shift + wheel on an aircraft): its
+	/// speed and acceleration times this (1: the INI's). Single player only - not saved, not in the CRC.
+	void setGxSpeedScale(Real scale) { m_gxSpeedScale = scale > 0.0f ? scale : 1.0f; }
+	Real getGxSpeedScale() const { return m_gxSpeedScale; }
 	void setMaxAcceleration(Real accel) { m_maxAccel = accel; }
 	void setMaxBraking(Real braking) { m_maxBraking = braking; }
 	void setMaxTurnRate(Real turn) { m_maxTurnRate = turn; }
@@ -450,6 +454,7 @@ private:
 	Real				m_maxBraking;
 	Real				m_maxTurnRate;
 	Real				m_closeEnoughDist;
+	Real				m_gxSpeedScale = 1.0f;	///< GeneralsX @feature ZeroHourEarth 28/11/2026: see setGxSpeedScale (not saved)
 #ifdef CIRCLE_FOR_LANDING
 	Real				m_circleThresh;
 #endif

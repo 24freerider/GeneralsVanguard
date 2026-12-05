@@ -1446,7 +1446,7 @@ StateReturnType AIIdleState::update()
 		AIUpdateInterface *ai = obj->getAI();
 
 		// do repulsor logic
-		if (obj->isKindOf(KINDOF_CAN_BE_REPULSED) && ai->isIdle())
+		if (obj->isKindOf(KINDOF_CAN_BE_REPULSED) && ai->isIdle() && obj->getID() != g_gxPlayedUnit)
 		{
 			Object* enemy = TheAI->findClosestRepulsor(obj, obj->getVisionRange());
 			if (enemy)

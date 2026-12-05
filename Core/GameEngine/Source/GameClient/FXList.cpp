@@ -58,6 +58,7 @@
 
 
 FXListStore *TheFXListStore = nullptr;					///< the FXList store definition
+Real g_gxFXScale = 1.0f;												///< ZeroHourEarth: see FXList.h
 
 //-------------------------------------------------------------------------------------------------
 static void adjustVector(Coord3D *vec, const Matrix3D* mtx)
@@ -595,6 +596,8 @@ protected:
 	void reallyDoFX(const Coord3D *primary, const Matrix3D* mtx, const Object* thingToAttachTo, Real overrideRadius ) const
 	{
 		Coord3D offset = m_offset;
+		const Real gxScale = g_gxFXScale;		// ZeroHourEarth: 1 except round a scaled FX list (FXList.h)
+		offset.scale(gxScale);
 		if (mtx)
 		{
 			adjustVector(&offset, mtx);
@@ -610,8 +613,15 @@ protected:
 				if (sys)
 				{
 					Coord3D newPos;
-					Real radius = m_radius.getValue();
+					Real radius = m_radius.getValue() * gxScale;
 					Real angle = GameClientRandomValueReal( 0.0f, 2.0f * PI );
+					if (gxScale != 1.0f)
+					{
+						// ZeroHourEarth: a scaled effect - bigger particles flying out as much faster, so it spreads as much wider
+						const Coord3D vel = { gxScale, gxScale, gxScale };
+						sys->setSizeMultiplier(gxScale);
+						sys->setVelocityMultiplier(&vel);
+					}
 
 					newPos.x = primary->x + offset.x + radius * cos(angle);
 					newPos.y = primary->y + offset.y + radius * sin(angle);
@@ -626,7 +636,7 @@ protected:
 						newPos.z = TheTerrainLogic->getLayerHeight( newPos.x, newPos.y, layer );
 					}
 					else
-						newPos.z += m_height.getValue();
+						newPos.z += m_height.getValue() * gxScale;
 
 
 					if (m_orientToObject && mtx)

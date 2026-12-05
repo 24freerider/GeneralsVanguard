@@ -24,6 +24,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "WWLib/always.h"
 #include "WW3D2/rendobj.h"
 #include "WW3D2/w3d_file.h"
@@ -37,10 +39,18 @@
 #include "W3DDevice/GameClient/WorldHeightMap.h"
 
 #define MAX_ENABLED_DYNAMIC_LIGHTS 20
-typedef UnsignedByte HeightSampleType;	//type of data to store in heightmap
+typedef HeightSample HeightSampleType;	//type of data to store in heightmap
 class W3DTreeBuffer;
 class W3DBibBuffer;
 class W3DRoadBuffer;
+struct W3DRoadStreamSegment;
+/// GeneralsX @feature ZeroHourEarth: one streamed bridge (BaseHeightMapRenderObjClass::streamSetBridges)
+struct W3DStreamBridge
+{
+	Real x1, y1, z1, x2, y2, z2;		///< the deck's two ends, world units of the current window
+	const char *name;								///< Roads.ini bridge, e.g. EuropeanBridgeAsphalt
+	Real width;											///< world units, the real bridge's (0 = as the model is)
+};
 class W3DBridgeBuffer;
 class W3DWaypointBuffer;
 class W3DTerrainLogic;
@@ -124,6 +134,33 @@ public:
 	virtual void doPartialUpdate(const IRegion2D &partialRange, WorldHeightMap *htMap, RefRenderObjListIterator *pLightsIterator) = 0;
 	virtual void staticLightingChanged();
 	void terrainHeightChanged(Int x, Int y);	///< One cell was lowered (sim tick): joins a dirty rectangle.
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The height map was rewritten under us (the World Exploration
+	/// window scrolled, or a streamed chunk arrived): new height range, rebuild the drawn terrain next frame.
+	void streamTerrainChanged();
+	/// GeneralsX @feature ZeroHourEarth 20/11/2026 Only the cells [x0, x1] x [y0, y1] (map coordinates, clamped to the
+	/// map here) were rewritten - streamed chunks written in place: they join the dirty rectangles the next frame rebuilds
+	/// (flushTerrainHeightChanges, as a building's flattened foundation does) instead of the whole drawn terrain.
+	/// FALSE: every rectangle is taken - the caller rebuilds it all (streamTerrainChanged).
+	Bool streamTerrainRegionChanged(Int x0, Int y0, Int x1, Int y1);
+	void streamWaterChanged(const Int *boxes, Int count);	///< GeneralsX @feature ZeroHourEarth: the streamed water areas changed: the soft shore again
+	void streamWaterAdded(const Int *boxes, Int count);		///< GeneralsX @feature ZeroHourEarth: water areas added since: their shore only
+	/// ZeroHourEarth 21/11/2026 The World Exploration window shifted: the height map slid by (dX, dY) cells
+	/// (WorldHeightMap::streamScroll). TRUE: the drawn terrain slid with it without being rebuilt - the caller marks only the
+	/// cells that came in (streamTerrainRegionChanged). FALSE: it cannot here; the caller rebuilds it all (streamTerrainChanged).
+	virtual Bool streamShiftDrawn(Int dX, Int dY) { return FALSE; }
+#if RTS_ZEROHOUR
+	/// GeneralsX @feature ZeroHourEarth 13/11/2026 The streamed window's roads (W3DRoadBuffer::loadStreamRoads);
+	/// count < 0 = World Exploration ended, back to the map's own roads. Returns the road pieces now in the buffer.
+	Int streamSetRoads(const W3DRoadStreamSegment *segments, Int count);
+	/// 04/12/2026: the road worker's graph (W3DRoadBuffer::makeStreamGraph) taken in, and the road type ids it is made with
+	Int streamAdoptRoads(W3DRoadBuffer *graph);
+	void streamRoadTypeIds(std::vector<Int> &ids);
+	Bool streamPreloadRoads(W3DRoadBuffer *graph, double budgetMs);	///< its draw data a part at a time: TRUE when made
+	void streamTranslateRoads(Real dx, Real dy);	///< the window slid: move the drawn roads with it
+	/// The streamed window's bridges: every bridge of the map is replaced by these (deck end points, Roads.ini bridge
+	/// names). Each is a real game bridge - model, GenericBridge object and pathfinder layer. Returns how many stand.
+	Int streamSetBridges(const W3DStreamBridge *bridges, Int count);
+#endif
 	Bool hasTerrainHeightChanges() const { return m_numDirtyRegions > 0; }
 	Int flushTerrainHeightChanges(RefRenderObjListIterator *pLightsIterator);	///< Client frame: rebuild them; returns the cells rebuilt.
 	virtual void oversizeTerrain(Int tilesToOversize) = 0; ///< Oversize the visible terrain area.
@@ -137,7 +174,7 @@ public:
   }
 
 
-	UnsignedByte getClipHeight(Int x, Int y) const
+	HeightSample getClipHeight(Int x, Int y) const
 	{
 		Int xextent = m_map->getXExtent() - 1;
 		Int yextent = m_map->getYExtent() - 1;
@@ -180,11 +217,19 @@ public:
 	void doTextures(Bool flag) {m_disableTextures = !flag;};
 	/// Update the diffuse value from static light info for one vertex.
 	void doTheLight(VERTEX_FORMAT *vb, const Vector3*light, Vector3*normal, RefRenderObjListIterator *pLightsIterator, UnsignedByte alpha);
+	/// GeneralsX @feature ZeroHourEarth: a scene light as doTheLight reads it, copied out on the game thread
+	struct GXTerrainLight { Int type; Vector3 position; double midRange, range; Vector3 direction, diffuse, ambient; };
+	static void gatherTerrainLights(RefRenderObjListIterator *pLightsIterator, std::vector<GXTerrainLight> &out);
+	/// doTheLight over lights gathered into an array (safe on several threads at once)
+	void doTheLightArray(VERTEX_FORMAT *vb, const Vector3 *light, Vector3 *normal, const GXTerrainLight *lights, Int numLights, UnsignedByte alpha) const;
 	void addScorch(Vector3 location, Real radius, Scorches type);
 	void addStaticScorch(Vector3 location, Real radius, Scorches type);	///< a permanent scorch placed by the map
 	void addTree(DrawableID id, Coord3D location, Real scale, Real angle,
 								Real randomScaleAmount,  const W3DTreeDrawModuleData *data);
 	void removeAllTrees();
+	void streamClearTrees();		///< GeneralsX @feature ZeroHourEarth: every tree out, the tree types kept
+	Int streamTreeCount() const;
+	Int gxToppleTrees(const Coord3D &c, Real rIn, Real rOut, Bool (*fells)(void *ctx, Real x, Real y), void *ctx);	///< ZeroHourEarth: W3DTreeBuffer::gxToppleRing
 	void removeTree(DrawableID id);
 	Bool updateTreePosition(DrawableID id, Coord3D location, Real angle);
 	void renderTrees(CameraClass * camera); ///< renders the tree buffer.
@@ -216,9 +261,26 @@ public:
 	W3DShroud *getShroud()	{return m_shroud;}
 	void updateShorelineTiles(Int minX, Int minY, Int maxX, Int maxY, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
 	void updateShorelineTile(Int X, Int Y, Int Border, WorldHeightMap *pMap);	///<figure out which tiles on this map cross water plane
+	/// GeneralsX @perf ZeroHourEarth: updateShorelineTile with its corners' water heights given (z0 its (X, Y) corner, z1
+	/// (X+1, Y), z2 (X+1, Y+1), z3 (X, Y+1)) - a caller that has them for a whole area looks each corner up once
+	void updateShorelineTileZ(Int X, Int Y, Int Border, WorldHeightMap *pMap, Real z0, Real z1, Real z2, Real z3);
 	void recordShoreLineSortInfos();
 	void updateViewImpassableAreas(Bool partial = FALSE, Int minX = 0, Int maxX = 0, Int minY = 0, Int maxY = 0);
 	void clearAllScorches();
+	/// GeneralsX @feature ZeroHourEarth 28/11/2026: a nuke's blast mark - one big burn (a black core, ragged edge, rays out)
+	/// on a texture of its own made here (gxMakeBlastTexture), turned by seed so no two look alike; cleared with the scorches
+	void gxAddBlastMark(Vector3 location, Real radius, UnsignedInt seed);
+	void gxSetBlastMarkRadius(UnsignedInt seed, Real radius);	///< the mark of that seed spreads (or shrinks) to radius
+	/// ZeroHourEarth 4/12/2026: the world shifted - the game's scorch marks move with the ground by (dx, dy) units (the ones
+	/// far off the map go), the blast marks are cleared (their owner lays them again where the craters are now)
+	void gxShiftScorches(Real dx, Real dy);
+	Bool gxShiftShoreline(Int dx, Int dy);		///< ZeroHourEarth: the world shifted dx, dy cells - the shore tiles slide with it
+	/// ZeroHourEarth (a test aid, ZHE_SHORECHECK): the shore tiles' bytes, to compare a slid list with a whole scan
+	void gxShoreBytes(std::vector<unsigned char> &out) const
+	{
+		const unsigned char *p = (const unsigned char *)m_shoreLineTilePositions;
+		out.assign(p, p + (m_shoreLineTilePositions != nullptr ? (size_t)m_numShoreLineTiles * sizeof(shoreLineTileInfo) : 0));
+	}
 	void setTimeOfDay( TimeOfDay tod );
 	void loadRoadsAndBridges(W3DTerrainLogic *pTerrainLogic, Bool saveGame); ///< Load the roads from the map objects.
 	void worldBuilderUpdateBridgeTowers( W3DAssetManager *assetManager, SimpleSceneClass *scene );							///< for the editor updating of bridge tower visuals
@@ -262,6 +324,9 @@ public:
 
 protected:
 	void scheduleFullUpdate();
+	/// ZeroHourEarth: what a slid drawn terrain shares with a full rebuild - the height range, the pending dirty rectangles
+	/// slid with the cells, the live water's foam, the scorch and road lighting, the camera's height cache.
+	void streamShiftCommon(Int dX, Int dY);
 
 	// snapshot methods
 	virtual void crc( Xfer *xfer ) override;
@@ -278,6 +343,7 @@ protected:
 	// fork has not adopted, so the limits live here in BaseHeightMap). 8194 vertices / 49164 indices
 	// ran out on scorch-heavy maps and silently dropped marks. MAX_SCORCH_VERTEX stays below 65536 so
 	// every vertex remains addressable by the UnsignedShort index buffer.
+	enum { kScorchCellsBig = 32 };	///< GeneralsX: a mark wider than this many cells takes every s-th one (updateScorches)
 	enum { MAX_SCORCH_VERTEX=32768,
 					MAX_SCORCH_INDEX=65535,
 					MAX_SCORCH_MARKS=500,
@@ -298,6 +364,16 @@ protected:
 
 	Int			m_scorchesInBuffer;		///< how many are in the buffers.  If less than numScorches, we need to update
 
+	// GeneralsX @feature ZeroHourEarth 28/11/2026: the blast marks (gxAddBlastMark) - written first into the scorch buffers,
+	// indices [0, m_gxBlastIndices), drawn with m_gxBlastTexture; the game's scorches after them
+	enum { kMaxBlastMarks = 16, kBlastTextureSize = 512 };
+	struct GXBlastMark { Vector3 location; Real radius; UnsignedInt seed; };
+	GXBlastMark m_gxBlasts[kMaxBlastMarks];
+	Int			m_gxNumBlasts = 0;
+	Int			m_gxBlastIndices = 0;
+	TextureClass *m_gxBlastTexture = nullptr;
+	void gxMakeBlastTexture();
+
 	// NOTE: This argument (contrary to most of the rest of the engine), is in degrees, not radians.
 	Real		m_curImpassableSlope;
 
@@ -312,7 +388,9 @@ protected:
 	Vector3 m_depthFade;	///<depth based fall off values for r,g,b
 	Bool m_disableTextures;
 	Bool m_needFullUpdate; ///< True if lighting changed, and we need to update all instead of what moved.
-	enum { MAX_DIRTY_REGIONS = 8 };
+	// ZeroHourEarth 27/11/2026: 8 -> 32. After a World Exploration jump the window fills with a few chunks a frame all
+	// round the middle; past 8 rectangles the whole drawn terrain was rebuilt (2500 tiles, ~85 ms) about once a second
+	enum { MAX_DIRTY_REGIONS = 32 };
 	IRegion2D m_dirtyRegions[MAX_DIRTY_REGIONS]; ///< Cells lowered since the client last rebuilt them, padded, in the bordered map coordinates of setRawHeight: one rectangle per patch, so two far-apart foundations never become one map-wide rectangle.
 	Int m_numDirtyRegions;
 	Int m_partialUpdateCells; ///< Cells the last doPartialUpdate handed to updateBlock, clipped to the draw window (0 when off-window).
@@ -364,6 +442,7 @@ protected:
 	Int m_numShoreLineTiles;		///<number of tiles in m_shoreLineTilePositions.
 	Int m_numVisibleShoreLineTiles;	///<number of visible tiles.
 	Int m_shoreLineTilePositionsSize;	///<total size of array including unused memory.
+	std::vector<UnsignedByte> m_gxShoreSeen;	///< GeneralsX @feature ZeroHourEarth: tiles streamWaterChanged / Added looked at
 	Real m_currentMinWaterOpacity;		///<current value inside the gradient lookup texture.
 	shoreLineTileSortInfo *m_shoreLineSortInfos;
 	Int m_shoreLineSortInfosSize;

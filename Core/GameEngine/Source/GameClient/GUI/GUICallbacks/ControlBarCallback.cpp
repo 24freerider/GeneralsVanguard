@@ -84,6 +84,13 @@ WindowMsgHandledType LeftHUDInput( GameWindow *window, UnsignedInt msg,
 	switch( msg )
 	{
 
+		// ZeroHourEarth 29/11/2026: the wheel over the minimap zooms it (Radar.h gxRadarWheel), the camera stays
+		case GWM_WHEEL_UP:
+		case GWM_WHEEL_DOWN:
+			if( gxRadarWheel != nullptr && gxRadarWheel( msg == GWM_WHEEL_UP ? 1 : -1 ) )
+				return MSG_HANDLED;
+			return MSG_IGNORED;
+
 		/** @todo
 			This is wrong.  The radar should be in the message stream, and eat all messages and propagate them
 			as a new message with the coords converted to world coords and the message flagged as being from

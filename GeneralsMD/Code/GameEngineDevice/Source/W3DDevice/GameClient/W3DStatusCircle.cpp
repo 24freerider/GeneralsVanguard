@@ -22,6 +22,7 @@
 //																																						//
 ////////////////////////////////////////////////////////////////////////////////
 
+#include "W3DDevice/GameClient/GXHorizon.h"	// ZeroHourEarth: the nuke's flash
 #include "W3DDevice/GameClient/W3DStatusCircle.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
 
@@ -335,8 +336,11 @@ void W3DStatusCircle::Render(RenderInfoClass & rinfo)
 
 
 	ScriptEngine::TFade fade = TheScriptEngine->getFade();
+	// ZeroHourEarth 05/12/2026: a nuke's flash (GXHorizon::flash, real time) when no script fade is on
+	const Real gxFlash = fade == ScriptEngine::FADE_NONE ? GXHorizon::flashValue() : 0.0f;
 	if (fade == ScriptEngine::FADE_NONE) {
-		return;
+		if (gxFlash <= 0.0f) return;
+		fade = ScriptEngine::FADE_ADD;
 	}
 
 	if (!setIndex) {
@@ -346,7 +350,7 @@ void W3DStatusCircle::Render(RenderInfoClass & rinfo)
 	}
 
 	tm.Make_Identity();
-	Real intensity = TheScriptEngine->getFadeValue();
+	Real intensity = gxFlash > 0.0f ? gxFlash : TheScriptEngine->getFadeValue();
 	Int clr = 255*intensity;
 	Int diffuse = (0xff<<24)|(clr<<16)|(clr<<8)|clr;	 // b g<<8 r<<16 a<<24.
 	updateScreenVB(diffuse);
