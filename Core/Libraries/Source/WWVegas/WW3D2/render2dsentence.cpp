@@ -1899,9 +1899,11 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 
 #else // !TARGET_OS_IPHONE
 
+#include <cctype>
 #include <map>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 
 ////////////////////////////////////////////////////////////////////////////////////
 //
@@ -1941,6 +1943,33 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 		return FreetypeFontPath;
 	}
 	std::string &cached = cache[ font_name ];
+
+	// GeneralsX: a face the game BUNDLES (Russo One, the main menu's version line) is found by file name, not by a
+	// system font database: <GENERALSX_FONT_DIR or ./fonts>/<name lowercased, spaces stripped>.ttf, the same name iOS uses.
+	// Only a file that exists wins, so every other face still goes to Fontconfig below. The wrapper scripts set
+	// GENERALSX_FONT_DIR to the package's own fonts folder; nothing is installed into the player's font folders.
+	{
+		std::string normalized;
+		for ( const char *p = font_name; *p != '\0'; ++p ) {
+			if ( *p != ' ' ) {
+				normalized += (char)tolower( (unsigned char)*p );
+			}
+		}
+		const char *env = getenv( "GENERALSX_FONT_DIR" );
+		const std::string dirs[2] = { ( env != nullptr && env[0] != '\0' ) ? std::string( env ) : std::string(), std::string( "fonts" ) };
+		for ( int d = 0; d < 2; ++d ) {
+			if ( dirs[d].empty() ) {
+				continue;
+			}
+			const std::string candidate = dirs[d] + "/" + normalized + ".ttf";
+			if ( access( candidate.c_str(), R_OK ) == 0 ) {
+				cached = candidate;
+				fprintf( stderr, "[GXFONT] bundled face %s file=%s\n", font_name, candidate.c_str() );
+				FreetypeFontPath = cached.c_str();
+				return FreetypeFontPath;
+			}
+		}
+	}
 
 	//
 	//	Create a pattern for the requested font

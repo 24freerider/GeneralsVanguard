@@ -134,4 +134,40 @@ protected:
 	virtual Int	getNumExtraBlendTiles(Bool visible) override { return visible?m_numVisibleExtraBlendTiles:m_numExtraBlendTiles;}
 	void freeIndexVertexBuffers();
 	void renderExtraBlendTiles();	///< render 3-way blend tiles that have blend of 3 textures.
+	// GeneralsX: R-1a (s2.1). renderExtraBlendTiles keeps its last build - complete, or cut at the per-frame
+	// tile cap - in two resident buffers and draws it again while every input that decides it is unchanged. The build visits
+	// m_extraBlendTilePositions in order, keeps a tile when it lies in the draw window and has a third blend layer, and stops at
+	// cap tiles, so its output is a function of exactly this key: the tile list (map, array, count), the cap, the draw window, the
+	// border and height scale, the AdjustCliffTextures setting the cliff UVs read, and the terrain revision (heights, UVs and the
+	// corner-lighting memo change only where it is bumped). A key is kept when it repeats on the next frame (m_blendCandKey): while
+	// it changes every frame (a scrolling camera) the build goes into the dynamic buffers exactly as before. A held key is built
+	// and uploaded again every BLEND_REFRESH hits, so an upload the device lost without saying so (a native Unlock returns D3D_OK
+	// even when its staging copy failed) or any input this key missed is drawn wrong for at most that many frames.
+	struct BlendKey
+	{
+		const WorldHeightMap *map;
+		const Int *positions;
+		Int numTiles, cap, x0, y0, x1, y1, border, cliffAdjust;
+		Real heightScale;
+		UnsignedInt rev;
+	};
+	static_assert(sizeof(BlendKey) == 2 * sizeof(void *) + 10 * 4, "BlendKey is compared with memcmp: no implicit padding");
+	BlendKey m_blendKey{};
+	BlendKey m_blendCandKey{};	///< last frame's key when it was not cached yet
+	DX8VertexBufferClass *m_blendVB = nullptr;
+	DX8IndexBufferClass *m_blendIB = nullptr;
+	Int m_blendHitsSince = 0;	///< hits since the held build was last uploaded
+	Bool m_blendBroken = false;	///< the device gave no buffer for the resident pair: cache off for this object
+	Int m_blendVerts = 0;
+	Int m_blendIndices = 0;
+	Bool m_blendValid = false;
+	std::vector<VertexFormatXYZNDUV2> m_blendCheckV;	///< GX_BLENDCACHE=2 only: what the cached build wrote
+	std::vector<UnsignedShort> m_blendCheckI;
+	Int buildExtraBlendTiles(VertexFormatXYZNDUV2 *vb, UnsignedShort *ib, Int maxTiles, Int lightMode, Int &indexCount);
+	void releaseBlendCache();
 };
+
+// GeneralsX: R-1. Bumped wherever the terrain a render cache reads can change: a full update (scheduleFullUpdate: map load, time of
+// day, static lighting, terrain LOD), a height change (terrainHeightChanged, from the simulation's setRawMapHeight) and a partial
+// rebuild (doPartialUpdate). Render only: the simulation never reads it.
+extern UnsignedInt TheGxTerrainRenderRev;

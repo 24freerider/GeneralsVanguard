@@ -21,10 +21,11 @@
 // GameLogic copies it once at the start of a new game (GameLogic::getGxProRules), and every rule asks that copy at the door the
 // build buttons and the computer players share. Absent = off, so an ordinary lobby's string and game are what they were.
 //
-// This file holds only what needs no engine: the bits, the wire value, the names each rule matches and the derrick-group count,
-// so scripts/test/pro-rules-test.sh can hold every decision to account. The name tables and the derrick-group count are from Zero
-// Hour Reforged (olcayseygan/CnCGeneralsZH-Reforged 5fe3e798, Common/RTS/Player.cpp, GPL-3.0-or-later, Copyright Olcay Seygan),
-// re-shaped to take plain strings; the per-rule switches are ours.
+// This file holds only what needs no engine: the bits, the wire value, the names each rule matches, the derrick-group count and
+// the build-button batch, so scripts/test/pro-rules-test.sh can hold every decision to account. The name tables, the derrick-group
+// count and the batch sizes are from Zero Hour Reforged (olcayseygan/CnCGeneralsZH-Reforged 5fe3e798, Common/RTS/Player.cpp and
+// GameClient/ControlBar.h, GPL-3.0-or-later, Copyright Olcay Seygan), re-shaped to take plain strings; the per-rule switches are ours,
+// and so is NO_SUPERWEAPONS.
 
 #pragma once
 
@@ -49,17 +50,28 @@ namespace GXProRules
 		NO_STEALTH_COMANCHE				= 1u << 10,	///< (14)
 		CARPET_BOMB_RANK_3				= 1u << 11,	///< the Carpet Bomb only from rank CARPET_BOMB_MIN_RANK (15)
 		TWO_DEFENCES_PER_DERRICK	= 1u << 12,	///< DEFENCES_PER_DERRICK own towers per derrick group (16)
-		ALL												= 0x1FFFu	///< Reforged's 17 = tunnels uncapped: nothing to enforce
+		/// Reforged's batch build (not one of its numbered rules: it is always on there). Client only - the button sends that many
+		/// of the stock queue orders, so the simulation sees what as many single clicks send (buildBatch). GitHub issue #4.
+		SHIFT_PRODUCTION_QUEUE		= 1u << 13,
+		NO_SUPERWEAPONS						= 1u << 14,	///< ours: every superweapon structure, the Superweapon General's cannon too
+		ALL												= 0x7FFFu,	///< Reforged's 17 = tunnels uncapped: nothing to enforce
+		/// Saves: the rules the first saves that carry a mask (GameLogic 12, SkirmishGameInfo 7) were written with - all a reader of
+		/// those versions knows. A mask with any other bit saves one version later, which such a reader refuses (needsNewerSave).
+		SAVE_V1_ALL								= 0x1FFFu
 	};
 
 	enum
 	{
-		COUNT = 13,
-		WIRE_MAX = 16,										///< "1FFF" + NUL fits; the room "PR=FFFFFFFF;" needs is in LANAPI.h's budget
+		COUNT = 15,
+		WIRE_MAX = 16,										///< "7FFF" + NUL fits; the room "PR=FFFFFFFF;" needs is in LANAPI.h's budget
 		ENEMY_CLEARANCE = 300,						///< past the 225 a Patriot or a Stinger Site reaches on the ground
 		DERRICK_GROUP_RADIUS = 300,				///< derricks this close are one group; a tower this close to one counts against it
 		DEFENCES_PER_DERRICK = 2,
-		CARPET_BOMB_MIN_RANK = 3
+		CARPET_BOMB_MIN_RANK = 3,
+		// SHIFT_PRODUCTION_QUEUE: Reforged's three batches (GameClient/ControlBar.h, olcayseygan 5fe3e798 = d896270545 30/11)
+		SHIFT_BATCH = 5,
+		CTRL_BATCH = 20,
+		CTRL_SHIFT_BATCH = 100
 	};
 
 	inline int countOn( unsigned mask )
@@ -120,14 +132,16 @@ namespace GXProRules
 	{
 		static const char *const ids[ COUNT ] = { "GUI:GXProRule1", "GUI:GXProRule2", "GUI:GXProRule3", "GUI:GXProRule4",
 			"GUI:GXProRule5", "GUI:GXProRule6", "GUI:GXProRule7", "GUI:GXProRule8", "GUI:GXProRule9", "GUI:GXProRule10",
-			"GUI:GXProRule11", "GUI:GXProRule12", "GUI:GXProRule13" };
+			"GUI:GXProRule11", "GUI:GXProRule12", "GUI:GXProRule13", "GUI:GXProRule14",
+			"GUI:GXProRule15" };
 		return ( i >= 0 && i < COUNT ) ? ids[ i ] : "GUI:GXProRules";
 	}
 	inline const char *tooltipId( int i )
 	{
 		static const char *const ids[ COUNT ] = { "TOOLTIP:GXProRule1", "TOOLTIP:GXProRule2", "TOOLTIP:GXProRule3",
 			"TOOLTIP:GXProRule4", "TOOLTIP:GXProRule5", "TOOLTIP:GXProRule6", "TOOLTIP:GXProRule7", "TOOLTIP:GXProRule8",
-			"TOOLTIP:GXProRule9", "TOOLTIP:GXProRule10", "TOOLTIP:GXProRule11", "TOOLTIP:GXProRule12", "TOOLTIP:GXProRule13" };
+			"TOOLTIP:GXProRule9", "TOOLTIP:GXProRule10", "TOOLTIP:GXProRule11", "TOOLTIP:GXProRule12", "TOOLTIP:GXProRule13",
+			"TOOLTIP:GXProRule14", "TOOLTIP:GXProRule15" };
 		return ( i >= 0 && i < COUNT ) ? ids[ i ] : "TOOLTIP:GXProRules";
 	}
 	inline const char *englishLabel( int i )
@@ -145,7 +159,9 @@ namespace GXProRules
 			"No Neutron Shells",
 			"No Stealth Comanche",
 			"Carpet Bomb from rank 3",
-			"Two defences per oil derrick" };
+			"Two defences per oil derrick",
+			"Shift-click queues 5 units",
+			"No superweapons" };
 		return ( i >= 0 && i < COUNT ) ? text[ i ] : "Pro Rules";
 	}
 	inline const char *englishTip( int i )
@@ -163,8 +179,34 @@ namespace GXProRules
 			"Nobody may buy Neutron Shells.",
 			"The Air Force General cannot buy the Stealth Comanche upgrade.",
 			"The Carpet Bomb cannot be used before its owner reaches rank 3.",
-			"At most two of your own Patriots, Gattling Cannons or Stinger Sites by each oil derrick; derricks within 300 of each other share two." };
+			"At most two of your own Patriots, Gattling Cannons or Stinger Sites by each oil derrick; derricks within 300 of each other share two.",
+			"On a unit's build button Shift queues 5, Ctrl 20 and Ctrl+Shift up to 100, as far as the queue and the money go. Right-click with the same keys takes as many back out.",
+			"Nobody may build any superweapon: Particle Cannon, SCUD Storm, Nuclear Missile or any general's own. The Superweapon General gets none, and China loses the silo's upgrades." };
 		return ( i >= 0 && i < COUNT ) ? text[ i ] : "Tournament rules the host switches on one by one.";
+	}
+
+	// ---- SHIFT_PRODUCTION_QUEUE: the build button's batch (client only) ----
+	/// How many units one click on a build button asks for (and one right-click takes back out). 1 with the rule off, whatever is held.
+	inline int buildBatch( unsigned mask, bool shift, bool ctrl )
+	{
+		if( ( mask & SHIFT_PRODUCTION_QUEUE ) == 0 )
+			return 1;
+		if( ctrl )
+			return shift ? CTRL_SHIFT_BATCH : CTRL_BATCH;
+		return shift ? SHIFT_BATCH : 1;
+	}
+
+	/// How many queue orders to send for `wanted`: no more than the queue has room for (`queued` of `queueCap`) or the bank pays
+	/// for at `cost` each - the first click past either is the one a single click would have refused. The logic checks each order
+	/// again (ProductionUpdate::queueCreateUnit), so a player limit the button cannot see still stops the rest.
+	inline int batchOrders( int wanted, int queued, int queueCap, unsigned money, int cost )
+	{
+		const int n = wanted < queueCap - queued ? wanted : queueCap - queued;
+		if( n <= 0 )
+			return 0;
+		if( cost > 0 && (unsigned)n > money / (unsigned)cost )
+			return (int)( money / (unsigned)cost );
+		return n;
 	}
 
 	// ---- names (from Reforged's Player.cpp tables, 5fe3e798) ----
@@ -197,10 +239,15 @@ namespace GXProRules
 	/// `superweaponFlagged` = the template's MaxSimultaneousOfType is DeterminedBySuperweaponRestriction: a Particle Cannon or a
 	/// SCUD Storm is only ever one of those, so a non-superweapon that happens to end the same way is never touched. A general's
 	/// copy is the faction's name with a prefix (SupW_, AirF_, Lazr_, Chem_...), so every rule matches the ending they share.
+	/// NO_SUPERWEAPONS asks the flag alone, no name: it is the set the stock "Limit Superweapons" caps, and every FS_SUPERWEAPON
+	/// template the shipped INI carries is in it (25 templates, 06/12/2026, listed in pro-rules-test.cpp). It comes first, so the
+	/// Superweapon General's one cannon goes too.
 	inline int thingCap( unsigned mask, const char *thingName, const char *playerTemplateName, bool superweaponFlagged )
 	{
 		if( mask == 0 || thingName == nullptr )
 			return -1;
+		if( superweaponFlagged && ( mask & NO_SUPERWEAPONS ) != 0 )
+			return 0;
 		if( ( mask & NO_AURORA ) != 0 && endsWithNoCase( thingName, "JetAurora" ) )
 			return 0;
 		if( superweaponFlagged && ( mask & NO_PARTICLE_CANNON ) != 0 && endsWithNoCase( thingName, "ParticleCannonUplink" ) )
@@ -213,6 +260,10 @@ namespace GXProRules
 			return 0;
 		return -1;
 	}
+
+	/// A save holding this mask needs the version after the first mask-carrying one (GameLogic 13, SkirmishGameInfo 8): a reader of
+	/// the first would load a rule it does not know as no rule at all.
+	inline bool needsNewerSave( unsigned mask ) { return ( mask & ~(unsigned)SAVE_V1_ALL ) != 0; }
 
 	inline bool bansUpgrade( unsigned mask, const char *upgradeName )
 	{

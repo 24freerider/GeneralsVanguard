@@ -32,6 +32,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/BuildAssistant.h"
+#include "Common/GXProRules.h"
 #include "Common/Money.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -52,6 +53,7 @@
 #include "GameClient/HotKey.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/AnimateWindowManager.h"
+#include "GameClient/Keyboard.h"
 
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
@@ -86,9 +88,57 @@ static void selectObjectOfType( Object* obj, void* selectObjectsInfo )
 		}
 	}
 }
+
+#if RTS_ZEROHOUR
+// GeneralsX: SHIFT_PRODUCTION_QUEUE (Common/GXProRules.h) - how many units this click on a build button is worth, by the keys held.
+static Int gxBuildBatch( void )
+{
+	return TheGameLogic == nullptr ? 1 : GXProRules::buildBatch( TheGameLogic->getGxProRules(),
+		TheKeyboard != nullptr && TheKeyboard->isShift(), TheKeyboard != nullptr && TheKeyboard->isCtrl() );
+}
+#endif
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX: SHIFT_PRODUCTION_QUEUE (Common/GXProRules.h) - a right-click at screen (x, y), from the command pane
+	* (gxCommandPaneInput in ControlBar.cpp). Over a unit's build button on the grid of the one factory the bar shows, it takes the
+	* newest units of that type back out of its queue, as many as the same keys would have queued - the button grey or not. */
+//-------------------------------------------------------------------------------------------------
+Bool ControlBar::gxCancelBuildBatchAt( Int x, Int y )
+{
+#if RTS_ZEROHOUR
+	if( TheGameLogic == nullptr || !TheGameLogic->isGxProRule( GXProRules::SHIFT_PRODUCTION_QUEUE )
+			|| m_currContext != CB_CONTEXT_COMMAND || m_currentSelectedDrawable == nullptr )
+		return FALSE;
+	Object *factory = m_currentSelectedDrawable->getObject();
+	ProductionUpdateInterface *pu = factory != nullptr ? factory->getProductionUpdateInterface() : nullptr;
+	if( pu == nullptr || !factory->isLocallyControlled() )
+		return FALSE;
+	for( Int i = 0; i < MAX_COMMANDS_PER_SET; ++i )
+	{
+		GameWindow *button = m_commandWindows[ i ];
+		if( button == nullptr || button->winIsHidden() || !button->winPointInWindow( x, y ) )
+			continue;
+		const CommandButton *command = (const CommandButton *)GadgetButtonGetData( button );
+		const ThingTemplate *thing = command != nullptr ? command->getThingTemplate() : nullptr;
+		if( command == nullptr || command->getCommandType() != GUI_COMMAND_UNIT_BUILD || thing == nullptr )
+			return FALSE;
+		// by ID, each its own order: the queue on this machine moves only once the logic has run them
+		Int queued = 0;
+		for( const ProductionEntry *p = pu->firstProduction(); p != nullptr; p = pu->nextProduction( p ) )
+			if( p->getProductionType() == PRODUCTION_UNIT && p->getProductionObject()->isEquivalentTo( thing ) )
+				++queued;
+		Int keep = queued - gxBuildBatch();
+		for( const ProductionEntry *p = pu->firstProduction(); p != nullptr; p = pu->nextProduction( p ) )
+			if( p->getProductionType() == PRODUCTION_UNIT && p->getProductionObject()->isEquivalentTo( thing ) && keep-- <= 0 )
+				TheMessageStream->appendMessage( GameMessage::MSG_CANCEL_UNIT_CREATE )->appendIntegerArgument( p->getProductionID() );
+		return TRUE;
+	}
+#endif
+	return FALSE;
+}
 
 //-------------------------------------------------------------------------------------------------
 /** Process a button transition message from the window system that should be for one of
@@ -450,13 +500,33 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 
 			}
 
+			// GeneralsX: SHIFT_PRODUCTION_QUEUE (Common/GXProRules.h) - with the rule on, Shift, Ctrl or both queue a batch: that many of
+			// the order below, never past the queue or the bank (the logic checks each again, as it does a single click's). Off, or
+			// with no key held, it is the one order it always was.
+			Int orders = 1;
+#if RTS_ZEROHOUR
+			const Int wanted = gxBuildBatch();
+			if( wanted > 1 )
+			{
+				// the factory's own MaxQueueEntries, and never past the nine queue buttons: there single clicks stop too, because
+				// getCommandAvailability greys the button at exactly MAX_BUILD_QUEUE_BUTTONS
+				Player *buyer = factory->getControllingPlayer();
+				const Int cap = (Int)MIN( pu->getMaxQueueEntries(), (UnsignedInt)MAX_BUILD_QUEUE_BUTTONS );
+				orders = max( 1, GXProRules::batchOrders( wanted, (Int)pu->getProductionCount(), cap,
+					buyer->getMoney()->countMoney(), whatToBuild->calcCostToBuild( buyer ) ) );
+			}
+#endif
+
 			// create a message to build this thing
 			// GeneralsX: No production ID is requested here any more: that advanced the logic
 			// counter on this machine only (desync). GameLogic::onQueueUnitCreate allocates it on every peer; the second
 			// argument keeps the message's shape and is not read (sweep c066-04).
-			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_QUEUE_UNIT_CREATE );
-			msg->appendIntegerArgument( whatToBuild->getTemplateID() );
-			msg->appendIntegerArgument( 0 );
+			for( Int order = 0; order < orders; ++order )
+			{
+				GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_QUEUE_UNIT_CREATE );
+				msg->appendIntegerArgument( whatToBuild->getTemplateID() );
+				msg->appendIntegerArgument( 0 );
+			}
 
 			break;
 

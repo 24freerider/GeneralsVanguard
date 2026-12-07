@@ -17,7 +17,7 @@
 */
 
 // GeneralsX: PRO RULES on a game-setup screen (LAN / online and skirmish), Common/GXProRules.h. One "Pro Rules" box in the
-// Starting Cash row - ticked when any rule is on - opens a panel of the 13 rules for everyone: the host switches each one there,
+// Starting Cash row - ticked when any rule is on - opens a panel of the 15 rules for everyone: the host switches each one there,
 // every other player and observer reads them at full contrast and cannot touch them. Built from the screen's own retail
 // gadgets (no CodeGui look). A child of the screen's gadget parent, so it dies with the screen; destroy() forgets the pointers.
 
@@ -57,7 +57,7 @@ namespace GXProRulesPanel
 	void open( void );
 	void close( void );
 
-	/// "Pro Rules off." / "Pro Rules: all 13 on." / "Pro Rules: 5 of 13 on."
+	/// "Pro Rules off." / "Pro Rules: all 15 on." / "Pro Rules: 5 of 15 on."
 	UnicodeString summary( UnsignedInt mask );
 	/// The line every player's chat shows when the host changed the rules, naming a single switched rule.
 	UnicodeString describeChange( UnsignedInt before, UnsignedInt after );

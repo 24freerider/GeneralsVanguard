@@ -2414,11 +2414,13 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 	// GeneralsX: Version 6 adds the AI colour mode at the end of this function: Player does not save
 	// its colour, a load takes it from these slots again, and a Restart has to know the mode the game started in.
 	// GeneralsX: Version 7 adds the lobby's Pro Rules at the end, so a saved skirmish's Restart keeps the rules it was set up with.
+	// Version 8 is the same layout for a mask holding a rule a version-7 reader does not know (GXProRules::needsNewerSave), so
+	// that reader refuses the save instead of playing without the rule.
 	// Zero Hour only: Generals has no Pro Rules, and its saves stay version 6.
 #if RTS_GENERALS
 	const XferVersion currentVersion = 6;
 #else
-	const XferVersion currentVersion = 7;
+	const XferVersion currentVersion = 8;
 #endif
 	const XferVersion observersShareSince = 5;
 	const XferVersion aiColoursSince = 6;
@@ -2427,6 +2429,8 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 	// GeneralsX: PRO RULES - a skirmish without them saves as version 6, byte for byte what it was (pro-rules r1).
 	if (xfer->getXferMode() == XFER_SAVE && m_gxProRules == 0 && version > aiColoursSince)
 		version = aiColoursSince;
+	else if (xfer->getXferMode() == XFER_SAVE && version > proRulesSince && !GXProRules::needsNewerSave(m_gxProRules))
+		version = proRulesSince;	// byte for byte what a version-7 build wrote
 	xfer->xferVersion( &version, currentVersion );
 	if (xfer->getXferMode() == XFER_LOAD)
 		setLegacyObserverLayout(version < observersShareSince);
@@ -2569,7 +2573,12 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 		m_gxAiColours = GXAiColours::MODE_ALL;
 
 	if (version >= proRulesSince)
+	{
 		xfer->xferUnsignedInt(&m_gxProRules);
+		// a rule this build does not know refuses the load, as the lobby refuses it (GXProRules::parse)
+		if (xfer->getXferMode() == XFER_LOAD && (m_gxProRules & ~(UnsignedInt)GXProRules::ALL) != 0)
+			throw XFER_INVALID_VERSION;
+	}
 	else if (xfer->getXferMode() == XFER_LOAD)
 		m_gxProRules = 0;
 }

@@ -3270,6 +3270,13 @@ static GameWindow *barChild( Int i )
 	return s_bw[i];
 }
 
+/// decideMode's playerBarFits: the bar is Control Bar Pro's. Its upgrades island is in Pro's ControlBar.wnd and not
+/// in retail's (WindowZH.big), and only Pro's archive also carries the full-height view the player look needs.
+static Bool playerBarFits()
+{
+	return barChild( BW_UPGRADES ) != nullptr;
+}
+
 static Rect screenRect( GameWindow *w )
 {
 	Rect r = { 0, 0, 0, 0 };
@@ -4568,8 +4575,9 @@ static void decide()
 	Player *local = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
 	const Bool observer = local != nullptr && local->isPlayerObserver();
 	const Bool versus = TheGameLogic->isInMultiplayerGame() || TheGameLogic->isInSkirmishGame();
-	s_mode = decideMode( s_set.generalsx, feed, local != nullptr, observer, versus );
-	if (s_forceLook >= 0 && decideMode( TRUE, feed, local != nullptr, observer, versus ) == MODE_PLAYER)
+	const Bool fits = playerBarFits();
+	s_mode = decideMode( s_set.generalsx, feed, local != nullptr, observer, versus, fits );
+	if (s_forceLook >= 0 && decideMode( TRUE, feed, local != nullptr, observer, versus, fits ) == MODE_PLAYER)
 		s_mode = s_forceLook ? MODE_PLAYER : MODE_LEGACY;		// a test stage picks one of a PLAYER's two looks, nothing else
 }
 
@@ -5316,8 +5324,8 @@ static Bool spectatorInput()
 		loadMatchState();
 	Player *local = ThePlayerList ? ThePlayerList->getLocalPlayer() : nullptr;
 	const Bool versus = TheGameLogic->isInMultiplayerGame() || TheGameLogic->isInSkirmishGame();
-	return decideMode( s_set.generalsx, gxViewerMaySeeFeed(), local != nullptr, local != nullptr && local->isPlayerObserver(), versus )
-		== MODE_SPECTATOR;
+	return decideMode( s_set.generalsx, gxViewerMaySeeFeed(), local != nullptr, local != nullptr && local->isPlayerObserver(), versus,
+		playerBarFits() ) == MODE_SPECTATOR;
 }
 
 /// A spectator's left release that was never the HUD's is drained, but its press may have reached the selection translator

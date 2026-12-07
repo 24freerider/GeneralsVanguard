@@ -231,6 +231,28 @@ void GlobalLanguage::init()
 		++it;
 	}
 
+#if defined(_WIN32)
+	// GeneralsX: faces the game bundles itself (fonts\RussoOne-Regular.ttf beside the exe: the main menu's version
+	// line). FR_PRIVATE keeps them out of the player's system font list; GDI then finds "Russo One" by face name.
+	{
+		// Wide APIs throughout: a profile or install path outside the ANSI code page must not silently lose the face.
+		wchar_t exePath[MAX_PATH] = {};
+		const DWORD n = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+		wchar_t *slash = wcsrchr(exePath, L'\\');
+		if (n > 0 && n < MAX_PATH && slash != nullptr)
+		{
+			const size_t room = (size_t)(exePath + MAX_PATH - (slash + 1));
+			const int w = _snwprintf(slash + 1, room, L"fonts\\RussoOne-Regular.ttf");
+			const bool fits = (w > 0 && (size_t)w < room);
+			exePath[MAX_PATH - 1] = L'\0';   // _snwprintf leaves a truncated result unterminated
+			const int added = fits ? AddFontResourceExW(exePath, FR_PRIVATE, nullptr) : 0;
+			char utf8[MAX_PATH * 3] = {};
+			WideCharToMultiByte(CP_UTF8, 0, exePath, -1, utf8, (int)sizeof(utf8) - 1, nullptr, nullptr);
+			fprintf(stderr, "[GXFONT] bundled face Russo One file=%s %s\n", utf8, added > 0 ? "OK" : "MISSING");
+		}
+	}
+#endif
+
 	// override values with user preferences
 	OptionPreferences optionPref;
 	m_userResolutionFontSizeAdjustment = optionPref.getResolutionFontAdjustment();

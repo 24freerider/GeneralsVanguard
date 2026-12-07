@@ -73,7 +73,6 @@
 #include "GameClient/GUICallbacks.h"
 
 // forward declaration for credit draw added by GeneralsX
-extern void W3DGeneralsXCreditDraw( GameWindow *window, WinInstanceData *instData );
 
 //-----------------------------------------------------------------------------
 // DEFINES ////////////////////////////////////////////////////////////////////
@@ -156,8 +155,6 @@ void W3DShellMenuSchemeDraw( GameWindow *window, WinInstanceData *instData )
 	if(TheShell && TheShell->isShellActive())
 		TheShell->getShellMenuSchemeManager()->draw();
 
-	// GeneralsX: Draw watermark through active shell callback without replacing root menu draw.
-	W3DGeneralsXCreditDraw(window, instData);
 }
 
 void W3DMainMenuDraw( GameWindow *window, WinInstanceData *instData )
@@ -222,8 +219,6 @@ void W3DMainMenuDraw( GameWindow *window, WinInstanceData *instData )
 
 	//TheDisplay->drawLine();
 
-	// draw GeneralsX credit in bottom-left
-	W3DGeneralsXCreditDraw(window, instData);
 
 }
 
@@ -289,8 +284,6 @@ void W3DMainMenuFourDraw( GameWindow *window, WinInstanceData *instData )
 
 	//TheDisplay->drawLine();
 
-	// GeneralsX: Draw credits in both menu variants.
-	W3DGeneralsXCreditDraw(window, instData);
 
 }
 
@@ -405,51 +398,15 @@ void W3DClockDraw( GameWindow *window, WinInstanceData *instData )
 	dString->setClipRegion(&clockClipRegion);
 	dString->draw( textPos.x, textPos.y, GameMakeColor(255,255,255,255), GameMakeColor(0,0,0,255) );
 
-	// GeneralsX: Draw credit from clock callback to match a proven always-visible main-menu draw path.
-	W3DGeneralsXCreditDraw(window, instData);
 
 }
 
-void W3DGeneralsXCreditDraw( GameWindow *window, WinInstanceData *instData )
+// GeneralsX: Kept for W3DFunctionLexicon.cpp, which names it and is inside the SimID
+// digest; nothing in the engine calls it. The main menu's line is initLabelVersion's static text (MainMenu.cpp,
+// GXProductLabel.h), set once; this per-frame bottom-left "Generals Vanguard" in Arial 12 drew a second copy
+// from four callbacks and is gone from them. A .wnd that names this callback draws nothing.
+void W3DGeneralsXCreditDraw( GameWindow *, WinInstanceData * )
 {
-	// GeneralsX: Reuse callback instance text display string to avoid static managed DisplayString lifetime leaks.
-	if (!instData)
-		return;
-
-	UnicodeString ucredit;
-	ucredit.translate("Generals Vanguard");
-	instData->setText(ucredit);
-
-	DisplayString *dString = instData->getTextDisplayString();
-	if (!dString)
-		return;
-
-	dString->setFont(TheFontLibrary->getFont("Arial",12,0));
-
-	Int textWidth = 0;
-	Int textHeight = 0;
-	ICoord2D textPos;
-	IRegion2D clipRegion;
-
-	dString->getSize(&textWidth, &textHeight);
-
-	const Int displayWidth = TheDisplay->getWidth();
-	const Int displayHeight = TheDisplay->getHeight();
-
-	clipRegion.lo.x = 1;
-	clipRegion.lo.y = 1;
-	clipRegion.hi.x = displayWidth - 1;
-	clipRegion.hi.y = displayHeight - 1;
-
-	// GeneralsX: Use display coordinates to avoid clipping in narrow callback windows.
-	// bottom-left with small margin
-	const Int MARGIN = 4;
-	textPos.x = MARGIN;
-	textPos.y = displayHeight - textHeight - MARGIN;
-
-	dString->setClipRegion(&clipRegion);
-	dString->draw(textPos.x, textPos.y, GameMakeColor(255,255,255,255), GameMakeColor(0,0,0,255));
-
 }
 
 void W3DMainMenuMapBorder( GameWindow *window, WinInstanceData *instData )

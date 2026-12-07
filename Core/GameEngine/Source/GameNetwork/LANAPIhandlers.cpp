@@ -782,6 +782,13 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool viaR
 					sysMsg.format(L"%ls could not join: their build is too old to report a build identity.",
 						GetWindowsWideCharFieldAsWchar(msg->name));
 				}
+				else if (simVerdict == SIMID_DATA_DIFFERS)
+				{
+					// GeneralsX: Same engine and source, different game data. Plain words; the digests are in the
+					// HOST line SimIdLogMismatch just wrote to the log.
+					sysMsg.format(L"%ls could not join: their game files differ from yours (a mod, or changed files). Only players with the same files can play together.",
+						GetWindowsWideCharFieldAsWchar(msg->name));
+				}
 				else
 				{
 					// GeneralsX: "build %u" was a commit count and is now

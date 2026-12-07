@@ -218,6 +218,47 @@ static Bool modProvidesMonolithicIni(const AsciiString &iniFile)
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX: The same collision for objects. The Community Patch blanks all 44 retail Data\INI\Object\*.ini (0 bytes)
+// and ships every object again under Data\INI\Object\<faction|shared|...>\. A retail-style mod's non-empty monoliths
+// (Project Raptor 9.1.27 ships all 44 loose, plus 16 of its own) define each object a second time and the load dies at
+// the first duplicate. So when a loose file or a -mod archive supplies a non-empty top-level Object\*.ini AT A PATH THE
+// PATCH BLANKED - it replaces a retail monolith - only the top level is loaded, which is the retail layout (retail
+// INIZH.big has no Object subdirectory). A file at a new path (Data\INI\Object\MyUnits.ini) only adds objects and keeps
+// the split tree.
+// Trade-off: all or nothing, like the CommandSet rule: a mod that replaces only some monoliths still misses the objects
+// whose patch copies live in the skipped subtree (it died at the duplicate before). Skipping per object in
+// ThingFactory::parseObjectDefinition is the upgrade if such a mod turns up.
+static Bool archivesBlankThis(const AsciiString &iniFile)
+{
+	// every archive holding the path, highest priority first; a 0-byte copy is the patch's stand-in for a split monolith
+	FileInfo info;
+	for (Int instance = 0; instance < 256; ++instance)
+	{
+		if (!TheArchiveFileSystem->getFileInfo(iniFile, &info, (FileInstance)instance))
+			return FALSE;
+		if (info.size() == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static Bool modProvidesMonolithicObjectIni(const AsciiString &iniDir)
+{
+	AsciiString dir = iniDir;
+	dir.concat('\\');
+	FilenameList files;
+	TheFileSystem->getFileListInDirectory(dir, "*.ini", files, FALSE);
+	for (FilenameList::const_iterator it = files.begin(); it != files.end(); ++it)
+	{
+		// archives list every depth whatever the flag says; only the top level holds monoliths
+		const char *leaf = it->str() + dir.getLength();
+		if (strchr(leaf, '\\') == nullptr && strchr(leaf, '/') == nullptr && modProvidesMonolithicIni(*it) && archivesBlankThis(*it))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 UnsignedInt INI::loadFileDirectory( AsciiString fileDirName, INILoadType loadType, Xfer *pXfer, Bool subdirs )
 {
 	// GeneralsX: Debug hang investigation
@@ -260,6 +301,12 @@ UnsignedInt INI::loadFileDirectory( AsciiString fileDirName, INILoadType loadTyp
 	{
 		fprintf(stderr, "[INI] loadFileDirectory - '%s' comes from a mod: the split directory '%s' is not loaded\n", iniFile.str(), iniDir.str());
 		fflush(stderr);
+	}
+	else if (subdirs && iniDir.compareNoCase("Data\\INI\\Object") == 0 && modProvidesMonolithicObjectIni(iniDir))
+	{
+		fprintf(stderr, "[INI] loadFileDirectory - a mod supplies '%s\\*.ini': its subdirectories are not loaded\n", iniDir.str());
+		fflush(stderr);
+		filesRead += loadDirectory(iniDir, loadType, pXfer, FALSE);
 	}
 	else
 	{
@@ -342,8 +389,10 @@ UnsignedInt INI::loadDirectory( AsciiString dirName, INILoadType loadType, Xfer 
 		++it;
 	}
 
+	// GeneralsX: archives list every depth whatever subdirs says (ArchiveFile::getFileListInDirectory), so the flag is
+	// applied here. Every caller passed TRUE until the mod Object rule above.
 	it = filenameList.begin();
-	while (it != filenameList.end())
+	while (subdirs && it != filenameList.end())
 	{
 		AsciiString tempname;
 		tempname = (*it).str() + dirName.getLength();

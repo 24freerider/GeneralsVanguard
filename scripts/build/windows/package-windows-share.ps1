@@ -432,6 +432,11 @@ Copy-Item -LiteralPath (Join-Path $gxRepo "LICENSE.md") -Destination (Join-Path 
 & $pyExe @pyArgs -I (Join-Path $gxRepo "scripts\legal\third_party_notices.py") check
 if ($LASTEXITCODE -ne 0) { throw "THIRD_PARTY_NOTICES.txt is stale or incomplete: run scripts/legal/third_party_notices.py generate" }
 Copy-Item -LiteralPath (Join-Path $gxRepo "THIRD_PARTY_NOTICES.txt") -Destination (Join-Path $stage "THIRD_PARTY_NOTICES.txt") -ErrorAction Stop
+# Bundled faces (Russo One, SIL OFL 1.1: the main menu's version line), beside the exe: GlobalLanguage::init registers
+# fonts\RussoOne-Regular.ttf privately (AddFontResourceEx) and the OFL text travels with it.
+New-Item -ItemType Directory -Force -Path (Join-Path $stage "fonts") | Out-Null
+Copy-Item -LiteralPath (Join-Path $gxRepo "resources\fonts\RussoOne-Regular.ttf") -Destination (Join-Path $stage "fonts\RussoOne-Regular.ttf") -ErrorAction Stop
+Copy-Item -LiteralPath (Join-Path $gxRepo "resources\fonts\RussoOne-OFL.txt") -Destination (Join-Path $stage "fonts\RussoOne-OFL.txt") -ErrorAction Stop
 # Payload gate: every .dll/.exe staged so far must be owned by a component of the notices file.
 & $pyExe @pyArgs -I (Join-Path $gxRepo "scripts\legal\third_party_notices.py") check-path --platform windows $stage
 if ($LASTEXITCODE -ne 0) { throw "the Windows payload carries a library with no entry in THIRD_PARTY_NOTICES.txt" }
@@ -507,6 +512,7 @@ $tierRuntime = @(
     # engine commit, so they ride the CONTENT-ADDRESSED runtime tier (gxrt_<id>.zip): the engine tier is named by the
     # engine commit and a same-name, different-content zip would break a CDN edge against the signed hash.
     "THIRD_PARTY_NOTICES.txt",
+    "fonts\RussoOne-Regular.ttf", "fonts\RussoOne-OFL.txt",   # the bundled face and its licence; content-addressed like the notices
     "dxvk.conf", "alsoft.ini", "READ ME FIRST.txt"
 )
 # The sixteen-colour pair rides the REQUIRED tier, platform "any": it moves dataID, so a peer missing it cannot join.

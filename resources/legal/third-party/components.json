@@ -1040,6 +1040,31 @@
    "note": "The fonts are renamed copies of the unmodified Liberation fonts; the Reserved Font Name restriction applies to modified versions, and these are not modified."
   },
   {
+   "id": "font-russo-one",
+   "name": "Russo One (main menu version line)",
+   "version": "Google Fonts ofl/russoone",
+   "license": "OFL-1.1",
+   "url": "https://fonts.google.com/specimen/Russo+One",
+   "copyright": [
+    "Copyright (c) 2011-2012, Jovanny Lemonad (jovanny.ru), with Reserved Font Name \"Russo\""
+   ],
+   "platforms": [
+    "macos",
+    "ios",
+    "linux",
+    "windows"
+   ],
+   "where": "fonts/russoone.ttf in the macOS, Linux and iOS packages (iOS: GameData/fonts/russoone.ttf); fonts\\RussoOne-Regular.ttf in the Windows package",
+   "texts": [
+    "russo-one-OFL-1.1.txt"
+   ],
+   "files": [
+    "RussoOne-Regular.ttf",
+    "russoone.ttf"
+   ],
+   "note": "Bundled unmodified (Reserved Font Name \"Russo\": the font data and its internal family name are untouched; the macOS, Linux and iOS copies only use a lower-case file name, which the engine looks up)."
+  },
+  {
    "id": "appimage-runtime",
    "name": "AppImage type2 runtime (statically linked: squashfuse, libfuse, zstd, musl libc, zlib)",
    "version": "as embedded by appimagetool (the runtime prints its own version: ./X.AppImage --appimage-version)",

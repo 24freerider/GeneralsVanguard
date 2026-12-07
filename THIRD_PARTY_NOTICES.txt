@@ -84,14 +84,14 @@ Vulkan Memory Allocator 3.4.0
   Project : https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator
   Used in : compiled into the executable; platforms: macos, ios, linux, windows
   Copyright (c) 2017-2026 Advanced Micro Devices, Inc.
-  Text    : [L409]
+  Text    : [L410]
 
 volk 1.4.357 header
   Licence : MIT
   Project : https://github.com/zeux/volk
   Used in : compiled into the executable; platforms: macos, ios, linux, windows
   Copyright (c) 2018-2026 Arseny Kapoulkine
-  Text    : [L407]
+  Text    : [L408]
 
 AMD FidelityFX Super Resolution 1 (FSR 1) shader headers 1.0.2 (ffx_a.h, ffx_fsr1.h)
   Licence : MIT
@@ -107,7 +107,7 @@ stb single-file libraries 2024-07-29 (vcpkg)
   Project : https://github.com/nothings/stb
   Used in : compiled into the executable; platforms: macos, ios, linux, windows
   Sean Barrett and contributors
-  Text    : [L404]
+  Text    : [L405]
 
 fast_float 8.0.2 (vcpkg)
   Licence : Apache-2.0 OR MIT OR BSL-1.0
@@ -136,7 +136,7 @@ zlib 1.3.1 (vcpkg); Windows zlib1.dll
   Project : https://zlib.net/
   Used in : compiled into the executable; zlib1.dll on Windows; platforms: macos, ios, linux, windows
   Copyright (C) Jean-loup Gailly and Mark Adler
-  Text    : [L413]
+  Text    : [L414]
 
 libpng 1.6.46 (vcpkg, static); 1.6.58 (macOS lib/)
   Licence : libpng-2.0
@@ -218,14 +218,14 @@ x264 r3222
   Project : https://www.videolan.org/developers/x264.html
   Used in : lib/libx264.165.dylib; platforms: macos
   Copyright (C) 2003-2025 x264 project
-  Text    : [L410]
+  Text    : [L411]
 
 x265 4.3
   Licence : GPL-2.0-or-later (x265 also offers a commercial licence; used here under the GPL)
   Project : https://www.x265.org/
   Used in : lib/libx265.217.dylib; platforms: macos
   Copyright (C) 2013-2020 MulticoreWare, Inc
-  Text    : [L411]
+  Text    : [L412]
   Note    : x265's source headers grant GPL version 2 'or (at your option) any later version', which is compatible with this program's GPL-3.0.
 
 LAME 4.0 (libmp3lame 3.100 API)
@@ -247,7 +247,7 @@ SVT-AV1 4.2.0
   Project : https://gitlab.com/AOMediaCodec/SVT-AV1
   Used in : lib/libSvtAv1Enc.4.dylib; platforms: macos
   Copyright (c) 2019 Alliance for Open Media (see the licence text)
-  Text    : [L405] [L406]
+  Text    : [L406] [L407]
 
 libvpx 1.17.0
   Licence : BSD-3-Clause
@@ -283,28 +283,28 @@ XZ Utils (liblzma) 5.8.4
   Project : https://tukaani.org/xz/
   Used in : lib/liblzma.5.dylib; platforms: macos
   Copyright (C) The XZ Utils authors and contributors
-  Text    : [L412]
+  Text    : [L413]
 
 SDL (Simple DirectMedia Layer) 3.4.x
   Licence : Zlib
   Project : https://libsdl.org/
   Used in : libSDL3 shared library; platforms: macos, ios, linux
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
-  Text    : [L402]
+  Text    : [L403]
 
 SDL_image 3.4.x (bundles stb_image)
   Licence : Zlib
   Project : https://libsdl.org/projects/SDL_image/
   Used in : libSDL3_image shared library; platforms: macos, ios, linux
   Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
-  Text    : [L403]
+  Text    : [L404]
 
 Vulkan Loader 1.4.357.0
   Licence : Apache-2.0
   Project : https://github.com/KhronosGroup/Vulkan-Loader
   Used in : lib/libvulkan.1.dylib; platforms: macos
   Copyright (c) The Khronos Group Inc., Valve Corporation, LunarG, Inc. and contributors
-  Text    : [L408]
+  Text    : [L409]
   Note    : Staged from either Homebrew or the LunarG Vulkan SDK ($VULKAN_SDK_ROOT in bundle-macos-zh.sh); the packager does not verify which version it copied.
 
 MoltenVK (includes SPIRV-Cross, SPIRV-Tools, glslang, Vulkan-Headers) 1.4.2
@@ -363,6 +363,14 @@ Liberation Fonts (iOS app: arial/arialbold/couriernew/timesnewroman .ttf, rename
   Text    : [L169]
   Note    : The fonts are renamed copies of the unmodified Liberation fonts; the Reserved Font Name restriction applies to modified versions, and these are not modified.
 
+Russo One (main menu version line) Google Fonts ofl/russoone
+  Licence : OFL-1.1
+  Project : https://fonts.google.com/specimen/Russo+One
+  Used in : fonts/russoone.ttf in the macOS, Linux and iOS packages (iOS: GameData/fonts/russoone.ttf); fonts\RussoOne-Regular.ttf in the Windows package; platforms: macos, ios, linux, windows
+  Copyright (c) 2011-2012, Jovanny Lemonad (jovanny.ru), with Reserved Font Name "Russo"
+  Text    : [L180]
+  Note    : Bundled unmodified (Reserved Font Name "Russo": the font data and its internal family name are untouched; the macOS, Linux and iOS copies only use a lower-case file name, which the engine looks up).
+
 AppImage type2 runtime (statically linked: squashfuse, libfuse, zstd, musl libc, zlib) as embedded by appimagetool (the runtime prints its own version: ./X.AppImage --appimage-version)
   Licence : MIT (runtime, musl); BSD-2-Clause (squashfuse); LGPL-2.1 (libfuse); BSD-3-Clause (zstd); Zlib
   Project : https://github.com/AppImage/type2-runtime
@@ -372,7 +380,7 @@ AppImage type2 runtime (statically linked: squashfuse, libfuse, zstd, musl libc,
   Copyright (c) Meta Platforms, Inc. and affiliates (zstd)
   Copyright © 2005-2020 Rich Felker, et al. (musl)
   Copyright 1995-2026 Mark Adler (zlib inflate in the runtime)
-  Text    : [L4] [L3] [L2] [L5] [L159] [L413]
+  Text    : [L4] [L3] [L2] [L5] [L159] [L414]
   Note    : The runtime's own --help names libfuse (LGPL-2.1), libzstd, squashfuse and musl; libfuse is statically linked into the runtime, which the user can extract around (--appimage-extract) and replace; source: the runtime repository above and the libfuse repository https://github.com/libfuse/libfuse.
 
 2. DEBIAN / UBUNTU PACKAGES BUNDLED IN THE LINUX TARBALL AND THE LINUX LAUNCHER APPIMAGE
@@ -452,10 +460,10 @@ libavutil58 7:6.1.1-3ubuntu5
   Source  : ffmpeg 7:6.1.1-3ubuntu5 (Ubuntu source package)
   Files   : libavutil.so.58, libavutil.so.58.29.100
   Text    : [L19]
-libblkid1 2.39.3-9ubuntu6.6
+libblkid1 2.39.3-9ubuntu6.7
   Licences named in its copyright file: BSD-3-clause, BSD-4-clause, BSLA, GPL-2, GPL-2+, GPL-3+, LGPL, LGPL-2+, LGPL-2.1+, LGPL-3+, MIT, public-domain
   Project : https://www.kernel.org/pub/linux/utils/util-linux/
-  Source  : util-linux 2.39.3-9ubuntu6.6 (Ubuntu source package)
+  Source  : util-linux 2.39.3-9ubuntu6.7 (Ubuntu source package)
   Files   : libblkid.so.1, libblkid.so.1.1.0
   Text    : [L20]
 libbluray2 1:1.3.4-1build1
@@ -602,10 +610,10 @@ libevdev2 1.13.1+dfsg-1build1
   Source  : libevdev 1.13.1+dfsg-1build1 (Ubuntu source package)
   Files   : libevdev.so.2
   Text    : [L42]
-libexpat1 2.6.1-2ubuntu0.7
+libexpat1 2.6.1-2ubuntu0.8
   Licences named in its copyright file: MIT
   Project : https://libexpat.github.io/
-  Source  : expat 2.6.1-2ubuntu0.7 (Ubuntu source package)
+  Source  : expat 2.6.1-2ubuntu0.8 (Ubuntu source package)
   Files   : libexpat.so.1, libexpat.so.1.9.1
   Text    : [L43]
 libffi8 3.4.6-1build1
@@ -764,10 +772,10 @@ libhyphen0 2.8.8-7build3
   Source  : hyphen 2.8.8-7build3 (Ubuntu source package)
   Files   : libhyphen.so.0
   Text    : [L65]
-libicu74 74.2-1ubuntu3.1
+libicu74 74.2-1ubuntu3.2
   Licences named in its copyright file: GPL-3, MIT
   Project : https://icu.unicode.org/
-  Source  : icu 74.2-1ubuntu3.1 (Ubuntu source package)
+  Source  : icu 74.2-1ubuntu3.2 (Ubuntu source package)
   Files   : libicudata.so.74, libicudata.so.74.2, libicui18n.so.74, libicuuc.so.74, libicuuc.so.74.2
   Text    : [L66]
 libidn2-0 2.3.7-2build1.1
@@ -866,10 +874,10 @@ libmd0 1.1.0-2build1.1
   Source  : libmd 1.1.0-2build1.1 (Ubuntu source package)
   Files   : libmd.so.0, libmd.so.0.1.0
   Text    : [L79]
-libmount1 2.39.3-9ubuntu6.6
+libmount1 2.39.3-9ubuntu6.7
   Licences named in its copyright file: BSD-3-clause, BSD-4-clause, BSLA, GPL-2, GPL-2+, GPL-3+, LGPL, LGPL-2+, LGPL-2.1+, LGPL-3+, MIT, public-domain
   Project : https://www.kernel.org/pub/linux/utils/util-linux/
-  Source  : util-linux 2.39.3-9ubuntu6.6 (Ubuntu source package)
+  Source  : util-linux 2.39.3-9ubuntu6.7 (Ubuntu source package)
   Files   : libmount.so.1, libmount.so.1.1.0
   Text    : [L20]
 libmp3lame0 3.100-6build1
@@ -890,10 +898,10 @@ libnettle8t64 3.9.1-2.2build1.1
   Source  : nettle 3.9.1-2.2build1.1 (Ubuntu source package)
   Files   : libnettle.so.8, libnettle.so.8.8
   Text    : [L63]
-libnghttp2-14 1.59.0-1ubuntu0.4
+libnghttp2-14 1.59.0-1ubuntu0.5
   Licences named in its copyright file: BSD-2-clause, Expat, GPL-3+ with autoconf exception, MIT, all-permissive
   Project : https://nghttp2.org/
-  Source  : nghttp2 1.59.0-1ubuntu0.4 (Ubuntu source package)
+  Source  : nghttp2 1.59.0-1ubuntu0.5 (Ubuntu source package)
   Files   : libnghttp2.so.14
   Text    : [L82]
 libnorm1t64 1.5.9+dfsg-3.1build1
@@ -1082,10 +1090,10 @@ libspeex1 1.2.1-2ubuntu2.24.04.2
   Source  : speex 1.2.1-2ubuntu2.24.04.2 (Ubuntu source package)
   Files   : libspeex.so.1, libspeex.so.1.5.2
   Text    : [L110]
-libsqlite3-0 3.45.1-1ubuntu2.9
+libsqlite3-0 3.45.1-1ubuntu2.12
   Licences named in its copyright file: GPL-2+, public-domain
   Project : https://www.sqlite.org/
-  Source  : sqlite3 3.45.1-1ubuntu2.9 (Ubuntu source package)
+  Source  : sqlite3 3.45.1-1ubuntu2.12 (Ubuntu source package)
   Files   : libsqlite3.so.0
   Text    : [L111]
 libsrt1.5-gnutls 1.5.3-1build2
@@ -1100,10 +1108,10 @@ libssh-gcrypt-4 0.10.6-2ubuntu0.6
   Source  : libssh 0.10.6-2ubuntu0.6 (Ubuntu source package)
   Files   : libssh-gcrypt.so.4, libssh-gcrypt.so.4.9.6
   Text    : [L113]
-libssl3t64 3.0.13-0ubuntu3.16
+libssl3t64 3.0.13-0ubuntu3.18
   Licences named in its copyright file: Apache-2.0, Artistic, GPL-1+
   Project : https://www.openssl.org/
-  Source  : openssl 3.0.13-0ubuntu3.16 (Ubuntu source package)
+  Source  : openssl 3.0.13-0ubuntu3.18 (Ubuntu source package)
   Files   : libcrypto.so.3, libssl.so.3
   Text    : [L114]
 libstdc++6 14.2.0-4ubuntu2~24.04.1
@@ -1154,10 +1162,10 @@ libtheora0 1.1.1+dfsg.1-16.1build3
   Source  : libtheora 1.1.1+dfsg.1-16.1build3 (Ubuntu source package)
   Files   : libtheoradec.so.1, libtheoradec.so.1.1.4, libtheoraenc.so.1, libtheoraenc.so.1.1.2
   Text    : [L119]
-libtiff6 4.5.1+git230720-4ubuntu2.6
+libtiff6 4.5.1+git230720-4ubuntu2.7
   Licences named in its copyright file: Hylafax
   Project : https://libtiff.gitlab.io/libtiff/
-  Source  : tiff 4.5.1+git230720-4ubuntu2.6 (Ubuntu source package)
+  Source  : tiff 4.5.1+git230720-4ubuntu2.7 (Ubuntu source package)
   Files   : libtiff.so.6
   Text    : [L120]
 libtwolame0 0.4.0-2build3
@@ -1460,491 +1468,491 @@ taken (MIT or Apache-2.0; for MPL-2.0 crates the MPL source is the crates.io rel
 A crate whose package carries no licence file is marked; its licence is the SPDX field and its
 copyright holders are the authors named.
 
-adler2 2.0.1 - 0BSD OR MIT OR Apache-2.0  [L180] [L181] [L182]
-aho-corasick 1.1.5 - Unlicense OR MIT  [L183] [L184] [L185]
-alloc-no-stdlib 2.0.4 - BSD-3-Clause  [L186]
-alloc-stdlib 0.2.4 - BSD-3-Clause  [no licence file in the crate package; text synthesised from its SPDX field] [L187]
+adler2 2.0.1 - 0BSD OR MIT OR Apache-2.0  [L181] [L182] [L183]
+aho-corasick 1.1.5 - Unlicense OR MIT  [L184] [L185] [L186]
+alloc-no-stdlib 2.0.4 - BSD-3-Clause  [L187]
+alloc-stdlib 0.2.4 - BSD-3-Clause  [no licence file in the crate package; text synthesised from its SPDX field] [L188]
     Copyright (c) Daniel Reiter Horn <danielrh@dropbox.com>
-android_system_properties 0.1.6 - MIT OR Apache-2.0  [L188] [L189]
-anyhow 1.0.104 - MIT OR Apache-2.0  [L180] [L190]
-atk 0.18.2 - MIT  [L191]
-atk-sys 0.18.2 - MIT  [L191]
-atomic-waker 1.1.2 - Apache-2.0 OR MIT  [L180] [L192] [L193]
-autocfg 1.5.1 - Apache-2.0 OR MIT  [L193] [L194]
-base64 0.21.7 - MIT OR Apache-2.0  [L193] [L195]
-base64 0.22.1 - MIT OR Apache-2.0  [L193] [L195]
-base64ct 1.8.3 - Apache-2.0 OR MIT  [L196] [L197]
-bit-set 0.8.0 - Apache-2.0 OR MIT  [L198] [L199]
-bit-vec 0.8.0 - Apache-2.0 OR MIT  [L198] [L199]
-bitflags 1.3.2 - MIT/Apache-2.0  [L193] [L200]
-bitflags 2.13.1 - MIT OR Apache-2.0  [L193] [L200]
-block-buffer 0.10.4 - MIT OR Apache-2.0  [L197] [L201]
-block2 0.6.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+android_system_properties 0.1.6 - MIT OR Apache-2.0  [L189] [L190]
+anyhow 1.0.104 - MIT OR Apache-2.0  [L181] [L191]
+atk 0.18.2 - MIT  [L192]
+atk-sys 0.18.2 - MIT  [L192]
+atomic-waker 1.1.2 - Apache-2.0 OR MIT  [L181] [L193] [L194]
+autocfg 1.5.1 - Apache-2.0 OR MIT  [L194] [L195]
+base64 0.21.7 - MIT OR Apache-2.0  [L194] [L196]
+base64 0.22.1 - MIT OR Apache-2.0  [L194] [L196]
+base64ct 1.8.3 - Apache-2.0 OR MIT  [L197] [L198]
+bit-set 0.8.0 - Apache-2.0 OR MIT  [L199] [L200]
+bit-vec 0.8.0 - Apache-2.0 OR MIT  [L199] [L200]
+bitflags 1.3.2 - MIT/Apache-2.0  [L194] [L201]
+bitflags 2.13.1 - MIT OR Apache-2.0  [L194] [L201]
+block-buffer 0.10.4 - MIT OR Apache-2.0  [L198] [L202]
+block2 0.6.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) Mads Marquart <mads@marquart.dk>
-brotli 8.0.4 - BSD-3-Clause AND MIT  [L7] [L186]
-brotli-decompressor 5.0.3 - BSD-3-Clause/MIT  [L186]
-bs58 0.5.1 - MIT/Apache-2.0  [L193] [L203]
-bumpalo 3.20.3 - MIT OR Apache-2.0  [L193] [L204]
-bytemuck 1.25.2 - Zlib OR Apache-2.0 OR MIT  [L205] [L206] [L207]
-byteorder 1.5.0 - Unlicense OR MIT  [L183] [L184] [L185]
-bytes 1.12.1 - MIT  [L208]
-cairo-rs 0.18.5 - MIT  [L191]
-cairo-sys-rs 0.18.2 - MIT  [L191]
-camino 1.2.5 - MIT OR Apache-2.0  [L180] [L193]
-cargo-platform 0.1.9 - MIT OR Apache-2.0  [L180] [L182]
-cargo_metadata 0.19.2 - MIT  [L180]
-cargo_toml 0.22.3 - Apache-2.0 OR MIT  [L209]
-cc 1.4.3 - MIT OR Apache-2.0  [L193] [L210]
-cesu8 1.1.0 - Apache-2.0/MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L211]
+brotli 8.0.4 - BSD-3-Clause AND MIT  [L7] [L187]
+brotli-decompressor 5.0.3 - BSD-3-Clause/MIT  [L187]
+bs58 0.5.1 - MIT/Apache-2.0  [L194] [L204]
+bumpalo 3.20.3 - MIT OR Apache-2.0  [L194] [L205]
+bytemuck 1.25.2 - Zlib OR Apache-2.0 OR MIT  [L206] [L207] [L208]
+byteorder 1.5.0 - Unlicense OR MIT  [L184] [L185] [L186]
+bytes 1.12.1 - MIT  [L209]
+cairo-rs 0.18.5 - MIT  [L192]
+cairo-sys-rs 0.18.2 - MIT  [L192]
+camino 1.2.5 - MIT OR Apache-2.0  [L181] [L194]
+cargo-platform 0.1.9 - MIT OR Apache-2.0  [L181] [L183]
+cargo_metadata 0.19.2 - MIT  [L181]
+cargo_toml 0.22.3 - Apache-2.0 OR MIT  [L210]
+cc 1.4.3 - MIT OR Apache-2.0  [L194] [L211]
+cesu8 1.1.0 - Apache-2.0/MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L212]
     Copyright (c) Eric Kidd <git@randomhacks.net>
-cfb 0.7.3 - MIT  [L212]
-cfg-expr 0.15.8 - MIT OR Apache-2.0  [L198] [L213]
-cfg-if 1.0.4 - MIT OR Apache-2.0  [L193] [L210]
-chrono 0.4.45 - MIT OR Apache-2.0  [L214]
-combine 4.6.7 - MIT  [L215]
-const-oid 0.9.6 - Apache-2.0 OR MIT  [L197] [L216]
-cookie 0.18.2 - MIT OR Apache-2.0  [L217] [L218]
-core-foundation 0.10.1 - MIT OR Apache-2.0  [L193] [L219]
-core-foundation-sys 0.8.7 - MIT OR Apache-2.0  [L193] [L219]
-core-graphics 0.25.0 - MIT OR Apache-2.0  [L193] [L219]
-core-graphics-types 0.2.0 - MIT OR Apache-2.0  [L193] [L219]
-cpufeatures 0.2.17 - MIT OR Apache-2.0  [L197] [L220]
-crc32fast 1.5.0 - MIT OR Apache-2.0  [L221] [L222]
-crossbeam-channel 0.5.16 - MIT OR Apache-2.0  [L193] [L223] [L224]
-crossbeam-utils 0.8.22 - MIT OR Apache-2.0  [L193] [L223]
-crypto-common 0.1.7 - MIT OR Apache-2.0  [L197] [L225]
-cssparser 0.36.0 - MPL-2.0  [L226]
-cssparser-macros 0.6.1 - MPL-2.0  [L226]
-ctor 0.8.0 - Apache-2.0 OR MIT  [L227] [L228]
-ctor-proc-macro 0.0.7 - Apache-2.0 OR MIT  [L227] [L228]
-curve25519-dalek 4.1.3 - BSD-3-Clause  [L229]
-curve25519-dalek-derive 0.1.1 - MIT/Apache-2.0  [L180] [L193]
-darling 0.23.0 - MIT  [L230]
-darling_core 0.23.0 - MIT  [L230]
-darling_macro 0.23.0 - MIT  [L230]
-dbus 0.9.12 - Apache-2.0/MIT  [L231] [L232]
-defmt 1.1.1 - MIT OR Apache-2.0  [L198] [L233]
-defmt-macros 1.1.1 - MIT OR Apache-2.0  [L198] [L233]
-defmt-parser 1.0.0 - MIT OR Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L234]
+cfb 0.7.3 - MIT  [L213]
+cfg-expr 0.15.8 - MIT OR Apache-2.0  [L199] [L214]
+cfg-if 1.0.4 - MIT OR Apache-2.0  [L194] [L211]
+chrono 0.4.45 - MIT OR Apache-2.0  [L215]
+combine 4.6.7 - MIT  [L216]
+const-oid 0.9.6 - Apache-2.0 OR MIT  [L198] [L217]
+cookie 0.18.2 - MIT OR Apache-2.0  [L218] [L219]
+core-foundation 0.10.1 - MIT OR Apache-2.0  [L194] [L220]
+core-foundation-sys 0.8.7 - MIT OR Apache-2.0  [L194] [L220]
+core-graphics 0.25.0 - MIT OR Apache-2.0  [L194] [L220]
+core-graphics-types 0.2.0 - MIT OR Apache-2.0  [L194] [L220]
+cpufeatures 0.2.17 - MIT OR Apache-2.0  [L198] [L221]
+crc32fast 1.5.0 - MIT OR Apache-2.0  [L222] [L223]
+crossbeam-channel 0.5.16 - MIT OR Apache-2.0  [L194] [L224] [L225]
+crossbeam-utils 0.8.22 - MIT OR Apache-2.0  [L194] [L224]
+crypto-common 0.1.7 - MIT OR Apache-2.0  [L198] [L226]
+cssparser 0.36.0 - MPL-2.0  [L227]
+cssparser-macros 0.6.1 - MPL-2.0  [L227]
+ctor 0.8.0 - Apache-2.0 OR MIT  [L228] [L229]
+ctor-proc-macro 0.0.7 - Apache-2.0 OR MIT  [L228] [L229]
+curve25519-dalek 4.1.3 - BSD-3-Clause  [L230]
+curve25519-dalek-derive 0.1.1 - MIT/Apache-2.0  [L181] [L194]
+darling 0.23.0 - MIT  [L231]
+darling_core 0.23.0 - MIT  [L231]
+darling_macro 0.23.0 - MIT  [L231]
+dbus 0.9.12 - Apache-2.0/MIT  [L232] [L233]
+defmt 1.1.1 - MIT OR Apache-2.0  [L199] [L234]
+defmt-macros 1.1.1 - MIT OR Apache-2.0  [L199] [L234]
+defmt-parser 1.0.0 - MIT OR Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L235]
     Copyright (c) The Knurling-rs developers
-der 0.7.10 - Apache-2.0 OR MIT  [L197] [L235]
-deranged 0.5.8 - MIT OR Apache-2.0  [L236] [L237]
-derive_more 2.1.1 - MIT  [L238]
-derive_more-impl 2.1.1 - MIT  [L238]
-digest 0.10.7 - MIT OR Apache-2.0  [L197] [L239]
-dirs 6.0.0 - MIT OR Apache-2.0  [L240] [L241]
-dirs-sys 0.5.0 - MIT OR Apache-2.0  [L240] [L241]
-dispatch2 0.3.1 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+der 0.7.10 - Apache-2.0 OR MIT  [L198] [L236]
+deranged 0.5.8 - MIT OR Apache-2.0  [L237] [L238]
+derive_more 2.1.1 - MIT  [L239]
+derive_more-impl 2.1.1 - MIT  [L239]
+digest 0.10.7 - MIT OR Apache-2.0  [L198] [L240]
+dirs 6.0.0 - MIT OR Apache-2.0  [L241] [L242]
+dirs-sys 0.5.0 - MIT OR Apache-2.0  [L241] [L242]
+dispatch2 0.3.1 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) Mads Marquart <mads@marquart.dk>; Mary <mary@mary.zone>
-displaydoc 0.2.7 - MIT OR Apache-2.0  [L180] [L193]
-dlopen2 0.8.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+displaydoc 0.2.7 - MIT OR Apache-2.0  [L181] [L194]
+dlopen2 0.8.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) Szymon Wieloch <szymon.wieloch@gmail.com>; Ahmed Masud <ahmed.masud@saf.ai>; OpenByte <development.openbyte@gmail.com>
-dlopen2_derive 0.4.3 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+dlopen2_derive 0.4.3 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) Szymon Wieloch <szymon.wieloch@gmail.com>; OpenByte <development.openbyte@gmail.com>
-dom_query 0.27.0 - MIT  [L243]
-dpi 0.1.2 - Apache-2.0 AND MIT  [L227] [L244]
-dtoa 1.0.11 - MIT OR Apache-2.0  [L180] [L190]
-dtoa-short 0.3.5 - MPL-2.0  [L245]
-dtor 0.3.0 - Apache-2.0 OR MIT  [L227] [L228]
-dtor-proc-macro 0.0.6 - Apache-2.0 OR MIT  [L227] [L228]
-dunce 1.0.5 - CC0-1.0 OR MIT-0 OR Apache-2.0  [L246] [L247]
-dyn-clone 1.0.20 - MIT OR Apache-2.0  [L180] [L190]
-ed25519 2.2.3 - Apache-2.0 OR MIT  [L248] [L249]
-ed25519-dalek 2.2.0 - BSD-3-Clause  [L250]
-embed-resource 3.0.11 - MIT  [L251]
-embed_plist 1.2.2 - MIT OR Apache-2.0  [L174] [L252]
-equivalent 1.0.2 - Apache-2.0 OR MIT  [L193] [L253]
-erased-serde 0.4.10 - MIT OR Apache-2.0  [L180] [L190]
-fastrand 2.5.0 - Apache-2.0 OR MIT  [L180] [L193]
-fdeflate 0.3.7 - MIT OR Apache-2.0  [L254] [L255]
-fiat-crypto 0.2.9 - MIT OR Apache-2.0 OR BSD-1-Clause  [L256] [L257] [L258]
-field-offset 0.3.6 - MIT OR Apache-2.0  [L259] [L260]
-find-msvc-tools 0.1.11 - MIT OR Apache-2.0  [L193] [L210]
-flate2 1.1.9 - MIT OR Apache-2.0  [L193] [L261]
-fnv 1.0.7 - Apache-2.0 / MIT  [L193] [L262]
-foldhash 0.2.0 - Zlib  [L263]
-foreign-types 0.5.0 - MIT/Apache-2.0  [L222] [L264]
-foreign-types-macros 0.2.4 - MIT/Apache-2.0  [L222] [L264]
-foreign-types-shared 0.3.1 - MIT/Apache-2.0  [L222] [L264]
-form_urlencoded 1.2.2 - MIT OR Apache-2.0  [L193] [L265]
-futures-channel 0.3.34 - MIT OR Apache-2.0  [L266] [L267]
-futures-core 0.3.34 - MIT OR Apache-2.0  [L266] [L267]
-futures-executor 0.3.34 - MIT OR Apache-2.0  [L266] [L267]
-futures-io 0.3.34 - MIT OR Apache-2.0  [L266] [L267]
-futures-macro 0.3.34 - MIT OR Apache-2.0  [L266] [L267]
-futures-sink 0.3.34 - MIT OR Apache-2.0  [L266] [L267]
-futures-task 0.3.34 - MIT OR Apache-2.0  [L266] [L267]
-futures-util 0.3.34 - MIT OR Apache-2.0  [L266] [L267]
-gdk 0.18.2 - MIT  [L191]
-gdk-pixbuf 0.18.5 - MIT  [L191]
-gdk-pixbuf-sys 0.18.0 - MIT  [L191]
-gdk-sys 0.18.2 - MIT  [L191]
-gdkwayland-sys 0.18.2 - MIT  [L191]
-gdkx11 0.18.2 - MIT  [L191]
-gdkx11-sys 0.18.2 - MIT  [L191]
-generic-array 0.14.7 - MIT  [L268]
-getrandom 0.2.17 - MIT OR Apache-2.0  [L270] [L272]
-getrandom 0.3.4 - MIT OR Apache-2.0  [L269] [L272]
-getrandom 0.4.3 - MIT OR Apache-2.0  [L271] [L272]
-gio 0.18.4 - MIT  [L191]
-gio-sys 0.18.1 - MIT  [L191]
-glib 0.18.5 - MIT  [L191]
-glib-macros 0.18.5 - MIT  [L191]
-glib-sys 0.18.1 - MIT  [L191]
-glob 0.3.4 - MIT OR Apache-2.0  [L193] [L200]
-gobject-sys 0.18.0 - MIT  [L191]
-gtk 0.18.2 - MIT  [L191]
-gtk-sys 0.18.2 - MIT  [L191]
-gtk3-macros 0.18.2 - MIT  [L191]
-hashbrown 0.12.3 - MIT OR Apache-2.0  [L193] [L273]
-hashbrown 0.17.1 - MIT OR Apache-2.0  [L193] [L273]
-heck 0.4.1 - MIT OR Apache-2.0  [L193] [L274]
-heck 0.5.0 - MIT OR Apache-2.0  [L193] [L274]
-hex 0.4.3 - MIT OR Apache-2.0  [L222] [L275]
-html5ever 0.38.0 - MIT OR Apache-2.0  [L193] [L276]
-http 1.5.0 - MIT OR Apache-2.0  [L277] [L278]
-http-body 1.1.0 - MIT  [L279]
-http-body-util 0.1.5 - MIT  [L279]
-httparse 1.10.1 - MIT OR Apache-2.0  [L193] [L280]
-hyper 1.11.0 - MIT  [L281]
-hyper-util 0.1.20 - MIT  [L282]
-iana-time-zone 0.1.65 - MIT OR Apache-2.0  [L283] [L284]
-iana-time-zone-haiku 0.1.2 - MIT OR Apache-2.0  [L283] [L284]
-ico 0.5.0 - MIT  [L285]
-icu_collections 2.3.0 - Unicode-3.0  [L286]
-icu_locale_core 2.3.0 - Unicode-3.0  [L286]
-icu_normalizer 2.3.0 - Unicode-3.0  [L286]
-icu_normalizer_data 2.3.0 - Unicode-3.0  [L286]
-icu_properties 2.3.0 - Unicode-3.0  [L286]
-icu_properties_data 2.3.0 - Unicode-3.0  [L286]
-icu_provider 2.3.0 - Unicode-3.0  [L286]
-ident_case 1.0.1 - MIT/Apache-2.0  [L287]
-idna 1.1.0 - MIT OR Apache-2.0  [L193] [L288]
-idna_adapter 1.2.2 - Apache-2.0 OR MIT  [L193] [L289]
-indexmap 1.9.3 - Apache-2.0 OR MIT  [L193] [L290]
-indexmap 2.14.0 - Apache-2.0 OR MIT  [L193] [L290]
-infer 0.19.0 - MIT  [L291]
-ipnet 2.12.1 - MIT OR Apache-2.0  [L292] [L293]
-itoa 1.0.18 - MIT OR Apache-2.0  [L180] [L190]
-javascriptcore-rs 1.1.2 - MIT  [L294]
-javascriptcore-rs-sys 1.1.1 - MIT  [L295]
-jiff 0.2.35 - Unlicense OR MIT  [L183] [L184] [L185]
-jiff-core 0.1.0 - Unlicense OR MIT  [L183] [L184] [L185]
-jiff-static 0.2.35 - Unlicense OR MIT  [L183] [L184] [L185]
-jiff-tzdb 0.1.8 - Unlicense OR MIT  [L183] [L184] [L185]
-jiff-tzdb-platform 0.1.3 - Unlicense OR MIT  [L183] [L184] [L185]
-jni 0.21.1 - MIT/Apache-2.0  [L193] [L296]
-jni-sys 0.3.1 - MIT OR Apache-2.0  [L222] [L297]
-jni-sys 0.4.1 - MIT OR Apache-2.0  [L222] [L297]
-jni-sys-macros 0.4.1 - MIT OR Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L234]
+dom_query 0.27.0 - MIT  [L244]
+dpi 0.1.2 - Apache-2.0 AND MIT  [L228] [L245]
+dtoa 1.0.11 - MIT OR Apache-2.0  [L181] [L191]
+dtoa-short 0.3.5 - MPL-2.0  [L246]
+dtor 0.3.0 - Apache-2.0 OR MIT  [L228] [L229]
+dtor-proc-macro 0.0.6 - Apache-2.0 OR MIT  [L228] [L229]
+dunce 1.0.5 - CC0-1.0 OR MIT-0 OR Apache-2.0  [L247] [L248]
+dyn-clone 1.0.20 - MIT OR Apache-2.0  [L181] [L191]
+ed25519 2.2.3 - Apache-2.0 OR MIT  [L249] [L250]
+ed25519-dalek 2.2.0 - BSD-3-Clause  [L251]
+embed-resource 3.0.11 - MIT  [L252]
+embed_plist 1.2.2 - MIT OR Apache-2.0  [L174] [L253]
+equivalent 1.0.2 - Apache-2.0 OR MIT  [L194] [L254]
+erased-serde 0.4.10 - MIT OR Apache-2.0  [L181] [L191]
+fastrand 2.5.0 - Apache-2.0 OR MIT  [L181] [L194]
+fdeflate 0.3.7 - MIT OR Apache-2.0  [L255] [L256]
+fiat-crypto 0.2.9 - MIT OR Apache-2.0 OR BSD-1-Clause  [L257] [L258] [L259]
+field-offset 0.3.6 - MIT OR Apache-2.0  [L260] [L261]
+find-msvc-tools 0.1.11 - MIT OR Apache-2.0  [L194] [L211]
+flate2 1.1.9 - MIT OR Apache-2.0  [L194] [L262]
+fnv 1.0.7 - Apache-2.0 / MIT  [L194] [L263]
+foldhash 0.2.0 - Zlib  [L264]
+foreign-types 0.5.0 - MIT/Apache-2.0  [L223] [L265]
+foreign-types-macros 0.2.4 - MIT/Apache-2.0  [L223] [L265]
+foreign-types-shared 0.3.1 - MIT/Apache-2.0  [L223] [L265]
+form_urlencoded 1.2.2 - MIT OR Apache-2.0  [L194] [L266]
+futures-channel 0.3.34 - MIT OR Apache-2.0  [L267] [L268]
+futures-core 0.3.34 - MIT OR Apache-2.0  [L267] [L268]
+futures-executor 0.3.34 - MIT OR Apache-2.0  [L267] [L268]
+futures-io 0.3.34 - MIT OR Apache-2.0  [L267] [L268]
+futures-macro 0.3.34 - MIT OR Apache-2.0  [L267] [L268]
+futures-sink 0.3.34 - MIT OR Apache-2.0  [L267] [L268]
+futures-task 0.3.34 - MIT OR Apache-2.0  [L267] [L268]
+futures-util 0.3.34 - MIT OR Apache-2.0  [L267] [L268]
+gdk 0.18.2 - MIT  [L192]
+gdk-pixbuf 0.18.5 - MIT  [L192]
+gdk-pixbuf-sys 0.18.0 - MIT  [L192]
+gdk-sys 0.18.2 - MIT  [L192]
+gdkwayland-sys 0.18.2 - MIT  [L192]
+gdkx11 0.18.2 - MIT  [L192]
+gdkx11-sys 0.18.2 - MIT  [L192]
+generic-array 0.14.7 - MIT  [L269]
+getrandom 0.2.17 - MIT OR Apache-2.0  [L271] [L273]
+getrandom 0.3.4 - MIT OR Apache-2.0  [L270] [L273]
+getrandom 0.4.3 - MIT OR Apache-2.0  [L272] [L273]
+gio 0.18.4 - MIT  [L192]
+gio-sys 0.18.1 - MIT  [L192]
+glib 0.18.5 - MIT  [L192]
+glib-macros 0.18.5 - MIT  [L192]
+glib-sys 0.18.1 - MIT  [L192]
+glob 0.3.4 - MIT OR Apache-2.0  [L194] [L201]
+gobject-sys 0.18.0 - MIT  [L192]
+gtk 0.18.2 - MIT  [L192]
+gtk-sys 0.18.2 - MIT  [L192]
+gtk3-macros 0.18.2 - MIT  [L192]
+hashbrown 0.12.3 - MIT OR Apache-2.0  [L194] [L274]
+hashbrown 0.17.1 - MIT OR Apache-2.0  [L194] [L274]
+heck 0.4.1 - MIT OR Apache-2.0  [L194] [L275]
+heck 0.5.0 - MIT OR Apache-2.0  [L194] [L275]
+hex 0.4.3 - MIT OR Apache-2.0  [L223] [L276]
+html5ever 0.38.0 - MIT OR Apache-2.0  [L194] [L277]
+http 1.5.0 - MIT OR Apache-2.0  [L278] [L279]
+http-body 1.1.0 - MIT  [L280]
+http-body-util 0.1.5 - MIT  [L280]
+httparse 1.10.1 - MIT OR Apache-2.0  [L194] [L281]
+hyper 1.11.0 - MIT  [L282]
+hyper-util 0.1.20 - MIT  [L283]
+iana-time-zone 0.1.65 - MIT OR Apache-2.0  [L284] [L285]
+iana-time-zone-haiku 0.1.2 - MIT OR Apache-2.0  [L284] [L285]
+ico 0.5.0 - MIT  [L286]
+icu_collections 2.3.0 - Unicode-3.0  [L287]
+icu_locale_core 2.3.0 - Unicode-3.0  [L287]
+icu_normalizer 2.3.0 - Unicode-3.0  [L287]
+icu_normalizer_data 2.3.0 - Unicode-3.0  [L287]
+icu_properties 2.3.0 - Unicode-3.0  [L287]
+icu_properties_data 2.3.0 - Unicode-3.0  [L287]
+icu_provider 2.3.0 - Unicode-3.0  [L287]
+ident_case 1.0.1 - MIT/Apache-2.0  [L288]
+idna 1.1.0 - MIT OR Apache-2.0  [L194] [L289]
+idna_adapter 1.2.2 - Apache-2.0 OR MIT  [L194] [L290]
+indexmap 1.9.3 - Apache-2.0 OR MIT  [L194] [L291]
+indexmap 2.14.0 - Apache-2.0 OR MIT  [L194] [L291]
+infer 0.19.0 - MIT  [L292]
+ipnet 2.12.1 - MIT OR Apache-2.0  [L293] [L294]
+itoa 1.0.18 - MIT OR Apache-2.0  [L181] [L191]
+javascriptcore-rs 1.1.2 - MIT  [L295]
+javascriptcore-rs-sys 1.1.1 - MIT  [L296]
+jiff 0.2.35 - Unlicense OR MIT  [L184] [L185] [L186]
+jiff-core 0.1.0 - Unlicense OR MIT  [L184] [L185] [L186]
+jiff-static 0.2.35 - Unlicense OR MIT  [L184] [L185] [L186]
+jiff-tzdb 0.1.8 - Unlicense OR MIT  [L184] [L185] [L186]
+jiff-tzdb-platform 0.1.3 - Unlicense OR MIT  [L184] [L185] [L186]
+jni 0.21.1 - MIT/Apache-2.0  [L194] [L297]
+jni-sys 0.3.1 - MIT OR Apache-2.0  [L223] [L298]
+jni-sys 0.4.1 - MIT OR Apache-2.0  [L223] [L298]
+jni-sys-macros 0.4.1 - MIT OR Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L235]
     Copyright (c) Robert Bragg <robert@sixbynine.org>
-js-sys 0.3.104 - MIT OR Apache-2.0  [L193] [L210]
-json-patch 3.0.1 - MIT/Apache-2.0  [L222] [L298]
-jsonptr 0.6.3 - MIT OR Apache-2.0  [L299] [L300]
-keyboard-types 0.7.0 - MIT OR Apache-2.0  [L193] [L301]
-libappindicator 0.9.0 - Apache-2.0 OR MIT  [L193] [L302]
-libappindicator-sys 0.9.0 - Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L303]
+js-sys 0.3.104 - MIT OR Apache-2.0  [L194] [L211]
+json-patch 3.0.1 - MIT/Apache-2.0  [L223] [L299]
+jsonptr 0.6.3 - MIT OR Apache-2.0  [L300] [L301]
+keyboard-types 0.7.0 - MIT OR Apache-2.0  [L194] [L302]
+libappindicator 0.9.0 - Apache-2.0 OR MIT  [L194] [L303]
+libappindicator-sys 0.9.0 - Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L304]
     Copyright (c) the libappindicator-sys authors (see crates.io)
-libc 0.2.189 - MIT OR Apache-2.0  [L190] [L304]
-libdbus-sys 0.2.7 - Apache-2.0/MIT  [L231] [L232]
-libloading 0.7.4 - ISC  [L305]
-libredox 0.1.20 - MIT  [L306]
-litemap 0.8.3 - Unicode-3.0  [L286]
-lock_api 0.4.14 - MIT OR Apache-2.0  [L193] [L307]
-log 0.4.33 - MIT OR Apache-2.0  [L193] [L200]
-markup5ever 0.38.0 - MIT OR Apache-2.0  [L193] [L276]
-memchr 2.8.3 - Unlicense OR MIT  [L183] [L184] [L185]
-memoffset 0.9.1 - MIT  [L308]
-mime 0.3.17 - MIT OR Apache-2.0  [L193] [L309]
-miniz_oxide 0.8.9 - MIT OR Zlib OR Apache-2.0  [L254] [L310] [L311] [L312]
-mio 1.2.2 - MIT  [L313]
-muda 0.19.3 - Apache-2.0 OR MIT  [L193] [L314] [L315]
-ndk 0.9.0 - MIT OR Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L234]
+libc 0.2.189 - MIT OR Apache-2.0  [L191] [L305]
+libdbus-sys 0.2.7 - Apache-2.0/MIT  [L232] [L233]
+libloading 0.7.4 - ISC  [L306]
+libredox 0.1.20 - MIT  [L307]
+litemap 0.8.3 - Unicode-3.0  [L287]
+lock_api 0.4.14 - MIT OR Apache-2.0  [L194] [L308]
+log 0.4.33 - MIT OR Apache-2.0  [L194] [L201]
+markup5ever 0.38.0 - MIT OR Apache-2.0  [L194] [L277]
+memchr 2.8.3 - Unlicense OR MIT  [L184] [L185] [L186]
+memoffset 0.9.1 - MIT  [L309]
+mime 0.3.17 - MIT OR Apache-2.0  [L194] [L310]
+miniz_oxide 0.8.9 - MIT OR Zlib OR Apache-2.0  [L255] [L311] [L312] [L313]
+mio 1.2.2 - MIT  [L314]
+muda 0.19.3 - Apache-2.0 OR MIT  [L194] [L315] [L316]
+ndk 0.9.0 - MIT OR Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L235]
     Copyright (c) The Rust Mobile contributors
-ndk-sys 0.6.0+11769913 - MIT OR Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L234]
+ndk-sys 0.6.0+11769913 - MIT OR Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L235]
     Copyright (c) The Rust Windowing contributors
-new_debug_unreachable 1.0.6 - MIT  [L316]
-num-conv 0.2.2 - MIT OR Apache-2.0  [L254] [L317]
-num-traits 0.2.19 - MIT OR Apache-2.0  [L193] [L200]
-num_enum 0.7.6 - BSD-3-Clause OR MIT OR Apache-2.0  [L180] [L190] [L318]
-num_enum_derive 0.7.6 - BSD-3-Clause OR MIT OR Apache-2.0  [L180] [L190] [L318]
-objc2 0.6.4 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+new_debug_unreachable 1.0.6 - MIT  [L317]
+num-conv 0.2.2 - MIT OR Apache-2.0  [L255] [L318]
+num-traits 0.2.19 - MIT OR Apache-2.0  [L194] [L201]
+num_enum 0.7.6 - BSD-3-Clause OR MIT OR Apache-2.0  [L181] [L191] [L319]
+num_enum_derive 0.7.6 - BSD-3-Clause OR MIT OR Apache-2.0  [L181] [L191] [L319]
+objc2 0.6.4 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) Mads Marquart <mads@marquart.dk>
-objc2-app-kit 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-app-kit 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-app-kit authors (see https://github.com/madsmtm/objc2)
-objc2-cloud-kit 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-cloud-kit 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-cloud-kit authors (see https://github.com/madsmtm/objc2)
-objc2-core-data 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-core-data 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-core-data authors (see https://github.com/madsmtm/objc2)
-objc2-core-foundation 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-core-foundation 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-core-foundation authors (see https://github.com/madsmtm/objc2)
-objc2-core-graphics 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-core-graphics 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-core-graphics authors (see https://github.com/madsmtm/objc2)
-objc2-core-image 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-core-image 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-core-image authors (see https://github.com/madsmtm/objc2)
-objc2-core-location 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-core-location 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-core-location authors (see https://github.com/madsmtm/objc2)
-objc2-core-text 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-core-text 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-core-text authors (see https://github.com/madsmtm/objc2)
-objc2-encode 4.1.0 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+objc2-encode 4.1.0 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) Mads Marquart <mads@marquart.dk>
-objc2-exception-helper 0.1.1 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-exception-helper 0.1.1 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) Mads Marquart <mads@marquart.dk>
-objc2-foundation 0.3.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+objc2-foundation 0.3.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) the objc2-foundation authors (see https://github.com/madsmtm/objc2)
-objc2-io-surface 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-io-surface 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-io-surface authors (see https://github.com/madsmtm/objc2)
-objc2-quartz-core 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-quartz-core 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-quartz-core authors (see https://github.com/madsmtm/objc2)
-objc2-ui-kit 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-ui-kit 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-ui-kit authors (see https://github.com/madsmtm/objc2)
-objc2-user-notifications 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-user-notifications 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-user-notifications authors (see https://github.com/madsmtm/objc2)
-objc2-web-kit 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L242]
+objc2-web-kit 0.3.2 - Zlib OR Apache-2.0 OR MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L243]
     Copyright (c) the objc2-web-kit authors (see https://github.com/madsmtm/objc2)
-once_cell 1.21.4 - MIT OR Apache-2.0  [L180] [L193]
-option-ext 0.2.0 - MPL-2.0  [L319]
-pango 0.18.3 - MIT  [L191]
-pango-sys 0.18.0 - MIT  [L191]
-parking_lot 0.12.5 - MIT OR Apache-2.0  [L193] [L307]
-parking_lot_core 0.9.12 - MIT OR Apache-2.0  [L193] [L307]
-percent-encoding 2.3.2 - MIT OR Apache-2.0  [L193] [L288]
-phf 0.13.1 - MIT  [L320]
-phf_codegen 0.13.1 - MIT  [L320]
-phf_generator 0.13.1 - MIT  [L320]
-phf_macros 0.13.1 - MIT  [L320]
-phf_shared 0.13.1 - MIT  [L320]
-pin-project-lite 0.2.17 - Apache-2.0 OR MIT  [L180] [L254]
-pkcs8 0.10.2 - Apache-2.0 OR MIT  [L197] [L235]
-pkg-config 0.3.34 - MIT OR Apache-2.0  [L193] [L210]
-plist 1.10.0 - MIT  [L321]
-png 0.17.16 - MIT OR Apache-2.0  [L193] [L322]
-png 0.18.1 - MIT OR Apache-2.0  [L193] [L322]
-portable-atomic 1.15.0 - Apache-2.0 OR MIT  [L180] [L254]
-portable-atomic-util 0.2.7 - Apache-2.0 OR MIT  [L180] [L254]
-potential_utf 0.1.6 - Unicode-3.0  [L286]
-powerfmt 0.2.0 - MIT OR Apache-2.0  [L323] [L324]
-precomputed-hash 0.1.1 - MIT  [L325]
-proc-macro-crate 1.3.1 - MIT OR Apache-2.0  [L180] [L182]
-proc-macro-crate 2.0.2 - MIT OR Apache-2.0  [L180] [L182]
-proc-macro-crate 3.5.0 - MIT OR Apache-2.0  [L180] [L182]
-proc-macro-error 1.0.4 - MIT OR Apache-2.0  [L326] [L327]
-proc-macro-error-attr 1.0.4 - MIT OR Apache-2.0  [L326] [L327]
-proc-macro2 1.0.107 - MIT OR Apache-2.0  [L180] [L190]
-quick-xml 0.41.0 - MIT  [L328]
-quote 1.0.47 - MIT OR Apache-2.0  [L180] [L190]
-r-efi 5.3.0 - MIT OR Apache-2.0 OR LGPL-2.1-or-later  [no licence file in the crate package; text synthesised from its SPDX field] [L329]
+once_cell 1.21.4 - MIT OR Apache-2.0  [L181] [L194]
+option-ext 0.2.0 - MPL-2.0  [L320]
+pango 0.18.3 - MIT  [L192]
+pango-sys 0.18.0 - MIT  [L192]
+parking_lot 0.12.5 - MIT OR Apache-2.0  [L194] [L308]
+parking_lot_core 0.9.12 - MIT OR Apache-2.0  [L194] [L308]
+percent-encoding 2.3.2 - MIT OR Apache-2.0  [L194] [L289]
+phf 0.13.1 - MIT  [L321]
+phf_codegen 0.13.1 - MIT  [L321]
+phf_generator 0.13.1 - MIT  [L321]
+phf_macros 0.13.1 - MIT  [L321]
+phf_shared 0.13.1 - MIT  [L321]
+pin-project-lite 0.2.17 - Apache-2.0 OR MIT  [L181] [L255]
+pkcs8 0.10.2 - Apache-2.0 OR MIT  [L198] [L236]
+pkg-config 0.3.34 - MIT OR Apache-2.0  [L194] [L211]
+plist 1.10.0 - MIT  [L322]
+png 0.17.16 - MIT OR Apache-2.0  [L194] [L323]
+png 0.18.1 - MIT OR Apache-2.0  [L194] [L323]
+portable-atomic 1.15.0 - Apache-2.0 OR MIT  [L181] [L255]
+portable-atomic-util 0.2.7 - Apache-2.0 OR MIT  [L181] [L255]
+potential_utf 0.1.6 - Unicode-3.0  [L287]
+powerfmt 0.2.0 - MIT OR Apache-2.0  [L324] [L325]
+precomputed-hash 0.1.1 - MIT  [L326]
+proc-macro-crate 1.3.1 - MIT OR Apache-2.0  [L181] [L183]
+proc-macro-crate 2.0.2 - MIT OR Apache-2.0  [L181] [L183]
+proc-macro-crate 3.5.0 - MIT OR Apache-2.0  [L181] [L183]
+proc-macro-error 1.0.4 - MIT OR Apache-2.0  [L327] [L328]
+proc-macro-error-attr 1.0.4 - MIT OR Apache-2.0  [L327] [L328]
+proc-macro2 1.0.107 - MIT OR Apache-2.0  [L181] [L191]
+quick-xml 0.41.0 - MIT  [L329]
+quote 1.0.47 - MIT OR Apache-2.0  [L181] [L191]
+r-efi 5.3.0 - MIT OR Apache-2.0 OR LGPL-2.1-or-later  [no licence file in the crate package; text synthesised from its SPDX field] [L330]
     Copyright (c) the r-efi authors (see https://github.com/r-efi/r-efi)
-r-efi 6.0.0 - MIT OR Apache-2.0 OR LGPL-2.1-or-later  [no licence file in the crate package; text synthesised from its SPDX field] [L329]
+r-efi 6.0.0 - MIT OR Apache-2.0 OR LGPL-2.1-or-later  [no licence file in the crate package; text synthesised from its SPDX field] [L330]
     Copyright (c) the r-efi authors (see https://github.com/r-efi/r-efi)
-raw-window-handle 0.6.2 - MIT OR Apache-2.0 OR Zlib  [L254] [L330] [L331]
-redox_syscall 0.5.18 - MIT  [L332]
-redox_users 0.5.2 - MIT  [L333]
-ref-cast 1.0.27 - MIT OR Apache-2.0  [L180] [L190]
-ref-cast-impl 1.0.27 - MIT OR Apache-2.0  [L180] [L190]
-regex 1.13.1 - MIT OR Apache-2.0  [L193] [L200]
-regex-automata 0.4.18 - MIT OR Apache-2.0  [L193] [L200]
-regex-syntax 0.8.11 - MIT OR Apache-2.0  [L193] [L200]
-reqwest 0.13.4 - MIT OR Apache-2.0  [L334] [L335]
-rustc-hash 2.1.3 - Apache-2.0 OR MIT  [L180] [L190]
-rustc_version 0.4.1 - MIT OR Apache-2.0  [L193] [L307]
-rustversion 1.0.23 - MIT OR Apache-2.0  [L180] [L190]
-ryu 1.0.23 - Apache-2.0 OR BSL-1.0  [L190] [L336]
-same-file 1.0.6 - Unlicense/MIT  [L183] [L185] [L337]
-schemars 0.8.22 - MIT  [L338]
-schemars 0.9.0 - MIT  [L338]
-schemars 1.2.2 - MIT  [L338]
-schemars_derive 0.8.22 - MIT  [L338]
-scopeguard 1.2.0 - MIT OR Apache-2.0  [L193] [L339]
-selectors 0.36.1 - MPL-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L340]
+raw-window-handle 0.6.2 - MIT OR Apache-2.0 OR Zlib  [L255] [L331] [L332]
+redox_syscall 0.5.18 - MIT  [L333]
+redox_users 0.5.2 - MIT  [L334]
+ref-cast 1.0.27 - MIT OR Apache-2.0  [L181] [L191]
+ref-cast-impl 1.0.27 - MIT OR Apache-2.0  [L181] [L191]
+regex 1.13.1 - MIT OR Apache-2.0  [L194] [L201]
+regex-automata 0.4.18 - MIT OR Apache-2.0  [L194] [L201]
+regex-syntax 0.8.11 - MIT OR Apache-2.0  [L194] [L201]
+reqwest 0.13.4 - MIT OR Apache-2.0  [L335] [L336]
+rustc-hash 2.1.3 - Apache-2.0 OR MIT  [L181] [L191]
+rustc_version 0.4.1 - MIT OR Apache-2.0  [L194] [L308]
+rustversion 1.0.23 - MIT OR Apache-2.0  [L181] [L191]
+ryu 1.0.23 - Apache-2.0 OR BSL-1.0  [L191] [L337]
+same-file 1.0.6 - Unlicense/MIT  [L184] [L186] [L338]
+schemars 0.8.22 - MIT  [L339]
+schemars 0.9.0 - MIT  [L339]
+schemars 1.2.2 - MIT  [L339]
+schemars_derive 0.8.22 - MIT  [L339]
+scopeguard 1.2.0 - MIT OR Apache-2.0  [L194] [L340]
+selectors 0.36.1 - MPL-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L341]
     Copyright (c) The Servo Project Developers
-semver 1.0.28 - MIT OR Apache-2.0  [L180] [L190]
-serde 1.0.229 - MIT OR Apache-2.0  [L180] [L190]
-serde-untagged 0.1.9 - MIT OR Apache-2.0  [L180] [L190]
-serde_core 1.0.229 - MIT OR Apache-2.0  [L180] [L190]
-serde_derive 1.0.229 - MIT OR Apache-2.0  [L180] [L190]
-serde_derive_internals 0.29.1 - MIT OR Apache-2.0  [L180] [L190]
-serde_json 1.0.151 - MIT OR Apache-2.0  [L180] [L190]
-serde_repr 0.1.21 - MIT OR Apache-2.0  [L180] [L190]
-serde_spanned 0.6.9 - MIT OR Apache-2.0  [L222] [L341]
-serde_spanned 1.1.1 - MIT OR Apache-2.0  [L222] [L341]
-serde_with 3.22.0 - MIT OR Apache-2.0  [L193] [L342]
-serde_with_macros 3.22.0 - MIT OR Apache-2.0  [L193] [L342]
-serde_yaml 0.9.34+deprecated - MIT OR Apache-2.0  [L180] [L190]
-serialize-to-javascript 0.1.2 - MIT OR Apache-2.0  [L343] [L344]
-serialize-to-javascript-impl 0.1.2 - MIT OR Apache-2.0  [L343] [L344]
-servo_arc 0.4.3 - MIT OR Apache-2.0  [L180] [L193]
-sha2 0.10.9 - MIT OR Apache-2.0  [L197] [L345]
-shlex 2.0.1 - MIT OR Apache-2.0  [L346] [L347]
-signature 2.2.0 - Apache-2.0 OR MIT  [L197] [L249]
-simd-adler32 0.3.10 - MIT  [L348]
-siphasher 1.0.3 - MIT/Apache-2.0  [L349] [L350]
-slab 0.4.12 - MIT  [L351]
-smallvec 1.15.2 - MIT OR Apache-2.0  [L193] [L352]
-socket2 0.6.5 - MIT OR Apache-2.0  [L193] [L210]
-softbuffer 0.4.8 - MIT OR Apache-2.0  [L353] [L354]
-soup3 0.5.0 - MIT  [L295]
-soup3-sys 0.5.0 - MIT  [L295]
-spki 0.7.3 - Apache-2.0 OR MIT  [L197] [L355]
-stable_deref_trait 1.2.1 - MIT OR Apache-2.0  [L193] [L356]
-string_cache 0.9.0 - MIT OR Apache-2.0  [L193] [L219]
-string_cache_codegen 0.6.1 - MIT OR Apache-2.0  [L193] [L219]
-strsim 0.11.1 - MIT  [L357]
-subtle 2.6.1 - BSD-3-Clause  [L358]
-swift-rs 1.0.8 - MIT OR Apache-2.0  [L359] [L360]
-syn 1.0.109 - MIT OR Apache-2.0  [L180] [L193]
-syn 2.0.119 - MIT OR Apache-2.0  [L180] [L190]
-syn 3.0.3 - MIT OR Apache-2.0  [L180] [L190]
-sync_wrapper 1.0.2 - Apache-2.0  [L254]
-synstructure 0.13.2 - MIT  [L361]
-system-deps 6.2.2 - MIT OR Apache-2.0  [L180] [L193]
-tao 0.35.3 - Apache-2.0  [L227] [L362]
-tao-macros 0.1.4 - MIT OR Apache-2.0  [L193] [L363] [L364]
-target-lexicon 0.12.16 - Apache-2.0 WITH LLVM-exception  [L365]
-tauri 2.11.5 - Apache-2.0 OR MIT  [L254] [L366]
-tauri-build 2.6.3 - Apache-2.0 OR MIT  [L254] [L366]
-tauri-codegen 2.6.3 - Apache-2.0 OR MIT  [L254] [L366]
-tauri-macros 2.6.3 - Apache-2.0 OR MIT  [L254] [L366]
-tauri-runtime 2.11.3 - Apache-2.0 OR MIT  [L254] [L366]
-tauri-runtime-wry 2.11.4 - Apache-2.0 OR MIT  [L254] [L366]
-tauri-utils 2.9.3 - Apache-2.0 OR MIT  [L254] [L366]
-tauri-winres 0.3.6 - MIT  [L367]
-tendril 0.5.1 - MIT OR Apache-2.0  [L193] [L368]
-thiserror 1.0.69 - MIT OR Apache-2.0  [L180] [L190]
-thiserror 2.0.20 - MIT OR Apache-2.0  [L180] [L190]
-thiserror-impl 1.0.69 - MIT OR Apache-2.0  [L180] [L190]
-thiserror-impl 2.0.20 - MIT OR Apache-2.0  [L180] [L190]
-time 0.3.55 - MIT OR Apache-2.0  [L254] [L369]
-time-core 0.1.9 - MIT OR Apache-2.0  [L254] [L369]
-time-macros 0.2.32 - MIT OR Apache-2.0  [L254] [L369]
-tinystr 0.8.4 - Unicode-3.0  [L286]
-tinyvec 1.12.0 - Zlib OR Apache-2.0 OR MIT  [L174] [L205] [L228]
-tinyvec_macros 0.1.1 - MIT OR Apache-2.0 OR Zlib  [L370] [L371] [L372]
-tokio 1.53.1 - MIT  [L373]
-tokio-util 0.7.19 - MIT  [L373]
-toml 0.8.2 - MIT OR Apache-2.0  [L222] [L341]
-toml 0.9.12+spec-1.1.0 - MIT OR Apache-2.0  [L222] [L341]
-toml 1.1.4+spec-1.1.0 - MIT OR Apache-2.0  [L222] [L341]
-toml_datetime 0.6.3 - MIT OR Apache-2.0  [L193] [L210]
-toml_datetime 0.7.5+spec-1.1.0 - MIT OR Apache-2.0  [L222] [L341]
-toml_datetime 1.1.1+spec-1.1.0 - MIT OR Apache-2.0  [L222] [L341]
-toml_edit 0.19.15 - MIT OR Apache-2.0  [L222] [L341]
-toml_edit 0.20.2 - MIT OR Apache-2.0  [L222] [L341]
-toml_edit 0.25.13+spec-1.1.0 - MIT OR Apache-2.0  [L222] [L341]
-toml_parser 1.1.3+spec-1.1.0 - MIT OR Apache-2.0  [L222] [L341]
-toml_writer 1.1.2+spec-1.1.0 - MIT OR Apache-2.0  [L222] [L341]
-tower 0.5.3 - MIT  [L374]
-tower-http 0.6.11 - MIT  [L375]
-tower-layer 0.3.3 - MIT  [L374]
-tower-service 0.3.3 - MIT  [L374]
-tracing 0.1.44 - MIT  [L376]
-tracing-core 0.1.36 - MIT  [L376]
-tray-icon 0.24.2 - MIT OR Apache-2.0  [L193] [L315] [L377]
-try-lock 0.2.5 - MIT  [L378]
-typeid 1.0.3 - MIT OR Apache-2.0  [L180] [L190]
-typenum 1.20.1 - MIT OR Apache-2.0  [L379] [L380] [L381]
-unic-char-property 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L350]
+semver 1.0.28 - MIT OR Apache-2.0  [L181] [L191]
+serde 1.0.229 - MIT OR Apache-2.0  [L181] [L191]
+serde-untagged 0.1.9 - MIT OR Apache-2.0  [L181] [L191]
+serde_core 1.0.229 - MIT OR Apache-2.0  [L181] [L191]
+serde_derive 1.0.229 - MIT OR Apache-2.0  [L181] [L191]
+serde_derive_internals 0.29.1 - MIT OR Apache-2.0  [L181] [L191]
+serde_json 1.0.151 - MIT OR Apache-2.0  [L181] [L191]
+serde_repr 0.1.21 - MIT OR Apache-2.0  [L181] [L191]
+serde_spanned 0.6.9 - MIT OR Apache-2.0  [L223] [L342]
+serde_spanned 1.1.1 - MIT OR Apache-2.0  [L223] [L342]
+serde_with 3.22.0 - MIT OR Apache-2.0  [L194] [L343]
+serde_with_macros 3.22.0 - MIT OR Apache-2.0  [L194] [L343]
+serde_yaml 0.9.34+deprecated - MIT OR Apache-2.0  [L181] [L191]
+serialize-to-javascript 0.1.2 - MIT OR Apache-2.0  [L344] [L345]
+serialize-to-javascript-impl 0.1.2 - MIT OR Apache-2.0  [L344] [L345]
+servo_arc 0.4.3 - MIT OR Apache-2.0  [L181] [L194]
+sha2 0.10.9 - MIT OR Apache-2.0  [L198] [L346]
+shlex 2.0.1 - MIT OR Apache-2.0  [L347] [L348]
+signature 2.2.0 - Apache-2.0 OR MIT  [L198] [L250]
+simd-adler32 0.3.10 - MIT  [L349]
+siphasher 1.0.3 - MIT/Apache-2.0  [L350] [L351]
+slab 0.4.12 - MIT  [L352]
+smallvec 1.15.2 - MIT OR Apache-2.0  [L194] [L353]
+socket2 0.6.5 - MIT OR Apache-2.0  [L194] [L211]
+softbuffer 0.4.8 - MIT OR Apache-2.0  [L354] [L355]
+soup3 0.5.0 - MIT  [L296]
+soup3-sys 0.5.0 - MIT  [L296]
+spki 0.7.3 - Apache-2.0 OR MIT  [L198] [L356]
+stable_deref_trait 1.2.1 - MIT OR Apache-2.0  [L194] [L357]
+string_cache 0.9.0 - MIT OR Apache-2.0  [L194] [L220]
+string_cache_codegen 0.6.1 - MIT OR Apache-2.0  [L194] [L220]
+strsim 0.11.1 - MIT  [L358]
+subtle 2.6.1 - BSD-3-Clause  [L359]
+swift-rs 1.0.8 - MIT OR Apache-2.0  [L360] [L361]
+syn 1.0.109 - MIT OR Apache-2.0  [L181] [L194]
+syn 2.0.119 - MIT OR Apache-2.0  [L181] [L191]
+syn 3.0.3 - MIT OR Apache-2.0  [L181] [L191]
+sync_wrapper 1.0.2 - Apache-2.0  [L255]
+synstructure 0.13.2 - MIT  [L362]
+system-deps 6.2.2 - MIT OR Apache-2.0  [L181] [L194]
+tao 0.35.3 - Apache-2.0  [L228] [L363]
+tao-macros 0.1.4 - MIT OR Apache-2.0  [L194] [L364] [L365]
+target-lexicon 0.12.16 - Apache-2.0 WITH LLVM-exception  [L366]
+tauri 2.11.5 - Apache-2.0 OR MIT  [L255] [L367]
+tauri-build 2.6.3 - Apache-2.0 OR MIT  [L255] [L367]
+tauri-codegen 2.6.3 - Apache-2.0 OR MIT  [L255] [L367]
+tauri-macros 2.6.3 - Apache-2.0 OR MIT  [L255] [L367]
+tauri-runtime 2.11.3 - Apache-2.0 OR MIT  [L255] [L367]
+tauri-runtime-wry 2.11.4 - Apache-2.0 OR MIT  [L255] [L367]
+tauri-utils 2.9.3 - Apache-2.0 OR MIT  [L255] [L367]
+tauri-winres 0.3.6 - MIT  [L368]
+tendril 0.5.1 - MIT OR Apache-2.0  [L194] [L369]
+thiserror 1.0.69 - MIT OR Apache-2.0  [L181] [L191]
+thiserror 2.0.20 - MIT OR Apache-2.0  [L181] [L191]
+thiserror-impl 1.0.69 - MIT OR Apache-2.0  [L181] [L191]
+thiserror-impl 2.0.20 - MIT OR Apache-2.0  [L181] [L191]
+time 0.3.55 - MIT OR Apache-2.0  [L255] [L370]
+time-core 0.1.9 - MIT OR Apache-2.0  [L255] [L370]
+time-macros 0.2.32 - MIT OR Apache-2.0  [L255] [L370]
+tinystr 0.8.4 - Unicode-3.0  [L287]
+tinyvec 1.12.0 - Zlib OR Apache-2.0 OR MIT  [L174] [L206] [L229]
+tinyvec_macros 0.1.1 - MIT OR Apache-2.0 OR Zlib  [L371] [L372] [L373]
+tokio 1.53.1 - MIT  [L374]
+tokio-util 0.7.19 - MIT  [L374]
+toml 0.8.2 - MIT OR Apache-2.0  [L223] [L342]
+toml 0.9.12+spec-1.1.0 - MIT OR Apache-2.0  [L223] [L342]
+toml 1.1.4+spec-1.1.0 - MIT OR Apache-2.0  [L223] [L342]
+toml_datetime 0.6.3 - MIT OR Apache-2.0  [L194] [L211]
+toml_datetime 0.7.5+spec-1.1.0 - MIT OR Apache-2.0  [L223] [L342]
+toml_datetime 1.1.1+spec-1.1.0 - MIT OR Apache-2.0  [L223] [L342]
+toml_edit 0.19.15 - MIT OR Apache-2.0  [L223] [L342]
+toml_edit 0.20.2 - MIT OR Apache-2.0  [L223] [L342]
+toml_edit 0.25.13+spec-1.1.0 - MIT OR Apache-2.0  [L223] [L342]
+toml_parser 1.1.3+spec-1.1.0 - MIT OR Apache-2.0  [L223] [L342]
+toml_writer 1.1.2+spec-1.1.0 - MIT OR Apache-2.0  [L223] [L342]
+tower 0.5.3 - MIT  [L375]
+tower-http 0.6.11 - MIT  [L376]
+tower-layer 0.3.3 - MIT  [L375]
+tower-service 0.3.3 - MIT  [L375]
+tracing 0.1.44 - MIT  [L377]
+tracing-core 0.1.36 - MIT  [L377]
+tray-icon 0.24.2 - MIT OR Apache-2.0  [L194] [L316] [L378]
+try-lock 0.2.5 - MIT  [L379]
+typeid 1.0.3 - MIT OR Apache-2.0  [L181] [L191]
+typenum 1.20.1 - MIT OR Apache-2.0  [L380] [L381] [L382]
+unic-char-property 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L351]
     Copyright (c) The UNIC Project Developers
-unic-char-range 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L350]
+unic-char-range 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L351]
     Copyright (c) The UNIC Project Developers
-unic-common 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L350]
+unic-common 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L351]
     Copyright (c) The UNIC Project Developers
-unic-ucd-ident 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L350]
+unic-ucd-ident 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L351]
     Copyright (c) The UNIC Project Developers
-unic-ucd-version 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L350]
+unic-ucd-version 0.9.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L351]
     Copyright (c) The UNIC Project Developers
-unicode-ident 1.0.24 - (MIT OR Apache-2.0) AND Unicode-3.0  [L180] [L190] [L382]
-unicode-segmentation 1.13.3 - MIT OR Apache-2.0  [L193] [L274]
-unsafe-libyaml 0.2.11 - MIT  [L180]
-url 2.5.8 - MIT OR Apache-2.0  [L193] [L288]
-urlpattern 0.3.0 - MIT  [L383]
-utf8_iter 1.0.4 - Apache-2.0 OR MIT  [L174] [L384]
-uuid 1.24.1 - Apache-2.0 OR MIT  [L193] [L385]
-version-compare 0.2.1 - MIT  [L386]
-version_check 0.9.5 - MIT/Apache-2.0  [L193] [L387]
-vswhom 0.1.0 - MIT  [L388]
-vswhom-sys 0.1.3 - MIT  [L388]
-walkdir 2.5.0 - Unlicense/MIT  [L183] [L184] [L185]
-want 0.3.1 - MIT  [L389]
-wasi 0.11.1+wasi-snapshot-preview1 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [L180] [L193] [L365]
-wasip2 1.0.4+wasi-0.2.12 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [L180] [L193] [L365]
-wasm-bindgen 0.2.127 - MIT OR Apache-2.0  [L193] [L210]
-wasm-bindgen-futures 0.4.77 - MIT OR Apache-2.0  [L193] [L210]
-wasm-bindgen-macro 0.2.127 - MIT OR Apache-2.0  [L193] [L210]
-wasm-bindgen-macro-support 0.2.127 - MIT OR Apache-2.0  [L193] [L210]
-wasm-bindgen-shared 0.2.127 - MIT OR Apache-2.0  [L193] [L210]
-wasm-streams 0.5.0 - MIT OR Apache-2.0  [L180] [L190]
-web-sys 0.3.104 - MIT OR Apache-2.0  [L193] [L210]
-web_atoms 0.2.6 - MIT OR Apache-2.0  [L193] [L276]
-webkit2gtk 2.0.2 - MIT  [L390]
-webkit2gtk-sys 2.0.2 - MIT  [L391]
-webview2-com 0.38.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+unicode-ident 1.0.24 - (MIT OR Apache-2.0) AND Unicode-3.0  [L181] [L191] [L383]
+unicode-segmentation 1.13.3 - MIT OR Apache-2.0  [L194] [L275]
+unsafe-libyaml 0.2.11 - MIT  [L181]
+url 2.5.8 - MIT OR Apache-2.0  [L194] [L289]
+urlpattern 0.3.0 - MIT  [L384]
+utf8_iter 1.0.4 - Apache-2.0 OR MIT  [L174] [L385]
+uuid 1.24.1 - Apache-2.0 OR MIT  [L194] [L386]
+version-compare 0.2.1 - MIT  [L387]
+version_check 0.9.5 - MIT/Apache-2.0  [L194] [L388]
+vswhom 0.1.0 - MIT  [L389]
+vswhom-sys 0.1.3 - MIT  [L389]
+walkdir 2.5.0 - Unlicense/MIT  [L184] [L185] [L186]
+want 0.3.1 - MIT  [L390]
+wasi 0.11.1+wasi-snapshot-preview1 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [L181] [L194] [L366]
+wasip2 1.0.4+wasi-0.2.12 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [L181] [L194] [L366]
+wasm-bindgen 0.2.127 - MIT OR Apache-2.0  [L194] [L211]
+wasm-bindgen-futures 0.4.77 - MIT OR Apache-2.0  [L194] [L211]
+wasm-bindgen-macro 0.2.127 - MIT OR Apache-2.0  [L194] [L211]
+wasm-bindgen-macro-support 0.2.127 - MIT OR Apache-2.0  [L194] [L211]
+wasm-bindgen-shared 0.2.127 - MIT OR Apache-2.0  [L194] [L211]
+wasm-streams 0.5.0 - MIT OR Apache-2.0  [L181] [L191]
+web-sys 0.3.104 - MIT OR Apache-2.0  [L194] [L211]
+web_atoms 0.2.6 - MIT OR Apache-2.0  [L194] [L277]
+webkit2gtk 2.0.2 - MIT  [L391]
+webkit2gtk-sys 2.0.2 - MIT  [L392]
+webview2-com 0.38.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) the webview2-com authors (see https://github.com/wravery/webview2-rs)
-webview2-com-macros 0.8.1 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+webview2-com-macros 0.8.1 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) the webview2-com-macros authors (see https://github.com/wravery/webview2-rs)
-webview2-com-sys 0.38.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L202]
+webview2-com-sys 0.38.2 - MIT  [no licence file in the crate package; text synthesised from its SPDX field] [L203]
     Copyright (c) the webview2-com-sys authors (see https://github.com/wravery/webview2-rs)
-winapi 0.3.9 - MIT/Apache-2.0  [L222] [L392]
-winapi-i686-pc-windows-gnu 0.4.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L350]
+winapi 0.3.9 - MIT/Apache-2.0  [L223] [L393]
+winapi-i686-pc-windows-gnu 0.4.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L351]
     Copyright (c) Peter Atashian <retep998@gmail.com>
-winapi-util 0.1.11 - Unlicense OR MIT  [L183] [L185] [L337]
-winapi-x86_64-pc-windows-gnu 0.4.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L350]
+winapi-util 0.1.11 - Unlicense OR MIT  [L184] [L186] [L338]
+winapi-x86_64-pc-windows-gnu 0.4.0 - MIT/Apache-2.0  [no licence file in the crate package; text synthesised from its SPDX field] [L351]
     Copyright (c) Peter Atashian <retep998@gmail.com>
-window-vibrancy 0.6.0 - Apache-2.0 OR MIT  [L193] [L393] [L394]
-windows 0.61.3 - MIT OR Apache-2.0  [L395] [L396]
-windows-collections 0.2.0 - MIT OR Apache-2.0  [L395] [L396]
-windows-core 0.61.2 - MIT OR Apache-2.0  [L395] [L396]
-windows-core 0.62.2 - MIT OR Apache-2.0  [L395] [L396]
-windows-future 0.2.1 - MIT OR Apache-2.0  [L395] [L396]
-windows-implement 0.60.2 - MIT OR Apache-2.0  [L395] [L396]
-windows-interface 0.59.3 - MIT OR Apache-2.0  [L395] [L396]
-windows-link 0.1.3 - MIT OR Apache-2.0  [L395] [L396]
-windows-link 0.2.1 - MIT OR Apache-2.0  [L395] [L396]
-windows-numerics 0.2.0 - MIT OR Apache-2.0  [L395] [L396]
-windows-result 0.3.4 - MIT OR Apache-2.0  [L395] [L396]
-windows-result 0.4.1 - MIT OR Apache-2.0  [L395] [L396]
-windows-strings 0.4.2 - MIT OR Apache-2.0  [L395] [L396]
-windows-strings 0.5.1 - MIT OR Apache-2.0  [L395] [L396]
-windows-sys 0.45.0 - MIT OR Apache-2.0  [L395] [L396]
-windows-sys 0.59.0 - MIT OR Apache-2.0  [L395] [L396]
-windows-sys 0.61.2 - MIT OR Apache-2.0  [L395] [L396]
-windows-targets 0.42.2 - MIT OR Apache-2.0  [L395] [L396]
-windows-targets 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-windows-threading 0.1.0 - MIT OR Apache-2.0  [L395] [L396]
-windows-version 0.1.7 - MIT OR Apache-2.0  [L395] [L396]
-windows_aarch64_gnullvm 0.42.2 - MIT OR Apache-2.0  [L395] [L396]
-windows_aarch64_gnullvm 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-windows_aarch64_msvc 0.42.2 - MIT OR Apache-2.0  [L395] [L396]
-windows_aarch64_msvc 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-windows_i686_gnu 0.42.2 - MIT OR Apache-2.0  [L395] [L396]
-windows_i686_gnu 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-windows_i686_gnullvm 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-windows_i686_msvc 0.42.2 - MIT OR Apache-2.0  [L395] [L396]
-windows_i686_msvc 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-windows_x86_64_gnu 0.42.2 - MIT OR Apache-2.0  [L395] [L396]
-windows_x86_64_gnu 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-windows_x86_64_gnullvm 0.42.2 - MIT OR Apache-2.0  [L395] [L396]
-windows_x86_64_gnullvm 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-windows_x86_64_msvc 0.42.2 - MIT OR Apache-2.0  [L395] [L396]
-windows_x86_64_msvc 0.52.6 - MIT OR Apache-2.0  [L395] [L396]
-winnow 0.5.40 - MIT  [L397]
-winnow 0.7.15 - MIT  [L397]
-winnow 1.0.4 - MIT  [L397]
-winreg 0.55.0 - MIT  [L398]
-wit-bindgen 0.57.1 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [L180] [L193] [L365]
-writeable 0.6.4 - Unicode-3.0  [L286]
-wry 0.55.1 - Apache-2.0 OR MIT  [L193] [L399] [L400]
-x11 2.21.0 - MIT  [L180]
-x11-dl 2.21.0 - MIT  [L180]
-yoke 0.8.3 - Unicode-3.0  [L286]
-yoke-derive 0.8.2 - Unicode-3.0  [L286]
-zerofrom 0.1.8 - Unicode-3.0  [L286]
-zerofrom-derive 0.1.7 - Unicode-3.0  [L286]
-zeroize 1.9.0 - Apache-2.0 OR MIT  [L174] [L401]
-zerotrie 0.2.5 - Unicode-3.0  [L286]
-zerovec 0.11.8 - Unicode-3.0  [L286]
-zerovec-derive 0.11.5 - Unicode-3.0  [L286]
-zmij 1.0.23 - MIT  [L180]
+window-vibrancy 0.6.0 - Apache-2.0 OR MIT  [L194] [L394] [L395]
+windows 0.61.3 - MIT OR Apache-2.0  [L396] [L397]
+windows-collections 0.2.0 - MIT OR Apache-2.0  [L396] [L397]
+windows-core 0.61.2 - MIT OR Apache-2.0  [L396] [L397]
+windows-core 0.62.2 - MIT OR Apache-2.0  [L396] [L397]
+windows-future 0.2.1 - MIT OR Apache-2.0  [L396] [L397]
+windows-implement 0.60.2 - MIT OR Apache-2.0  [L396] [L397]
+windows-interface 0.59.3 - MIT OR Apache-2.0  [L396] [L397]
+windows-link 0.1.3 - MIT OR Apache-2.0  [L396] [L397]
+windows-link 0.2.1 - MIT OR Apache-2.0  [L396] [L397]
+windows-numerics 0.2.0 - MIT OR Apache-2.0  [L396] [L397]
+windows-result 0.3.4 - MIT OR Apache-2.0  [L396] [L397]
+windows-result 0.4.1 - MIT OR Apache-2.0  [L396] [L397]
+windows-strings 0.4.2 - MIT OR Apache-2.0  [L396] [L397]
+windows-strings 0.5.1 - MIT OR Apache-2.0  [L396] [L397]
+windows-sys 0.45.0 - MIT OR Apache-2.0  [L396] [L397]
+windows-sys 0.59.0 - MIT OR Apache-2.0  [L396] [L397]
+windows-sys 0.61.2 - MIT OR Apache-2.0  [L396] [L397]
+windows-targets 0.42.2 - MIT OR Apache-2.0  [L396] [L397]
+windows-targets 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+windows-threading 0.1.0 - MIT OR Apache-2.0  [L396] [L397]
+windows-version 0.1.7 - MIT OR Apache-2.0  [L396] [L397]
+windows_aarch64_gnullvm 0.42.2 - MIT OR Apache-2.0  [L396] [L397]
+windows_aarch64_gnullvm 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+windows_aarch64_msvc 0.42.2 - MIT OR Apache-2.0  [L396] [L397]
+windows_aarch64_msvc 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+windows_i686_gnu 0.42.2 - MIT OR Apache-2.0  [L396] [L397]
+windows_i686_gnu 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+windows_i686_gnullvm 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+windows_i686_msvc 0.42.2 - MIT OR Apache-2.0  [L396] [L397]
+windows_i686_msvc 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+windows_x86_64_gnu 0.42.2 - MIT OR Apache-2.0  [L396] [L397]
+windows_x86_64_gnu 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+windows_x86_64_gnullvm 0.42.2 - MIT OR Apache-2.0  [L396] [L397]
+windows_x86_64_gnullvm 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+windows_x86_64_msvc 0.42.2 - MIT OR Apache-2.0  [L396] [L397]
+windows_x86_64_msvc 0.52.6 - MIT OR Apache-2.0  [L396] [L397]
+winnow 0.5.40 - MIT  [L398]
+winnow 0.7.15 - MIT  [L398]
+winnow 1.0.4 - MIT  [L398]
+winreg 0.55.0 - MIT  [L399]
+wit-bindgen 0.57.1 - Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT  [L181] [L194] [L366]
+writeable 0.6.4 - Unicode-3.0  [L287]
+wry 0.55.1 - Apache-2.0 OR MIT  [L194] [L400] [L401]
+x11 2.21.0 - MIT  [L181]
+x11-dl 2.21.0 - MIT  [L181]
+yoke 0.8.3 - Unicode-3.0  [L287]
+yoke-derive 0.8.2 - Unicode-3.0  [L287]
+zerofrom 0.1.8 - Unicode-3.0  [L287]
+zerofrom-derive 0.1.7 - Unicode-3.0  [L287]
+zeroize 1.9.0 - Apache-2.0 OR MIT  [L174] [L402]
+zerotrie 0.2.5 - Unicode-3.0  [L287]
+zerovec 0.11.8 - Unicode-3.0  [L287]
+zerovec-derive 0.11.5 - Unicode-3.0  [L287]
+zmij 1.0.23 - MIT  [L181]
 
 4. LICENCE TEXTS (each once)
 ==============================================================================
@@ -49913,7 +49921,104 @@ Broadcom Corporation:
 https://datatracker.ietf.org/ipr/1526/
 
 ------------------------------------------------------------------------------
-[L180] used by: Rust crate adler2, Rust crate anyhow, Rust crate atomic-waker, Rust crate camino, Rust crate cargo-platform, Rust crate cargo_metadata, Rust crate curve25519-dalek-derive, Rust crate displaydoc and 42 more
+[L180] used by: Russo One (main menu version line)
+------------------------------------------------------------------------------
+Copyright (c) 2011-2012, Jovanny Lemonad (jovanny.ru), with Reserved Font Name "Russo"
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is copied below, and is also available with a FAQ at:
+http://scripts.sil.org/OFL
+
+
+-----------------------------------------------------------
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+-----------------------------------------------------------
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded, 
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+------------------------------------------------------------------------------
+[L181] used by: Rust crate adler2, Rust crate anyhow, Rust crate atomic-waker, Rust crate camino, Rust crate cargo-platform, Rust crate cargo_metadata, Rust crate curve25519-dalek-derive, Rust crate displaydoc and 42 more
 ------------------------------------------------------------------------------
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -49940,7 +50045,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L181] used by: Rust crate adler2
+[L182] used by: Rust crate adler2
 ------------------------------------------------------------------------------
 Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
 
@@ -49956,7 +50061,7 @@ AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
 OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L182] used by: Rust crate adler2, Rust crate cargo-platform, Rust crate proc-macro-crate
+[L183] used by: Rust crate adler2, Rust crate cargo-platform, Rust crate proc-macro-crate
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -50161,14 +50266,14 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L183] used by: Rust crate aho-corasick, Rust crate byteorder, Rust crate jiff, Rust crate jiff-core, Rust crate jiff-static, Rust crate jiff-tzdb, Rust crate jiff-tzdb-platform, Rust crate memchr and 3 more
+[L184] used by: Rust crate aho-corasick, Rust crate byteorder, Rust crate jiff, Rust crate jiff-core, Rust crate jiff-static, Rust crate jiff-tzdb, Rust crate jiff-tzdb-platform, Rust crate memchr and 3 more
 ------------------------------------------------------------------------------
 This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
 ------------------------------------------------------------------------------
-[L184] used by: Rust crate aho-corasick, Rust crate byteorder, Rust crate jiff, Rust crate jiff-core, Rust crate jiff-static, Rust crate jiff-tzdb, Rust crate jiff-tzdb-platform, Rust crate memchr and 1 more
+[L185] used by: Rust crate aho-corasick, Rust crate byteorder, Rust crate jiff, Rust crate jiff-core, Rust crate jiff-static, Rust crate jiff-tzdb, Rust crate jiff-tzdb-platform, Rust crate memchr and 1 more
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -50193,7 +50298,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L185] used by: Rust crate aho-corasick, Rust crate byteorder, Rust crate jiff, Rust crate jiff-core, Rust crate jiff-static, Rust crate jiff-tzdb, Rust crate jiff-tzdb-platform, Rust crate memchr and 3 more
+[L186] used by: Rust crate aho-corasick, Rust crate byteorder, Rust crate jiff, Rust crate jiff-core, Rust crate jiff-static, Rust crate jiff-tzdb, Rust crate jiff-tzdb-platform, Rust crate memchr and 3 more
 ------------------------------------------------------------------------------
 This is free and unencumbered software released into the public domain.
 
@@ -50221,7 +50326,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 
 ------------------------------------------------------------------------------
-[L186] used by: Rust crate alloc-no-stdlib, Rust crate brotli, Rust crate brotli-decompressor
+[L187] used by: Rust crate alloc-no-stdlib, Rust crate brotli, Rust crate brotli-decompressor
 ------------------------------------------------------------------------------
 Copyright (c) 2016 Dropbox, Inc.
 All rights reserved.
@@ -50237,7 +50342,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L187] used by: Rust crate alloc-stdlib (synthesised)
+[L188] used by: Rust crate alloc-stdlib (synthesised)
 ------------------------------------------------------------------------------
 BSD-3-Clause (crate's SPDX field 'BSD-3-Clause')
 
@@ -50250,7 +50355,7 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L188] used by: Rust crate android_system_properties
+[L189] used by: Rust crate android_system_properties
 ------------------------------------------------------------------------------
 Copyright 2016 Nicolas Silva
 
@@ -50267,7 +50372,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L189] used by: Rust crate android_system_properties
+[L190] used by: Rust crate android_system_properties
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -50291,7 +50396,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L190] used by: Rust crate anyhow, Rust crate dtoa, Rust crate dyn-clone, Rust crate erased-serde, Rust crate itoa, Rust crate libc, Rust crate num_enum, Rust crate num_enum_derive and 22 more
+[L191] used by: Rust crate anyhow, Rust crate dtoa, Rust crate dyn-clone, Rust crate erased-serde, Rust crate itoa, Rust crate libc, Rust crate num_enum, Rust crate num_enum_derive and 22 more
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -50471,7 +50576,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-[L191] used by: Rust crate atk, Rust crate atk-sys, Rust crate cairo-rs, Rust crate cairo-sys-rs, Rust crate gdk, Rust crate gdk-pixbuf, Rust crate gdk-pixbuf-sys, Rust crate gdk-sys and 14 more
+[L192] used by: Rust crate atk, Rust crate atk-sys, Rust crate cairo-rs, Rust crate cairo-sys-rs, Rust crate gdk, Rust crate gdk-pixbuf, Rust crate gdk-pixbuf-sys, Rust crate gdk-sys and 14 more
 ------------------------------------------------------------------------------
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -50492,7 +50597,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L192] used by: Rust crate atomic-waker
+[L193] used by: Rust crate atomic-waker
 ------------------------------------------------------------------------------
 ===============================================================================
 
@@ -50541,7 +50646,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L193] used by: Rust crate atomic-waker, Rust crate autocfg, Rust crate base64, Rust crate bitflags, Rust crate bs58, Rust crate bumpalo, Rust crate camino, Rust crate cc and 74 more
+[L194] used by: Rust crate atomic-waker, Rust crate autocfg, Rust crate base64, Rust crate bitflags, Rust crate bs58, Rust crate bumpalo, Rust crate camino, Rust crate cc and 74 more
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -50746,7 +50851,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L194] used by: Rust crate autocfg
+[L195] used by: Rust crate autocfg
 ------------------------------------------------------------------------------
 Copyright (c) 2018 Josh Stone
 
@@ -50775,7 +50880,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L195] used by: Rust crate base64
+[L196] used by: Rust crate base64
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -50800,7 +50905,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L196] used by: Rust crate base64ct
+[L197] used by: Rust crate base64ct
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
 Copyright (c) 2021-2025 The RustCrypto Project Developers
@@ -50830,7 +50935,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L197] used by: Rust crate base64ct, Rust crate block-buffer, Rust crate const-oid, Rust crate cpufeatures, Rust crate crypto-common, Rust crate der, Rust crate digest, Rust crate pkcs8 and 3 more
+[L198] used by: Rust crate base64ct, Rust crate block-buffer, Rust crate const-oid, Rust crate cpufeatures, Rust crate crypto-common, Rust crate der, Rust crate digest, Rust crate pkcs8 and 3 more
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -51035,7 +51140,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L198] used by: Rust crate bit-set, Rust crate bit-vec, Rust crate cfg-expr, Rust crate defmt, Rust crate defmt-macros
+[L199] used by: Rust crate bit-set, Rust crate bit-vec, Rust crate cfg-expr, Rust crate defmt, Rust crate defmt-macros
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -51240,7 +51345,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L199] used by: Rust crate bit-set, Rust crate bit-vec
+[L200] used by: Rust crate bit-set, Rust crate bit-vec
 ------------------------------------------------------------------------------
 Copyright (c) 2023 The Rust Project Developers
 
@@ -51269,7 +51374,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L200] used by: Rust crate bitflags, Rust crate glob, Rust crate log, Rust crate num-traits, Rust crate regex, Rust crate regex-automata, Rust crate regex-syntax
+[L201] used by: Rust crate bitflags, Rust crate glob, Rust crate log, Rust crate num-traits, Rust crate regex, Rust crate regex-automata, Rust crate regex-syntax
 ------------------------------------------------------------------------------
 Copyright (c) 2014 The Rust Project Developers
 
@@ -51298,7 +51403,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L201] used by: Rust crate block-buffer
+[L202] used by: Rust crate block-buffer
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2019 The RustCrypto Project Developers
 
@@ -51327,7 +51432,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L202] used by: Rust crate block2 (synthesised), Rust crate dlopen2 (synthesised), Rust crate dlopen2_derive (synthesised), Rust crate objc2 (synthesised), Rust crate objc2-encode (synthesised), Rust crate objc2-foundation (synthesised), Rust crate webview2-com (synthesised), Rust crate webview2-com-macros (synthesised) and 1 more
+[L203] used by: Rust crate block2 (synthesised), Rust crate dlopen2 (synthesised), Rust crate dlopen2_derive (synthesised), Rust crate objc2 (synthesised), Rust crate objc2-encode (synthesised), Rust crate objc2-foundation (synthesised), Rust crate webview2-com (synthesised), Rust crate webview2-com-macros (synthesised) and 1 more
 ------------------------------------------------------------------------------
 MIT licence (chosen from the crate's SPDX field 'MIT')
 
@@ -51338,7 +51443,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L203] used by: Rust crate bs58
+[L204] used by: Rust crate bs58
 ------------------------------------------------------------------------------
 MIT License
 Copyright (c) 2016 The roaring-rs developers.
@@ -51362,7 +51467,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L204] used by: Rust crate bumpalo
+[L205] used by: Rust crate bumpalo
 ------------------------------------------------------------------------------
 Copyright (c) 2019 Nick Fitzgerald
 
@@ -51391,7 +51496,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L205] used by: Rust crate bytemuck, Rust crate tinyvec
+[L206] used by: Rust crate bytemuck, Rust crate tinyvec
 ------------------------------------------------------------------------------
 Copyright (c) 2019 Daniel "Lokathor" Gee.
 
@@ -51406,7 +51511,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-[L206] used by: Rust crate bytemuck
+[L207] used by: Rust crate bytemuck
 ------------------------------------------------------------------------------
 MIT License
 
@@ -51419,7 +51524,7 @@ The above copyright notice and this permission notice (including the next paragr
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L207] used by: Rust crate bytemuck
+[L208] used by: Rust crate bytemuck
 ------------------------------------------------------------------------------
 Apache License
 Version 2.0, January 2004
@@ -51484,7 +51589,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L208] used by: Rust crate bytes
+[L209] used by: Rust crate bytes
 ------------------------------------------------------------------------------
 Copyright (c) 2018 Carl Lerche
 
@@ -51513,7 +51618,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L209] used by: Rust crate cargo_toml
+[L210] used by: Rust crate cargo_toml
 ------------------------------------------------------------------------------
 © Kornel Lesiński
 
@@ -51719,7 +51824,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L210] used by: Rust crate cc, Rust crate cfg-if, Rust crate find-msvc-tools, Rust crate js-sys, Rust crate pkg-config, Rust crate socket2, Rust crate toml_datetime, Rust crate wasm-bindgen and 5 more
+[L211] used by: Rust crate cc, Rust crate cfg-if, Rust crate find-msvc-tools, Rust crate js-sys, Rust crate pkg-config, Rust crate socket2, Rust crate toml_datetime, Rust crate wasm-bindgen and 5 more
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Alex Crichton
 
@@ -51748,7 +51853,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L211] used by: Rust crate cesu8 (synthesised)
+[L212] used by: Rust crate cesu8 (synthesised)
 ------------------------------------------------------------------------------
 MIT licence (chosen from the crate's SPDX field 'Apache-2.0/MIT')
 
@@ -51759,7 +51864,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L212] used by: Rust crate cfb
+[L213] used by: Rust crate cfb
 ------------------------------------------------------------------------------
 MIT License
 
@@ -51784,7 +51889,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L213] used by: Rust crate cfg-expr
+[L214] used by: Rust crate cfg-expr
 ------------------------------------------------------------------------------
 Copyright (c) 2019 Embark Studios
 
@@ -51813,7 +51918,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L214] used by: Rust crate chrono
+[L215] used by: Rust crate chrono
 ------------------------------------------------------------------------------
 Rust-chrono is dual-licensed under The MIT License [1] and
 Apache 2.0 License [2]. Copyright (c) 2014--2026, Kang Seonghoon and
@@ -52056,7 +52161,7 @@ limitations under the License.
 ~~~~
 
 ------------------------------------------------------------------------------
-[L215] used by: Rust crate combine
+[L216] used by: Rust crate combine
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -52081,7 +52186,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L216] used by: Rust crate const-oid
+[L217] used by: Rust crate const-oid
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2022 The RustCrypto Project Developers
 
@@ -52110,7 +52215,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L217] used by: Rust crate cookie
+[L218] used by: Rust crate cookie
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -52316,7 +52421,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L218] used by: Rust crate cookie
+[L219] used by: Rust crate cookie
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Sergio Benitez
 Copyright (c) 2014 Alex Crichton
@@ -52346,7 +52451,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L219] used by: Rust crate core-foundation, Rust crate core-foundation-sys, Rust crate core-graphics, Rust crate core-graphics-types, Rust crate string_cache, Rust crate string_cache_codegen
+[L220] used by: Rust crate core-foundation, Rust crate core-foundation-sys, Rust crate core-graphics, Rust crate core-graphics-types, Rust crate string_cache, Rust crate string_cache_codegen
 ------------------------------------------------------------------------------
 Copyright (c) 2012-2013 Mozilla Foundation
 
@@ -52375,7 +52480,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L220] used by: Rust crate cpufeatures
+[L221] used by: Rust crate cpufeatures
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2025 The RustCrypto Project Developers
 
@@ -52404,7 +52509,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L221] used by: Rust crate crc32fast
+[L222] used by: Rust crate crc32fast
 ------------------------------------------------------------------------------
 MIT License
 
@@ -52429,7 +52534,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L222] used by: Rust crate crc32fast, Rust crate foreign-types, Rust crate foreign-types-macros, Rust crate foreign-types-shared, Rust crate hex, Rust crate jni-sys, Rust crate json-patch, Rust crate serde_spanned and 6 more
+[L223] used by: Rust crate crc32fast, Rust crate foreign-types, Rust crate foreign-types-macros, Rust crate foreign-types-shared, Rust crate hex, Rust crate jni-sys, Rust crate json-patch, Rust crate serde_spanned and 6 more
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -52634,7 +52739,7 @@ SOFTWARE.
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L223] used by: Rust crate crossbeam-channel, Rust crate crossbeam-utils
+[L224] used by: Rust crate crossbeam-channel, Rust crate crossbeam-utils
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -52665,7 +52770,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L224] used by: Rust crate crossbeam-channel
+[L225] used by: Rust crate crossbeam-channel
 ------------------------------------------------------------------------------
 ===============================================================================
 
@@ -53262,7 +53367,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L225] used by: Rust crate crypto-common
+[L226] used by: Rust crate crypto-common
 ------------------------------------------------------------------------------
 Copyright (c) 2021 RustCrypto Developers
 
@@ -53291,7 +53396,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L226] used by: Rust crate cssparser, Rust crate cssparser-macros
+[L227] used by: Rust crate cssparser, Rust crate cssparser-macros
 ------------------------------------------------------------------------------
 Mozilla Public License Version 2.0
 ==================================
@@ -53668,7 +53773,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ------------------------------------------------------------------------------
-[L227] used by: Rust crate ctor, Rust crate ctor-proc-macro, Rust crate dpi, Rust crate dtor, Rust crate dtor-proc-macro, Rust crate tao
+[L228] used by: Rust crate ctor, Rust crate ctor-proc-macro, Rust crate dpi, Rust crate dtor, Rust crate dtor-proc-macro, Rust crate tao
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -53873,7 +53978,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L228] used by: Rust crate ctor, Rust crate ctor-proc-macro, Rust crate dtor, Rust crate dtor-proc-macro, Rust crate tinyvec
+[L229] used by: Rust crate ctor, Rust crate ctor-proc-macro, Rust crate dtor, Rust crate dtor-proc-macro, Rust crate tinyvec
 ------------------------------------------------------------------------------
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
@@ -53882,7 +53987,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L229] used by: Rust crate curve25519-dalek
+[L230] used by: Rust crate curve25519-dalek
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
 Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
@@ -53951,7 +54056,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L230] used by: Rust crate darling, Rust crate darling_core, Rust crate darling_macro
+[L231] used by: Rust crate darling, Rust crate darling_core, Rust crate darling_macro
 ------------------------------------------------------------------------------
 MIT License
 
@@ -53976,7 +54081,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L231] used by: Rust crate dbus, Rust crate libdbus-sys
+[L232] used by: Rust crate dbus, Rust crate libdbus-sys
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -54181,7 +54286,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L232] used by: Rust crate dbus, Rust crate libdbus-sys
+[L233] used by: Rust crate dbus, Rust crate libdbus-sys
 ------------------------------------------------------------------------------
 Copyright (c) 2014-2018 David Henningsson <diwic@ubuntu.com> and other contributors
 
@@ -54204,7 +54309,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L233] used by: Rust crate defmt, Rust crate defmt-macros
+[L234] used by: Rust crate defmt, Rust crate defmt-macros
 ------------------------------------------------------------------------------
 Copyright (c) Ferrous Systems
 
@@ -54233,7 +54338,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L234] used by: Rust crate defmt-parser (synthesised), Rust crate jni-sys-macros (synthesised), Rust crate ndk (synthesised), Rust crate ndk-sys (synthesised)
+[L235] used by: Rust crate defmt-parser (synthesised), Rust crate jni-sys-macros (synthesised), Rust crate ndk (synthesised), Rust crate ndk-sys (synthesised)
 ------------------------------------------------------------------------------
 MIT licence (chosen from the crate's SPDX field 'MIT OR Apache-2.0')
 
@@ -54244,7 +54349,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L235] used by: Rust crate der, Rust crate pkcs8
+[L236] used by: Rust crate der, Rust crate pkcs8
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2023 The RustCrypto Project Developers
 
@@ -54273,7 +54378,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L236] used by: Rust crate deranged
+[L237] used by: Rust crate deranged
 ------------------------------------------------------------------------------
 Copyright (c) 2024 Jacob Pratt et al.
 
@@ -54296,7 +54401,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L237] used by: Rust crate deranged
+[L238] used by: Rust crate deranged
 ------------------------------------------------------------------------------
 
                                  Apache License
@@ -54502,7 +54607,7 @@ SOFTWARE.
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L238] used by: Rust crate derive_more, Rust crate derive_more-impl
+[L239] used by: Rust crate derive_more, Rust crate derive_more-impl
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -54527,7 +54632,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L239] used by: Rust crate digest
+[L240] used by: Rust crate digest
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Artyom Pavlov
 
@@ -54556,7 +54661,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L240] used by: Rust crate dirs, Rust crate dirs-sys
+[L241] used by: Rust crate dirs, Rust crate dirs-sys
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2019 dirs-rs contributors
 
@@ -54579,7 +54684,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L241] used by: Rust crate dirs, Rust crate dirs-sys
+[L242] used by: Rust crate dirs, Rust crate dirs-sys
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -54757,7 +54862,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 
 ------------------------------------------------------------------------------
-[L242] used by: Rust crate dispatch2 (synthesised), Rust crate objc2-app-kit (synthesised), Rust crate objc2-cloud-kit (synthesised), Rust crate objc2-core-data (synthesised), Rust crate objc2-core-foundation (synthesised), Rust crate objc2-core-graphics (synthesised), Rust crate objc2-core-image (synthesised), Rust crate objc2-core-location (synthesised) and 7 more
+[L243] used by: Rust crate dispatch2 (synthesised), Rust crate objc2-app-kit (synthesised), Rust crate objc2-cloud-kit (synthesised), Rust crate objc2-core-data (synthesised), Rust crate objc2-core-foundation (synthesised), Rust crate objc2-core-graphics (synthesised), Rust crate objc2-core-image (synthesised), Rust crate objc2-core-location (synthesised) and 7 more
 ------------------------------------------------------------------------------
 MIT licence (chosen from the crate's SPDX field 'Zlib OR Apache-2.0 OR MIT')
 
@@ -54768,7 +54873,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L243] used by: Rust crate dom_query
+[L244] used by: Rust crate dom_query
 ------------------------------------------------------------------------------
 MIT License
 
@@ -54799,7 +54904,7 @@ derived from the "nipper" project (https://github.com/importcjj/nipper),
 developed by Chen Jiaju, licensed under the MIT License and the Apache License 2.0 (dual licensed).
 
 ------------------------------------------------------------------------------
-[L244] used by: Rust crate dpi
+[L245] used by: Rust crate dpi
 ------------------------------------------------------------------------------
 rust-lang/libm as a whole is available for use under the MIT license:
 
@@ -54854,7 +54959,7 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
 ------------------------------------------------------------------------------
-[L245] used by: Rust crate dtoa-short
+[L246] used by: Rust crate dtoa-short
 ------------------------------------------------------------------------------
 Mozilla Public License Version 2.0
 ==================================
@@ -55231,7 +55336,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ------------------------------------------------------------------------------
-[L246] used by: Rust crate dunce
+[L247] used by: Rust crate dunce
 ------------------------------------------------------------------------------
 Creative Commons Legal Code
 
@@ -55356,7 +55461,7 @@ express Statement of Purpose.
     this CC0 or use of the Work.
 
 ------------------------------------------------------------------------------
-[L247] used by: Rust crate dunce (synthesised)
+[L248] used by: Rust crate dunce (synthesised)
 ------------------------------------------------------------------------------
 Apache-2.0 (chosen from the crate's SPDX field 'CC0-1.0 OR MIT-0 OR Apache-2.0')
 
@@ -55564,7 +55669,7 @@ Apache-2.0 (chosen from the crate's SPDX field 'CC0-1.0 OR MIT-0 OR Apache-2.0')
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L248] used by: Rust crate ed25519
+[L249] used by: Rust crate ed25519
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -55769,7 +55874,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L249] used by: Rust crate ed25519, Rust crate signature
+[L250] used by: Rust crate ed25519, Rust crate signature
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2023 RustCrypto Developers
 
@@ -55798,7 +55903,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L250] used by: Rust crate ed25519-dalek
+[L251] used by: Rust crate ed25519-dalek
 ------------------------------------------------------------------------------
 Copyright (c) 2017-2019 isis agora lovecruft. All rights reserved.
 
@@ -55830,7 +55935,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L251] used by: Rust crate embed-resource
+[L252] used by: Rust crate embed-resource
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -55855,7 +55960,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L252] used by: Rust crate embed_plist
+[L253] used by: Rust crate embed_plist
 ------------------------------------------------------------------------------
 MIT License
 
@@ -55880,7 +55985,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L253] used by: Rust crate equivalent
+[L254] used by: Rust crate equivalent
 ------------------------------------------------------------------------------
 Copyright (c) 2016--2023
 
@@ -55909,7 +56014,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L254] used by: Rust crate fdeflate, Rust crate miniz_oxide, Rust crate num-conv, Rust crate pin-project-lite, Rust crate portable-atomic, Rust crate portable-atomic-util, Rust crate raw-window-handle, Rust crate sync_wrapper and 10 more
+[L255] used by: Rust crate fdeflate, Rust crate miniz_oxide, Rust crate num-conv, Rust crate pin-project-lite, Rust crate portable-atomic, Rust crate portable-atomic-util, Rust crate raw-window-handle, Rust crate sync_wrapper and 10 more
 ------------------------------------------------------------------------------
 
                                  Apache License
@@ -56090,7 +56195,7 @@ DEALINGS IN THE SOFTWARE.
    END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-[L255] used by: Rust crate fdeflate
+[L256] used by: Rust crate fdeflate
 ------------------------------------------------------------------------------
 MIT License
 
@@ -56119,7 +56224,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L256] used by: Rust crate fiat-crypto
+[L257] used by: Rust crate fiat-crypto
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -56144,7 +56249,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L257] used by: Rust crate fiat-crypto
+[L258] used by: Rust crate fiat-crypto
 ------------------------------------------------------------------------------
 The BSD 1-Clause License (BSD-1-Clause)
 
@@ -56171,7 +56276,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L258] used by: Rust crate fiat-crypto
+[L259] used by: Rust crate fiat-crypto
 ------------------------------------------------------------------------------
 The Apache License, Version 2.0 (Apache-2.0)
 
@@ -56190,7 +56295,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L259] used by: Rust crate field-offset
+[L260] used by: Rust crate field-offset
 ------------------------------------------------------------------------------
 MIT License
 
@@ -56215,7 +56320,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L260] used by: Rust crate field-offset
+[L261] used by: Rust crate field-offset
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -56395,7 +56500,7 @@ SOFTWARE.
    END OF TERMS AND CONDITIONS
 
 ------------------------------------------------------------------------------
-[L261] used by: Rust crate flate2
+[L262] used by: Rust crate flate2
 ------------------------------------------------------------------------------
 Copyright (c) 2014-2026 Alex Crichton
 
@@ -56424,7 +56529,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L262] used by: Rust crate fnv
+[L263] used by: Rust crate fnv
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Contributors
 
@@ -56453,7 +56558,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L263] used by: Rust crate foldhash
+[L264] used by: Rust crate foldhash
 ------------------------------------------------------------------------------
 Copyright (c) 2024 Orson Peters
 
@@ -56476,7 +56581,7 @@ the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-[L264] used by: Rust crate foreign-types, Rust crate foreign-types-macros, Rust crate foreign-types-shared
+[L265] used by: Rust crate foreign-types, Rust crate foreign-types-macros, Rust crate foreign-types-shared
 ------------------------------------------------------------------------------
 Copyright (c) 2017 The foreign-types Developers
 
@@ -56499,7 +56604,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L265] used by: Rust crate form_urlencoded
+[L266] used by: Rust crate form_urlencoded
 ------------------------------------------------------------------------------
 Copyright (c) 2013-2016 The rust-url developers
 
@@ -56528,7 +56633,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L266] used by: Rust crate futures-channel, Rust crate futures-core, Rust crate futures-executor, Rust crate futures-io, Rust crate futures-macro, Rust crate futures-sink, Rust crate futures-task, Rust crate futures-util
+[L267] used by: Rust crate futures-channel, Rust crate futures-core, Rust crate futures-executor, Rust crate futures-io, Rust crate futures-macro, Rust crate futures-sink, Rust crate futures-task, Rust crate futures-util
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -56734,7 +56839,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L267] used by: Rust crate futures-channel, Rust crate futures-core, Rust crate futures-executor, Rust crate futures-io, Rust crate futures-macro, Rust crate futures-sink, Rust crate futures-task, Rust crate futures-util
+[L268] used by: Rust crate futures-channel, Rust crate futures-core, Rust crate futures-executor, Rust crate futures-io, Rust crate futures-macro, Rust crate futures-sink, Rust crate futures-task, Rust crate futures-util
 ------------------------------------------------------------------------------
 Copyright (c) 2016 Alex Crichton
 Copyright (c) 2017 The Tokio Authors
@@ -56764,7 +56869,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L268] used by: Rust crate generic-array
+[L269] used by: Rust crate generic-array
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -56789,7 +56894,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L269] used by: Rust crate getrandom
+[L270] used by: Rust crate getrandom
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2025 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
@@ -56819,7 +56924,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L270] used by: Rust crate getrandom
+[L271] used by: Rust crate getrandom
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2024 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
@@ -56849,7 +56954,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L271] used by: Rust crate getrandom
+[L272] used by: Rust crate getrandom
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2026 The rust-random Project Developers
 Copyright (c) 2014 The Rust Project Developers
@@ -56879,7 +56984,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L272] used by: Rust crate getrandom
+[L273] used by: Rust crate getrandom
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -57084,7 +57189,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L273] used by: Rust crate hashbrown
+[L274] used by: Rust crate hashbrown
 ------------------------------------------------------------------------------
 Copyright (c) 2016 Amanieu d'Antras
 
@@ -57113,7 +57218,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L274] used by: Rust crate heck, Rust crate unicode-segmentation
+[L275] used by: Rust crate heck, Rust crate unicode-segmentation
 ------------------------------------------------------------------------------
 Copyright (c) 2015 The Rust Project Developers
 
@@ -57142,7 +57247,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L275] used by: Rust crate hex
+[L276] used by: Rust crate hex
 ------------------------------------------------------------------------------
 Copyright (c) 2013-2014 The Rust Project Developers.
 Copyright (c) 2015-2020 The rust-hex Developers
@@ -57166,7 +57271,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L276] used by: Rust crate html5ever, Rust crate markup5ever, Rust crate web_atoms
+[L277] used by: Rust crate html5ever, Rust crate markup5ever, Rust crate web_atoms
 ------------------------------------------------------------------------------
 Copyright (c) 2014 The html5ever Project Developers
 
@@ -57195,7 +57300,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L277] used by: Rust crate http
+[L278] used by: Rust crate http
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -57400,7 +57505,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L278] used by: Rust crate http
+[L279] used by: Rust crate http
 ------------------------------------------------------------------------------
 Copyright (c) 2017 http-rs authors
 
@@ -57429,7 +57534,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L279] used by: Rust crate http-body, Rust crate http-body-util
+[L280] used by: Rust crate http-body, Rust crate http-body-util
 ------------------------------------------------------------------------------
 Copyright (c) 2019-2026 Sean McArthur & Hyper Contributors
 
@@ -57458,7 +57563,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L280] used by: Rust crate httparse
+[L281] used by: Rust crate httparse
 ------------------------------------------------------------------------------
 Copyright (c) 2015-2025 Sean McArthur
 
@@ -57481,7 +57586,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L281] used by: Rust crate hyper
+[L282] used by: Rust crate hyper
 ------------------------------------------------------------------------------
 Copyright (c) 2014-2026 Sean McArthur
 
@@ -57504,7 +57609,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L282] used by: Rust crate hyper-util
+[L283] used by: Rust crate hyper-util
 ------------------------------------------------------------------------------
 Copyright (c) 2023-2025 Sean McArthur
 
@@ -57527,7 +57632,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L283] used by: Rust crate iana-time-zone, Rust crate iana-time-zone-haiku
+[L284] used by: Rust crate iana-time-zone, Rust crate iana-time-zone-haiku
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -57732,7 +57837,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L284] used by: Rust crate iana-time-zone, Rust crate iana-time-zone-haiku
+[L285] used by: Rust crate iana-time-zone, Rust crate iana-time-zone-haiku
 ------------------------------------------------------------------------------
 Copyright (c) 2020 Andrew D. Straw
 
@@ -57761,7 +57866,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L285] used by: Rust crate ico
+[L286] used by: Rust crate ico
 ------------------------------------------------------------------------------
 MIT License
 
@@ -57786,7 +57891,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L286] used by: Rust crate icu_collections, Rust crate icu_locale_core, Rust crate icu_normalizer, Rust crate icu_normalizer_data, Rust crate icu_properties, Rust crate icu_properties_data, Rust crate icu_provider, Rust crate litemap and 10 more
+[L287] used by: Rust crate icu_collections, Rust crate icu_locale_core, Rust crate icu_normalizer, Rust crate icu_normalizer_data, Rust crate icu_properties, Rust crate icu_properties_data, Rust crate icu_provider, Rust crate litemap and 10 more
 ------------------------------------------------------------------------------
 UNICODE LICENSE V3
 
@@ -57836,7 +57941,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 
 ------------------------------------------------------------------------------
-[L287] used by: Rust crate ident_case
+[L288] used by: Rust crate ident_case
 ------------------------------------------------------------------------------
 MIT License
 
@@ -57859,7 +57964,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L288] used by: Rust crate idna, Rust crate percent-encoding, Rust crate url
+[L289] used by: Rust crate idna, Rust crate percent-encoding, Rust crate url
 ------------------------------------------------------------------------------
 Copyright (c) 2013-2025 The rust-url developers
 
@@ -57888,7 +57993,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L289] used by: Rust crate idna_adapter
+[L290] used by: Rust crate idna_adapter
 ------------------------------------------------------------------------------
 Copyright (c) The rust-url developers
 
@@ -57917,7 +58022,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L290] used by: Rust crate indexmap
+[L291] used by: Rust crate indexmap
 ------------------------------------------------------------------------------
 Copyright (c) 2016--2017
 
@@ -57946,7 +58051,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L291] used by: Rust crate infer
+[L292] used by: Rust crate infer
 ------------------------------------------------------------------------------
 MIT License
 
@@ -57971,7 +58076,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L292] used by: Rust crate ipnet
+[L293] used by: Rust crate ipnet
 ------------------------------------------------------------------------------
 Copyright 2017 Juniper Networks, Inc.
 
@@ -57982,7 +58087,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L293] used by: Rust crate ipnet
+[L294] used by: Rust crate ipnet
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -58187,7 +58292,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L294] used by: Rust crate javascriptcore-rs
+[L295] used by: Rust crate javascriptcore-rs
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -58213,7 +58318,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L295] used by: Rust crate javascriptcore-rs-sys, Rust crate soup3, Rust crate soup3-sys
+[L296] used by: Rust crate javascriptcore-rs-sys, Rust crate soup3, Rust crate soup3-sys
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -58238,7 +58343,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L296] used by: Rust crate jni
+[L297] used by: Rust crate jni
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -58263,7 +58368,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L297] used by: Rust crate jni-sys
+[L298] used by: Rust crate jni-sys
 ------------------------------------------------------------------------------
 Copyright (c) 2015 The rust-jni-sys Developers
 
@@ -58286,7 +58391,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L298] used by: Rust crate json-patch
+[L299] used by: Rust crate json-patch
 ------------------------------------------------------------------------------
 MIT License
 
@@ -58311,7 +58416,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L299] used by: Rust crate jsonptr
+[L300] used by: Rust crate jsonptr
 ------------------------------------------------------------------------------
 MIT License
 
@@ -58336,7 +58441,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L300] used by: Rust crate jsonptr
+[L301] used by: Rust crate jsonptr
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -58541,7 +58646,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L301] used by: Rust crate keyboard-types
+[L302] used by: Rust crate keyboard-types
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Pyfisch
 
@@ -58564,7 +58669,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L302] used by: Rust crate libappindicator
+[L303] used by: Rust crate libappindicator
 ------------------------------------------------------------------------------
 MIT License
 
@@ -58590,7 +58695,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L303] used by: Rust crate libappindicator-sys (synthesised)
+[L304] used by: Rust crate libappindicator-sys (synthesised)
 ------------------------------------------------------------------------------
 MIT licence (chosen from the crate's SPDX field 'Apache-2.0 OR MIT')
 
@@ -58601,7 +58706,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L304] used by: Rust crate libc
+[L305] used by: Rust crate libc
 ------------------------------------------------------------------------------
 Copyright (c) The Rust Project Developers
 
@@ -58630,7 +58735,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L305] used by: Rust crate libloading
+[L306] used by: Rust crate libloading
 ------------------------------------------------------------------------------
 Copyright © 2015, Simonas Kazlauskas
 
@@ -58646,7 +58751,7 @@ NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE US
 THIS SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L306] used by: Rust crate libredox
+[L307] used by: Rust crate libredox
 ------------------------------------------------------------------------------
 MIT License
 
@@ -58671,7 +58776,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L307] used by: Rust crate lock_api, Rust crate parking_lot, Rust crate parking_lot_core, Rust crate rustc_version
+[L308] used by: Rust crate lock_api, Rust crate parking_lot, Rust crate parking_lot_core, Rust crate rustc_version
 ------------------------------------------------------------------------------
 Copyright (c) 2016 The Rust Project Developers
 
@@ -58700,7 +58805,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L308] used by: Rust crate memoffset
+[L309] used by: Rust crate memoffset
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Gilad Naaman
 
@@ -58723,7 +58828,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L309] used by: Rust crate mime
+[L310] used by: Rust crate mime
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Sean McArthur
 
@@ -58746,7 +58851,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L310] used by: Rust crate miniz_oxide
+[L311] used by: Rust crate miniz_oxide
 ------------------------------------------------------------------------------
 Copyright 2013-2014 RAD Game Tools and Valve Software
 Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
@@ -58764,35 +58869,6 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-[L311] used by: Rust crate miniz_oxide
-------------------------------------------------------------------------------
-MIT License
-
-Copyright 2013-2014 RAD Game Tools and Valve Software
-Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
-Copyright (c) 2017 Frommi
-Copyright (c) 2017-2024 oyvindln
-
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-------------------------------------------------------------------------------
 [L312] used by: Rust crate miniz_oxide
 ------------------------------------------------------------------------------
 MIT License
@@ -58802,6 +58878,7 @@ Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
 Copyright (c) 2017 Frommi
 Copyright (c) 2017-2024 oyvindln
 
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights
@@ -58821,7 +58898,35 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L313] used by: Rust crate mio
+[L313] used by: Rust crate miniz_oxide
+------------------------------------------------------------------------------
+MIT License
+
+Copyright 2013-2014 RAD Game Tools and Valve Software
+Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
+Copyright (c) 2017 Frommi
+Copyright (c) 2017-2024 oyvindln
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+------------------------------------------------------------------------------
+[L314] used by: Rust crate mio
 ------------------------------------------------------------------------------
 Copyright (c) 2014 Carl Lerche and other MIO contributors
 
@@ -58844,7 +58949,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L314] used by: Rust crate muda
+[L315] used by: Rust crate muda
 ------------------------------------------------------------------------------
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -58867,7 +58972,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/muda.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-[L315] used by: Rust crate muda, Rust crate tray-icon
+[L316] used by: Rust crate muda, Rust crate tray-icon
 ------------------------------------------------------------------------------
 MIT License
 
@@ -58892,7 +58997,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L316] used by: Rust crate new_debug_unreachable
+[L317] used by: Rust crate new_debug_unreachable
 ------------------------------------------------------------------------------
 Copyright (c) 2015 Jonathan Reem
 
@@ -58921,7 +59026,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L317] used by: Rust crate num-conv
+[L318] used by: Rust crate num-conv
 ------------------------------------------------------------------------------
 Copyright (c) Jacob Pratt
 
@@ -58944,7 +59049,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L318] used by: Rust crate num_enum, Rust crate num_enum_derive
+[L319] used by: Rust crate num_enum, Rust crate num_enum_derive
 ------------------------------------------------------------------------------
 Copyright (c) 2018, Daniel Wagner-Hall
 All rights reserved.
@@ -58975,7 +59080,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L319] used by: Rust crate option-ext
+[L320] used by: Rust crate option-ext
 ------------------------------------------------------------------------------
 Mozilla Public License Version 2.0
 ==================================
@@ -59352,7 +59457,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ------------------------------------------------------------------------------
-[L320] used by: Rust crate phf, Rust crate phf_codegen, Rust crate phf_generator, Rust crate phf_macros, Rust crate phf_shared
+[L321] used by: Rust crate phf, Rust crate phf_codegen, Rust crate phf_generator, Rust crate phf_macros, Rust crate phf_shared
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -59376,7 +59481,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L321] used by: Rust crate plist
+[L322] used by: Rust crate plist
 ------------------------------------------------------------------------------
 Copyright (c) 2015 Edward Barnard
 
@@ -59399,7 +59504,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L322] used by: Rust crate png
+[L323] used by: Rust crate png
 ------------------------------------------------------------------------------
 Copyright (c) 2015 nwin
 
@@ -59428,7 +59533,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L323] used by: Rust crate powerfmt
+[L324] used by: Rust crate powerfmt
 ------------------------------------------------------------------------------
 Copyright (c) 2023 Jacob Pratt et al.
 
@@ -59451,7 +59556,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L324] used by: Rust crate powerfmt
+[L325] used by: Rust crate powerfmt
 ------------------------------------------------------------------------------
 
                                  Apache License
@@ -59657,7 +59762,7 @@ SOFTWARE.
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L325] used by: Rust crate precomputed-hash
+[L326] used by: Rust crate precomputed-hash
 ------------------------------------------------------------------------------
 MIT License
 
@@ -59682,7 +59787,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L326] used by: Rust crate proc-macro-error, Rust crate proc-macro-error-attr
+[L327] used by: Rust crate proc-macro-error, Rust crate proc-macro-error-attr
 ------------------------------------------------------------------------------
 MIT License
 
@@ -59707,7 +59812,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L327] used by: Rust crate proc-macro-error, Rust crate proc-macro-error-attr
+[L328] used by: Rust crate proc-macro-error, Rust crate proc-macro-error-attr
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -59912,7 +60017,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L328] used by: Rust crate quick-xml
+[L329] used by: Rust crate quick-xml
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -59939,7 +60044,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L329] used by: Rust crate r-efi (synthesised)
+[L330] used by: Rust crate r-efi (synthesised)
 ------------------------------------------------------------------------------
 MIT licence (chosen from the crate's SPDX field 'MIT OR Apache-2.0 OR LGPL-2.1-or-later')
 
@@ -59950,7 +60055,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L330] used by: Rust crate raw-window-handle
+[L331] used by: Rust crate raw-window-handle
 ------------------------------------------------------------------------------
 MIT License
 
@@ -59975,7 +60080,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L331] used by: Rust crate raw-window-handle
+[L332] used by: Rust crate raw-window-handle
 ------------------------------------------------------------------------------
 Copyright (c) 2020 Osspial
 
@@ -59990,7 +60095,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-[L332] used by: Rust crate redox_syscall
+[L333] used by: Rust crate redox_syscall
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Redox OS Developers
 
@@ -60016,7 +60121,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L333] used by: Rust crate redox_users
+[L334] used by: Rust crate redox_users
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -60041,7 +60146,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L334] used by: Rust crate reqwest
+[L335] used by: Rust crate reqwest
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -60246,7 +60351,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L335] used by: Rust crate reqwest
+[L336] used by: Rust crate reqwest
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2026 Sean McArthur
 
@@ -60269,7 +60374,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L336] used by: Rust crate ryu
+[L337] used by: Rust crate ryu
 ------------------------------------------------------------------------------
 Boost Software License - Version 1.0 - August 17th, 2003
 
@@ -60296,7 +60401,7 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L337] used by: Rust crate same-file, Rust crate winapi-util
+[L338] used by: Rust crate same-file, Rust crate winapi-util
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -60321,7 +60426,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L338] used by: Rust crate schemars, Rust crate schemars_derive
+[L339] used by: Rust crate schemars, Rust crate schemars_derive
 ------------------------------------------------------------------------------
 MIT License
 
@@ -60346,7 +60451,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L339] used by: Rust crate scopeguard
+[L340] used by: Rust crate scopeguard
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 
@@ -60375,7 +60480,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L340] used by: Rust crate selectors (synthesised)
+[L341] used by: Rust crate selectors (synthesised)
 ------------------------------------------------------------------------------
 MPL-2.0 (the crate's SPDX field 'MPL-2.0'); the Mozilla Public License covers the crate's own files, whose source is the crates.io release named above.
 
@@ -60754,7 +60859,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ------------------------------------------------------------------------------
-[L341] used by: Rust crate serde_spanned, Rust crate toml, Rust crate toml_datetime, Rust crate toml_edit, Rust crate toml_parser, Rust crate toml_writer
+[L342] used by: Rust crate serde_spanned, Rust crate toml, Rust crate toml_datetime, Rust crate toml_edit, Rust crate toml_parser, Rust crate toml_writer
 ------------------------------------------------------------------------------
 Copyright (c) Individual contributors
 
@@ -60777,7 +60882,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L342] used by: Rust crate serde_with, Rust crate serde_with_macros
+[L343] used by: Rust crate serde_with, Rust crate serde_with_macros
 ------------------------------------------------------------------------------
 Copyright (c) 2015
 
@@ -60806,7 +60911,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L343] used by: Rust crate serialize-to-javascript, Rust crate serialize-to-javascript-impl
+[L344] used by: Rust crate serialize-to-javascript, Rust crate serialize-to-javascript-impl
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -61011,7 +61116,7 @@ DEALINGS IN THE SOFTWARE.
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L344] used by: Rust crate serialize-to-javascript, Rust crate serialize-to-javascript-impl
+[L345] used by: Rust crate serialize-to-javascript, Rust crate serialize-to-javascript-impl
 ------------------------------------------------------------------------------
 MIT License
 
@@ -61036,7 +61141,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L345] used by: Rust crate sha2
+[L346] used by: Rust crate sha2
 ------------------------------------------------------------------------------
 Copyright (c) 2006-2009 Graydon Hoare
 Copyright (c) 2009-2013 Mozilla Foundation
@@ -61067,7 +61172,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L346] used by: Rust crate shlex
+[L347] used by: Rust crate shlex
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -61092,7 +61197,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L347] used by: Rust crate shlex
+[L348] used by: Rust crate shlex
 ------------------------------------------------------------------------------
 Copyright 2015 Nicholas Allegra (comex).
 
@@ -61109,7 +61214,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L348] used by: Rust crate simd-adler32
+[L349] used by: Rust crate simd-adler32
 ------------------------------------------------------------------------------
 MIT License
 
@@ -61134,7 +61239,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L349] used by: Rust crate siphasher
+[L350] used by: Rust crate siphasher
 ------------------------------------------------------------------------------
 Copyright 2012-2016 The Rust Project Developers.
 Copyright 2016-2026 Frank Denis.
@@ -61145,7 +61250,7 @@ http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
 option.
 
 ------------------------------------------------------------------------------
-[L350] used by: Rust crate siphasher (synthesised), Rust crate unic-char-property (synthesised), Rust crate unic-char-range (synthesised), Rust crate unic-common (synthesised), Rust crate unic-ucd-ident (synthesised), Rust crate unic-ucd-version (synthesised), Rust crate winapi-i686-pc-windows-gnu (synthesised), Rust crate winapi-x86_64-pc-windows-gnu (synthesised)
+[L351] used by: Rust crate siphasher (synthesised), Rust crate unic-char-property (synthesised), Rust crate unic-char-range (synthesised), Rust crate unic-common (synthesised), Rust crate unic-ucd-ident (synthesised), Rust crate unic-ucd-version (synthesised), Rust crate winapi-i686-pc-windows-gnu (synthesised), Rust crate winapi-x86_64-pc-windows-gnu (synthesised)
 ------------------------------------------------------------------------------
 MIT licence (chosen from the crate's SPDX field 'MIT/Apache-2.0')
 
@@ -61156,7 +61261,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L351] used by: Rust crate slab
+[L352] used by: Rust crate slab
 ------------------------------------------------------------------------------
 Copyright (c) 2019 Carl Lerche
 
@@ -61185,7 +61290,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L352] used by: Rust crate smallvec
+[L353] used by: Rust crate smallvec
 ------------------------------------------------------------------------------
 Copyright (c) 2018 The Servo Project Developers
 
@@ -61214,7 +61319,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L353] used by: Rust crate softbuffer
+[L354] used by: Rust crate softbuffer
 ------------------------------------------------------------------------------
 Copyright 2022 Kirill Chibisov
 
@@ -61237,7 +61342,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L354] used by: Rust crate softbuffer
+[L355] used by: Rust crate softbuffer
 ------------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -61442,7 +61547,7 @@ Apache License
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L355] used by: Rust crate spki
+[L356] used by: Rust crate spki
 ------------------------------------------------------------------------------
 Copyright (c) 2021-2023 The RustCrypto Project Developers
 
@@ -61471,7 +61576,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L356] used by: Rust crate stable_deref_trait
+[L357] used by: Rust crate stable_deref_trait
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Robert Grosse
 
@@ -61500,7 +61605,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L357] used by: Rust crate strsim
+[L358] used by: Rust crate strsim
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -61527,7 +61632,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L358] used by: Rust crate subtle
+[L359] used by: Rust crate subtle
 ------------------------------------------------------------------------------
 Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
 Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
@@ -61560,7 +61665,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L359] used by: Rust crate swift-rs
+[L360] used by: Rust crate swift-rs
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -61765,7 +61870,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L360] used by: Rust crate swift-rs
+[L361] used by: Rust crate swift-rs
 ------------------------------------------------------------------------------
 Copyright (c) 2023 The swift-rs Developers
 
@@ -61788,7 +61893,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L361] used by: Rust crate synstructure
+[L362] used by: Rust crate synstructure
 ------------------------------------------------------------------------------
 Copyright 2016 Nika Layzell
 
@@ -61799,7 +61904,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L362] used by: Rust crate tao
+[L363] used by: Rust crate tao
 ------------------------------------------------------------------------------
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -61821,7 +61926,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-[L363] used by: Rust crate tao-macros
+[L364] used by: Rust crate tao-macros
 ------------------------------------------------------------------------------
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -61844,7 +61949,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tao.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-[L364] used by: Rust crate tao-macros
+[L365] used by: Rust crate tao-macros
 ------------------------------------------------------------------------------
 MIT License
 
@@ -61869,7 +61974,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L365] used by: Rust crate target-lexicon, Rust crate wasi, Rust crate wasip2, Rust crate wit-bindgen
+[L366] used by: Rust crate target-lexicon, Rust crate wasi, Rust crate wasip2, Rust crate wit-bindgen
 ------------------------------------------------------------------------------
 
                                  Apache License
@@ -62092,7 +62197,7 @@ the License, but only in their entirety and only with respect to the Combined
 Software.
 
 ------------------------------------------------------------------------------
-[L366] used by: Rust crate tauri, Rust crate tauri-build, Rust crate tauri-codegen, Rust crate tauri-macros, Rust crate tauri-runtime, Rust crate tauri-runtime-wry, Rust crate tauri-utils
+[L367] used by: Rust crate tauri, Rust crate tauri-build, Rust crate tauri-codegen, Rust crate tauri-macros, Rust crate tauri-runtime, Rust crate tauri-runtime-wry, Rust crate tauri-utils
 ------------------------------------------------------------------------------
 MIT License
 
@@ -62117,7 +62222,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L367] used by: Rust crate tauri-winres
+[L368] used by: Rust crate tauri-winres
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -62149,7 +62254,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L368] used by: Rust crate tendril
+[L369] used by: Rust crate tendril
 ------------------------------------------------------------------------------
 Copyright (c) 2015 Keegan McAllister
 
@@ -62178,7 +62283,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L369] used by: Rust crate time, Rust crate time-core, Rust crate time-macros
+[L370] used by: Rust crate time, Rust crate time-core, Rust crate time-macros
 ------------------------------------------------------------------------------
 Copyright (c) Jacob Pratt et al.
 
@@ -62201,7 +62306,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L370] used by: Rust crate tinyvec_macros
+[L371] used by: Rust crate tinyvec_macros
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -62406,7 +62511,7 @@ SOFTWARE.
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L371] used by: Rust crate tinyvec_macros
+[L372] used by: Rust crate tinyvec_macros
 ------------------------------------------------------------------------------
 MIT License
 
@@ -62431,7 +62536,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L372] used by: Rust crate tinyvec_macros
+[L373] used by: Rust crate tinyvec_macros
 ------------------------------------------------------------------------------
 zlib License
 
@@ -62454,7 +62559,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-[L373] used by: Rust crate tokio, Rust crate tokio-util
+[L374] used by: Rust crate tokio, Rust crate tokio-util
 ------------------------------------------------------------------------------
 MIT License
 
@@ -62479,7 +62584,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L374] used by: Rust crate tower, Rust crate tower-layer, Rust crate tower-service
+[L375] used by: Rust crate tower, Rust crate tower-layer, Rust crate tower-service
 ------------------------------------------------------------------------------
 Copyright (c) 2019 Tower Contributors
 
@@ -62508,7 +62613,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L375] used by: Rust crate tower-http
+[L376] used by: Rust crate tower-http
 ------------------------------------------------------------------------------
 Copyright (c) 2019-2021 Tower Contributors
 
@@ -62537,7 +62642,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L376] used by: Rust crate tracing, Rust crate tracing-core
+[L377] used by: Rust crate tracing, Rust crate tracing-core
 ------------------------------------------------------------------------------
 Copyright (c) 2019 Tokio Contributors
 
@@ -62566,7 +62671,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L377] used by: Rust crate tray-icon
+[L378] used by: Rust crate tray-icon
 ------------------------------------------------------------------------------
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -62589,7 +62694,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/tray-icon.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-[L378] used by: Rust crate try-lock
+[L379] used by: Rust crate try-lock
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2023 Sean McArthur
 Copyright (c) 2016 Alex Crichton
@@ -62613,12 +62718,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L379] used by: Rust crate typenum
+[L380] used by: Rust crate typenum
 ------------------------------------------------------------------------------
 MIT OR Apache-2.0
 
 ------------------------------------------------------------------------------
-[L380] used by: Rust crate typenum
+[L381] used by: Rust crate typenum
 ------------------------------------------------------------------------------
                               Apache License
                         Version 2.0, January 2004
@@ -62823,7 +62928,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ------------------------------------------------------------------------------
-[L381] used by: Rust crate typenum
+[L382] used by: Rust crate typenum
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -62848,7 +62953,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L382] used by: Rust crate unicode-ident
+[L383] used by: Rust crate unicode-ident
 ------------------------------------------------------------------------------
 UNICODE LICENSE V3
 
@@ -62891,7 +62996,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ------------------------------------------------------------------------------
-[L383] used by: Rust crate urlpattern
+[L384] used by: Rust crate urlpattern
 ------------------------------------------------------------------------------
 MIT License
 
@@ -62916,7 +63021,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L384] used by: Rust crate utf8_iter
+[L385] used by: Rust crate utf8_iter
 ------------------------------------------------------------------------------
 Copyright Mozilla Foundation
 
@@ -62945,7 +63050,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L385] used by: Rust crate uuid
+[L386] used by: Rust crate uuid
 ------------------------------------------------------------------------------
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
@@ -62975,7 +63080,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L386] used by: Rust crate version-compare
+[L387] used by: Rust crate version-compare
 ------------------------------------------------------------------------------
 Copyright (c) 2017 Tim Visée
 
@@ -62998,7 +63103,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L387] used by: Rust crate version_check
+[L388] used by: Rust crate version_check
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 Copyright (c) 2017-2018 Sergio Benitez
@@ -63021,7 +63126,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L388] used by: Rust crate vswhom, Rust crate vswhom-sys
+[L389] used by: Rust crate vswhom, Rust crate vswhom-sys
 ------------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -63046,7 +63151,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L389] used by: Rust crate want
+[L390] used by: Rust crate want
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2019 Sean McArthur
 
@@ -63069,7 +63174,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L390] used by: Rust crate webkit2gtk
+[L391] used by: Rust crate webkit2gtk
 ------------------------------------------------------------------------------
 Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
 Copyright (c) 2017-2021, The Gtk-rs Project Developers.
@@ -63093,7 +63198,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L391] used by: Rust crate webkit2gtk-sys
+[L392] used by: Rust crate webkit2gtk-sys
 ------------------------------------------------------------------------------
 Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
 
@@ -63115,7 +63220,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L392] used by: Rust crate winapi
+[L393] used by: Rust crate winapi
 ------------------------------------------------------------------------------
 Copyright (c) 2015-2018 The winapi-rs Developers
 
@@ -63138,7 +63243,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L393] used by: Rust crate window-vibrancy
+[L394] used by: Rust crate window-vibrancy
 ------------------------------------------------------------------------------
 MIT License
 
@@ -63163,7 +63268,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L394] used by: Rust crate window-vibrancy
+[L395] used by: Rust crate window-vibrancy
 ------------------------------------------------------------------------------
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -63186,7 +63291,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/window-vibrancy.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-[L395] used by: Rust crate windows, Rust crate windows-collections, Rust crate windows-core, Rust crate windows-future, Rust crate windows-implement, Rust crate windows-interface, Rust crate windows-link, Rust crate windows-numerics and 14 more
+[L396] used by: Rust crate windows, Rust crate windows-collections, Rust crate windows-core, Rust crate windows-future, Rust crate windows-implement, Rust crate windows-interface, Rust crate windows-link, Rust crate windows-numerics and 14 more
 ------------------------------------------------------------------------------
                                  Apache License
                            Version 2.0, January 2004
@@ -63391,7 +63496,7 @@ Creator: Person: Daniel Thompson-Yvetot
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L396] used by: Rust crate windows, Rust crate windows-collections, Rust crate windows-core, Rust crate windows-future, Rust crate windows-implement, Rust crate windows-interface, Rust crate windows-link, Rust crate windows-numerics and 14 more
+[L397] used by: Rust crate windows, Rust crate windows-collections, Rust crate windows-core, Rust crate windows-future, Rust crate windows-implement, Rust crate windows-interface, Rust crate windows-link, Rust crate windows-numerics and 14 more
 ------------------------------------------------------------------------------
     MIT License
 
@@ -63416,7 +63521,7 @@ Creator: Person: Daniel Thompson-Yvetot
     SOFTWARE
 
 ------------------------------------------------------------------------------
-[L397] used by: Rust crate winnow
+[L398] used by: Rust crate winnow
 ------------------------------------------------------------------------------
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -63438,7 +63543,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L398] used by: Rust crate winreg
+[L399] used by: Rust crate winreg
 ------------------------------------------------------------------------------
 Copyright (c) 2015 Igor Shaula
 
@@ -63461,7 +63566,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L399] used by: Rust crate wry
+[L400] used by: Rust crate wry
 ------------------------------------------------------------------------------
 MIT License
 
@@ -63486,7 +63591,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L400] used by: Rust crate wry
+[L401] used by: Rust crate wry
 ------------------------------------------------------------------------------
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
@@ -63510,7 +63615,7 @@ PackageDownloadLocation: git+ssh://github.com/tauri-apps/wry.git
 Creator: Person: Daniel Thompson-Yvetot
 
 ------------------------------------------------------------------------------
-[L401] used by: Rust crate zeroize
+[L402] used by: Rust crate zeroize
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2026 The RustCrypto Project Developers
 
@@ -63539,7 +63644,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L402] used by: SDL (Simple DirectMedia Layer)
+[L403] used by: SDL (Simple DirectMedia Layer)
 ------------------------------------------------------------------------------
 Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
   
@@ -63560,7 +63665,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-[L403] used by: SDL_image
+[L404] used by: SDL_image
 ------------------------------------------------------------------------------
 Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
 
@@ -63581,7 +63686,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ------------------------------------------------------------------------------
-[L404] used by: stb single-file libraries
+[L405] used by: stb single-file libraries
 ------------------------------------------------------------------------------
 This software is available under 2 licenses -- choose whichever you prefer.
 ------------------------------------------------------------------------------
@@ -63622,7 +63727,7 @@ ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L405] used by: SVT-AV1
+[L406] used by: SVT-AV1
 ------------------------------------------------------------------------------
 BSD 3-Clause Clear License
 The Clear BSD License
@@ -63658,7 +63763,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L406] used by: SVT-AV1
+[L407] used by: SVT-AV1
 ------------------------------------------------------------------------------
 Copyright (c) 2019, Alliance for Open Media. All rights reserved.
 
@@ -63688,7 +63793,7 @@ ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 
 ------------------------------------------------------------------------------
-[L407] used by: volk
+[L408] used by: volk
 ------------------------------------------------------------------------------
 Copyright (c) 2018-2026 Arseny Kapoulkine
 
@@ -63711,7 +63816,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L408] used by: Vulkan Loader
+[L409] used by: Vulkan Loader
 ------------------------------------------------------------------------------
 The majority of files in this project use the Apache 2.0 License.
 There are a few exceptions and their license can be found in the source.
@@ -63922,7 +64027,7 @@ Any license deviations from Apache 2.0 are "more permissive" licenses.
    limitations under the License.
 
 ------------------------------------------------------------------------------
-[L409] used by: Vulkan Memory Allocator
+[L410] used by: Vulkan Memory Allocator
 ------------------------------------------------------------------------------
 Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 
@@ -63945,7 +64050,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ------------------------------------------------------------------------------
-[L410] used by: x264
+[L411] used by: x264
 ------------------------------------------------------------------------------
 		    GNU GENERAL PUBLIC LICENSE
 		       Version 2, June 1991
@@ -64289,7 +64394,7 @@ library.  If this is what you want to do, use the GNU Library General
 Public License instead of this License.
 
 ------------------------------------------------------------------------------
-[L411] used by: x265
+[L412] used by: x265
 ------------------------------------------------------------------------------
 		    GNU GENERAL PUBLIC LICENSE
 		       Version 2, June 1991
@@ -64636,7 +64741,7 @@ This program is also available under a commercial proprietary license.
 For more information, contact us at license @ x265.com.
 
 ------------------------------------------------------------------------------
-[L412] used by: XZ Utils (liblzma)
+[L413] used by: XZ Utils (liblzma)
 ------------------------------------------------------------------------------
 
 XZ Utils Licensing
@@ -64709,7 +64814,7 @@ XZ Utils Licensing
     The contact information is in the README file.
 
 ------------------------------------------------------------------------------
-[L413] used by: zlib, AppImage type2 runtime (statically linked: squashfuse, libfuse, zstd, musl libc, zlib)
+[L414] used by: zlib, AppImage type2 runtime (statically linked: squashfuse, libfuse, zstd, musl libc, zlib)
 ------------------------------------------------------------------------------
 Copyright notice:
 

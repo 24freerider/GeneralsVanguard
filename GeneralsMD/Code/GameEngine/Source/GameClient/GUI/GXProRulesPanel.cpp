@@ -21,6 +21,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "GameClient/GXProRulesPanel.h"
+#include "GameClient/GXProRulesMaster.h"
 
 #include "Common/GXProRules.h"
 #include "Common/NameKeyGenerator.h"
@@ -33,8 +34,9 @@
 
 namespace
 {
-	// The rows in reading order, by kind: superweapons, the bomber, upgrades, the power, units, placement.
-	const Int s_rowOrder[ GXProRules::COUNT ] = { 0, 1, 2, 3, 4, 8, 9, 10, 11, 5, 6, 7, 12 };
+	// The rows in reading order, by kind: superweapons (all of them, then each on its own), the bomber, upgrades, the power,
+	// units, placement, the build buttons.
+	const Int s_rowOrder[ GXProRules::COUNT ] = { 14, 0, 1, 2, 3, 4, 8, 9, 10, 11, 5, 6, 7, 12, 13 };
 
 	GXProRulesPanel::Looks s_looks = { nullptr, nullptr, nullptr, nullptr };
 	GXProRulesPanel::ChangedFunc s_changed = nullptr;
@@ -102,7 +104,7 @@ namespace
 	{
 		if( s_panel == nullptr )
 			return;
-		setChecked( s_all, s_mask == GXProRules::ALL );
+		setChecked( s_all, GXProRulesMaster::checked( s_mask ) );
 		setTakesInput( s_all, s_editable );
 		for( Int row = 0; row < GXProRules::COUNT; ++row )
 		{
@@ -139,13 +141,12 @@ namespace
 		UnsignedInt next = s_mask;
 		if( control == s_all )
 		{
-			// A tick on the master box switches them all on, an untick all off. The box shows ticked only when all 13 are on,
-			// so the GBM_SELECTED a sync sends finds nothing to change.
+			// A tick on the master box switches Reforged's tournament set on (every rule but PR15, "No superweapons"), an untick
+			// switches it off; PR15 stays as the host set it. The box shows ticked when the whole set is on, so the GBM_SELECTED
+			// a sync sends finds nothing to change.
 			const Bool on = GadgetCheckBoxIsChecked( s_all );
-			if( on && s_mask != GXProRules::ALL )
-				next = GXProRules::ALL;
-			else if( !on && s_mask == GXProRules::ALL )
-				next = 0;
+			if( on != GXProRulesMaster::checked( s_mask ) )
+				next = GXProRulesMaster::next( s_mask, on );
 		}
 		else
 		{
@@ -187,7 +188,7 @@ namespace
 		const Int titleH = CodeGuiAtLeast( CodeGuiScaleY( 28 ), bh );
 		const Int gap = CodeGuiAtLeast( CodeGuiScaleY( 4 ), 2 );
 		Int rowH = CodeGuiAtLeast( touch ? CodeGuiScaleY( 30 ) : CodeGuiScaleY( 21 ), bh );
-		// title, the master row, 13 rules, the note: shrink the rows to the screen before anything leaves it
+		// title, the master row, 15 rules, the note: shrink the rows to the screen before anything leaves it
 		const Int fixed = pad * 2 + titleH + gap * 2;
 		if( fixed + rowH * ( GXProRules::COUNT + 2 ) > ph - pad * 2 )
 			rowH = CodeGuiAtLeast( ( ph - pad * 2 - fixed ) / ( GXProRules::COUNT + 2 ), bh );
@@ -229,7 +230,7 @@ namespace
 		const Int countW = innerW / 3;
 		s_all = CodeGuiCheckboxLikeUnder( s_looks.checkbox, s_panel, id( "CheckboxGXProRulesAll" ), pad, ry, innerW - countW, rowH,
 			TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXProRulesAll", L"All Pro Rules" ).str(),
-			TheGameText->FETCH_OR_SUBSTITUTE( "TOOLTIP:GXProRulesAll", L"Every rule on or off at once. Each one below can also be switched on its own." ).str() );
+			TheGameText->FETCH_OR_SUBSTITUTE( "TOOLTIP:GXProRulesAll", L"Every tournament rule on or off at once. No superweapons is not part of it: tick it on its own. Each one below can also be switched on its own." ).str() );
 		if( s_looks.caption != nullptr )
 			s_count = CodeGuiLabelLike( s_looks.caption, s_panel, id( "StaticTextGXProRulesCount" ), pad + innerW - countW, ry, countW, rowH, L"" );
 		ry += rowH + gap;

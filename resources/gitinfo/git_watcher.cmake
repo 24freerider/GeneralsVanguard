@@ -90,6 +90,7 @@ set(_state_variable_names
     GIT_HEAD_SHORT_SHA1
     GIT_REV_LIST_COUNT
     GIT_TAG
+    GIT_TAG_TSTAMP
     # >>>
     # 1. Add the name of the additional git variable you're interested in monitoring
     #    to this list.
@@ -223,6 +224,46 @@ function(GetGitState _working_dir)
         else()
             set(ENV{GIT_TAG} "")
         endif()
+
+        # GeneralsX: A RELEASE TAG WINS, AND IT MUST AGREE WITH THE LAUNCHER. The main menu
+        # shows GitTag as the running version ("Generals Vanguard 0.9.92", GXProductLabel.h). describe keeps one tag
+        # of several - a weekly-* tag on the same commit would hide the release - so the version-shaped tag at HEAD
+        # (0.9.92 or v0.9.92) is the one kept. Release staging tags the release commit before the four-platform build;
+        # the launcher's number (scripts/build/launcher/toolchain.env GX_APP_VERSION, gated by lib-gate.sh) names the
+        # same release, so a disagreement is one build naming two versions: refused here, at build time, on every
+        # platform. A dev build has no release tag and is not judged.
+        # GIT_TAG_TSTAMP: the release tag's own time when it is annotated (git tag -a), 0 for a lightweight tag or no tag.
+        # The menu dates a release by it rather than by the commit: the tag is made at staging, hours before publish,
+        # while the launcher-bump commit can be a day older (0.9.92: committed 27/11 UTC, live 28/11).
+        set(ENV{GIT_TAG_TSTAMP} "0")
+        RunGitCommand(tag --points-at ${object})
+        if(exit_code EQUAL 0 AND NOT "${output}" STREQUAL "")
+            string(REPLACE "\n" ";" _gx_tags "${output}")
+            foreach(_gx_tag IN LISTS _gx_tags)
+                if(_gx_tag MATCHES "^v?[0-9]+\\.[0-9]+\\.[0-9]+$")
+                    set(ENV{GIT_TAG} "${_gx_tag}")
+                    RunGitCommand(for-each-ref "--format=%(taggerdate:unix)" "refs/tags/${_gx_tag}")
+                    if(exit_code EQUAL 0 AND output MATCHES "^[0-9]+$")
+                        set(ENV{GIT_TAG_TSTAMP} "${output}")
+                    endif()
+                    string(REGEX REPLACE "^v" "" _gx_tag_version "${_gx_tag}")
+                    # The COMMITTED launcher number: the packagers ship HEAD (lib-gate.sh), and the gitinfo dirty
+                    # check does not cover this file, so a working-tree edit must not satisfy the gate.
+                    set(_gx_env "scripts/build/launcher/toolchain.env")
+                    set(_gx_app_version "")
+                    execute_process(COMMAND "${GIT_EXECUTABLE}" show "${object}:${_gx_env}"
+                        WORKING_DIRECTORY "${_working_dir}" RESULT_VARIABLE _gx_env_rc OUTPUT_VARIABLE _gx_env_text ERROR_QUIET)
+                    if(_gx_env_rc EQUAL 0)
+                        string(REGEX MATCH "(^|\n)GX_APP_VERSION=[^\n]*" _gx_app_line "${_gx_env_text}")
+                        string(REGEX REPLACE "^\n?GX_APP_VERSION=" "" _gx_app_version "${_gx_app_line}")
+                    endif()
+                    if(NOT "${_gx_app_version}" STREQUAL "${_gx_tag_version}")
+                        message(FATAL_ERROR "release tag ${_gx_tag} is on HEAD but HEAD's ${_gx_env} says GX_APP_VERSION='${_gx_app_version}': the game would show one version and the launcher another. Tag the launcher-bump commit (release staging, `git tag -a`), or move the tag.")
+                    endif()
+                    break()
+                endif()
+            endforeach()
+        endif()
         
         # >>>
         # 2. Additional git properties can be added here via the
@@ -241,6 +282,7 @@ function(GetGitState _working_dir)
         set(ENV{GIT_HEAD_SHORT_SHA1} "DEADBEEF")
         set(ENV{GIT_REV_LIST_COUNT} "0")
         set(ENV{GIT_TAG} "")
+        set(ENV{GIT_TAG_TSTAMP} "0")
     endif()
 
 endfunction()

@@ -23,6 +23,7 @@ const char GitCommitDate[] = "@GIT_COMMIT_DATE_ISO8601@";
 const char GitCommitAuthorName[] = "@GIT_AUTHOR_NAME@";
 const char GitTag[] = "@GIT_TAG@";
 time_t GitCommitTimeStamp = @GIT_COMMIT_TSTAMP@;
+time_t GitTagTimeStamp = @GIT_TAG_TSTAMP@;
 bool GitUncommittedChanges = @GIT_IS_DIRTY@;
 bool GitHaveInfo = @GIT_RETRIEVED_STATE@;
 int GitRevision = @GIT_REV_LIST_COUNT@;

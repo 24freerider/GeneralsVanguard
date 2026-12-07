@@ -46,6 +46,9 @@
 #     copy asks for Search and Destroy instead of Hold the Line, checked every frame (usa_sd_step below).
 # 11. USA credit gates (USA_GENOME, default ON, after USA_SD): America's 25 Hard build-script credit thresholds x1.4, the tested arm V-USA-01
 #     byte for byte (usa_genome below).
+# 12. China air for every general (CHINA_AIR, default ON, after USA_GENOME): the Hard China AI flies in every general and every wave -
+#     China Tank gets an Airfield script and China's air teams, Infantry and Nuke the ones they lack, and waves 4-5 air teams rank one
+#     above their general's ground teams so the instance raise (2c) cannot crowd them out (china_air below).
 #  4. Nearby expansion (C-ai-economy-4, EXPAND_NEARBY, a FIXUP_STEPS entry): the 12 Hard "Base Expand Start - H" scripts
 #     ask for a source holding >= EXPAND_MIN instead of 25000, so a Hard AI expands to the piles near its base instead of
 #     only ever picking a neighbour's or the centre's dock (unsafe). Normal/Easy byte-identical ([CRC] 224/224, both maps).
@@ -54,13 +57,13 @@
 #  9. China Nuke's W-NUK-12 genome (box week J4, NUKE_GENOME, after spend_patch): its Hard base-building credit gates x1.435,
 #     defence-building escalation x0.898, 4TH/5TH wave sizes x1.161 (+9.6 points 1v1 on 12 held-out maps). 8 + 9 = the package
 #     the box certified (J3 mirror + 6v6 safe, J1c ~1.4% less CPU per unit); each tested arm is a switch setting (PACKAGE_ARMS).
-import argparse, hashlib, os, re, struct, sys, tempfile, types
+import argparse, hashlib, importlib.util, os, re, struct, sys, tempfile, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RETAIL_MEMBER = "Data/Scripts/SkirmishScripts.scb"
 SOURCE_SHA256 = "8f93862b751f289b052206b87170cc840044cb66660fbf6ae30d5782c1d73776"
-BASE_SHA256 = "78c0cd5e4ae1100c1d0e194bb8a1d7175bcf7ea2082d3490eeab54e96a386554"     # the recipe's own output; the rule bank compiles over it
-OUTPUT_SHA256 = "78c0cd5e4ae1100c1d0e194bb8a1d7175bcf7ea2082d3490eeab54e96a386554"   # = BASE_SHA256 (no promoted ruleset)
+BASE_SHA256 = "68190071c5beffe6261d697c97a910755a22fdfb6a0f69bbb07601b4d0810be7"     # the recipe's own output; the rule bank compiles over it
+OUTPUT_SHA256 = "68190071c5beffe6261d697c97a910755a22fdfb6a0f69bbb07601b4d0810be7"   # = BASE_SHA256 (no promoted ruleset)
 # OUTPUT_SHA256 pins what --out / --root / every packager writes: BASE + rulebank/shipped_ruleset.json once a tuned ruleset is promoted
 # (then OUTPUT_SHA256 and dataID move, BASE_SHA256 does not). Without that file the two are equal.
 SHIPPED_RULESET = os.path.join(HERE, "rulebank", "shipped_ruleset.json")
@@ -1314,6 +1317,206 @@ def usa_genome_selftest(data, base, out):
           " x1.3, a row off by one, a stale row, a second application" % (USA_GENE, sha256(out)))
 
 
+# China air for every general (CHINA_AIR, default ON, the last step; Hard only, China lists and teams only). Retail gives China Tank no
+# Airfield script and no air team, China Infantry no air team after wave 4 and China Nuke no Helix after wave 4. And waves 4-5 ground
+# teams stay acceptable longer than retail's one copy (spend_patch c raised China's and China Infantry's caps; above the default start
+# cash the hoard in AISkirmishPlayer::isAGoodIdeaToBuildTeam adds copies of attack teams for any general), while
+# AIPlayer::selectTeamToBuild keeps only the highest priority: air teams ranked below or level with them were seldom picked.
+#  a. each of China's ten Hard air teams a China general lacks is copied to it as "<name> Air. <n>": aircraft slots only, own prefix;
+#  b. waves 4-5 air teams rank one above their general's top ground team of the wave. A team is acceptable only while a factory for one
+#     of its units is idle (isPossibleToBuildTeam): an aircraft-only team while an Airfield is idle, a Base Guards team (Helix and
+#     Gattlings) also while a War Factory is. While acceptable it is picked before its wave's ground teams (a higher-ranked team, a
+#     reinforcement or an equal rank can still come first), several in a row with several Airfields or hoard copies. Waves 2-3 keep their
+#     ranks: the War Factory's queue already lets air through there (the first MiG comes in wave 2);
+#  c. every script a China air team names is in its own list (hook names are qualified per player, Player.cpp): China Tank gets China
+#     Infantry's "China Air Field - H" with Tank_ names, missing hooks are copied from China's list, and retail's dangling "China Helix
+#     Gattling Cannon" (China Nuke's 4W helix guard) names the script China's own 4W helix guard runs.
+# scripts/test/china-air-test.py checks the behaviour.
+CHINA_AIR = True                          # True = CHINA_AIR_ON_SHA256; False = USA_GENOME's output (CHINA_AIR_OFF_SHA256)
+CHINA_AIR_OFF_SHA256 = USA_GENOME_ON_SHA256
+CHINA_AIR_ON_SHA256 = "68190071c5beffe6261d697c97a910755a22fdfb6a0f69bbb07601b4d0810be7"
+CHINA_AIR_DONOR = 'SkirmishChina'
+CHINA_AIR_PARTS_SHA256 = ('ae7c16fd508c3fd23a903b21bceb8950c3182689d78e4808fa18f1e7f0ce6d2b',   # china_air_parts before (= USA_GENOME_ON_SHA256's)
+                          'af8d7be44110cb0839108862b82349773ce70663102fc6de58efe7a1597530c0')   # and after
+CHINA_AIR_TAKERS = (('SkirmishChinaInfantryGeneral', 'Infa_', '1'), ('SkirmishChinaNukeGeneral', 'Nuke_', '2'),
+                    ('SkirmishChinaTankGeneral', 'Tank_', '3'))     # the ". <n>" EA's own copies of China's teams carry
+CHINA_AIR_UNITS = ('ChinaJetMIG', 'ChinaVehicleHelix')
+CHINA_AIR_CROWDED = ('_CHINA_4TH_WAVE_H', '_CHINA_5TH_WAVE_H')
+CHINA_AIR_HOOK_FIX = {'China Helix Gattling Cannon': 'China Helix Guard Upgrade'}
+CHINA_AIR_FIELD = ('SkirmishChinaInfantryGeneral', 'Infa_', 'China Air Field - H', 'China Base Building - Hard')
+CHINA_AIR_TEAMS_ADDED = ['China H %s Air. %s' % (t, n) for n, ts in (
+    ('1', ('4W Base Guards', '5W Helix Attackers', '5W Base Guards', '5W Guard Combat Zone')),
+    ('2', ('5W Helix Attackers', '5W Base Guards', '5W Guard Combat Zone')),
+    ('3', ('2W Guard Combat Zone', '3RD Wave Air', '3W Base Guards', '3W Guard Combat Zone', '4TH Wave Air B', '4W Base Guards',
+           '4W Guard Combat Zone', '5W Helix Attackers', '5W Base Guards', '5W Guard Combat Zone'))) for t in ts]
+CHINA_AIR_SCRIPTS_ADDED = [('SkirmishChinaTankGeneral', 'China Air Field - H'), ('SkirmishChinaTankGeneral', 'China Behavior: Helix Attack')] + [
+    (o, 'China Behavior: Pre-Attack Guard Base ') for o in ('SkirmishChinaTankGeneral', 'SkirmishChinaNukeGeneral', 'SkirmishChinaInfantryGeneral')]
+CHINA_AIR_HOOKS = ('teamOnCreateScript', 'teamOnIdleScript', 'teamOnUnitDestroyedScript', 'teamOnDestroyedScript', 'teamEnemySightedScript',
+                   'teamAllClearScript') + tuple('teamGenericScriptHook%d' % i for i in range(16))   # Player.cpp's qualified hooks (its teamProductionCondition is read apart) + Team.h's 16 generic
+
+
+def china_air_slots(kv, pre):
+    """The unit slots of a team dict (key -> value) that field one of CHINA_AIR_UNITS with prefix pre: [slot number]."""
+    return [i for i in range(1, 8) for u in [kv.get('teamUnitType%d' % i, '')] if u.startswith(pre) and u[len(pre):] in CHINA_AIR_UNITS
+            and struct.unpack('<i', kv.get('teamUnitMaxCount%d' % i, b'\0\0\0\0'))[0] > 0]
+
+
+def china_air(scb):
+    """CHINA_AIR a-c above. Returns (teams added, teams re-ranked, scripts added, hooks renamed)."""
+    pre_of = dict([(CHINA_AIR_DONOR, '')] + [(o, p) for o, p, _n in CHINA_AIR_TAKERS])
+    assert china_air_parts(scb) == CHINA_AIR_PARTS_SHA256[0], \
+        'china_air: the China lists + teams are not the bytes CHINA_AIR was built on: %s' % china_air_parts(scb)
+    tn = next(k for k in scb.root if k.name == 'ScriptTeams')
+    dicts = gx_teams_read(scb, tn.raw)
+    kvs = lambda d: {k: v for k, _t, v in d}
+    air = lambda d: china_air_slots(kvs(d), pre_of.get(kvs(d).get('teamOwner'), '\0')) if kvs(d).get('teamName', '').startswith('China H ') else []
+    donor = [d for d in dicts if kvs(d).get('teamOwner') == CHINA_AIR_DONOR and air(d)]
+    assert len(donor) == 10, 'china_air: China has %d Hard air teams, not 10' % len(donor)
+    names = set(kvs(d).get('teamName') for d in dicts)
+    added = []
+    for owner, pre, n in CHINA_AIR_TAKERS:
+        have = set(kvs(d)['teamName'] for d in dicts if kvs(d).get('teamOwner') == owner and air(d))
+        for v in donor:
+            vn = kvs(v)['teamName']
+            if '%s. %s' % (vn, n) in have:
+                continue
+            name = '%s Air. %s' % (vn, n)
+            assert name not in names, 'china_air: %r exists' % name
+            keep = set(air(v))
+            new = []
+            for key, t, val in v:
+                if key == 'teamName':
+                    val = name
+                elif key == 'teamOwner':
+                    val = owner
+                elif key.startswith('teamUnitType'):
+                    val = pre + val if int(key[12:]) in keep else ''
+                elif key.startswith(('teamUnitMinCount', 'teamUnitMaxCount')) and int(key[16:]) not in keep:
+                    val = struct.pack('<i', 0)
+                new.append((key, t, val))
+            added.append(new)
+    dicts += added
+    ranked = 0
+    for owner in pre_of:
+        for cond in CHINA_AIR_CROWDED:
+            same = [d for d in dicts if kvs(d).get('teamOwner') == owner and kvs(d).get('teamProductionCondition') == cond]
+            top = max(struct.unpack('<i', kvs(d)['teamProductionPriority'])[0] for d in same if not air(d))
+            for d in same:
+                if air(d) and struct.unpack('<i', kvs(d)['teamProductionPriority'])[0] <= top:
+                    d[[k for k, _t, _v in d].index('teamProductionPriority')] = ('teamProductionPriority', 1, struct.pack('<i', top + 1))
+                    ranked += 1
+    renamed = 0
+    for d in dicts:
+        if kvs(d).get('teamOwner') in pre_of and air(d):
+            for j, (key, t, val) in enumerate(d):
+                if key in CHINA_AIR_HOOKS and val in CHINA_AIR_HOOK_FIX:
+                    d[j] = (key, t, CHINA_AIR_HOOK_FIX[val]); renamed += 1
+    tn.raw = gx_teams_write(scb, dicts)
+    lists = [k for k in scb.root if k.name == 'PlayerScriptsList'][0].kids
+
+    def find(owner, script):     # (group node, script node) of a script in one general's list, or None
+        for li, grp, nodes, i, sn in walk_scripts(scb):
+            if li == LAUNCH_FIX_OWNERS.index(owner) and script_name(sn) == script:
+                return grp, sn
+        return None
+
+    def group(owner, gname):
+        g = [k for k in lists[LAUNCH_FIX_OWNERS.index(owner)].kids if k.name == 'ScriptGroup' and astr(k.prefix, 0)[0] == gname]
+        assert len(g) == 1, 'china_air: %s has %d groups %r' % (owner, len(g), gname)
+        return g[0]
+    copied = 0
+    src_owner, src_pre, field, fgroup = CHINA_AIR_FIELD
+    for owner, pre, _n in CHINA_AIR_TAKERS:
+        if find(owner, field) is None:
+            sn = deep_copy(find(src_owner, field)[1])
+            for o in sn.kids:
+                for c in (o.kids if o.name == 'OrCondition' else [o]):
+                    typ, key, ps = parse_call(scb, c.raw)
+                    if any(len(p) == 4 and p[3].startswith(src_pre) for p in ps):
+                        c.raw = enc_call(typ, key, [p[:3] + (pre + p[3][len(src_pre):],) if len(p) == 4 and p[3].startswith(src_pre) else p for p in ps])
+            group(owner, fgroup).kids.append(sn); copied += 1
+    for owner in pre_of:
+        need = sorted(set(v for d in dicts if kvs(d).get('teamOwner') == owner and air(d)
+                          for k, v in kvs(d).items() if k in CHINA_AIR_HOOKS and v and find(owner, v) is None))
+        for script in need:
+            got = find(CHINA_AIR_DONOR, script)
+            assert got is not None, 'china_air: %s names %r, which China\'s list lacks too' % (owner, script)
+            group(owner, astr(got[0].prefix, 0)[0]).kids.append(deep_copy(got[1])); copied += 1
+    assert china_air_parts(scb) == CHINA_AIR_PARTS_SHA256[1], 'china_air: the result is not the China lists + teams it was built to write'
+    return len(added), ranked, copied, renamed
+
+
+def china_air_parts(scb):
+    """sha256 of the four China generals' lists + owned teams, in LAUNCH_FIX_OWNERS order (what china_air reads and writes)."""
+    return sha256(b''.join(owner_bytes(scb, o) for o in LAUNCH_FIX_OWNERS if o.startswith('SkirmishChina')))
+
+
+def china_air_selftest(base, out):
+    """base = the output with CHINA_AIR off, out = with it on. Outside the four China lists and their teams every byte is base's; a China
+    list only gained whole scripts at the end of existing groups (the Airfield copy and missing hooks); a team dict only had
+    teamProductionPriority raised to one above its general's top ground team of a crowded wave, or a CHINA_AIR_HOOK_FIX hook renamed;
+    the added dicts are the copies (" Air. <n>", a taker's, aircraft slots only). Fail arms: a second application and one flipped byte."""
+    assert sha256(base) == CHINA_AIR_OFF_SHA256 and sha256(out) == CHINA_AIR_ON_SHA256, (sha256(base), sha256(out))
+    a, b = SCB(base), SCB(out)
+    assert a.toc == b.toc and [(k.name, k.ver, a._w([k])) for k in a.root if k.name not in ('PlayerScriptsList', 'ScriptTeams')] == \
+        [(k.name, k.ver, b._w([k])) for k in b.root if k.name not in ('PlayerScriptsList', 'ScriptTeams')], 'china_air changed another chunk'
+    china = [i for i, o in enumerate(LAUNCH_FIX_OWNERS) if o.startswith('SkirmishChina')]
+    la, lb = [[k for k in s_.root if k.name == 'PlayerScriptsList'][0].kids for s_ in (a, b)]
+    assert len(la) == len(lb) and all(a._w([x]) == b._w([y]) for i, (x, y) in enumerate(zip(la, lb)) if i not in china), 'china_air: a list'
+    added_scripts = []
+    for i in china:
+        ga, gb = la[i].kids, lb[i].kids
+        assert [(k.name, k.prefix) for k in ga] == [(k.name, k.prefix) for k in gb], 'china_air: the groups of a China list moved'
+        for x, y in zip(ga, gb):
+            if x.kids is None or y.kids is None:
+                assert a._w([x]) == b._w([y]), 'china_air: a top-level node changed'
+                continue
+            n = len(x.kids)
+            assert [a._w([k]) for k in x.kids] == [b._w([k]) for k in y.kids[:n]], 'china_air changed a script in place'
+            assert all(k.name == 'Script' for k in y.kids[n:]), 'china_air appended a non-script'
+            added_scripts += [(LAUNCH_FIX_OWNERS[i], script_name(k)) for k in y.kids[n:]]
+    assert sorted(added_scripts) == sorted(CHINA_AIR_SCRIPTS_ADDED), 'china_air added %r' % added_scripts
+    da = gx_teams_read(a, next(k for k in a.root if k.name == 'ScriptTeams').raw)
+    db = gx_teams_read(b, next(k for k in b.root if k.name == 'ScriptTeams').raw)
+    assert sorted(kv_['teamName'] for kv_ in ({k: v for k, _t, v in y} for y in db[len(da):])) == sorted(CHINA_AIR_TEAMS_ADDED), \
+        'china_air added other teams than CHINA_AIR_TEAMS_ADDED'
+    for x, y in zip(da, db):
+        assert [k for k, _t, _v in x] == [k for k, _t, _v in y], 'china_air changed a team\'s keys'
+        diff = [k for (k, _t, v), (_k, _u, w) in zip(x, y) if v != w]
+        kv = {k: v for k, _t, v in y}
+        if diff:
+            assert kv.get('teamOwner', '').startswith('SkirmishChina') and china_air_slots(kv, dict([(CHINA_AIR_DONOR, '')] + [
+                (o, p_) for o, p_, _n in CHINA_AIR_TAKERS])[kv['teamOwner']]), 'china_air changed a team that fields no aircraft: %r' % kv.get('teamName')
+            for k in diff:
+                old_v = dict((kk, vv) for kk, _t, vv in x)[k]
+                assert (k == 'teamProductionPriority' and kv.get('teamProductionCondition') in CHINA_AIR_CROWDED and
+                        struct.unpack('<i', kv[k])[0] > struct.unpack('<i', old_v)[0]) or \
+                    (k in CHINA_AIR_HOOKS and CHINA_AIR_HOOK_FIX.get(old_v) == kv[k]), 'china_air: %s of %r' % (k, kv.get('teamName'))
+    for y in db[len(da):]:
+        kv = {k: v for k, _t, v in y}
+        taker = [(p_, n) for o, p_, n in CHINA_AIR_TAKERS if o == kv.get('teamOwner')]
+        assert taker and kv['teamName'].endswith(' Air. ' + taker[0][1]) and china_air_slots(kv, taker[0][0]) and all(
+            kv.get('teamUnitType%d' % i, '') in ('',) or i in china_air_slots(kv, taker[0][0]) for i in range(1, 8)), \
+            'china_air added %r' % kv.get('teamName')
+    test = os.path.join(HERE, '..', 'test', 'china-air-test.py')    # the behaviour the step is for, on the bytes it writes
+    if os.path.isfile(test):
+        tspec = importlib.util.spec_from_file_location('china_air_test', test)
+        tmod = importlib.util.module_from_spec(tspec)
+        tspec.loader.exec_module(tmod)
+        assert tmod.check(out) == [], 'china-air-test on the output: %r' % tmod.check(out)
+        assert len(tmod.check(base)) == 20, 'china-air-test on the input finds %d, not the 20 it was written against' % len(tmod.check(base))
+    try:
+        china_air(SCB(out))
+    except AssertionError as e:
+        assert 'not the bytes CHINA_AIR was built on' in str(e), e
+    else:
+        raise AssertionError('china_air ran on its own output')
+    flipped = bytearray(out); flipped[len(flipped) // 2] ^= 1
+    assert sha256(bytes(flipped)) != CHINA_AIR_ON_SHA256
+    print("  china_air: %d teams copied, %d scripts added, only China lists + teams changed (on: %s); refused: a second application"
+          % (len(db) - len(da), len(added_scripts), sha256(out)))
+
+
 # SEAM: extra (scb) -> int steps, run after easy_plus and before spend_patch (spend_patch touches none of their scripts).
 # The "False = ... (pin X)" pins in the step switches above are historical: each was the output when that step was the newest, so
 # it needs every LATER step and the China package off too (NO_SPEND = (), NUKE_GENOME = False; the selftest rebuilds 67eb7669 and
@@ -1323,9 +1526,10 @@ FIXUP_STEPS = ([launch_fixes] if LAUNCH_FIXES else []) + ([expand_nearby] if EXP
     ([capture_home] if CAPTURE_HOME else []) + ([expand_no_defence] if EXPAND_NO_DEFENCE else []) + \
     ([sw_fire_ready] if SW_FIRE_READY else [])
 
-def generate(source_bytes, no_spend=None, genome=None, focal=None, taa_focal=None, taa_watch=None, sd_button=None, usa=None):
+def generate(source_bytes, no_spend=None, genome=None, focal=None, taa_focal=None, taa_watch=None, sd_button=None, usa=None, air=None):
     """retail bytes -> GeneralsX bytes. Every step is checked; a source that is not the pinned release never gets here.
-    no_spend / genome override NO_SPEND / NUKE_GENOME (the selftest builds every PACKAGE_ARMS arm with them); usa overrides USA_GENOME."""
+    no_spend / genome override NO_SPEND / NUKE_GENOME (the selftest builds every PACKAGE_ARMS arm with them); usa overrides USA_GENOME,
+    air CHINA_AIR."""
     no_spend = NO_SPEND if no_spend is None else no_spend
     scb = SCB(source_bytes)
     assert scb.write() == source_bytes, 'round-trip failed on the source'
@@ -1345,7 +1549,9 @@ def generate(source_bytes, no_spend=None, genome=None, focal=None, taa_focal=Non
     if USA_SD:
         usa_sd_step(scb, sd_button)            # sd_button = USA_SD_HOLD is the inert A/B arm
     if USA_GENOME if usa is None else usa:
-        usa_genome(scb)                        # the last step: it was built on the bytes every step above writes
+        usa_genome(scb)                        # it was built on the bytes every step above writes
+    if CHINA_AIR if air is None else air:
+        china_air(scb)                         # the last step: China lists and teams only
     out = scb.write()
     assert SCB(out).write() == out, 'round-trip failed on the output'
     return out, (ez, added, tech, waves)
@@ -1574,10 +1780,10 @@ def selftest():
         # Every check below is about the package with FACE_FRONT and TUNNEL_AA off; the opt-in steps are checked
         # against it at the end (opt_in_selftest), and the pin covers whichever
         # the switches ship
-        global FACE_FRONT, TUNNEL_AA, LASER_POWER, USA_SD, USA_GENOME
+        global FACE_FRONT, TUNNEL_AA, LASER_POWER, USA_SD, USA_GENOME, CHINA_AIR
         ff_on, taa_on = FACE_FRONT, TUNNEL_AA
-        lp_on, sd_on, ug_on = LASER_POWER, USA_SD, USA_GENOME
-        LASER_POWER = USA_SD = USA_GENOME = False   # restored at the end of selftest: every check down to them is about the package from before the steps
+        lp_on, sd_on, ug_on, ca_on = LASER_POWER, USA_SD, USA_GENOME, CHINA_AIR
+        LASER_POWER = USA_SD = USA_GENOME = CHINA_AIR = False   # restored at the end of selftest: every check down to them is about the package from before the steps
         try:
             FACE_FRONT, TUNNEL_AA = True, False
             ff_out, _ = generate(data)
@@ -1791,9 +1997,17 @@ def selftest():
             assert ug_out == generate(data, usa=True)[0], "usa_genome step not deterministic"
             usa_genome_selftest(data, sd_out, ug_out)
         USA_GENOME = ug_on
+        ug_shipped = generate(data)[0]
+        assert (sha256(ug_shipped) == USA_GENOME_ON_SHA256) == (ug_on and sd_on), "USA_GENOME does not match the generated output"
+        # China air, the last step: on against the output without it
+        if ug_on and sd_on:
+            ca_out = generate(data, air=True)[0]
+            assert ca_out == generate(data, air=True)[0], "china_air step not deterministic"
+            china_air_selftest(ug_shipped, ca_out)
+        CHINA_AIR = ca_on
         shipped = generate(data)[0]
         assert sha256(shipped) == BASE_SHA256, "output pin: %s" % sha256(shipped)
-        assert (sha256(shipped) == USA_GENOME_ON_SHA256) == (ug_on and sd_on), "USA_GENOME does not match the generated output"
+        assert (sha256(shipped) == CHINA_AIR_ON_SHA256) == (ca_on and ug_on and sd_on), "CHINA_AIR does not match the generated output"
     print("selftest OK")
 
 

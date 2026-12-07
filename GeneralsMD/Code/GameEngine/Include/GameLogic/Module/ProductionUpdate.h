@@ -165,6 +165,7 @@ public:
 	virtual void cancelAndRefundAllProduction() = 0;
 
 	virtual UnsignedInt getProductionCount() const = 0;
+	virtual UnsignedInt getMaxQueueEntries() const = 0;	///< GeneralsX: INI MaxQueueEntries, for the build button's batch (GXProRules.h)
 
 	virtual const ProductionEntry *firstProduction() const = 0;
 	virtual const ProductionEntry *nextProduction( const ProductionEntry *p ) const = 0;
@@ -222,6 +223,7 @@ public:
 	virtual void cancelAndRefundAllProduction() override;									///< cancel and refund anything in the production queue
 
 	virtual UnsignedInt getProductionCount() const override { return m_productionCount; }    ///< return # of things in the production queue
+	virtual UnsignedInt getMaxQueueEntries() const override { return (UnsignedInt)getProductionUpdateModuleData()->m_maxQueueEntries; }
 
 	// walking the production list from outside
 	virtual const ProductionEntry *firstProduction() const override { return m_productionQueue; }

@@ -1862,6 +1862,37 @@ static void gxReplayPauseSchedule()
 		fprintf(stderr, "[GXRPAUSE] off f=%u held_ms=%lld\n", (unsigned)frame,
 			(long long)std::chrono::duration_cast<std::chrono::milliseconds>(now - s_since).count());
 	}
+#if defined(GX_TEST_INSTRUMENTS)
+	if (s_state == 1)
+	{	// GeneralsX: GX_SHOT_HOLD=<n> (test builds only; R-1 proof, s5) takes ONE screenshot-hotkey PNG at
+		// the n-th client update inside this hold, n >= 30. Unlike GX_SHOT it leaves the render clocks and interpolation as a
+		// player's, so a render cache is pictured on a hit frame, not its first fill. One shot, because the "screenshot saved"
+		// message of an earlier one would be drawn into later ones (W3D_UpdateScreenshotMessages hushes it only for GX_SHOT); n >= 30,
+		// because this runs before the update's draw, a shot reads an image rendered up to three updates earlier (back-buffer
+		// rotation), and a render cache's first held frames are its fill. Pick a count past the cache's warm-up: at wh1ter0se's 6v6 high
+		// camera the blend tile cap grows 16 tiles a frame from 256 to its 10,000 clamp after a fast-forward (~610 frames, every one a
+		// miss); the R-1 runs use 1200 in a 15 s hold. Do not combine it with
+		// GX_SHOT when gx-shotdiff pairs the run (it maps only [GXSHOT] lines). Logs [GXSHOTHOLD] n=1 update=<n> f=<frame>.
+		static Int s_holdAt = -1, s_holdUpdates = 0;
+		if (s_holdAt < 0)
+		{
+			const char *env = getenv("GX_SHOT_HOLD");
+			s_holdAt = env ? atoi(env) : 0;
+			if (env && s_holdAt < 30)
+			{
+				fprintf(stderr, "[GXSHOTHOLD] GX_SHOT_HOLD='%s' rejected (want one update count >= 30)\n", env);
+				s_holdAt = 0;
+			}
+		}
+		if (s_holdAt > 0 && ++s_holdUpdates == s_holdAt && TheDisplay)
+		{
+			s_gxShotDriving = TRUE;
+			TheDisplay->takeScreenShot(SCREENSHOT_PNG);
+			s_gxShotDriving = FALSE;
+			fprintf(stderr, "[GXSHOTHOLD] n=1 update=%d f=%u\n", (int)s_holdUpdates, (unsigned)frame);
+		}
+	}
+#endif
 }
 
 static void gxTestSaveAtFrame()

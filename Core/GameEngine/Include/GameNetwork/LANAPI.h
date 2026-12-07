@@ -80,7 +80,7 @@ static const Int g_announceSlotWorstCase   = 26;
 // only by a stress-test host. This assert bounds the structure; the binding limit is g_lanAnnounceOptionsRoom,
 // enforced at runtime by GameInfoToAsciiString. The AD= admin slots are not announced.
 // +47 for host cheats' "HX=<43-character key>;" (GameInfo.cpp), announced so the game list and every joiner see it.
-// +12 for Pro Rules' "PR=<hex>;" (Common/GXProRules.h): 8 bytes today ("PR=1FFF;"), room for 32 rules ("PR=FFFFFFFF;").
+// +12 for Pro Rules' "PR=<hex>;" (Common/GXProRules.h): 8 bytes today ("PR=7FFF;", 15 rules), room for 32 rules ("PR=FFFFFFFF;").
 static const Int g_announcePrefixAllowance = 130 + 28 + GX_STRESS_ANNOUNCE_BYTES + 47 + 12;
 static_assert(MAX_HUMAN_SLOTS * g_announceSlotWorstCase + g_announcePrefixAllowance
 	<= m_lanMaxOptionsLength,

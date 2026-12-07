@@ -307,6 +307,13 @@ python3 -I "${PROJECT_ROOT}/scripts/legal/third_party_notices.py" check || exit 
 echo "  + THIRD_PARTY_NOTICES.txt"
 cp "${PROJECT_ROOT}/THIRD_PARTY_NOTICES.txt" "${RESOURCES_DIR}/THIRD_PARTY_NOTICES.txt" || exit 1
 
+# Bundled faces (Russo One, SIL OFL 1.1: the main menu's version line). The engine finds them through GENERALSX_FONT_DIR, set in run.sh.
+echo "  + fonts/ (Russo One + OFL text)"
+mkdir -p "${RESOURCES_DIR}/fonts"
+# The engine looks a bundled face up as <family lowercased, no spaces>.ttf: russoone.ttf.
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-Regular.ttf" "${RESOURCES_DIR}/fonts/russoone.ttf" || exit 1
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-OFL.txt" "${RESOURCES_DIR}/fonts/" || exit 1
+
 # SDL3
 echo "  + libSDL3"
 cp "${SDL3_LIB_DIR}"/libSDL3.0.dylib "${LIB_DIR}/"
@@ -837,6 +844,11 @@ fi
 # empty one, which turns the seed off - wins.
 export GX_DXVK_SEED_DIR="${GX_DXVK_SEED_DIR-${RESOURCES_DIR}/dxvk-seed}"
 
+# GeneralsX: The package's own fonts folder (Russo One): the engine tries it before Fontconfig.
+if [[ -d "${RESOURCES_DIR}/fonts" ]]; then
+    export GENERALSX_FONT_DIR="${GENERALSX_FONT_DIR:-${RESOURCES_DIR}/fonts}"
+fi
+
 # GeneralsX: Set bundled Fontconfig config path to avoid "Cannot load default config file: (null)" on macOS.
 if [[ -f "${RESOURCES_DIR}/fontconfig/fonts.conf" ]]; then
     export FONTCONFIG_FILE="${RESOURCES_DIR}/fontconfig/fonts.conf"
@@ -855,10 +867,13 @@ fi
 # The engine now reads the pair from here. StdLocalFileSystem resolves a relative READ against
 # GENERALSX_DATA_OVERLAY before the working directory, so the pair beats the archives exactly as a
 # loose file in the game folder did. m_iniCRC hashes INI line content, not the path it came from,
-# so dataID is unchanged. ${VAR:-default}, so a harness that set its own overlay keeps it.
+# so dataID is unchanged. A harness that set its own overlay keeps it.
+# ${VAR-default}, not ${VAR:-default}: SET BUT EMPTY means OFF, and stays off. The launcher starts a mod that way
+# (gxio::mods) - the overlay is opened before the game folder and every archive, so it would replace the mod's own
+# Weapon.ini, Multiplayer.ini and Generals.csf with ours. The engine already reads an empty value as no overlay.
 GX_GAMEDATA_DIR="${RESOURCES_DIR}/gamedata"
 if [[ -d "${GX_GAMEDATA_DIR}" ]]; then
-    export GENERALSX_DATA_OVERLAY="${GENERALSX_DATA_OVERLAY:-${GX_GAMEDATA_DIR}}"
+    export GENERALSX_DATA_OVERLAY="${GENERALSX_DATA_OVERLAY-${GX_GAMEDATA_DIR}}"
 fi
 
 # Run from the detected Zero Hour asset root when available.
@@ -890,6 +905,9 @@ if [[ -d "${CNC_GENERALS_ZH_PATH}" ]]; then
     # safe direction.
     GX_GAMEDATA_MANIFEST="${RESOURCES_DIR}/gamedata.manifest"
     GX_SHIPPED_SHA="${RESOURCES_DIR}/gamedata-shipped.sha256"
+    # NOT skipped with the overlay off (a mod, above): a leftover copy of OUR pair in the folder would beat a -mod
+    # archive's own Weapon.ini or strings exactly as the overlay did, and the mod's own files
+    # never match a line of gamedata-shipped.sha256, so they stay.
     if [[ -f "${GX_GAMEDATA_MANIFEST}" && -f "${GX_SHIPPED_SHA}" && -x /usr/bin/shasum && -e "${GX_GAMEDATA_DIR}/DATA" \
           && ! -e ./GeneralsXZH && ! -e ./generalszh.exe && ! -e ./GeneralsXLauncher.exe && ! -e ./GeneralsXUpdate.exe ]]; then
         gx_shipped=$'\n'"$(<"${GX_SHIPPED_SHA}")"$'\n'

@@ -689,6 +689,10 @@ public:
 	CBCommandStatus processContextSensitiveButtonTransition( GameWindow *button,
 																											GadgetGameMessage gadgetMessage );
 
+	/// GeneralsX: SHIFT_PRODUCTION_QUEUE (Common/GXProRules.h) - a right-click at screen (x, y) over a unit's build button on the
+	/// grid: takes that unit's batch back out of the shown factory's queue. FALSE (nothing done) off the rule or off a build button.
+	Bool gxCancelBuildBatchAt( Int x, Int y );
+
 
 	/// is the drawable the currently selected drawable for the context sensitive UI?
 	Bool isDrivingContextUI( Drawable *draw ) const { return draw == m_currentSelectedDrawable; }

@@ -36,6 +36,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/Display.h"
 #include "Win32Device/GameClient/Win32Mouse.h"
+#include "Win32Device/GameClient/GXCursorDpi.h"
 #include "WinMain.h"
 
 
@@ -46,6 +47,18 @@ HCURSOR cursorResources[Mouse::NUM_MOUSE_CURSORS][MAX_2D_CURSOR_DIRECTIONS];
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // PRIVATE FUNCTIONS //////////////////////////////////////////////////////////////////////////////
 ///////////////////////////////////////////////////////////////////////////////////////////////////
+
+// GeneralsX: load a .ANI at the display's scaling (see GXCursorDpi.h) instead of the file's 32 px.
+static HCURSOR loadCursorScaled( const char *path )
+{
+	const int px = GXCursorDpi::pixelsForMetric( GetSystemMetrics( SM_CXCURSOR ) );
+	// Trade-off: sized once at start-up from the system DPI; a monitor change mid-game keeps the size (reload on WM_DPICHANGED if wanted).
+	// The handles live for the whole process, like the LoadCursorFromFile ones they replace.
+	HCURSOR c = nullptr;
+	if (px > 32)
+		c = (HCURSOR)LoadImage( nullptr, path, IMAGE_CURSOR, px, px, LR_LOADFROMFILE );
+	return c ? c : LoadCursorFromFile( path );
+}
 
 //-------------------------------------------------------------------------------------------------
 /** Get a mouse event from the buffer if available, we need to translate
@@ -417,7 +430,7 @@ void Win32Mouse::initCursorResources()
 				}
 
 				if (!loaded)
-					cursorResources[cursor][direction]=LoadCursorFromFile(resourcePath);
+					cursorResources[cursor][direction]=loadCursorScaled(resourcePath);
 				DEBUG_ASSERTCRASH(cursorResources[cursor][direction], ("MissingCursor %s",resourcePath));
 			}
 		}

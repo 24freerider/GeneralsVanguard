@@ -145,6 +145,8 @@ static Bool s_refusedStartMapLoad = FALSE;
 // GeneralsX: TRUE while a start refused because two upgrade or science names of this map's rules share a
 // network id (GXWireId.h) is being unwound - same lifetime and same reason for being a file static as s_refusedStartMapData.
 static Bool s_refusedStartWireIds = FALSE;
+// GeneralsX: PRO RULES census (GX_ACTIVITY) - the superweapon templates are listed once a match; startNewGame clears it
+static Bool s_gxSuperweaponsListed = FALSE;
 
 DECLARE_PERF_TIMER(SleepyMaintenance)
 
@@ -1469,6 +1471,7 @@ unsigned g_gxMatchSerial = 0;	///< +1 per startNewGame - GXHookTimer.h's explici
 #endif
 void GameLogic::startNewGame( Bool loadingSaveGame )
 {
+	s_gxSuperweaponsListed = FALSE;
 #if defined(GX_TEST_INSTRUMENTS)
 	++g_gxMatchSerial;
 #endif
@@ -4747,15 +4750,44 @@ void GameLogic::update()
 		}
 
 		// GeneralsX: PRO RULES census, with the activity trace (reads only): what each playing side has standing of what the
-		// rules ban - Particle Cannons, SCUD Storms, Auroras, nuke silos (allowed: upgrades only) and the banned upgrades done -
-		// so an AI-vs-AI arm proves the computer obeys (all on) and that the comparator sees them (all off).
+		// rules ban - Particle Cannons, SCUD Storms, Auroras, nuke silos (allowed: upgrades only), every superweapon (sw: the
+		// superweapon flag NO_SUPERWEAPONS asks, scaffolds included) and the banned upgrades done - so an AI-vs-AI arm proves the
+		// computer obeys (all on) and that the comparator sees them (all off).
 		if (s_actPeriod > 0 && (m_frame % (UnsignedInt)s_actPeriod) == 0 && ThePlayerList != nullptr)
 		{
+			// at a match's first census (new or loaded: startNewGame clears the flag): every superweapon template the engine
+			// loaded, and whether the rules refuse it to every playing side
+			if (!s_gxSuperweaponsListed)
+			{
+				s_gxSuperweaponsListed = TRUE;
+				Int templates = 0, refused = 0;
+				for (const ThingTemplate *t = TheThingFactory ? TheThingFactory->firstTemplate() : nullptr; t; t = t->friend_getNextTemplate())
+				{
+					if (!t->isMaxSimultaneousFromSuperweaponRestriction())
+						continue;
+					++templates;
+					Bool all = TRUE;
+					for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+					{
+						Player *pl = ThePlayerList->getNthPlayer(i);
+						if (pl != nullptr && pl->isPlayableSide() && !pl->gxProRulesRefusesBuild(t))
+							all = FALSE;
+					}
+					if (all)
+						++refused;
+					else
+						fprintf(stderr, "[GXPRORULES] superweapon allowed: %s\n", t->getName().str());
+				}
+				fprintf(stderr, "[GXPRORULES] superweapons f=%u mask=%X templates=%d refused_to_every_side=%d\n", (unsigned)m_frame,
+					m_gxProRules, templates, refused);
+			}
 			static const char *const kSuffix[4] = { "ParticleCannonUplink", "ScudStorm", "JetAurora", "NuclearMissileLauncher" };
 			static const char *const kUpgrade[4] = { "Upgrade_ChinaTacticalNukeMig", "Demo_Upgrade_SuicideBomb",
 				"Upgrade_ChinaNeutronShells", "AirF_Upgrade_StealthComanche" };
 			Int census[MAX_PLAYER_COUNT][4];
+			Int superweapons[MAX_PLAYER_COUNT];
 			memset(census, 0, sizeof(census));
+			memset(superweapons, 0, sizeof(superweapons));
 			for (Object *o = m_objList; o; o = o->getNextObject())
 			{
 				Player *owner = o->getControllingPlayer();
@@ -4765,6 +4797,8 @@ void GameLogic::update()
 				for (Int k = 0; k < 4; ++k)
 					if (GXProRules::endsWithNoCase(o->getTemplate()->getName().str(), kSuffix[k]))
 						++census[idx][k];
+				if (o->getTemplate()->isMaxSimultaneousFromSuperweaponRestriction())
+					++superweapons[idx];
 			}
 			fprintf(stderr, "[GXPRORULES] census f=%u mask=%X", (unsigned)m_frame, m_gxProRules);
 			const Int numPlayers = ThePlayerList->getPlayerCount();
@@ -4780,9 +4814,9 @@ void GameLogic::update()
 					if (u != nullptr && pl->hasUpgradeComplete(u))
 						upgrades |= 1 << k;
 				}
-				fprintf(stderr, " p%d=%s:pc%d/scud%d/aurora%d/silo%d/upg%X", i,
+				fprintf(stderr, " p%d=%s:pc%d/scud%d/aurora%d/silo%d/upg%X/sw%d", i,
 					pl->getPlayerTemplate() ? pl->getPlayerTemplate()->getName().str() : "-",
-					census[i][0], census[i][1], census[i][2], census[i][3], upgrades);
+					census[i][0], census[i][1], census[i][2], census[i][3], upgrades, superweapons[i]);
 			}
 			fprintf(stderr, "\n");
 			fflush(stderr);
@@ -6529,6 +6563,7 @@ void GameLogic::prepareLogicForObjectLoad()
   * 10: xfer m_superweaponRestriction
   * 11: TheSuperHackers @fix Save objects in reverse order so they load in correct order
   * 12: GeneralsX: m_gxProRules (Pro Rules), never in a retail-compatible save
+  * 13: GeneralsX: the same layout, for a mask holding a rule a version-12 reader does not know (GXProRules::needsNewerSave)
 	*/
 // ------------------------------------------------------------------------------------------------
 void GameLogic::xfer( Xfer *xfer )
@@ -6538,13 +6573,17 @@ void GameLogic::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	const XferVersion currentVersion = 10;
 #else
-	const XferVersion currentVersion = 12;	// GeneralsX: 12 adds m_gxProRules (Pro Rules) at the end
+	const XferVersion currentVersion = 13;	// GeneralsX: 12 adds m_gxProRules (Pro Rules) at the end; 13 = a later rule in it
 #endif
 	XferVersion version = currentVersion;
 #if !RETAIL_COMPATIBLE_XFER_SAVE
 	// GeneralsX: PRO RULES - a match without them saves as version 11, byte for byte what it was (pro-rules r1).
 	if ( xfer->getXferMode() == XFER_SAVE && m_gxProRules == 0 )
 		version = 11;
+	// a mask a version-12 reader knows all of saves as 12, byte for byte; one with a later rule (No superweapons...) saves as 13,
+	// which that reader refuses rather than playing without the rule
+	else if ( xfer->getXferMode() == XFER_SAVE && !GXProRules::needsNewerSave( m_gxProRules ) )
+		version = 12;
 #endif
 	xfer->xferVersion( &version, currentVersion );
 
@@ -6896,7 +6935,12 @@ void GameLogic::xfer( Xfer *xfer )
 
 	// GeneralsX: PRO RULES - the match's rules. A save from before them (or a retail-compatible one) loads with none.
 	if ( version >= 12 )
+	{
 		xfer->xferUnsignedInt( &m_gxProRules );
+		// a rule this build does not know refuses the load, as the lobby refuses it (GXProRules::parse)
+		if ( xfer->getXferMode() == XFER_LOAD && ( m_gxProRules & ~(UnsignedInt)GXProRules::ALL ) != 0 )
+			throw XFER_INVALID_VERSION;
+	}
 	else if ( xfer->getXferMode() == XFER_LOAD )
 		m_gxProRules = 0;
 }

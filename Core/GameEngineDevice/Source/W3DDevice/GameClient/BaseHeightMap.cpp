@@ -361,6 +361,7 @@ BaseHeightMapRenderObjClass::BaseHeightMapRenderObjClass()
 void BaseHeightMapRenderObjClass::scheduleFullUpdate()
 {
 	m_needFullUpdate = true;
+	++TheGxTerrainRenderRev;	// R-1: the render caches rebuild (HeightMap.h)
 	if (TheTacticalView) {
 		TheTacticalView->onHeightMapChanged();
 	}
@@ -2665,6 +2666,7 @@ touches render resources. */
 //=============================================================================
 void BaseHeightMapRenderObjClass::terrainHeightChanged(Int x, Int y)
 {
+	++TheGxTerrainRenderRev;	// R-1: a height moved; the render caches rebuild (HeightMap.h)
 	// Two cells either side: a vertex takes its normal and lighting from its neighbours.
 	const Int PAD = 2;
 	IRegion2D cell;

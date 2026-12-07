@@ -881,6 +881,20 @@ void LANAPI::OnPlayerJoin( Int slot, UnicodeString playerName )
 //
 // One side per call, because gmtime() returns a pointer to a single static tm: formatting both
 // machines in one call would render the same instant twice.
+// GeneralsX: The mod this player runs, for the plain-words DATA_DIFFERS refusal in OnGameJoin. The launcher names it
+// (GENERALSX_MOD_NAME); a hand-typed -mod falls back to the folder or archive name, which parseMod stores with a
+// trailing backslash. Empty for a stock game.
+static std::string gxModName(const char *launcherName, const char *modDir, const char *modBIG)
+{
+	if (launcherName != nullptr && launcherName[0] != '\0')
+		return launcherName;
+	std::string path = (modDir != nullptr && modDir[0] != '\0') ? modDir : (modBIG != nullptr ? modBIG : "");
+	while (!path.empty() && (path.back() == '\\' || path.back() == '/'))
+		path.pop_back();
+	const std::string::size_type slash = path.find_last_of("\\/");
+	return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
 static UnicodeString simIdBuiltWhen( UnsignedInt unixTime )
 {
 	UnicodeString out;
@@ -1000,10 +1014,30 @@ void LANAPI::OnGameJoin( ReturnType ret, LANGameInfo *theGame )
 					L"Version mismatch, not a network problem. The other machine is running an older build of Generals Vanguard that cannot report its build identity. Update both machines to the same build.");
 				break;
 
+			case SIMID_DATA_DIFFERS:
+			{
+				// GeneralsX: Same engine and source, different game data: a mod, or changed files, on one side. One
+				// plain sentence instead of the digest table; the joiner's [SIMID] log lines still carry every value.
+				const std::string mod = gxModName(getenv("GENERALSX_MOD_NAME"), TheGlobalData->m_modDir.str(), TheGlobalData->m_modBIG.str());
+				if (!mod.empty())
+				{
+					UnicodeString name;
+					name.translate(AsciiString(mod.c_str()));
+					body.format(TheGameText->FETCH_OR_SUBSTITUTE("LAN:SimIdDataDiffersMod",
+						L"Your game files differ from this lobby's (mod: %ls). Play this mod with players who have the same files."),
+						name.str());
+				}
+				else
+				{
+					body = TheGameText->FETCH_OR_SUBSTITUTE("LAN:SimIdDataDiffers",
+						L"Your game files differ from this lobby's. Its players may be running a mod: you can only play with people who have the same files.");
+				}
+				break;
+			}
+
 			case SIMID_ENGINE_DIFFERS:
 			case SIMID_SOURCE_DIFFERS:
 			case SIMID_SOURCE_UNKNOWN:
-			case SIMID_DATA_DIFFERS:
 			case SIMID_ORDINAL_DIFFERS:
 			{
 				// PRESENTATION ONLY: the refusal was decided upstream by SimIdCompare; every value here is read to be printed.
@@ -1243,7 +1277,7 @@ void LANAPI::OnGameJoin( ReturnType ret, LANGameInfo *theGame )
 
 		// Only the identity verdicts name a machine; a room-full or timeout is not somebody's
 		// fault and prefixing those with a name would read as an accusation.
-		if( !whoPrefix.isEmpty() && ret == RET_CRC_MISMATCH )
+		if( !whoPrefix.isEmpty() && ret == RET_CRC_MISMATCH && m_remoteSimVerdict != SIMID_DATA_DIFFERS )
 		{
 			UnicodeString named = whoPrefix;
 			named.concat( body );

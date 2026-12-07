@@ -31,6 +31,7 @@ extern const char GitCommitDate[];
 extern const char GitCommitAuthorName[];
 extern const char GitTag[];
 extern time_t GitCommitTimeStamp;
+extern time_t GitTagTimeStamp;   // GeneralsX: the release tag's tagger time (annotated tags), else 0
 extern bool GitUncommittedChanges;
 extern bool GitHaveInfo;
 extern int GitRevision;
