@@ -35,7 +35,9 @@ static const char kSep = '\\';
 #else
 #include <dlfcn.h>
 #include <errno.h>
+#ifndef __ANDROID__
 #include <execinfo.h>
+#endif
 #include <fcntl.h>
 #include <stdint.h>
 #include <sys/stat.h>
@@ -46,7 +48,9 @@ static const char kSep = '\\';
 #include <link.h>
 #endif
 static const char kSep = '/';
+#ifndef __ANDROID__
 static int s_pipe[2] = { -1, -1 };  // backtrace_symbols_fd -> scrub -> file
+#endif
 #endif
 
 static char s_dir[1024];    // "<userdata>CrashLogs/"
@@ -255,6 +259,7 @@ bool GXCrashLog_Install(const char *dir, const char *build)
 	// chmod covers a folder an earlier build made 0755.
 	if (mkdir(s_dir, 0700) != 0 && errno != EEXIST) return false;
 	(void)chmod(s_dir, 0700);
+#ifndef __ANDROID__
 	if (pipe(s_pipe) != 0) return false;
 	fcntl(s_pipe[0], F_SETFL, fcntl(s_pipe[0], F_GETFL) | O_NONBLOCK);
 	fcntl(s_pipe[0], F_SETFD, FD_CLOEXEC);
@@ -262,6 +267,7 @@ bool GXCrashLog_Install(const char *dir, const char *build)
 	// Warm the unwinder here, where allocating is allowed (glibc dlopens libgcc on first use).
 	void *warm[4];
 	(void)backtrace(warm, 4);
+#endif
 #endif
 	s_dir[d.n] = kSep;
 	s_dir[d.n + 1] = '\0';
@@ -402,6 +408,7 @@ bool GXCrashLog_Write(const char *reason, void *const *frames, int n)
 	(void)!write(fd, h.b, h.n);
 	if (ctxLen > 0) (void)!write(fd, ctx, ctxLen);
 	(void)!write(fd, t.b, t.n);
+#ifndef __ANDROID__
 	for (int i = 0; i < n; ++i) {
 		// One frame at a time, so one read always holds the whole line and a path is never split
 		// across two scrub calls. Trade-off: a single symbol line over 4 KiB would be split and its
@@ -413,6 +420,7 @@ bool GXCrashLog_Write(const char *reason, void *const *frames, int n)
 			(void)!write(fd, line, GXCrashLog_Scrub(line, (size_t)r));
 		}
 	}
+#endif
 	(void)!write(fd, "end\n", 4);
 	close(fd);
 	return true;

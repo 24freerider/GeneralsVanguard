@@ -1849,7 +1849,32 @@ FontCharsClass::Update_Current_Buffer (int char_width)
 
 #if defined(SAGE_USE_FREETYPE) && !defined(_WIN32)
 
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__)
+
+#include <strings.h>
+#include <unistd.h>
+
+const char *
+FontCharsClass::Locate_Font_FontConfig (const char *font_name)
+{
+	const char *preferred = nullptr;
+	if (font_name != nullptr) {
+		if (strcasestr(font_name, "courier") || strcasestr(font_name, "mono"))
+			preferred = "/system/fonts/DroidSansMono.ttf";
+		else if (strcasestr(font_name, "times") || strcasestr(font_name, "serif"))
+			preferred = "/system/fonts/NotoSerif-Regular.ttf";
+	}
+	for (const char *path : { preferred, "/system/fonts/Roboto-Regular.ttf",
+	                         "/system/fonts/Roboto-Regular.otf", "/system/fonts/Roboto.ttf" }) {
+		if (path != nullptr && access(path, R_OK) == 0) {
+			FreetypeFontPath = path;
+			return FreetypeFontPath;
+		}
+	}
+	return nullptr;
+}
+
+#elif defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 
 #include <cctype>
 #include <cstdio>

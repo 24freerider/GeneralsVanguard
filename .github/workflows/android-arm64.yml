@@ -1,0 +1,64 @@
+name: Android ARM64 APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [android-arm64-port]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch DXVK headers
+        run: |
+          git submodule update --init references/fbraz3-dxvk
+          git -C references/fbraz3-dxvk submodule update --init include/native/directx include/vulkan include/spirv
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Install build tools
+        run: |
+          sdkmanager 'ndk;27.2.12479018' 'platforms;android-35' 'build-tools;35.0.0' 'cmake;3.31.5'
+          echo "$ANDROID_HOME/cmake/3.31.5/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y glslang-tools meson pkg-config
+      - name: Build ARM64 engine
+        run: |
+          set -o pipefail
+          scripts/build/android/build-native.sh 2>&1 | tee android-native.log
+      - name: Build Android DXVK
+        run: |
+          set -o pipefail
+          scripts/build/android/build-dxvk.sh 2>&1 | tee android-dxvk.log
+      - name: Assemble and verify signed APK
+        run: |
+          set -o pipefail
+          scripts/build/android/build-apk.sh 2>&1 | tee android-apk.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GeneralsVanguard-arm64
+          path: build/android-arm64/GeneralsVanguard-arm64.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-build-logs
+          path: android-*.log
+          if-no-files-found: ignore

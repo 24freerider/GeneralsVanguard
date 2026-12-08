@@ -143,8 +143,11 @@ static bool SDLCALL iosLifecycleWatcher(void *userdata, SDL_Event *event)
 	return true;
 }
 
+#endif // iOS lifecycle
+
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 // ---------------------------------------------------------------------------
-// iOS touch -> mouse gesture translation. SDL touch-mouse synthesis is off on iOS (SDL3Main.cpp), so every mouse
+// Mobile touch -> mouse gesture translation. SDL touch-mouse synthesis is off (SDL3Main.cpp), so every mouse
 // event is synthesized here through SDL3Mouse::addSDLEvent. 1 finger tap/drag = left click/drag; 1 finger long-press
 // = right click; 2 finger pinch = wheel zoom; 3 finger drag = right-button drag (camera scroll). In a shell menu two
 // fingers scroll lists.
@@ -801,7 +804,7 @@ void updateTouchLongPress(SDL3Mouse *mouse, SDL_Window *window)
 }
 
 } // anonymous namespace
-#endif // TARGET_OS_IPHONE
+#endif // Mobile touch
 
 namespace {
 
@@ -1330,7 +1333,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			case SDL_EVENT_MOUSE_BUTTON_UP:
 			case SDL_EVENT_MOUSE_WHEEL:
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 				// Belt-and-braces: drop SDL's own touch-synthesized mouse events.
 				// The gesture translator owns all touch->mouse conversion; double
 				// delivery would produce phantom second clicks.
@@ -1348,7 +1351,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 				}
 				break;
 
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 			case SDL_EVENT_FINGER_DOWN:
 			case SDL_EVENT_FINGER_MOTION:
 			case SDL_EVENT_FINGER_UP:
@@ -1374,7 +1377,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 		updateTextInputState();
 	}
 
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 	// Poll the long-press timer every frame; a stationary finger emits no events.
 	if (TheMouse && m_SDLWindow) {
 		SDL3Mouse* touchMouse = dynamic_cast<SDL3Mouse*>(TheMouse);

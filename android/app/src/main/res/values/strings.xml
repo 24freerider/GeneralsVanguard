@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Generals Vanguard</string>
+    <string name="import_data">Import game data</string>
+    <string name="start_game">Play</string>
+    <string name="select_data">Select a ZIP of your Zero Hour installation files. Place INIZH.big, the other BIG archives, and the Data folder at the root of the ZIP.</string>
+    <string name="importing">Importing game data…</string>
+    <string name="ready">Game data imported.</string>
+    <string name="import_failed">Import failed. %1$s</string>
+</resources>

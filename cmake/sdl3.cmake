@@ -51,7 +51,11 @@ if(SAGE_USE_SDL3)
     # Before SDL3_image build: force PNG discovery to platform-specific libpng
     # Linux: System libpng16.so is dynamic shared library
     # macOS: Use Homebrew PNG or system framework
-    if(NOT APPLE)
+    if(ANDROID)
+        # Android uses the built-in stb decoders instead of host image libraries.
+        set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "" FORCE)
+        set(SDLIMAGE_JPG_LIBJPEG OFF CACHE BOOL "" FORCE)
+    elseif(NOT APPLE)
         # Find system shared libpng, bypassing vcpkg's static .a.
         # SDL3_image requires a shared .so but vcpkg only provides static libpng16.a.
         # NO_CMAKE_PATH + NO_CMAKE_FIND_ROOT_PATH skips all vcpkg-injected search paths,
@@ -121,6 +125,11 @@ if(SAGE_USE_SDL3)
     set(SDL3IMAGE_AVIF OFF CACHE BOOL "Disable AVIF (optional)" FORCE)
     set(SDL3IMAGE_XCUR ON CACHE BOOL "Enable X cursor support" FORCE)
     
+    if(ANDROID)
+        set(SDLIMAGE_TIF OFF CACHE BOOL "" FORCE)
+        set(SDLIMAGE_WEBP OFF CACHE BOOL "" FORCE)
+        set(SDLIMAGE_XCUR OFF CACHE BOOL "" FORCE)
+    endif()
     FetchContent_MakeAvailable(SDL3_image)
     
     # Create unified interface library for linking

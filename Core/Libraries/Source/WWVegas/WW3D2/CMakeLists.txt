@@ -258,7 +258,7 @@ target_include_directories(corei_ww3d2 INTERFACE
 
 # GeneralsX @build fbraz 11/02/2026 - Enable FreeType text rendering on Linux/macOS/iOS
 target_compile_definitions(corei_ww3d2 INTERFACE
-    $<$<PLATFORM_ID:Linux,Darwin,iOS>:SAGE_USE_FREETYPE>
+    $<$<PLATFORM_ID:Linux,Darwin,iOS,Android>:SAGE_USE_FREETYPE>
 )
 
 if (MSVC AND NOT IS_VS6_BUILD)
@@ -268,7 +268,7 @@ if (MSVC AND NOT IS_VS6_BUILD)
 endif()
 
 # GeneralsX @build fbraz 11/02/2026 - FreeType2 for Unix text rendering (Linux + macOS Phase 5)
-if(UNIX)
+if(UNIX AND NOT ANDROID)
     find_package(Freetype REQUIRED)
     # iOS resolves fonts from a bundled fonts/ dir (render2dsentence.cpp); fontconfig is Linux/macOS only
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
@@ -284,7 +284,7 @@ target_link_libraries(corei_ww3d2 INTERFACE
     core_wwlib
     core_wwmath
     $<$<PLATFORM_ID:Linux>:Freetype::Freetype>
-    $<$<PLATFORM_ID:Darwin,iOS>:Freetype::Freetype>
+    $<$<PLATFORM_ID:Darwin,iOS,Android>:Freetype::Freetype>
     $<$<PLATFORM_ID:Linux>:Fontconfig::Fontconfig>
     $<$<PLATFORM_ID:Darwin>:Fontconfig::Fontconfig>
     $<$<PLATFORM_ID:Darwin>:Iconv::Iconv>

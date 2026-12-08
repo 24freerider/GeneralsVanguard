@@ -38,10 +38,10 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-// On iOS, SDL renames main() to SDL_main and provides its own UIApplicationMain
-// bootstrap; the app lifecycle (suspend/resume, window) is owned by SDL.
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 #include <SDL3/SDL_main.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 #include <cerrno>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -89,7 +89,7 @@
 
 // Crash backtrace handlers for Linux and macOS as well as iOS, installed once the user-data folder is known.
 // A bare Linux kernel fault record is error-prone to symbolise by hand: the binary is PIE, so add the segment vaddr.
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__ANDROID__)
 #define GX_HAVE_CRASH_BACKTRACE 1
 #endif
 
@@ -182,12 +182,16 @@ static void installCrashHandlers()
 	std::set_terminate(crashTerminateHandler);
 }
 
+#endif // GX_HAVE_CRASH_BACKTRACE
+
 // "GeneralsXZH <commit> <platform> <arch>": the header line of every crash log (GXCrashLog.h).
 static const char *crashBuildLine()
 {
 	static char line[160];
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 	const char *platform = "ios";
+#elif defined(__ANDROID__)
+	const char *platform = "android";
 #elif defined(__APPLE__)
 	const char *platform = "macos";
 #else
@@ -203,7 +207,6 @@ static const char *crashBuildLine()
 	snprintf(line, sizeof(line), "GeneralsXZH %s%s %s %s", GitShortSHA1, GitUncommittedChanges ? "~" : "", platform, arch);
 	return line;
 }
-#endif // GX_HAVE_CRASH_BACKTRACE
 
 static CriticalSection critSec1;
 static CriticalSection critSec2;
@@ -396,6 +399,18 @@ int main(int argc, char* argv[])
 	int exitcode = 1;
 	// GeneralsX: a shipped build reads only the GX_* variables on its allow-list: first, before anything reads one
 	gxScrubEnvironment();
+
+#ifdef __ANDROID__
+	const char *storage = SDL_GetAndroidInternalStoragePath();
+	if (storage == nullptr || chdir((std::string(storage) + "/GameData").c_str()) != 0) {
+		SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Could not open the imported game data");
+		return 1;
+	}
+	const std::string profile = std::string(storage) + "/Profile";
+	setenv(GX_USERDATA_DIR_ENV, profile.c_str(), 1);
+	// Resolve the patch next to the retail data when the player supplies it.
+	setenv("GENERALSX_PATCH_PATH", "GeneralsXPatch", 1);
+#endif
 
 	// TheSuperHackers @build felipebraz 13/02/2026
 	// Store command line arguments in globals for CommandLine.cpp parser
@@ -710,8 +725,10 @@ int main(int argc, char* argv[])
 		// reaches only the OS's own report, exactly as before.
 		if (TheGlobalData != nullptr)
 			GXCrashLog_Install(TheGlobalData->getPath_UserData().str(), crashBuildLine());
+#ifdef GX_HAVE_CRASH_BACKTRACE
 		s_crashLogFd = GXStderrLog_GetFd();  // -1 on Linux, which mirrors nothing
 		installCrashHandlers();
+#endif
 #endif
 		// The save gate writes a crash log for a load it stopped
 		// because it would have crashed (SaveLoadFeedback.cpp); Core code reaches the writer through this.
@@ -730,11 +747,14 @@ int main(int argc, char* argv[])
 		// This prevents LLVM SIGSEGV crash during Vulkan driver enumeration
 		// Must be done here, not in SDL3GameEngine::init() which is too late
 		fprintf(stderr, "INFO: Initializing SDL3 video subsystem...\n");
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 		// All mouse events are synthesized by the gesture translator in
 		// SDL3GameEngine.cpp; SDL's automatic touch->mouse synthesis would
 		// double-deliver finger 1 and fight the two-finger pan logic.
 		SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
+#ifdef __ANDROID__
+		SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
 		// Do not minimise on focus loss: the "auto" default minimises exclusive fullscreen on Cocoa, so alt-tab dropped the
 		// window out of fullscreen, rebuilt the backbuffer at the wrong size and left the cursor grabbed to the small window.
@@ -791,6 +811,9 @@ int main(int argc, char* argv[])
 		// compositor upscales the window (blurry, oversized UI, tiny cursor). Needed on Retina Macs too; no-op at 1.0.
 		windowFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #endif
+#ifdef __ANDROID__
+		windowFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_FULLSCREEN;
+#endif
 		TheSDL3Window = SDL_CreateWindow(
 			"Command & Conquer Generals: Zero Hour",
 			1024, 768,  // Default resolution
@@ -798,7 +821,7 @@ int main(int argc, char* argv[])
 		);
 
 		if (!TheSDL3Window) {
-			fprintf(stderr, "FATAL: Failed to create SDL3 window: %s\n", SDL_GetError());
+			SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Failed to create SDL3 window: %s", SDL_GetError());
 			SDL_Quit();
 			return 1;
 		}
@@ -900,6 +923,9 @@ int main(int argc, char* argv[])
 		}
 
 		// Call cross-platform game entry point
+#ifdef __ANDROID__
+		SDL_Log("Vanguard is entering GameMain");
+#endif
 		exitcode = GameMain();
 
 		fprintf(stderr, "INFO: GameMain() returned with code %d\n", exitcode);

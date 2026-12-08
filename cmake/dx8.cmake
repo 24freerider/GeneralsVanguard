@@ -72,6 +72,11 @@ if(SAGE_USE_DX8)
 
   message(STATUS "Using DirectX 8 SDK (Windows native): ${dx8_SOURCE_DIR}")
 
+elseif(ANDROID)
+  set(dxvk_SOURCE_DIR "${CMAKE_SOURCE_DIR}/references/fbraz3-dxvk")
+  if(NOT EXISTS "${dxvk_SOURCE_DIR}/include/native/directx/d3d8.h")
+    message(FATAL_ERROR "Initialize the DXVK headers: git submodule update --init --recursive")
+  endif()
 elseif(APPLE AND SAGE_USE_MOLTENVK)
   # macOS: Build DXVK 2.6 from source using Meson + MoltenVK
   # GeneralsX: Phase 5 macOS port (Session 61)

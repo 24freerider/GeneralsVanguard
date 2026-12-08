@@ -47,12 +47,19 @@ if(SAGE_USE_OPENAL)
     set(ALSOFT_UTILS                 OFF CACHE BOOL "Build utils"          FORCE)
     set(ALSOFT_NO_CONFIG_UTIL        ON  CACHE BOOL "Disable config util"  FORCE)
 
-    if(WIN32)
+    if(ANDROID)
+        set(LIBTYPE STATIC)
+        set(ALSOFT_BACKEND_OBOE OFF CACHE BOOL "" FORCE)
+        set(ALSOFT_REQUIRE_OPENSL ON CACHE BOOL "" FORCE)
+    elseif(WIN32)
         # Windows: WASAPI is the modern low-latency audio API
         set(ALSOFT_REQUIRE_WASAPI ON CACHE BOOL "Require WASAPI backend on Windows" FORCE)
     endif()
 
     FetchContent_MakeAvailable(openal_soft)
+    if(ANDROID)
+        unset(LIBTYPE)
+    endif()
 
     # Force the vendored fmt 11.1.1 headers ahead of any system include dirs.
     # A Homebrew fmt (e.g. 12.x at /opt/homebrew/include) earlier on the include
