@@ -15,10 +15,12 @@ import java.io.InputStream;
 
 public final class SetupActivity extends Activity {
     private static final int PICK_GAME_DATA = 1;
+    private static final int PICK_GAME_FOLDER = 2;
 
     private Thread importer;
     private TextView status;
     private Button select;
+    private Button selectFolder;
     private Button play;
 
     @Override
@@ -52,6 +54,12 @@ public final class SetupActivity extends Activity {
         });
         layout.addView(select);
 
+        selectFolder = new Button(this);
+        selectFolder.setText(R.string.import_folder);
+        selectFolder.setOnClickListener(v -> startActivityForResult(
+            new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_GAME_FOLDER));
+        layout.addView(selectFolder);
+
         play = new Button(this);
         play.setText(R.string.start_game);
         play.setOnClickListener(v -> startActivity(new Intent(this, GameActivity.class)));
@@ -66,6 +74,8 @@ public final class SetupActivity extends Activity {
         play.setVisibility(ready ? View.VISIBLE : View.GONE);
         select.setVisibility(ready ? View.GONE : View.VISIBLE);
         select.setEnabled(!busy);
+        selectFolder.setVisibility(ready ? View.GONE : View.VISIBLE);
+        selectFolder.setEnabled(!busy);
         status.setText(busy ? getString(R.string.importing) : failure != null ? failure :
             getString(ready ? R.string.ready : R.string.select_data));
     }
@@ -73,19 +83,26 @@ public final class SetupActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
-        if (requestCode != PICK_GAME_DATA || resultCode != RESULT_OK || result == null
+        if ((requestCode != PICK_GAME_DATA && requestCode != PICK_GAME_FOLDER)
+                || resultCode != RESULT_OK || result == null
                 || result.getData() == null || importer != null) {
             return;
         }
         Uri uri = result.getData();
         importer = new Thread(() -> {
             String failure = null;
-            try (InputStream source = getContentResolver().openInputStream(uri)) {
-                if (source == null) {
-                    throw new IOException("The selected document could not be opened.");
+            try {
+                if (requestCode == PICK_GAME_FOLDER) {
+                    GameFolderImporter.importFolder(getContentResolver(), uri, getFilesDir().toPath());
+                } else {
+                    try (InputStream source = getContentResolver().openInputStream(uri)) {
+                        if (source == null) {
+                            throw new IOException("The selected document could not be opened.");
+                        }
+                        GameDataImporter.importZip(source, getFilesDir().toPath());
+                    }
                 }
-                GameDataImporter.importZip(source, getFilesDir().toPath());
-            } catch (IOException error) {
+            } catch (IOException | SecurityException error) {
                 Log.e("Vanguard", "Game data import failed", error);
                 failure = getString(R.string.import_failed, error.getLocalizedMessage());
             }

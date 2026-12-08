@@ -5,8 +5,8 @@ The Android build packages the Vanguard engine for `arm64-v8a` with SDL3, OpenAL
 ## Install
 
 1. Download `GeneralsVanguard-arm64` from the Artifacts section of the [Android workflow](https://github.com/24freerider/GeneralsVanguard/actions/workflows/android-arm64.yml). Unzip the artifact and open `GeneralsVanguard-arm64.apk` on your device.
-2. ZIP the contents of your own Zero Hour installation. Put `INIZH.big`, the other retail BIG files and `Data/` at the root of the ZIP. To use the Vanguard patch, also put its `GeneralsXPatch/` folder at the root. Keep the directory structure within each folder. The APK contains the engine and dependencies.
-3. In the app, tap **Import game data** and select the ZIP. Once the copy completes, tap **Play**. Android stores the imported data and game profile in separate app-private folders. The original ZIP can be moved off the device once imported.
+2. Copy your own Zero Hour installation folder to the phone, or ZIP its contents. Put `INIZH.big`, the other retail BIG files and `Data/` at the root of the ZIP. To use the Vanguard patch, also put its `GeneralsXPatch/` folder at the root. Keep the directory structure within each folder. The APK contains the engine and dependencies.
+3. Tap **Import folder** and select the folder containing `INIZH.big`, or tap **Import game data** to select the ZIP. Once the copy completes, tap **Play**. Android stores the imported data and game profile in separate app-private folders. The original ZIP can be moved off the device once imported.
 
 ### Touch
 

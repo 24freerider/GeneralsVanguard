@@ -17,6 +17,7 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|locale|layoutDirection|fontScale|density"
             android:screenOrientation="sensorLandscape"
             android:process=":game"
+            android:hardwareAccelerated="false"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
     </application>
 </manifest>

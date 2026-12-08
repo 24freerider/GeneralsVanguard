@@ -15,22 +15,21 @@ import java.util.zip.ZipInputStream;
 final class GameDataImporter {
     private GameDataImporter() {}
 
+    static boolean isGameDataMarker(String name) {
+        return "INIZH.big".equalsIgnoreCase(name);
+    }
+
     static boolean hasGameData(Path root) {
         try (Stream<Path> files = Files.list(root)) {
-            return files.anyMatch(file -> file.getFileName().toString().equalsIgnoreCase("INIZH.big")
+            return files.anyMatch(file -> isGameDataMarker(file.getFileName().toString())
                 && Files.isRegularFile(file));
         } catch (IOException error) {
             return false;
         }
     }
 
-    static synchronized void importZip(InputStream source, Path privateStorage) throws IOException {
-        Path data = privateStorage.resolve("GameData");
-        if (hasGameData(data)) {
-            return;
-        }
-        Path staging = Files.createTempDirectory(privateStorage, ".import-");
-        try {
+    static void importZip(InputStream source, Path privateStorage) throws IOException {
+        importData(privateStorage, "Place INIZH.big at the root of the ZIP.", staging -> {
             try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(source))) {
                 ZipEntry entry;
                 while ((entry = zip.getNextEntry()) != null) {
@@ -46,8 +45,24 @@ final class GameDataImporter {
                     }
                 }
             }
+        });
+    }
+
+    interface DataCopy {
+        void copyTo(Path staging) throws IOException;
+    }
+
+    static synchronized void importData(Path privateStorage, String missingMarker, DataCopy dataCopy)
+            throws IOException {
+        Path data = privateStorage.resolve("GameData");
+        if (hasGameData(data)) {
+            return;
+        }
+        Path staging = Files.createTempDirectory(privateStorage, ".import-");
+        try {
+            dataCopy.copyTo(staging);
             if (!hasGameData(staging)) {
-                throw new IOException("Place INIZH.big at the root of the ZIP.");
+                throw new IOException(missingMarker);
             }
             Files.move(staging, data, StandardCopyOption.ATOMIC_MOVE);
         } finally {
