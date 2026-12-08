@@ -62,3 +62,30 @@ jobs:
           name: android-build-logs
           path: android-*.log
           if-no-files-found: ignore
+
+  install-smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: GeneralsVanguard-arm64
+      - name: Enable KVM for the Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install APK and verify the data import screen
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            adb shell getprop ro.product.cpu.abilist
+            adb install GeneralsVanguard-arm64.apk
+            adb shell am start -W -n org.generalsvanguard.android/.SetupActivity
+            adb shell uiautomator dump /sdcard/vanguard-smoke.xml
+            adb shell cat /sdcard/vanguard-smoke.xml | grep -q 'Import game data'

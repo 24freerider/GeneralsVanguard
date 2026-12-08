@@ -6,6 +6,10 @@ build=${1:-"$root/build/android-arm64"}
 : "${ANDROID_HOME:?Set ANDROID_HOME to the Android SDK}"
 ndk=${ANDROID_NDK_HOME:-"$ANDROID_HOME/ndk/27.2.12479018"}
 
+"$root/scripts/build/android/build-ffmpeg.sh" "$build"
+export PKG_CONFIG_LIBDIR="$build/ffmpeg/lib/pkgconfig"
+export PKG_CONFIG_PATH=''
+
 cmake -S "$root" -B "$build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
@@ -15,5 +19,6 @@ cmake -S "$root" -B "$build" -G Ninja \
     -DSAGE_UPDATE_CHECK=OFF -DRTS_BUILD_OPTION_SAGE_PATCH=OFF \
     -DRTS_BUILD_CORE_TOOLS=OFF -DRTS_BUILD_ZEROHOUR_TOOLS=OFF \
     -DRTS_BUILD_ZEROHOUR=ON -DRTS_BUILD_GENERALS=OFF \
-    -DSAGE_USE_DETERMINISTIC_MATH=ON -DGX_LOGIC_60HZ=ON
+    -DSAGE_USE_DETERMINISTIC_MATH=ON -DGX_LOGIC_60HZ=ON \
+    -DRTS_BUILD_OPTION_FFMPEG=ON -DPKG_CONFIG_USE_CMAKE_PREFIX_PATH=OFF
 cmake --build "$build" --target z_generals

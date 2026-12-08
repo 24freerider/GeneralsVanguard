@@ -1,0 +1,20 @@
+Generals Vanguard Android
+
+Corresponding source and the Android build scripts are available on the
+android-arm64-port branch of https://github.com/24freerider/GeneralsVanguard.
+The GitHub Actions run that published the APK identifies the exact commit.
+
+The Android build links OpenAL Soft 1.24.2 (LGPL-2.0-or-later) and FFmpeg 7.1.6
+(LGPL-2.1-or-later) statically into the GPL-3.0-or-later game library. You can
+rebuild and re-sign the APK with modified versions of those libraries using
+scripts/build/android. The library licenses are included in this APK. Sources:
+https://github.com/kcat/openal-soft/tree/1.24.2
+https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+
+Android DXVK (zlib) is built as separate shared libraries from:
+https://github.com/molotovgit/dxvk/tree/b77ea3c558a342f1e344a0d1ec5840216eae9b52
+The Android adaptations are recorded in scripts/build/android/build-dxvk.sh.
+
+The Android build uses FreeType 2.14.1 (GPL-2.0-or-later option), GLM 1.0.1
+(MIT), SDL 3.4.2 (zlib) and SDL_image 3.4.0 (zlib). See the dependency pins in
+cmake/android-dependencies.cmake and cmake/sdl3.cmake, and the general notices.

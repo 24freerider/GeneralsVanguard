@@ -1,5 +1,6 @@
 package org.generalsvanguard.android;
 
+import android.os.SystemClock;
 import android.view.KeyEvent;
 import org.libsdl.app.SDLActivity;
 
@@ -10,12 +11,9 @@ public final class GameActivity extends SDLActivity {
     }
 
     @Override
-    public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK &&
-                (event.getAction() == KeyEvent.ACTION_DOWN || event.getAction() == KeyEvent.ACTION_UP)) {
-            return super.dispatchKeyEvent(new KeyEvent(event.getDownTime(), event.getEventTime(),
-                event.getAction(), KeyEvent.KEYCODE_ESCAPE, event.getRepeatCount()));
-        }
-        return super.dispatchKeyEvent(event);
+    public void onBackPressed() {
+        long time = SystemClock.uptimeMillis();
+        dispatchKeyEvent(new KeyEvent(time, time, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ESCAPE, 0));
+        dispatchKeyEvent(new KeyEvent(time, time, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ESCAPE, 0));
     }
 }

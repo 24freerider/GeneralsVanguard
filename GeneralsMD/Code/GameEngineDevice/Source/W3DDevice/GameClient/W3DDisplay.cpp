@@ -797,6 +797,10 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 	extern SDL_Window* TheSDL3Window;
 	if (!TheSDL3Window) return;
 
+#ifdef __ANDROID__
+	// The SDL activity owns the Android surface in fullscreen.
+	SDL_SetWindowFullscreen(TheSDL3Window, true);
+#else
 	if (!windowed) {
 		if (!SDL_SetWindowFullscreen(TheSDL3Window, false)) {
 			fprintf(stderr, "WARNING: SDL_SetWindowFullscreen(false) failed: %s\n", SDL_GetError());
@@ -839,6 +843,7 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 		}
 		SDL3_EnsureNativeFullscreen(TheSDL3Window);
 	}
+#endif
 }
 #endif
 
@@ -970,12 +975,18 @@ static bool filteredResolutionsStale(Bool windowed)
 static void buildFilteredResolutions(Bool windowed)
 {
 	s_filteredResolutions.clear();
-	const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
-	const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
 
 	int nativeW = 0, nativeH = 0;
 	float density = 1.0f;
 	DX8Wrapper::GetNativeDisplaySize(nativeW, nativeH, density);
+
+#ifdef __ANDROID__
+	const bool hasNativeMode = nativeW > 0 && nativeH > 0;
+	s_filteredResolutions.push_back({hasNativeMode ? nativeW : DEFAULT_DISPLAY_WIDTH,
+		hasNativeMode ? nativeH : DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_BIT_DEPTH});
+#else
+	const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
+	const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
 
 	// nativeH is PIXELS but the mode list is POINTS (Cocoa and UIKit): divide by the density this same call returned so
 	// the taller-than-native drop compares like with like. Gated on __APPLE__: Wayland also reports density 2.0 on scaled
@@ -1106,6 +1117,7 @@ static void buildFilteredResolutions(Bool windowed)
 		}
 		fflush(stderr);
 	}
+#endif
 	s_filteredWindowed = windowed;
 	s_filteredNativeW  = nativeW;
 	s_filteredNativeH  = nativeH;

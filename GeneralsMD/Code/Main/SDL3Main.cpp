@@ -409,7 +409,8 @@ int main(int argc, char* argv[])
 	const std::string profile = std::string(storage) + "/Profile";
 	setenv(GX_USERDATA_DIR_ENV, profile.c_str(), 1);
 	// Resolve the patch next to the retail data when the player supplies it.
-	setenv("GENERALSX_PATCH_PATH", "GeneralsXPatch", 1);
+	const std::string overlay = std::string(storage) + "/GameData/GeneralsXPatch";
+	setenv("GENERALSX_PATCH_PATH", overlay.c_str(), 1);
 #endif
 
 	// TheSuperHackers @build felipebraz 13/02/2026
@@ -821,7 +822,11 @@ int main(int argc, char* argv[])
 		);
 
 		if (!TheSDL3Window) {
-			SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Failed to create SDL3 window: %s", SDL_GetError());
+			fprintf(stderr, "FATAL: Failed to create SDL3 window: %s\n", SDL_GetError());
+#ifdef __ANDROID__
+			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Generals Vanguard",
+			                         SDL_GetError(), nullptr);
+#endif
 			SDL_Quit();
 			return 1;
 		}
