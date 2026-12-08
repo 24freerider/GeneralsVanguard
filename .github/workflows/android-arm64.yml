@@ -4,9 +4,11 @@ on:
   workflow_dispatch:
   push:
     branches: [android-arm64-port]
+    paths-ignore: [scripts/build/android/smoke-test.sh, .github/workflows/android-install-smoke.yml]
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: android-arm64-${{ github.ref }}
@@ -65,23 +67,6 @@ jobs:
 
   install-smoke:
     needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: GeneralsVanguard-arm64
-      - name: Enable KVM for the Android emulator
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Install APK and verify launcher and native startup
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: scripts/build/android/smoke-test.sh GeneralsVanguard-arm64.apk
+    uses: ./.github/workflows/android-install-smoke.yml
+    with:
+      apk-run: ${{ github.run_id }}

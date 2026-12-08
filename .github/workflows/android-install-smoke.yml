@@ -1,0 +1,54 @@
+name: Android installation smoke test
+
+on:
+  workflow_call:
+    inputs:
+      apk-run:
+        required: true
+        type: string
+  push:
+    branches: [android-arm64-port]
+    paths: [scripts/build/android/smoke-test.sh, .github/workflows/android-install-smoke.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: apk-source
+        name: Select the APK artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_RUN: ${{ inputs.apk-run }}
+        run: |
+          set -o pipefail
+          if [[ -z "$APK_RUN" ]]; then
+            APK_RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=GeneralsVanguard-arm64" |
+              jq -er --arg branch "$GITHUB_REF_NAME" '
+                [.artifacts[] | select(.expired == false and .workflow_run.head_branch == $branch)] |
+                sort_by(.created_at) | last | .workflow_run.id')
+          fi
+          echo "run=$APK_RUN" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: GeneralsVanguard-arm64
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.apk-source.outputs.run }}
+      - name: Enable KVM for the Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install APK and verify launcher and native startup
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: scripts/build/android/smoke-test.sh GeneralsVanguard-arm64.apk

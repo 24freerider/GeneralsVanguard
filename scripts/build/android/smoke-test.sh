@@ -10,7 +10,11 @@ adb shell getprop ro.product.cpu.abilist
 adb install "$apk"
 adb shell am start -W -n "$package/.SetupActivity"
 adb shell uiautomator dump "$ui_xml"
-adb shell cat "$ui_xml" | grep 'Import game data' >/dev/null
+if ! adb shell cat "$ui_xml" | grep -i 'import game data' >/dev/null; then
+    adb shell cat "$ui_xml"
+    echo 'The import button was not found on the active screen.'
+    exit 1
+fi
 
 # A marker alone enables Play. It deliberately contains no retail data, so
 # this test ends at the native engine entry point, before assets are loaded.
@@ -24,7 +28,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-play = next(node for node in ET.parse(sys.stdin).iter("node") if node.get("text") == "Play")
+play = next(node for node in ET.parse(sys.stdin).iter("node") if node.get("text", "").casefold() == "play")
 left, top, right, bottom = map(int, re.findall(r"\d+", play.get("bounds")))
 print((left + right) // 2, (top + bottom) // 2)
 ')
@@ -39,5 +43,5 @@ for ((attempt=0; attempt<30; attempt++)); do
     fi
     sleep 2
 done
-adb logcat -d -s SDL AndroidRuntime linker
+adb logcat -d -s SDL AndroidRuntime linker libc DEBUG
 exit 1
