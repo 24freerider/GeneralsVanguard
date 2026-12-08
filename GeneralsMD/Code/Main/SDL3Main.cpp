@@ -243,6 +243,7 @@ const Char *g_strFile = "data/Generals.str";     ///< STR file path
 // Extern declarations (from GameMain.cpp)
 extern Int GameMain();
 
+#ifndef __ANDROID__
 /**
  * FilterSoftwareVulkanICDs
  *
@@ -344,6 +345,8 @@ static void FilterPipeWireOpenAL()
 	fprintf(stderr, "INFO: OpenAL: keeping default driver selection on non-Linux platform\n");
 	#endif
 }
+
+#endif // Desktop driver workarounds
 
 /**
  * CreateGameEngine
@@ -771,11 +774,13 @@ int main(int argc, char* argv[])
 		// Set DXVK WSI driver before loading Vulkan
 		setenv("DXVK_WSI_DRIVER", "SDL3", 1);
 
+#ifndef __ANDROID__
 		// GeneralsX: Exclude LLVMpipe Vulkan ICD before loading Vulkan.
 		// libvulkan_lvp.so crashes during static initialization with LLVM 20.x when the Vulkan
 		// loader enumerates all ICDs. Restrict to hardware ICDs first.
 		FilterSoftwareVulkanICDs();
 		FilterPipeWireOpenAL();
+#endif
 
 #ifdef GX_RENDER_NATIVE
 		// native-device session: name the Vulkan loader before SDL

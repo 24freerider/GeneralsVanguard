@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 REQUIRED = {
     "libc++_shared.so", "libmain.so", "libSDL3.so", "libSDL3_image.so",
-    "libdxvk_d3d8.so", "libdxvk_d3d9.so",
+    "libdxvk_d3d8.so", "libdxvk_d3d9.so", "libfreetype.so", "libgamespy.so",
 }
 
 

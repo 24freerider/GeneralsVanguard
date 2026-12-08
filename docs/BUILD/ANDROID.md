@@ -26,6 +26,6 @@ scripts/build/android/build-dxvk.sh
 scripts/build/android/build-apk.sh
 ```
 
-The output is `build/android-arm64/GeneralsVanguard-arm64.apk`, signed with a development key. The build verifies the APK signature, ZIP alignment, exported native entry points and ARM64 ELF dependencies, including 16 KiB page alignment. APK install and the data import screen have a separate emulator smoke test in CI.
+The output is `build/android-arm64/GeneralsVanguard-arm64.apk`, signed with a development key. The build verifies the APK signature, ZIP alignment, exported native entry points and ARM64 ELF dependencies, including 16 KiB page alignment. A separate CI test installs the APK on an emulator, checks the data import screen and reaches the native SDL/Vulkan startup checkpoint. It uses an empty data marker and stops verification before the game loads its assets.
 
 For gameplay verification, import the retail data on a physical ARM64 device. Verify the main menu, a skirmish, touch input, sound, and background/resume. Test multiplayer and replays against peers running the same simulation build and game data. Vanguard checks the simulation source digest at join, and the Android build configuration changes files covered by that digest. Desktop releases built from earlier source revisions will therefore have a different source ID.

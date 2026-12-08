@@ -11,6 +11,8 @@ mkdir -p "$build/apk-libs/arm64-v8a" "$build/apk-assets"
 install -m 755 -t "$build/apk-libs/arm64-v8a" \
     "$build/GeneralsMD/Code/Main/libmain.so" \
     "$build/_deps/sdl3-build/libSDL3.so" \
+    "$build/libgamespy.so" \
+    "$build/_deps/freetype-build/libfreetype.so" \
     "$build/_deps/sdl3_image-build/libSDL3_image.so" \
     "$build/dxvk-android/src/d3d8/libdxvk_d3d8.so" \
     "$build/dxvk-android/src/d3d9/libdxvk_d3d9.so" \
