@@ -9,5 +9,9 @@ FetchContent_Declare(glm
     URL https://github.com/g-truc/glm/archive/refs/tags/1.0.1.tar.gz)
 FetchContent_Declare(freetype
     URL https://github.com/freetype/freetype/archive/refs/tags/VER-2-14-1.tar.gz)
-FetchContent_MakeAvailable(glm freetype)
+# Keep the library type stable on a clean cache and on reconfigure.
+block()
+    set(BUILD_SHARED_LIBS ON)
+    FetchContent_MakeAvailable(glm freetype)
+endblock()
 add_library(Freetype::Freetype ALIAS freetype)
