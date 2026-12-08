@@ -411,6 +411,8 @@ int main(int argc, char* argv[])
 	// Resolve the patch next to the retail data when the player supplies it.
 	const std::string overlay = std::string(storage) + "/GameData/GeneralsXPatch";
 	setenv("GENERALSX_PATCH_PATH", overlay.c_str(), 1);
+	// Android allows one Vulkan surface per native window. Defer creation until after device probes.
+	setenv("DXVK_CONFIG", "d3d9.deferSurfaceCreation = True", 0);
 #endif
 
 	// TheSuperHackers @build felipebraz 13/02/2026
