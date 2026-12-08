@@ -1,0 +1,31 @@
+name: Android ARM64 configuration probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [android-arm64-port]
+permissions:
+  contents: read
+jobs:
+  configure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install Android NDK
+        run: sdkmanager "ndk;27.2.12479018"
+      - name: Probe native configuration
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake -S . -B build-android -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/27.2.12479018/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_BUILD_TYPE=Release -DSAGE_USE_SDL3=ON \
+            -DRTS_BUILD_ZEROHOUR=ON -DRTS_BUILD_GENERALS=OFF \
+            2>&1 | tee android-configure.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-configure-log
+          path: android-configure.log
