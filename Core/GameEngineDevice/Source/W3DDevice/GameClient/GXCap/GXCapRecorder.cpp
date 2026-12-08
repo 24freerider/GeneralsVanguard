@@ -1751,8 +1751,9 @@ void Emit_Env()
 	Put_Bytes(q.p, conf.data(), conf.size());
 	// v2 tail: the executable name (DXVK picks an application profile by it) and the loaded d3d8/d3d9 fingerprints
 	std::string exe;
-#if defined(__APPLE__)
-	exe = getprogname();
+#if defined(__APPLE__) || defined(__ANDROID__)
+	if (const char *name = getprogname())
+		exe = name;
 #else
 	exe = program_invocation_short_name;
 #endif
