@@ -1,0 +1,38 @@
+diff --git a/Core/GameEngine/Include/GameClient/GXRendererKey.h b/Core/GameEngine/Include/GameClient/GXRendererKey.h
+index 4688aad7..2a2e523d 100644
+--- a/Core/GameEngine/Include/GameClient/GXRendererKey.h
++++ b/Core/GameEngine/Include/GameClient/GXRendererKey.h
+@@ -17,7 +17,7 @@
+ */
+ 
+ // THE RENDERER SWITCH: the pure decision; its one reader is GXGraphics::nativeRendererRequested.
+-// Options.ini `GXRenderer = classic | native`, any case; absent = kGxRendererKeyDefault, any other value = classic.
++// Options.ini `GXRenderer = classic | native`, any case; absent or any other value = classic.
+ // GX_RENDERER (test-only) wins when set and non-empty: "native" = native, anything else = classic.
+ // This is the ASK, not the outcome: a native session can still go classic at device creation. Render-only.
+ #pragma once
+@@ -36,10 +36,7 @@ enum GxRendererSource
+ };
+ 
+ // What a player who never chose gets. Changing the default is this one line.
+-// Zero Hour Earth (6/12/2026): native. Measured on FrontLine Sliac: the main thread's busy90 fell from ~91 ms to ~21 ms
+-// (the command stream records on its own thread) and seconds under 15 FPS from 19 to 2; the owner felt it smoother at once.
+-// Builds without GX_RENDER_NATIVE (Linux, iOS) stay classic (GxNativeInstallOff), and a device that cannot start falls back.
+-constexpr int kGxRendererKeyDefault = GXRENDERER_NATIVE;
++constexpr int kGxRendererKeyDefault = GXRENDERER_CLASSIC;
+ 
+ struct GxRendererDecision
+ {
+diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXUnitView.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXUnitView.cpp
+index 1c162e59..a6a94049 100644
+--- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXUnitView.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXUnitView.cpp
+@@ -58,7 +58,7 @@
+ #include "GameLogic/Module/BodyModule.h"
+ #include "GameLogic/Module/ContainModule.h"		// an Overlord's riders (its gattling)
+ #include "Common/FileSystem.h"
+-#include "Common/File.h"
++#include "Common/file.h"
+ #include "WW3D2/texture.h"
+ #include "WW3D2/surfaceclass.h"
+ #include "GameLogic/Module/AIUpdate.h"

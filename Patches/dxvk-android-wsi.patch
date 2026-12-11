@@ -1,0 +1,254 @@
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index e51357f..127225d 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -155,6 +155,21 @@ namespace dxvk {
+     if (options->deferSurfaceCreation && IsDeviceReset(m_wctx))
+       m_wctx->presenter->invalidateSurface();
+ 
++#ifdef __ANDROID__
++    // SDL_Window survives Android replacing the underlying ANativeWindow.
++    // Rebuild only WSI resources, keeping textures, pipelines and the D3D device.
++    const uint64_t generation = wsi::getSurfaceGeneration(window);
++    if (!generation)
++      return D3D_OK;
++
++    if (m_wctx->surfaceGeneration != generation) {
++      m_wctx->surfaceGeneration = generation;
++      m_displayRefreshRateDirty = true;
++      m_wctx->presenter->invalidateSurface();
++      Logger::info(str::format("D3D9: Android surface generation ", generation));
++    }
++#endif
++
+     m_wctx->presenter->setSyncInterval(presentInterval);
+ 
+     UpdatePresentRegion(pSourceRect, pDestRect);
+diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h
+index c2248da..f8671f2 100644
+--- a/src/d3d9/d3d9_swapchain.h
++++ b/src/d3d9/d3d9_swapchain.h
+@@ -57,6 +57,9 @@ namespace dxvk {
+     Rc<sync::Fence>                frameLatencySignal;
+ 
+     uint32_t                       deviceResetCounter = 0u;
++#ifdef __ANDROID__
++    uint64_t                       surfaceGeneration = 0u;
++#endif
+   };
+ 
+   using D3D9SwapChainExBase = D3D9DeviceChild<IDirect3DSwapChain9Ex>;
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index 8dfeed3..53d1fd3 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -93,15 +93,30 @@ namespace dxvk {
+ 
+     updateSwapChain();
+ 
++    // A native window can disappear while Android is waiting for an image.
++    // Use a finite wait so the main thread can pump lifecycle events and retry.
++#ifdef __ANDROID__
++    constexpr uint64_t acquireTimeout = 50'000'000u;
++#else
++    constexpr uint64_t acquireTimeout = std::numeric_limits<uint64_t>::max();
++#endif
++
++    auto acquireImage = [this, acquireTimeout] (VkSemaphore semaphore) {
++      return m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
++        m_swapchain, acquireTimeout, semaphore, VK_NULL_HANDLE, &m_imageIndex);
++    };
++
+     // Don't acquire if we already did so after present
+     if (m_acquireStatus == VK_NOT_READY && m_swapchain) {
+       PresenterSync sync = m_semaphores.at(m_frameIndex);
+ 
+       waitForSwapchainFence(sync);
+ 
+-      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
+-        m_swapchain, std::numeric_limits<uint64_t>::max(),
+-        sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
++      m_acquireStatus = acquireImage(sync.acquire);
++      if (m_acquireStatus == VK_TIMEOUT) {
++        m_acquireStatus = VK_NOT_READY;
++        return VK_NOT_READY;
++      }
+     }
+ 
+     // This is a normal occurence, but may be useful for
+@@ -127,9 +142,11 @@ namespace dxvk {
+ 
+       PresenterSync sync = m_semaphores.at(m_frameIndex);
+ 
+-      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
+-        m_swapchain, std::numeric_limits<uint64_t>::max(),
+-        sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
++      m_acquireStatus = acquireImage(sync.acquire);
++      if (m_acquireStatus == VK_TIMEOUT) {
++        m_acquireStatus = VK_NOT_READY;
++        return VK_NOT_READY;
++      }
+ 
+       if (m_acquireStatus < 0) {
+         Logger::info(str::format("Presenter: Got ", m_acquireStatus, " from fresh swapchain"));
+@@ -234,6 +251,7 @@ namespace dxvk {
+       m_frameCond.notify_one();
+     }
+ 
++#ifndef __ANDROID__
+     // On a successful present, try to acquire next image already, in
+     // order to hide potential delays from the application thread.
+     if (status == VK_SUCCESS) {
+@@ -244,11 +262,15 @@ namespace dxvk {
+         m_swapchain, std::numeric_limits<uint64_t>::max(),
+         nextSync.acquire, VK_NULL_HANDLE, &m_imageIndex);
+     }
++#endif
+ 
+     // Recreate the swapchain on the next acquire, even if we get suboptimal.
+     // There is no guarantee that suboptimal state is returned by both functions.
+     std::lock_guard lock(m_surfaceMutex);
+ 
++    if (status == VK_ERROR_SURFACE_LOST_KHR)
++      m_dirtySurface = true;
++
+     if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) { // @port Android: ignore persistent SUBOPTIMAL (surface pre-transform) to avoid a per-frame swapchain-recreation storm
+       Logger::info(str::format("Presenter: Got ", status, ", recreating swapchain"));
+ 
+@@ -511,9 +533,14 @@ namespace dxvk {
+   VkResult Presenter::recreateSwapChain() {
+     VkResult vr;
+ 
++    const bool lostSurface = m_acquireStatus == VK_ERROR_SURFACE_LOST_KHR;
++
+     if (m_swapchain)
+       destroySwapchain();
+ 
++    if (m_surface && lostSurface)
++      destroySurface();
++
+     if (m_surface) {
+       vr = createSwapChain();
+ 
+@@ -1295,7 +1322,8 @@ namespace dxvk {
+     // chain and move on. An alternative would be to handle errors in a
+     // loop, however this may also not be desireable since it could stall
+     // the app indefinitely in case the surface is in a weird state.
+-    if (vr == VK_ERROR_SURFACE_LOST_KHR || vr == VK_ERROR_OUT_OF_DATE_KHR)
++    if (vr == VK_ERROR_SURFACE_LOST_KHR || vr == VK_ERROR_OUT_OF_DATE_KHR
++     || vr == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR)
+       return VK_NOT_READY;
+ 
+     return vr;
+diff --git a/src/wsi/sdl3/wsi_platform_sdl3.h b/src/wsi/sdl3/wsi_platform_sdl3.h
+index 979a7a9..d98868d 100644
+--- a/src/wsi/sdl3/wsi_platform_sdl3.h
++++ b/src/wsi/sdl3/wsi_platform_sdl3.h
+@@ -71,6 +71,8 @@ namespace dxvk::wsi {
+             uint32_t* pWidth,
+             uint32_t* pWeight);
+ 
++    uint64_t getSurfaceGeneration(HWND hWindow) override;
++
+     virtual void resizeWindow(
+             HWND             hWindow,
+             DxvkWindowState* pState,
+diff --git a/src/wsi/sdl3/wsi_platform_sdl3_funcs.h b/src/wsi/sdl3/wsi_platform_sdl3_funcs.h
+index 624c219..cdf0f4e 100644
+--- a/src/wsi/sdl3/wsi_platform_sdl3_funcs.h
++++ b/src/wsi/sdl3/wsi_platform_sdl3_funcs.h
+@@ -8,7 +8,10 @@ SDL_PROC(SDL_DisplayMode**, SDL_GetFullscreenDisplayModes, (SDL_DisplayID, int*)
+ SDL_PROC(bool, SDL_GetClosestFullscreenDisplayMode, (SDL_DisplayID, int, int, float, bool, SDL_DisplayMode*))
+ SDL_PROC(SDL_DisplayID, SDL_GetDisplayForWindow, (SDL_Window*))
+ SDL_PROC(SDL_WindowFlags, SDL_GetWindowFlags, (SDL_Window *))
+-SDL_PROC(bool, SDL_GetWindowSize, (SDL_Window*, int*, int*))
++SDL_PROC(bool, SDL_GetWindowSizeInPixels, (SDL_Window*, int*, int*))
++SDL_PROC(SDL_PropertiesID, SDL_GetWindowProperties, (SDL_Window*))
++SDL_PROC(Sint64, SDL_GetNumberProperty, (SDL_PropertiesID, const char*, Sint64))
++SDL_PROC(void*, SDL_GetPointerProperty, (SDL_PropertiesID, const char*, void*))
+ SDL_PROC(bool, SDL_SetWindowSize, (SDL_Window*, int, int))
+ SDL_PROC(bool, SDL_SetWindowPosition, (SDL_Window*, int, int))
+ SDL_PROC(bool, SDL_SetWindowFullscreen, (SDL_Window*, bool))
+diff --git a/src/wsi/sdl3/wsi_window_sdl3.cpp b/src/wsi/sdl3/wsi_window_sdl3.cpp
+index 7b11e16..7150bc8 100644
+--- a/src/wsi/sdl3/wsi_window_sdl3.cpp
++++ b/src/wsi/sdl3/wsi_window_sdl3.cpp
+@@ -23,8 +23,8 @@ namespace dxvk::wsi {
+     int w = 0;
+     int h = 0;
+ 
+-    if (!SDL_GetWindowSize(window, &w, &h))
+-      Logger::err(str::format("SDL3 WSI: SDL_GetWindowSize: ", SDL_GetError()));
++    if (!SDL_GetWindowSizeInPixels(window, &w, &h))
++      Logger::err(str::format("SDL3 WSI: SDL_GetWindowSizeInPixels: ", SDL_GetError()));
+ 
+     if (pWidth)
+       *pWidth = uint32_t(w);
+@@ -34,6 +34,16 @@ namespace dxvk::wsi {
+   }
+ 
+ 
++  uint64_t Sdl3WsiDriver::getSurfaceGeneration(HWND hWindow) {
++    SDL_PropertiesID props = SDL_GetWindowProperties(fromHwnd(hWindow));
++
++    if (!SDL_GetPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr))
++      return 0u;
++
++    return uint64_t(SDL_GetNumberProperty(props, "vanguard.android.surface_generation", 0));
++  }
++
++
+   void Sdl3WsiDriver::resizeWindow(
+           HWND             hWindow,
+           DxvkWindowState* pState,
+@@ -178,6 +188,9 @@ namespace dxvk::wsi {
+     // released (Android permits only one VkSurfaceKHR per ANativeWindow, and a
+     // D3D9 swapchain reset transiently holds two).
+     const char* sdlErr = SDL_GetError();
++    if (sdlErr && std::strstr(sdlErr, "SURFACE_LOST"))
++      return VK_ERROR_SURFACE_LOST_KHR;
++
+     Logger::err(str::format("SDL3 WSI: SDL_Vulkan_CreateSurface failed: ",
+       sdlErr ? sdlErr : "(null)", " (window=", window, " flags=0x",
+       std::hex, window ? uint64_t(SDL_GetWindowFlags(window)) : 0ull, ")"));
+diff --git a/src/wsi/wsi_platform.cpp b/src/wsi/wsi_platform.cpp
+index 85918a1..c0cd7a8 100644
+--- a/src/wsi/wsi_platform.cpp
++++ b/src/wsi/wsi_platform.cpp
+@@ -81,6 +81,10 @@ namespace dxvk::wsi {
+     s_driver->getWindowSize(hWindow, pWidth, pHeight);
+   }
+ 
++  uint64_t getSurfaceGeneration(HWND hWindow) {
++    return s_driver->getSurfaceGeneration(hWindow);
++  }
++
+   void resizeWindow(
+           HWND             hWindow,
+           DxvkWindowState* pState,
+diff --git a/src/wsi/wsi_platform.h b/src/wsi/wsi_platform.h
+index 80dd8c5..89b9d50 100644
+--- a/src/wsi/wsi_platform.h
++++ b/src/wsi/wsi_platform.h
+@@ -51,6 +51,8 @@ namespace dxvk::wsi {
+             uint32_t* pWidth,
+             uint32_t* pWeight) = 0;
+ 
++    virtual uint64_t getSurfaceGeneration(HWND) { return 0u; }
++
+     virtual void resizeWindow(
+             HWND             hWindow,
+             DxvkWindowState* pState,
+diff --git a/src/wsi/wsi_window.h b/src/wsi/wsi_window.h
+index 4f65fea..bd0538d 100644
+--- a/src/wsi/wsi_window.h
++++ b/src/wsi/wsi_window.h
+@@ -44,6 +44,8 @@ namespace dxvk::wsi {
+           uint32_t* pWidth,
+           uint32_t* pWeight);
+ 
++  uint64_t getSurfaceGeneration(HWND hWindow);
++
+   /**
+     * \brief Resize a window
+     * 

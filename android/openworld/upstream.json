@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/24freerider/ZeroHourEarth-OpenWorld.git",
+  "revision": "52f57a1f546aca0c187e3167bd644236ac957d8a",
+  "engineRepository": "https://github.com/24freerider/GeneralsVanguard.git",
+  "protocol": 11,
+  "artwork": {
+    "engine": "9054c56e247ac666854664eb4d218f1170a42e03",
+    "url": "https://github.com/24freerider/ZeroHourEarth-OpenWorld/releases/download/v2026.12.06.2/ZeroHourEarth-OpenWorld-2026.12.06-vanguard0.9.92-9054c56.zip",
+    "size": 45578293,
+    "sha256": "4bacf5da142ad3e9c053504596f11ff4e4149bffd133d0c1255b8fa3962de0c9"
+  }
+}

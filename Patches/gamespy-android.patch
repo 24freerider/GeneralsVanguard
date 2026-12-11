@@ -1,0 +1,33 @@
+diff --git a/src/common/gsplatformutil.c b/src/common/gsplatformutil.c
+index 390995d..9364477 100644
+--- a/src/common/gsplatformutil.c
++++ b/src/common/gsplatformutil.c
+@@ -60,7 +60,7 @@ typedef struct GSIResolveHostnameInfo
+ // * and async lookup enabled
+ ////////////////////////////////////////////////////////////////////////////////
+ #if (defined(_WIN32) || /*defined(_PS2) ||*/ defined(_UNIX) || defined(_REVOLUTION)) && !defined(GSI_NO_THREADS)       \
+-    && !defined(GSI_NO_ASYNC_DNS)
++    && !defined(GSI_NO_ASYNC_DNS) && !defined(__ANDROID__)
+
+ ////////////////////////////////////////////////////////////////////////////////
+ #if defined(_WIN32) /*|| defined(_PS2)*/
+diff --git a/src/common/linux/gsthreadlinux.c b/src/common/linux/gsthreadlinux.c
+index ed586fa..6024857 100644
+--- a/src/common/linux/gsthreadlinux.c
++++ b/src/common/linux/gsthreadlinux.c
+@@ -69,6 +69,7 @@ void gsiCancelThread(GSIThreadID id)
+     //should i destroy the attributes here?
+     pthread_attr_destroy(&id.attr);
+
++#if !defined(__ANDROID__)
+     if (pthread_cancel(id.thread) != PTHREAD_NO_ERROR) {
+         //there was an error - how should we handle these? or should we?
+         gsDebugFormat(GSIDebugCat_Common, GSIDebugType_Misc, GSIDebugLevel_WarmError, "Failed to cancel thread\r\n");
+@@ -76,6 +77,7 @@ void gsiCancelThread(GSIThreadID id)
+     //free up memory and set to NULL
+
+     gsifree(&id.thread);
++#endif
+ }
+
+ // This must be called from INSIDE the thread you wish to exit

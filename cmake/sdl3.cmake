@@ -23,10 +23,16 @@ if(SAGE_USE_SDL3)
     set(SDL3_URL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz")
     set(SDL3_URL_HASH "SHA256=ef39a2e3f9a8a78296c40da701967dd1b0d0d6e267e483863ce70f8a03b4050c")
     
+    if(ANDROID)
+        set(_sdl3_patch PATCH_COMMAND "${CMAKE_COMMAND}" "-DSOURCE=<SOURCE_DIR>"
+            "-DPATCH=${CMAKE_CURRENT_LIST_DIR}/../Patches/sdl3-android-surface.patch"
+            -P "${CMAKE_CURRENT_LIST_DIR}/apply-dependency-patch.cmake")
+    endif()
     FetchContent_Declare(
         SDL3
         URL ${SDL3_URL}
         URL_HASH ${SDL3_URL_HASH}
+        ${_sdl3_patch}
     )
     
     # Configure SDL3 build options
@@ -51,7 +57,11 @@ if(SAGE_USE_SDL3)
     # Before SDL3_image build: force PNG discovery to platform-specific libpng
     # Linux: System libpng16.so is dynamic shared library
     # macOS: Use Homebrew PNG or system framework
-    if(NOT APPLE)
+    if(ANDROID)
+        # Android uses the built-in stb decoders instead of host image libraries.
+        set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "" FORCE)
+        set(SDLIMAGE_JPG_LIBJPEG OFF CACHE BOOL "" FORCE)
+    elseif(NOT APPLE)
         # Find system shared libpng, bypassing vcpkg's static .a.
         # SDL3_image requires a shared .so but vcpkg only provides static libpng16.a.
         # NO_CMAKE_PATH + NO_CMAKE_FIND_ROOT_PATH skips all vcpkg-injected search paths,
@@ -121,6 +131,11 @@ if(SAGE_USE_SDL3)
     set(SDL3IMAGE_AVIF OFF CACHE BOOL "Disable AVIF (optional)" FORCE)
     set(SDL3IMAGE_XCUR ON CACHE BOOL "Enable X cursor support" FORCE)
     
+    if(ANDROID)
+        set(SDLIMAGE_TIF OFF CACHE BOOL "" FORCE)
+        set(SDLIMAGE_WEBP OFF CACHE BOOL "" FORCE)
+        set(SDLIMAGE_XCUR OFF CACHE BOOL "" FORCE)
+    endif()
     FetchContent_MakeAvailable(SDL3_image)
     
     # Create unified interface library for linking

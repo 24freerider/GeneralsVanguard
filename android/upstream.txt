@@ -1,0 +1,20 @@
+# Historical compatibility pin for the 0.9.93 Android preview.
+# The Android build uses its own source digest if the reviewed delta is different.
+# Review the current release and verify cross-play before updating this record.
+#
+# tree_simid_*     source id of the upstream tag's own tree (checked on every build)
+# release_simid_*  source id the published desktop binaries of that release report.
+#                  A published release can differ from its source snapshot. Check
+#                  the release's SOURCE.md before reusing a tree digest.
+# reviewed_delta   sha256 of the Android port's own edits to the files the source id
+#                  hashes. A different value means a new edit to simulation-hashed code,
+#                  and the build refuses to pin until someone reviews it and runs
+#                  scripts/build/android/simid-pin.py --accept.
+upstream_repo wh1ter0se69/GeneralsX-source
+upstream_tag v0.9.93
+upstream_commit 21ff9929c67e7feeffb3c3ec3b27856699f09a30
+tree_simid_zh AC404C3C
+tree_simid_g 228F24A6
+release_simid_zh 02449845
+release_simid_g FBB69C6B
+reviewed_delta 007444c3da40510c0bf1a86bceb4284d5626f2676a5ff5cc6b8162bdcbf4bd1e

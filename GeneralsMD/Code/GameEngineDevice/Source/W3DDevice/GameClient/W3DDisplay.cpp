@@ -34,6 +34,10 @@
 static void drawFramerateBar();
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#ifdef __ANDROID__
+extern "C" int d3d8gles_UpscaleSceneNow();
+#endif
+
 #include <numeric>
 #include <stdlib.h>
 #ifdef __APPLE__
@@ -797,6 +801,13 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 	extern SDL_Window* TheSDL3Window;
 	if (!TheSDL3Window) return;
 
+#ifdef __ANDROID__
+	// Activity immersive mode controls the Android window. Game resolution
+	// selects the render size, while WSI follows the activity's actual surface.
+	(void)windowed;
+	(void)renderWidth;
+	(void)renderHeight;
+#else
 	if (!windowed) {
 		if (!SDL_SetWindowFullscreen(TheSDL3Window, false)) {
 			fprintf(stderr, "WARNING: SDL_SetWindowFullscreen(false) failed: %s\n", SDL_GetError());
@@ -839,6 +850,7 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 		}
 		SDL3_EnsureNativeFullscreen(TheSDL3Window);
 	}
+#endif
 }
 #endif
 
@@ -970,12 +982,28 @@ static bool filteredResolutionsStale(Bool windowed)
 static void buildFilteredResolutions(Bool windowed)
 {
 	s_filteredResolutions.clear();
-	const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
-	const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
 
 	int nativeW = 0, nativeH = 0;
 	float density = 1.0f;
 	DX8Wrapper::GetNativeDisplaySize(nativeW, nativeH, density);
+
+#ifdef __ANDROID__
+	if (nativeW > 0 && nativeH > 0) {
+		// Keep the panel's aspect ratio at every quality level so options and
+		// input coordinates use the same presentation geometry.
+		for (const Int height : {600, 720, 900, 1080}) {
+			if (height < nativeH) {
+				const Int width = Int((int64_t(nativeW) * height + nativeH / 2) / nativeH);
+				s_filteredResolutions.push_back({width, height, DEFAULT_DISPLAY_BIT_DEPTH});
+			}
+		}
+		s_filteredResolutions.push_back({nativeW, nativeH, DEFAULT_DISPLAY_BIT_DEPTH});
+	} else {
+		s_filteredResolutions.push_back({DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT, DEFAULT_DISPLAY_BIT_DEPTH});
+	}
+#else
+	const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
+	const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
 
 	// nativeH is PIXELS but the mode list is POINTS (Cocoa and UIKit): divide by the density this same call returned so
 	// the taller-than-native drop compares like with like. Gated on __APPLE__: Wayland also reports density 2.0 on scaled
@@ -1106,6 +1134,7 @@ static void buildFilteredResolutions(Bool windowed)
 		}
 		fflush(stderr);
 	}
+#endif
 	s_filteredWindowed = windowed;
 	s_filteredNativeW  = nativeW;
 	s_filteredNativeH  = nativeH;
@@ -3495,6 +3524,9 @@ AGAIN:
 				// draw all views of the world
 				drawViews();
 				gxGfxMark(GXGFX_SCENE);
+#ifdef __ANDROID__
+				d3d8gles_UpscaleSceneNow();
+#endif
 
 				// draw the user interface
 				TheInGameUI->DRAW();
@@ -3814,7 +3846,7 @@ static Bool gxFxLightOn()
 	if (s_on < 0)
 	{
 		s_on = OptionPreferences().getBool("GXFxLight", FALSE) ? 1 : 0;
-		if (const char *e = getenv("GX_FX_LIGHT"))
+		if (const char *e = getenv("GX_FX_LIGHT"); e && *e)
 			s_on = (atoi(e) != 0) ? 1 : 0;
 		fprintf(stderr, "[GXFXLIGHT] %s\n", s_on ? "on (reach x1.3, small pulses revived)" : "off (retail pulses)");
 	}

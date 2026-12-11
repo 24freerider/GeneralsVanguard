@@ -79,6 +79,7 @@ public:
 		FILTER_TYPE_FAST,
 		FILTER_TYPE_BEST,
 		FILTER_TYPE_DEFAULT,
+		FILTER_TYPE_LINEAR, // Linear sampling independent of the scene texture-quality setting.
 		FILTER_TYPE_COUNT
 	};
 

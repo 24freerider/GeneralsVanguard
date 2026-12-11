@@ -1145,6 +1145,9 @@ void WaterRenderObjClass::ReAcquireResources()
 		if (FAILED(hrWater)) m_waterPixelShader = 0;
 		if (FAILED(hrTrapezoid)) m_trapezoidWaterPixelShader = 0;
 	}
+	if (!m_riverWaterPixelShader || !m_trapezoidWaterPixelShader)
+		fprintf(stderr, "[GXWATER] textured fallback: rivers=%d standing=%d\n",
+			m_riverWaterPixelShader == 0, m_trapezoidWaterPixelShader == 0);
 	gxWaterLiveAcquire();	// GeneralsX: live water: its two pixel shaders, the same chipset gate (GXWaterLiveGlue.inl)
 
 	//W3D Invalidate textures after losing the device and since we peek at the textures directly, it won't
@@ -3396,8 +3399,8 @@ void WaterRenderObjClass::drawRiverWater(PolygonTrigger *pTrig)
 	DX8Wrapper::Set_Transform(D3DTS_WORLD,tm);	//position the water surface
 	DX8Wrapper::Set_Index_Buffer(ib_access,0);
 	DX8Wrapper::Set_Vertex_Buffer(vb_access);
-	// GeneralsX: RA3 water on rivers: the smooth surface at the river's own opacity (GXWaterRA3Glue.inl); off = retail.
-	DX8Wrapper::Set_Texture(0,gxWaterRA3RiverSurfaceTexture(m_riverTexture));	//set to blue
+	// The textured surface provides detail on the fixed-function path.
+	DX8Wrapper::Set_Texture(0, m_riverWaterPixelShader ? gxWaterRA3RiverSurfaceTexture(m_riverTexture) : m_riverTexture);
 
 	setupJbaWaterShader();
 
@@ -3435,8 +3438,8 @@ void WaterRenderObjClass::drawRiverWater(PolygonTrigger *pTrig)
 void WaterRenderObjClass::setupFlatWaterShader()
 {
 
-	// GeneralsX: RA3 water's smooth surface instead of the speckled standing-water texture (GXWaterRA3Glue.inl); off = retail.
-	DX8Wrapper::Set_Texture(0,gxWaterRA3SurfaceTexture(m_riverTexture));
+	// The smooth surface relies on the programmable highlights for detail.
+	DX8Wrapper::Set_Texture(0, m_trapezoidWaterPixelShader ? gxWaterRA3SurfaceTexture(m_riverTexture) : m_riverTexture);
 	if (!TheWaterTransparency->m_additiveBlend)
 		DX8Wrapper::Set_Shader(ShaderClass::_PresetAlphaShader);
 	else

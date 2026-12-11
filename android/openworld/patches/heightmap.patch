@@ -1,0 +1,94 @@
+diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/HeightMap.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/HeightMap.cpp
+index 6b61502a..126a1934 100644
+--- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/HeightMap.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/HeightMap.cpp
+@@ -46,12 +46,9 @@
+ //         Includes
+ //-----------------------------------------------------------------------------
+ #include "GameClient/GXGfxProbe.h"	// [GXGFXF]
+-<<<<<<< refs/heads/android-port
+ #include "W3DDevice/GameClient/GxNativeInstall.h"	// R-1a: GxNative::SessionLive
+ #include <optional>
+-=======
+ #include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
+->>>>>>> refs/heads/openworld
+ #include "W3DDevice/GameClient/HeightMap.h"
+ 
+ #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
+@@ -1127,9 +1124,7 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
+ {
+ 	if (blendLightMode() != 3)
+ 		m_extraBlendLight.clear();	// heights moved: relight the extra blend tiles (renderExtraBlendTiles)
+-<<<<<<< refs/heads/android-port
+ 	++TheGxTerrainRenderRev;	// R-1: and rebuild the render caches (HeightMap.h)
+-=======
+ 	static const Bool s_gxTrace = getenv("ZHE_TRACE") != nullptr;		// ZeroHourEarth: where a big partial update goes
+ 	const std::chrono::steady_clock::time_point gxT0 = std::chrono::steady_clock::now();
+ 	struct GxPartialTrace {
+@@ -1144,7 +1139,6 @@ void HeightMapRenderObjClass::doPartialUpdate(const IRegion2D &partialRange, Wor
+ 				std::chrono::duration<double, std::milli>(tBlend - tBlock).count(), std::chrono::duration<double, std::milli>(t3 - tBlend).count());
+ 		}
+ 	} gxTrace = { s_gxTrace, gxT0, gxT0, gxT0, partialRange };
+->>>>>>> refs/heads/openworld
+ 
+ 	// Adjust range into the current drawn map range.
+ 	Int minX = partialRange.lo.x - htMap->getDrawOrgX();
+@@ -2075,7 +2069,7 @@ void HeightMapRenderObjClass::updateCenter(CameraClass *camera, const Vector3 *c
+ 		Real minHt = K_HEIGHT_SAMPLE_CEILING;
+ 
+ 		Real intersectionZ;
+-		
++
+ 		for (j=0; j<m_y; j+=4) {
+ 			for (i=0; i<m_x; i+=4) {
+ 				Real cur = m_map->getDisplayHeight(i,j);
+@@ -2687,7 +2681,7 @@ Int HeightMapRenderObjClass::buildExtraBlendTiles(VertexFormatXYZNDUV2 *vb, Unsi
+ 	indexCount = 0;
+ 	Int xExtent = m_map->getXExtent();
+ 	Int border = m_map->getBorderSizeInline();
+-	const UnsignedByte* data = m_map->getDataPtr();
++	const HeightSample* data = m_map->getDataPtr();
+ 
+ 	//Loop over visible terrain and extract all the tiles that need extra blend
+ 	Int drawEdgeY=m_map->getDrawOrgY()+m_map->getDrawHeight()-1;
+@@ -2855,7 +2849,6 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
+ 		m_extraBlendLight.resize(m_numExtraBlendTiles, ExtraBlendLight{-1, {0, 0, 0, 0}});
+ 	}
+ 
+-<<<<<<< refs/heads/android-port
+ 	++s_blendCalls;
+ 	const Int cacheMode = m_blendBroken ? 0 : blendCacheMode();
+ 	std::optional<DynamicVBAccessClass> dynVB;	// today's path (GX_BLENDCACHE=0): this frame's dynamic buffers, alive until the draws
+@@ -2881,32 +2874,6 @@ void HeightMapRenderObjClass::renderExtraBlendTiles()
+ 		key.rev = fault == 1 ? 0 : TheGxTerrainRenderRev;
+ 		const Bool held = m_blendValid && memcmp(&key, &m_blendKey, sizeof(key)) == 0;
+ 		if (held && m_blendHitsSince < BLEND_REFRESH)
+-=======
+-	DynamicVBAccessClass vb_access(BUFFER_TYPE_DYNAMIC_DX8,DX8_FVF_XYZNDUV2,maxBlendTiles*4);
+-	DynamicIBAccessClass ib_access(BUFFER_TYPE_DYNAMIC_DX8,maxBlendTiles*6);
+-	{
+-
+-		DynamicVBAccessClass::WriteLockClass lock(&vb_access);
+-		VertexFormatXYZNDUV2* vb= lock.Get_Formatted_Vertex_Array();
+-		DynamicIBAccessClass::WriteLockClass lockib(&ib_access);
+-		UnsignedShort *ib=lockib.Get_Index_Array();
+-
+-		if (!vb || !ib) return;
+-
+-		const HeightSample* data = m_map->getDataPtr();
+-
+-		//Loop over visible terrain and extract all the tiles that need extra blend
+-		Int drawEdgeY=m_map->getDrawOrgY()+m_map->getDrawHeight()-1;
+-		Int drawEdgeX=m_map->getDrawOrgX()+m_map->getDrawWidth()-1;
+-		if (drawEdgeX > (m_map->getXExtent()-1))
+-			drawEdgeX = m_map->getXExtent()-1;
+-		if (drawEdgeY > (m_map->getYExtent()-1))
+-			drawEdgeY = m_map->getYExtent()-1;
+-		Int drawStartX=m_map->getDrawOrgX();
+-		Int drawStartY=m_map->getDrawOrgY();
+-
+-		for (Int j=0; j<m_numExtraBlendTiles; j++)
+->>>>>>> refs/heads/openworld
+ 		{
+ 			++s_blendHits;
+ 			++m_blendHitsSince;

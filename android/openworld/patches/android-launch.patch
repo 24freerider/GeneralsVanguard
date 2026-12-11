@@ -1,0 +1,48 @@
+diff --git a/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXWorldStream.cpp b/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXWorldStream.cpp
+index 38ac7d8f..ff42ef08 100644
+--- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXWorldStream.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXWorldStream.cpp
+@@ -1662,6 +1662,14 @@ AsciiString GXWorldStream::getBaseMapPath() const
+ 	} else {
+ 		path.format("Maps\\WorldExploration%d\\WorldExploration%d.map", window, window);
+ 	}
++#ifdef __ANDROID__
++	// The embedded server writes these maps under the Open World profile.
++	if (const char *root = getenv("VANGUARD_OPENWORLD_DIR"); root && *root) {
++		std::string relative(path.str());
++		std::replace(relative.begin(), relative.end(), '\\', '/');
++		path.format("%s/gamedata/%s", root, relative.c_str());
++	}
++#endif
+ 	return path;
+ }
+ 
+diff --git a/GeneralsMD/Code/Main/CMakeLists.txt b/GeneralsMD/Code/Main/CMakeLists.txt
+index 2c429242..56e34af1 100644
+--- a/GeneralsMD/Code/Main/CMakeLists.txt
++++ b/GeneralsMD/Code/Main/CMakeLists.txt
+@@ -9,7 +9,7 @@ endif()
+ if("${CMAKE_SYSTEM}" MATCHES "Windows")
+     set_target_properties(z_generals PROPERTIES OUTPUT_NAME "generalszh${RTS_BUILD_OUTPUT_SUFFIX}")
+ elseif(ANDROID)
+-    set_target_properties(z_generals PROPERTIES OUTPUT_NAME main)
++    set_target_properties(z_generals PROPERTIES OUTPUT_NAME openworld)
+     add_subdirectory(${CMAKE_SOURCE_DIR}/android/renderer/d3d8gles ${CMAKE_BINARY_DIR}/android-d3d8gles)
+     target_sources(z_generals PRIVATE GXAndroidGraphics.cpp)
+     target_link_libraries(z_generals PRIVATE d3d8gles log)
+diff --git a/GeneralsMD/Code/Main/SDL3Main.cpp b/GeneralsMD/Code/Main/SDL3Main.cpp
+index c86bad92..936324b5 100644
+--- a/GeneralsMD/Code/Main/SDL3Main.cpp
++++ b/GeneralsMD/Code/Main/SDL3Main.cpp
+@@ -413,7 +413,10 @@ int main(int argc, char* argv[])
+ 		SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Could not open the imported game data");
+ 		return 1;
+ 	}
+-	const std::string profile = std::string(storage) + "/Profile";
++	const char *openWorld = getenv("VANGUARD_OPENWORLD_DIR");
++	const std::string profile = openWorld && *openWorld
++		? std::string(openWorld) + "/Profile"
++		: std::string(storage) + "/Profile";
+ 	setenv(GX_USERDATA_DIR_ENV, profile.c_str(), 1);
+ 	// Resolve the patch next to the retail data when the player supplies it.
+ 	const std::string overlay = std::string(storage) + "/GameData/GeneralsXPatch";

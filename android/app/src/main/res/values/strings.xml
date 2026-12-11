@@ -1,0 +1,176 @@
+<resources>
+    <string name="app_name">Generals Vanguard</string>
+    <string name="step1">Zero Hour game files</string>
+    <string name="step1_done">Zero Hour game files imported</string>
+    <string name="tagline">Command &amp; Conquer Generals Zero Hour, with Vanguard online play</string>
+    <string name="step1_note">Choose the folder of an installed Zero Hour (the one with INIZH.big), or a ZIP of it.</string>
+    <string name="step2">Vanguard data</string>
+    <string name="step2_done">Vanguard data installed</string>
+    <string name="step2_note">Load a folder with downloaded Vanguard data or import ZIP files directly.</string>
+    <string name="step2_installed">Installed: %1$s</string>
+    <string name="check_failed">Ready. Could not check for Vanguard updates (no connection?).</string>
+    <string name="play">Play</string>
+    <string name="play_now">Play now (skip the menu)</string>
+    <string name="play_offline">Play without Vanguard data (offline only)</string>
+    <string name="import_data">Import game data (ZIP)</string>
+    <string name="import_folder">Import Zero Hour folder</string>
+    <string name="update_data">Import Vanguard ZIP files</string>
+    <string name="manage_data_short">Vanguard data</string>
+    <string name="manage_data_long">Add or update Vanguard data</string>
+    <string name="select_data">Import the Zero Hour folder or ZIP containing INIZH.big to play.</string>
+    <string name="manage_data">Zero Hour is ready. Load the Vanguard data to use Vanguard features.</string>
+    <string name="ready">Ready to play. Vanguard data is up to date.</string>
+    <string name="importing">Importing… this can take a few minutes.</string>
+    <string name="import_failed">Import failed. %1$s</string>
+    <string name="update_done">Added %1$d ZIP file(s).</string>
+    <string name="download_data">Download Vanguard ZIPs</string>
+    <string name="checking">Checking for Vanguard data updates…</string>
+    <string name="pack_folder">Choose Vanguard download folder</string>
+    <string name="pack_folder_location">Download folder: %1$s</string>
+    <string name="pack_folder_missing">Choose a writable folder for your ZIPs.</string>
+    <string name="pack_update_pending">A Vanguard update was interrupted. Load the data from your folder to finish it.</string>
+    <string name="pack_installing">Installing %1$s…</string>
+    <string name="download_installed">Vanguard data is ready. Tap Play.</string>
+    <string name="pack_folder_selected">Download folder selected.</string>
+    <string name="pack_folder_failed">Cannot access this folder. Choose a writable folder in Documents.</string>
+    <string name="packs_need_base">Vanguard data is loaded. Import Zero Hour to play.</string>
+    <string name="pack_choose_zip">Select your Vanguard ZIP files from this folder.</string>
+    <string name="pack_install">Load Vanguard data from folder</string>
+    <string name="pack_verifying">Checking saved ZIP %1$s…</string>
+    <string name="downloading_start">Starting the download…</string>
+    <string name="downloading">Downloading %1$s: %2$d / %3$d MB</string>
+    <string name="download_done">Vanguard ZIPs are in %1$s. Use Load Vanguard data from folder to install.</string>
+    <string name="download_current">You already have the newest Vanguard data.</string>
+    <string name="download_failed">Download failed. %1$s</string>
+    <string name="settings">Settings</string>
+    <string name="settings_note">Applied the next time the game starts. Saving closes a running game.</string>
+    <string name="section_performance">Performance</string>
+    <string name="section_graphics">Graphics</string>
+    <string name="renderer">Renderer</string>
+    <string name="copy_diagnostics">Copy text</string>
+    <string name="send_diagnostics">Share…</string>
+    <string name="diagnostics_copied">Diagnostics copied</string>
+    <string name="graphics_diagnostics">Graphics diagnostics</string>
+    <string name="graphics_diagnostics_note">Change one option at a time and compare the same scene after starting the game again.</string>
+    <string name="diagnostic_window_note">Shows graphics information during play and makes the game log available when you return to the launcher.</string>
+    <string name="diagnostics_water_style">RA3-style water</string>
+    <string name="diagnostics_water_motion">Animated water and foam</string>
+    <string name="diagnostics_soft_shore">Soft water edges</string>
+    <string name="diagnostics_heat_effects">Heat distortion</string>
+    <string name="diagnostics_water_note">Vulkan supports the full water shaders for highlights and foam. OpenGL ES also draws animated shoreline foam.</string>
+    <string name="diagnostics_shadows">Object shadows</string>
+    <string name="diagnostics_fog_filter">Soft fog-of-war edges</string>
+    <string name="diagnostics_text_filter">Smooth text edges</string>
+    <string name="diagnostics_locked_icons">Dim locked command icons</string>
+    <string name="diagnostics_software_textures">Software BC texture decoding (OpenGL ES)</string>
+    <string name="diagnostics_reset_overrides">Reset graphics overrides</string>
+    <string-array name="graphics_override_choices">
+        <item>Game default</item>
+        <item>On</item>
+        <item>Off</item>
+    </string-array>
+    <string name="diagnostic_window">Diagnostic window in game</string>
+    <string name="diagnostics_short">Diagnostics</string>
+    <string name="copy_game_log">Copy last game log</string>
+    <string name="game_log_unavailable">The game log is unavailable.</string>
+    <string-array name="renderer_choices">
+        <item>OpenGL ES (default)</item>
+        <item>OpenGL ES + ANGLE</item>
+        <item>Vulkan (DXVK)</item>
+    </string-array>
+    <string name="section_gameplay">Controls and gameplay</string>
+    <string name="gpu_name">Device GPU: %1$s</string>
+    <string name="pc_graphics_preset">Select PC graphics preset</string>
+    <string name="render_scale">Upscaling for OpenGL ES</string>
+    <string-array name="render_scale_choices">
+        <item>Off · Native resolution</item>
+        <item>Ultra · 77%</item>
+        <item>Quality · 67%</item>
+        <item>Balanced · 59%</item>
+        <item>Performance · 50%</item>
+    </string-array>
+    <string name="dxvk_config">Edit dxvk.conf</string>
+    <string name="dxvk_hud">DXVK performance overlay</string>
+    <string name="dxvk_hud_note">Show the device, frame rate and frame timings in Vulkan.</string>
+    <string name="game_text_size">Game text size · %1$d%%</string>
+    <string name="game_interface_scale">Game interface scale · %1$d%%</string>
+    <string name="alternate_mouse">Alternate mouse controls</string>
+    <string name="alternate_mouse_note">Use the right mouse button to give orders.</string>
+    <string name="double_click_attack_move">Double-click attack move</string>
+    <string name="double_click_attack_move_note">A double-click on the battlefield orders an attack move.</string>
+    <string name="detailed_graphics_logging">Detailed graphics log</string>
+    <string name="detailed_graphics_logging_note">Include graphics pipeline and command icon details in the game log.</string>
+    <string name="fps_limit">Frame-rate limit</string>
+    <string-array name="fps_choices">
+        <item>Game default</item>
+        <item>30 FPS (battery saver)</item>
+        <item>60 FPS</item>
+        <item>90 FPS</item>
+        <item>120 FPS</item>
+        <item>Unlimited</item>
+    </string-array>
+    <string name="detail">Detail level</string>
+    <string-array name="detail_choices">
+        <item>Keep current (in-game Options)</item>
+        <item>Low</item>
+        <item>Medium</item>
+        <item>High</item>
+        <item>Very high</item>
+    </string-array>
+    <string name="look_governor">Look governor</string>
+    <string name="look_governor_note">Lowers effect detail when the frame rate drops, so large battles stay smooth.</string>
+    <string name="ground">Remastered ground</string>
+    <string name="ground_note">Vanguard\'s improved terrain rendering.</string>
+    <string name="fx_light">Effect lighting</string>
+    <string name="fx_light_note">Explosions and muzzle flashes light up the units around them. Costs performance.</string>
+    <string name="fog">Fade fog of war</string>
+    <string name="fog_note">Fade cells as their visibility changes.</string>
+    <string name="money">Show money per minute</string>
+    <string name="money_note">Income rate next to your money.</string>
+    <string name="zoom_step">Zoom step: %1$d%%</string>
+    <string name="save">Save</string>
+    <string name="reset">Reset to defaults</string>
+    <string name="saved">Settings saved.</string>
+    <string name="save_failed">Settings could not be saved. %1$s</string>
+    <string name="share_diagnostics">Share diagnostics (for bug reports)</string>
+    <string name="collecting">Collecting device info and log…</string>
+    <string name="section_advanced">Advanced</string>
+    <string name="debug_menu">Debug menu</string>
+    <string name="debug_menu_note">A floating button in the game that opens the Vanguard debug overlay: stats, player panel, camera tuning. Cheats only where the game allows them (not in online matches).</string>
+    <string name="one_pan">One finger scrolls the map</string>
+    <string name="one_pan_note">Drag one finger to move the camera. Tap = select or command, hold then drag = selection box, pinch with two fingers = zoom, quick two-finger tap = right click. Off: drag draws the selection box, hold = right click, three fingers scroll. S Pen works as a mouse: tip = left click, side button = right click.</string>
+    <string name="open_world">Open World</string>
+    <string name="open_world_note">Use Open World the next time you start the game. New areas download as you explore.</string>
+    <string name="open_world_start_failed">Open World could not start. Turn it off in the launcher to play Zero Hour.</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_ok">OK</string>
+    <string name="browse_data">Browse Data</string>
+    <string name="data_private_note">Browse files in the app’s private storage. Select a file to see its location or save a copy.</string>
+    <string name="data_game_files">Installed Game Data</string>
+    <string name="data_vanguard_files">Installed Vanguard Packs</string>
+    <string name="data_custom_maps">Zero Hour Custom Maps</string>
+    <string name="data_world_custom_maps">Open World Custom Maps</string>
+    <string name="data_world_maps">Open World Generated Maps</string>
+    <string name="data_world_cache">Open World Cache</string>
+    <string name="data_world_cache_note">To use cached terrain, reopen the same place in World Exploration. Generated maps are used by that mode.</string>
+    <string name="data_copy_path">Copy Path</string>
+    <string name="data_path_copied">Path copied.</string>
+    <string name="data_up">Up One Level</string>
+    <string name="data_loading">Reading folder…</string>
+    <string name="data_unreadable">Could not read the file or folder.</string>
+    <string name="data_empty">This folder has no files yet.</string>
+    <string name="data_previous">Previous Page</string>
+    <string name="data_next">Next Page</string>
+    <string name="data_save_copy">Save a Copy</string>
+    <string name="data_exporting">Saving a copy…</string>
+    <string name="data_exported">Copy saved.</string>
+    <string name="data_import_map_files">Import Map or ZIP</string>
+    <string name="data_import_map_folder">Import Map Folder</string>
+    <string name="data_map_note">After import, open Skirmish and select Custom Maps. Import a ZIP or folder to keep map settings and previews.</string>
+    <string name="data_map_importing">Importing maps…</string>
+    <string name="data_operation_failed">The operation failed. %1$s</string>
+    <plurals name="data_maps_imported">
+        <item quantity="one">Imported %d map.</item>
+        <item quantity="other">Imported %d maps.</item>
+    </plurals>
+</resources>

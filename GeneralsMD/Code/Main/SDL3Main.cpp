@@ -38,10 +38,10 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
-// On iOS, SDL renames main() to SDL_main and provides its own UIApplicationMain
-// bootstrap; the app lifecycle (suspend/resume, window) is owned by SDL.
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 #include <SDL3/SDL_main.h>
+#endif
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 #include <cerrno>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -73,6 +73,10 @@
 #include "Common/version.h"  // GeneralsX: Version class + TheVersion extern
 #include "GXStderrLog.h"     // desync evidence on disk
 #include "GXCrashLog.h"      // one crash log per crash, in our folder
+#ifdef __ANDROID__
+#include "GXAndroidGraphics.h"
+#endif
+#include "SDL3Device/GameClient/GXTouchPan.h"  // Android one-finger map scroll
 #include "GameClient/SaveLoadFeedback.h"  // TheGXCrashLogWriter
 #include "gitinfo.h"
 #include "GameClient/GXEnvAllowList.h"  // GeneralsX: shipped builds ignore every GX_* not on the list
@@ -89,7 +93,7 @@
 
 // Crash backtrace handlers for Linux and macOS as well as iOS, installed once the user-data folder is known.
 // A bare Linux kernel fault record is error-prone to symbolise by hand: the binary is PIE, so add the segment vaddr.
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__ANDROID__)
 #define GX_HAVE_CRASH_BACKTRACE 1
 #endif
 
@@ -182,12 +186,16 @@ static void installCrashHandlers()
 	std::set_terminate(crashTerminateHandler);
 }
 
+#endif // GX_HAVE_CRASH_BACKTRACE
+
 // "GeneralsXZH <commit> <platform> <arch>": the header line of every crash log (GXCrashLog.h).
 static const char *crashBuildLine()
 {
 	static char line[160];
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 	const char *platform = "ios";
+#elif defined(__ANDROID__)
+	const char *platform = "android";
 #elif defined(__APPLE__)
 	const char *platform = "macos";
 #else
@@ -203,7 +211,6 @@ static const char *crashBuildLine()
 	snprintf(line, sizeof(line), "GeneralsXZH %s%s %s %s", GitShortSHA1, GitUncommittedChanges ? "~" : "", platform, arch);
 	return line;
 }
-#endif // GX_HAVE_CRASH_BACKTRACE
 
 static CriticalSection critSec1;
 static CriticalSection critSec2;
@@ -240,6 +247,7 @@ const Char *g_strFile = "data/Generals.str";     ///< STR file path
 // Extern declarations (from GameMain.cpp)
 extern Int GameMain();
 
+#ifndef __ANDROID__
 /**
  * FilterSoftwareVulkanICDs
  *
@@ -342,6 +350,8 @@ static void FilterPipeWireOpenAL()
 	#endif
 }
 
+#endif // Desktop driver workarounds
+
 /**
  * CreateGameEngine
  *
@@ -396,6 +406,21 @@ int main(int argc, char* argv[])
 	int exitcode = 1;
 	// GeneralsX: a shipped build reads only the GX_* variables on its allow-list: first, before anything reads one
 	gxScrubEnvironment();
+
+#ifdef __ANDROID__
+	const char *storage = SDL_GetAndroidInternalStoragePath();
+	if (storage == nullptr || chdir((std::string(storage) + "/GameData").c_str()) != 0) {
+		SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Could not open the imported game data");
+		return 1;
+	}
+	const std::string profile = std::string(storage) + "/Profile";
+	setenv(GX_USERDATA_DIR_ENV, profile.c_str(), 1);
+	// Resolve the patch next to the retail data when the player supplies it.
+	const std::string overlay = std::string(storage) + "/GameData/GeneralsXPatch";
+	setenv("GENERALSX_PATCH_PATH", overlay.c_str(), 1);
+	// Android allows one Vulkan surface per native window. Defer creation until after device probes.
+	setenv("DXVK_CONFIG", "d3d9.deferSurfaceCreation = True", 0);
+#endif
 
 	// TheSuperHackers @build felipebraz 13/02/2026
 	// Store command line arguments in globals for CommandLine.cpp parser
@@ -710,8 +735,10 @@ int main(int argc, char* argv[])
 		// reaches only the OS's own report, exactly as before.
 		if (TheGlobalData != nullptr)
 			GXCrashLog_Install(TheGlobalData->getPath_UserData().str(), crashBuildLine());
+#ifdef GX_HAVE_CRASH_BACKTRACE
 		s_crashLogFd = GXStderrLog_GetFd();  // -1 on Linux, which mirrors nothing
 		installCrashHandlers();
+#endif
 #endif
 		// The save gate writes a crash log for a load it stopped
 		// because it would have crashed (SaveLoadFeedback.cpp); Core code reaches the writer through this.
@@ -730,11 +757,32 @@ int main(int argc, char* argv[])
 		// This prevents LLVM SIGSEGV crash during Vulkan driver enumeration
 		// Must be done here, not in SDL3GameEngine::init() which is too late
 		fprintf(stderr, "INFO: Initializing SDL3 video subsystem...\n");
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+		bool useVulkan = true;
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 		// All mouse events are synthesized by the gesture translator in
 		// SDL3GameEngine.cpp; SDL's automatic touch->mouse synthesis would
 		// double-deliver finger 1 and fight the two-finger pan logic.
 		SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
+#ifdef __ANDROID__
+		useVulkan = GXAndroidUsesVulkan();
+		const char *androidRenderer = getenv("VANGUARD_ANDROID_RENDERER");
+		if (androidRenderer && strcmp(androidRenderer, "gles_angle") == 0) {
+			SDL_SetHint(SDL_HINT_EGL_LIBRARY, "libEGL_angle.so");
+			SDL_SetHint(SDL_HINT_OPENGL_LIBRARY, "libGLESv2_angle.so");
+			setenv("ANGLE_FEATURE_OVERRIDES_DISABLED", "enablePreRotateSurfaces", 0);
+		}
+		if (!useVulkan)
+			SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+		SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+		SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+		// A stylus (S Pen) is a mouse: tip = left button, barrel button = right button, hovering moves the cursor.
+		// SDL would also send it as a finger, which the gesture translator would turn into a second click.
+		SDL_SetHint(SDL_HINT_PEN_MOUSE_EVENTS, "1");
+		SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
+		// A resizable SDL window otherwise lets Android rotate the game into portrait,
+		// overriding the activity's sensorLandscape.
+		SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
 		// Do not minimise on focus loss: the "auto" default minimises exclusive fullscreen on Cocoa, so alt-tab dropped the
 		// window out of fullscreen, rebuilt the backbuffer at the wrong size and left the cursor grabbed to the small window.
@@ -744,15 +792,21 @@ int main(int argc, char* argv[])
 			fprintf(stderr, "FATAL: Failed to initialize SDL3: %s\n", SDL_GetError());
 			return 1;
 		}
+#ifdef __ANDROID__
+		// One finger on the map scrolls it (Options.ini GXTouchOneFingerPan): a filter in front of the touch translator.
+		GXTouchPanInstall();
+#endif
 
 		// Set DXVK WSI driver before loading Vulkan
 		setenv("DXVK_WSI_DRIVER", "SDL3", 1);
 
+#ifndef __ANDROID__
 		// GeneralsX: Exclude LLVMpipe Vulkan ICD before loading Vulkan.
 		// libvulkan_lvp.so crashes during static initialization with LLVM 20.x when the Vulkan
 		// loader enumerates all ICDs. Restrict to hardware ICDs first.
 		FilterSoftwareVulkanICDs();
 		FilterPipeWireOpenAL();
+#endif
 
 #ifdef GX_RENDER_NATIVE
 		// native-device session: name the Vulkan loader before SDL
@@ -765,11 +819,29 @@ int main(int argc, char* argv[])
 #endif
 
 		// Load Vulkan library for DXVK DirectX8→Vulkan translation
-		fprintf(stderr, "INFO: Loading Vulkan library...\n");
-		if (!SDL_Vulkan_LoadLibrary(nullptr)) {
+		if (useVulkan)
+			fprintf(stderr, "INFO: Loading Vulkan library...\n");
+		if (useVulkan && !SDL_Vulkan_LoadLibrary(nullptr)) {
+#ifdef __ANDROID__
+			const std::string error = SDL_GetError();
+			SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Vulkan initialization failed: %s", error.c_str());
+			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Generals Vanguard requires Vulkan",
+			                         error.c_str(), nullptr);
+			SDL_Quit();
+			return 1;
+#else
 			fprintf(stderr, "WARNING: Failed to load Vulkan: %s\n", SDL_GetError());
 			fprintf(stderr, "WARNING: Continuing without Vulkan (may use software rendering)\n");
+#endif
 		}
+#ifdef __ANDROID__
+		if (!useVulkan && !GXAndroidConfigureGles()) {
+			SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "OpenGL ES setup failed: %s", SDL_GetError());
+			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Generals Vanguard", SDL_GetError(), nullptr);
+			SDL_Quit();
+			return 1;
+		}
+#endif
 #if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 		// Which MoltenVK SDL got (see the SDL_HINT_VULKAN_LIBRARY note
 		// above): the image its vkGetInstanceProcAddr lives in - Frameworks/MoltenVK.framework/MoltenVK when
@@ -784,12 +856,19 @@ int main(int argc, char* argv[])
 #endif
 
 		// Create SDL3 window with Vulkan support
-		fprintf(stderr, "INFO: Creating SDL3 Vulkan window...\n");
-		Uint32 windowFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
+		const char *backendName = useVulkan ? "Vulkan" : "OpenGL ES";
+		fprintf(stderr, "INFO: Creating SDL3 %s window...\n", backendName);
+		Uint32 windowFlags = (useVulkan ? SDL_WINDOW_VULKAN : SDL_WINDOW_OPENGL) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
 #if defined(__APPLE__)
 		// Request a native-resolution Metal drawable. Without it the swapchain is built at point size and the
 		// compositor upscales the window (blurry, oversized UI, tiny cursor). Needed on Retina Macs too; no-op at 1.0.
 		windowFlags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
+#ifdef __ANDROID__
+		// GameActivity owns immersive mode. SDL's Android fullscreen request
+		// synchronously waits for a Java surface resize during window creation.
+		windowFlags &= ~SDL_WINDOW_HIDDEN;
+		SDL_Log("Vanguard is creating the Android %s window", backendName);
 #endif
 		TheSDL3Window = SDL_CreateWindow(
 			"Command & Conquer Generals: Zero Hour",
@@ -799,6 +878,11 @@ int main(int argc, char* argv[])
 
 		if (!TheSDL3Window) {
 			fprintf(stderr, "FATAL: Failed to create SDL3 window: %s\n", SDL_GetError());
+#ifdef __ANDROID__
+			SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "Android window creation failed: %s", SDL_GetError());
+			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Generals Vanguard",
+			                         SDL_GetError(), nullptr);
+#endif
 			SDL_Quit();
 			return 1;
 		}
@@ -900,6 +984,9 @@ int main(int argc, char* argv[])
 		}
 
 		// Call cross-platform game entry point
+#ifdef __ANDROID__
+		SDL_Log("Vanguard is entering GameMain");
+#endif
 		exitcode = GameMain();
 
 		fprintf(stderr, "INFO: GameMain() returned with code %d\n", exitcode);
@@ -921,6 +1008,9 @@ int main(int argc, char* argv[])
 #endif
 
 	// Cleanup SDL3 resources
+#ifdef __ANDROID__
+	GXAndroidShutdownGraphics();
+#endif
 	if (TheSDL3Window) {
 		SDL_DestroyWindow(TheSDL3Window);
 		TheSDL3Window = nullptr;

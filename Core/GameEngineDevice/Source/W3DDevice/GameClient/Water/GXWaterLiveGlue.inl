@@ -495,6 +495,8 @@ static void gxWaterLiveAcquire()
 		gxWaterLiveRelease();
 		return;
 	}
+	// A procedural texture has no retained contents across a device reset.
+	gxWaterLiveFillFoamTable();
 	if (W3DShaderManager::getChipset() < DC_GENERIC_PIXEL_SHADER_1_1)
 		return;
 	IDirect3DDevice8 *dev = DX8Wrapper::_Get_D3D_Device8();
@@ -510,8 +512,7 @@ static void gxWaterLiveAcquire()
 	if (!hadBoth)
 		fprintf(stderr, "[GXWATER] live pixel shaders: glare handle=0x%x, foam handle=0x%x\n", (unsigned)s_gxGlareShader,
 			(unsigned)s_gxFoamShader);
-	// A procedural texture keeps no contents of its own across a device reset: write the table again.
-	gxWaterLiveFillFoamTable();
+
 }
 
 static void gxWaterLiveRelease()
@@ -754,10 +755,15 @@ static Int gxWaterLiveFoamTriangle(VertexFormatXYZNDUV2 *vb, const GxFoamCell &c
 
 static void gxWaterLiveDrawFoam(Bool riversReplaced, TextureClass *noise, TextureClass *bubbles, TextureClass *white)
 {
-	if (!s_gxFoamMapLoaded || !gxWaterLivePart(kGxWaterLiveFoam) || s_gxFoamShader == 0 || s_gxFoamTable == nullptr)
+	const bool programmable = s_gxFoamShader != 0;
+#if !defined(__ANDROID__)
+	if (!programmable)
 		return;
-	if (TheTerrainRenderObject == nullptr || TheTerrainRenderObject->getMap() == nullptr || noise == nullptr || bubbles == nullptr
-		|| white == nullptr)
+#endif
+	if (!s_gxFoamMapLoaded || !gxWaterLivePart(kGxWaterLiveFoam) || s_gxFoamTable == nullptr)
+		return;
+	if (TheTerrainRenderObject == nullptr || TheTerrainRenderObject->getMap() == nullptr ||
+		(programmable && (noise == nullptr || bubbles == nullptr || white == nullptr)))
 		return;
 	if (s_gxFoamStale || gxWaterLiveWaterMoved())
 		gxWaterLiveBuildFoamCells(s_gxFoamStale ? "ground" : "water level");
@@ -784,49 +790,76 @@ static void gxWaterLiveDrawFoam(Bool riversReplaced, TextureClass *noise, Textur
 
 	DX8Wrapper::Set_Transform(D3DTS_WORLD, Matrix3D(true));
 	DX8Wrapper::Set_Texture(0, s_gxFoamTable);
-	DX8Wrapper::Set_Texture(1, noise);
+	DX8Wrapper::Set_Texture(1, programmable ? noise : nullptr);
 	DX8Wrapper::Set_Shader(ShaderClass::_PresetAlphaShader);
 	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
 	DX8Wrapper::Set_Material(vmat);
 	REF_PTR_RELEASE(vmat);
 	DX8Wrapper::Apply_Render_State_Changes();
 
-	// The shroud on stage 3, as setupFlatWaterShader does for the water itself.
 	W3DShroud *shroud = TheTerrainRenderObject->getShroud();
-	if (shroud)
+	if (programmable)
 	{
-		W3DShaderManager::setTexture(0, shroud->getShroudTexture());
-		W3DShaderManager::setShader(W3DShaderManager::ST_SHROUD_TEXTURE, 3);
-		GxRawRS(DX8Wrapper::_Get_D3D_Device8(), D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		if (shroud)
+		{
+			W3DShaderManager::setTexture(0, shroud->getShroudTexture());
+			W3DShaderManager::setShader(W3DShaderManager::ST_SHROUD_TEXTURE, 3);
+			GxRawRS(DX8Wrapper::_Get_D3D_Device8(), D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+		}
+		else
+		{
+			if (!white->Is_Initialized())
+				white->Init();
+			DX8Wrapper::_Get_D3D_Device8()->SetTexture(3, white->Peek_D3D_Texture());
+		}
+		if (!bubbles->Is_Initialized())
+			bubbles->Init();
+		DX8Wrapper::_Get_D3D_Device8()->SetTexture(2, bubbles->Peek_D3D_Texture());
+		// The specks read the same carried coordinates as the noise (u2/v2), untransformed, so they travel with the surge too.
+		DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_TEXCOORDINDEX, 1);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, 0);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_TEXCOORDINDEX, 1);
+		for (DWORD s = 0; s < 4; ++s)
+		{
+			GxRawTSS(DX8Wrapper::_Get_D3D_Device8(), s, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+			GxRawTSS(DX8Wrapper::_Get_D3D_Device8(), s, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+		}
 	}
 	else
 	{
-		if (!white->Is_Initialized())
-			white->Init();
-		DX8Wrapper::_Get_D3D_Device8()->SetTexture(3, white->Peek_D3D_Texture());
-	}
-	if (!bubbles->Is_Initialized())
-		bubbles->Init();
-	DX8Wrapper::_Get_D3D_Device8()->SetTexture(2, bubbles->Peek_D3D_Texture());
-	// The specks read the same carried coordinates as the noise (u2/v2), untransformed, so they travel with the surge too.
-	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_TEXCOORDINDEX, 1);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ADDRESSU, D3DTADDRESS_WRAP);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ADDRESSV, D3DTADDRESS_WRAP);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, 0);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_TEXCOORDINDEX, 1);
-	for (DWORD s = 0; s < 4; ++s)
-	{
-		GxRawTSS(DX8Wrapper::_Get_D3D_Device8(), s, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
-		GxRawTSS(DX8Wrapper::_Get_D3D_Device8(), s, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, 0);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+		if (shroud)
+		{
+			W3DShaderManager::setTexture(0, shroud->getShroudTexture());
+			W3DShaderManager::setShader(W3DShaderManager::ST_SHROUD_TEXTURE, 1);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLORARG2, D3DTA_CURRENT);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAARG2, D3DTA_CURRENT);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG2);
+		}
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
 	}
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZBIAS, 4);	// the beach half lies on the ground it was measured from
 	DWORD cull;
 	DX8Wrapper::_Get_D3D_Device8()->GetRenderState(D3DRS_CULLMODE, &cull);
 	GxRawRS(DX8Wrapper::_Get_D3D_Device8(), D3DRS_CULLMODE, D3DCULL_NONE);
-	DX8Wrapper::_Get_D3D_Device8()->SetPixelShaderConstant(1, D3DXVECTOR4(0.45f, 0.45f, 0.45f, 0.0f), 1);	// breakup scale
-	DX8Wrapper::_Get_D3D_Device8()->SetPixelShaderConstant(2, D3DXVECTOR4(0.55f, 0.55f, 0.55f, 1.0f), 1);	// breakup floor
-	DX8Wrapper::_Get_D3D_Device8()->SetPixelShader(s_gxFoamShader);
+	if (programmable)
+	{
+		DX8Wrapper::_Get_D3D_Device8()->SetPixelShaderConstant(1, D3DXVECTOR4(0.45f, 0.45f, 0.45f, 0.0f), 1);	// breakup scale
+		DX8Wrapper::_Get_D3D_Device8()->SetPixelShaderConstant(2, D3DXVECTOR4(0.55f, 0.55f, 0.55f, 1.0f), 1);	// breakup floor
+		DX8Wrapper::_Get_D3D_Device8()->SetPixelShader(s_gxFoamShader);
+	}
 
 	size_t next = 0;
 	const size_t total = gxFoamCells().size();
@@ -884,21 +917,27 @@ static void gxWaterLiveDrawFoam(Bool riversReplaced, TextureClass *noise, Textur
 		next = end;
 	}
 
-	DX8Wrapper::_Get_D3D_Device8()->SetPixelShader(0);
-	// Stage 2 back to camera-space generation, as the water's own passes leave it (setupFlatWaterShader, the glints).
-	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZBIAS, 0);
-	GxRawRS(DX8Wrapper::_Get_D3D_Device8(), D3DRS_CULLMODE, cull);
-	DX8Wrapper::_Get_D3D_Device8()->SetTexture(2, nullptr);
 	if (shroud)
-	{	// as drawTrapezoidWater restores after its own shroud stage
+	{
 		W3DShaderManager::resetShader(W3DShaderManager::ST_SHROUD_TEXTURE);
-		DX8Wrapper::_Get_D3D_Device8()->SetTexture(3, nullptr);
 		GxRawRS(DX8Wrapper::_Get_D3D_Device8(), D3DRS_ZFUNC, D3DCMP_EQUAL);
 	}
-	else
+	if (programmable)
+	{
+		DX8Wrapper::_Get_D3D_Device8()->SetPixelShader(0);
+		// Restore camera-space generation used by the programmable water passes.
+		DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
+		DX8Wrapper::_Get_D3D_Device8()->SetTexture(2, nullptr);
 		DX8Wrapper::_Get_D3D_Device8()->SetTexture(3, nullptr);
+	}
+	else
+	{
+		DX8Wrapper::Set_Texture(1, nullptr);
+		ShaderClass::Invalidate();
+	}
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZBIAS, 0);
+	GxRawRS(DX8Wrapper::_Get_D3D_Device8(), D3DRS_CULLMODE, cull);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------

@@ -1,0 +1,274 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index b398f1f..85d7fe4 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -4553,7 +4553,8 @@ namespace dxvk {
+     enabled.core.features.pipelineStatisticsQuery = supported.core.features.pipelineStatisticsQuery;
+     enabled.core.features.sampleRateShading = VK_TRUE;
+     enabled.core.features.samplerAnisotropy = supported.core.features.samplerAnisotropy;
+-    enabled.core.features.shaderClipDistance = VK_TRUE;
++    enabled.core.features.shaderClipDistance = supported.core.features.shaderClipDistance
++        && !adapter->hasMaliG57ShaderQuirk();
+     enabled.core.features.shaderCullDistance = VK_TRUE;
+ 
+     // Ensure we support real BC formats and unofficial vendor ones.
+diff --git a/src/d3d9/d3d9_fixed_function.cpp b/src/d3d9/d3d9_fixed_function.cpp
+index e5007ca..1f9d6ca 100644
+--- a/src/d3d9/d3d9_fixed_function.cpp
++++ b/src/d3d9/d3d9_fixed_function.cpp
+@@ -325,13 +325,10 @@ namespace dxvk {
+     spvModule.opBranchConditional(atestDiscard, atestDiscardLabel, atestKeepLabel);
+ 
+     spvModule.opLabel(atestDiscardLabel);
+-    // @port Android/Mali: this DXVK is an Android-only build. Mali-G57's shader compiler
+-    // (cmpbe_v2_compile_multiple_shaders) SIGSEGVs when OpDemoteToHelperInvocation coexists
+-    // with 2+ implicit-LOD texture samples in one fragment shader. OpKill is the classic
+-    // D3D9 alpha-test discard: it terminates the invocation, so there is no helper-invocation
+-    // / post-discard derivative analysis for the driver to choke on. (Unconditional because a
+-    // __ANDROID__ #if in this translation unit was not taking effect.)
+-    spvModule.opKill();
++    if (ctx.useDemote)
++      spvModule.opDemoteToHelperInvocation();
++    else
++      spvModule.opKill();
+ 
+     // end if (do_discard)
+     spvModule.opLabel(atestKeepLabel);
+@@ -810,6 +807,8 @@ namespace dxvk {
+     uint32_t              m_mainFuncLabel   = 0u;
+ 
+     D3D9FixedFunctionOptions m_options;
++    bool                  m_clipDistance;
++    bool                  m_useDemote;
+ 
+     D3D9ShaderSpecConstantManager m_spec;
+   };
+@@ -823,7 +822,9 @@ namespace dxvk {
+   , m_module      ( spvVersion(1, 3) )
+   , m_programType ( DxsoProgramTypes::VertexShader )
+   , m_vsKey       ( Key )
+-  , m_options     ( Options ) { }
++  , m_options     ( Options )
++  , m_clipDistance( Device->features().core.features.shaderClipDistance )
++  , m_useDemote   ( !Device->adapter()->hasMaliG57ShaderQuirk() ) { }
+ 
+ 
+   D3D9FFShaderCompiler::D3D9FFShaderCompiler(
+@@ -835,7 +836,9 @@ namespace dxvk {
+   , m_module      ( spvVersion(1, 3) )
+   , m_programType ( DxsoProgramTypes::PixelShader )
+   , m_fsKey       ( Key )
+-  , m_options     ( Options ) { }
++  , m_options     ( Options )
++  , m_clipDistance( Device->features().core.features.shaderClipDistance )
++  , m_useDemote   ( !Device->adapter()->hasMaliG57ShaderQuirk() ) { }
+ 
+ 
+   Rc<DxvkShader> D3D9FFShaderCompiler::compile() {
+@@ -1407,11 +1410,9 @@ namespace dxvk {
+     uint32_t pointSize = m_module.opFClamp(m_floatType, pointInfo.defaultValue, pointInfo.min, pointInfo.max);
+     m_module.opStore(m_vs.out.POINTSIZE, pointSize);
+ 
+-#if !defined(__ANDROID__)
+-    // @port Android/Mali: clip planes (gl_ClipDistance) crash Mali's shader compiler — skip.
+-    if (m_vsKey.Data.Contents.VertexClipping)
++    if (m_clipDistance
++     && m_vsKey.Data.Contents.VertexClipping)
+       emitVsClipping(vtx);
+-#endif
+   }
+ 
+ 
+@@ -1658,15 +1659,8 @@ namespace dxvk {
+     m_specUbo = SetupSpecUBO(m_module, m_bindings);
+ 
+     // VS Caps
+-#if !defined(__ANDROID__)
+-    // @port Android/Mali: Mali-G57's shader compiler (cmpbe_v2_compile_multiple_shaders)
+-    // SIGSEGVs compiling any vertex shader that outputs gl_ClipDistance (D3D9 user clip
+-    // planes). Bisected with spirv-reduce: removing the clip-distance writes eliminates the
+-    // crash. Disable clip planes on Android — they only drive water reflection/refraction
+-    // clipping; the cost is minor (reflections not clipped at the water plane) versus a hard
+-    // crash on every base-game model that uses this fixed-function VS.
+-    m_module.enableCapability(spv::CapabilityClipDistance);
+-#endif
++    if (m_clipDistance)
++      m_module.enableCapability(spv::CapabilityClipDistance);
+ 
+     emitLightTypeDecl();
+     emitBaseBufferDecl();
+@@ -2215,9 +2209,10 @@ namespace dxvk {
+     m_specUbo = SetupSpecUBO(m_module, m_bindings);
+ 
+     // PS Caps
+-    // @port Android/Mali: the FF alpha-test discard now uses OpKill instead of
+-    // OpDemoteToHelperInvocation (Mali's compiler crashes on demote + implicit-LOD
+-    // sampling), so the demote extension/capability is unused here and is not declared.
++    if (m_useDemote) {
++      m_module.enableExtension("SPV_EXT_demote_to_helper_invocation");
++      m_module.enableCapability(spv::CapabilityDemoteToHelperInvocationEXT);
++    }
+     m_module.enableCapability(spv::CapabilityDerivativeControl);
+ 
+     m_module.setExecutionMode(m_entryPointId,
+@@ -2460,6 +2455,7 @@ namespace dxvk {
+     uint32_t alphaRefMember = m_module.constu32(uint32_t(D3D9RenderStateItem::AlphaRef));
+ 
+     D3D9AlphaTestContext alphaTestContext;
++    alphaTestContext.useDemote = m_useDemote;
+     alphaTestContext.alphaFuncId = m_spec.get(m_module, m_specUbo, SpecAlphaCompareOp);
+     alphaTestContext.alphaPrecisionId = m_spec.get(m_module, m_specUbo, SpecAlphaPrecisionBits);
+     alphaTestContext.alphaRefId = m_module.opLoad(m_uint32Type,
+diff --git a/src/d3d9/d3d9_fixed_function.h b/src/d3d9/d3d9_fixed_function.h
+index 85432ce..4c01662 100644
+--- a/src/d3d9/d3d9_fixed_function.h
++++ b/src/d3d9/d3d9_fixed_function.h
+@@ -42,6 +42,7 @@ namespace dxvk {
+     uint32_t alphaPrecisionId;
+     uint32_t alphaFuncId;
+     uint32_t alphaRefId;
++    bool     useDemote;
+   };
+ 
+   struct D3D9FixedFunctionOptions {
+diff --git a/src/dxso/dxso_compiler.cpp b/src/dxso/dxso_compiler.cpp
+index 00319f4..cfad8be 100644
+--- a/src/dxso/dxso_compiler.cpp
++++ b/src/dxso/dxso_compiler.cpp
+@@ -451,11 +451,8 @@ namespace dxvk {
+ 
+ 
+   void DxsoCompiler::emitVsInit() {
+-#if !defined(__ANDROID__)
+-    // @port Android/Mali: gl_ClipDistance output crashes Mali's shader compiler (see
+-    // d3d9_fixed_function.cpp). Disable D3D9 user clip planes on Android.
+-    m_module.enableCapability(spv::CapabilityClipDistance);
+-#endif
++    if (m_moduleInfo.options.clipDistance)
++      m_module.enableCapability(spv::CapabilityClipDistance);
+ 
+     // Only VS needs this, because PS has
+     // non-indexable specialized output regs
+@@ -498,8 +495,10 @@ namespace dxvk {
+ 
+ 
+   void DxsoCompiler::emitPsInit() {
+-    m_module.enableExtension("SPV_EXT_demote_to_helper_invocation");
+-    m_module.enableCapability(spv::CapabilityDemoteToHelperInvocationEXT);
++    if (m_moduleInfo.options.demoteToHelper) {
++      m_module.enableExtension("SPV_EXT_demote_to_helper_invocation");
++      m_module.enableCapability(spv::CapabilityDemoteToHelperInvocationEXT);
++    }
+     m_module.enableCapability(spv::CapabilityDerivativeControl);
+ 
+     m_module.setExecutionMode(m_entryPointId,
+@@ -3117,12 +3116,10 @@ void DxsoCompiler::emitControlFlowGenericLoop(
+     m_module.opBranchConditional(result, labelIf, labelEnd);
+ 
+     m_module.opLabel(labelIf);
+-    // @port Android/Mali: use OpKill instead of OpDemoteToHelperInvocation for the
+-    // D3D9 TEXKILL discard. Mali-G57's shader compiler (cmpbe_v2_compile_multiple_shaders)
+-    // SIGSEGVs when demote-to-helper coexists with 2+ implicit-LOD texture samples in a
+-    // fragment shader; OpKill terminates the invocation with no post-discard derivative
+-    // analysis. This DXVK is an Android-only build.
+-    m_module.opKill();
++    if (m_moduleInfo.options.demoteToHelper)
++      m_module.opDemoteToHelperInvocation();
++    else
++      m_module.opKill();
+ 
+     m_module.opLabel(labelEnd);
+   }
+@@ -3649,6 +3646,7 @@ void DxsoCompiler::emitControlFlowGenericLoop(
+       uint32_t alphaComponentId = 3;
+ 
+       D3D9AlphaTestContext alphaTestContext;
++      alphaTestContext.useDemote = m_moduleInfo.options.demoteToHelper;
+       alphaTestContext.alphaFuncId = m_spec.get(m_module, m_specUbo, SpecAlphaCompareOp);
+       alphaTestContext.alphaPrecisionId = m_spec.get(m_module, m_specUbo, SpecAlphaPrecisionBits);
+       alphaTestContext.alphaRefId = m_module.opLoad(uintType,
+@@ -3687,10 +3685,8 @@ void DxsoCompiler::emitControlFlowGenericLoop(
+       m_vs.functionId, 0, nullptr);
+     this->emitLinkerOutputSetup();
+ 
+-#if !defined(__ANDROID__)
+-    // @port Android/Mali: skip gl_ClipDistance emission (crashes Mali's shader compiler).
+-    this->emitVsClipping();
+-#endif
++    if (m_moduleInfo.options.clipDistance)
++      this->emitVsClipping();
+ 
+     this->emitFunctionEnd();
+   }
+diff --git a/src/dxso/dxso_options.cpp b/src/dxso/dxso_options.cpp
+index 28400af..7c3b742 100644
+--- a/src/dxso/dxso_options.cpp
++++ b/src/dxso/dxso_options.cpp
+@@ -16,6 +16,8 @@ namespace dxvk {
+ 
+     // Apply shader-related options
+     strictConstantCopies = options.strictConstantCopies;
++    clipDistance = devFeatures.core.features.shaderClipDistance;
++    demoteToHelper = !adapter->hasMaliG57ShaderQuirk();
+ 
+     strictPow            = options.strictPow;
+     d3d9FloatEmulation   = options.d3d9FloatEmulation;
+diff --git a/src/dxso/dxso_options.h b/src/dxso/dxso_options.h
+index 132b99a..04b2abf 100644
+--- a/src/dxso/dxso_options.h
++++ b/src/dxso/dxso_options.h
+@@ -29,6 +29,9 @@ namespace dxvk {
+     /// Fixes flickering/z-fighting in some games.
+     bool invariantPosition;
+ 
++    bool clipDistance = true;
++    bool demoteToHelper = true;
++
+     /// Always use a spec constant to determine sampler type (instead of just in PS 1.x)
+     /// Works around a game bug in Halo CE where it gives cube textures to 2d/volume samplers
+     bool forceSamplerTypeSpecConstants;
+diff --git a/src/dxvk/dxvk_adapter.cpp b/src/dxvk/dxvk_adapter.cpp
+index 186d3d1..19e348c 100644
+--- a/src/dxvk/dxvk_adapter.cpp
++++ b/src/dxvk/dxvk_adapter.cpp
+@@ -777,6 +777,13 @@ namespace dxvk {
+   }
+ 
+ 
++  bool DxvkAdapter::hasMaliG57ShaderQuirk() const {
++    // The Android fork reproduced the shader compiler crash on the proprietary G57 driver.
++    return matchesDriver(VK_DRIVER_ID_ARM_PROPRIETARY)
++        && std::strstr(deviceProperties().deviceName, "Mali-G57") != nullptr;
++  }
++
++
+   bool DxvkAdapter::matchesDriver(
+           VkDriverIdKHR       driver,
+           Version             minVer,
+diff --git a/src/dxvk/dxvk_adapter.h b/src/dxvk/dxvk_adapter.h
+index f545849..3d883d7 100644
+--- a/src/dxvk/dxvk_adapter.h
++++ b/src/dxvk/dxvk_adapter.h
+@@ -248,6 +248,8 @@ namespace dxvk {
+             int64_t             allocated,
+             int64_t             used);
+     
++    bool hasMaliG57ShaderQuirk() const;
++
+     /**
+      * \brief Tests if the driver matches certain criteria
+      *
+diff --git a/src/dxvk/dxvk_graphics.cpp b/src/dxvk/dxvk_graphics.cpp
+index e476729..3a3a8d3 100644
+--- a/src/dxvk/dxvk_graphics.cpp
++++ b/src/dxvk/dxvk_graphics.cpp
+@@ -1450,7 +1450,8 @@ namespace dxvk {
+     // first USA mission). Ask the driver to skip aggressive optimization so it
+     // takes a simpler codegen path. Shaders may run marginally slower but they
+     // compile without crashing the process.
+-    info.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
++    if (m_device->adapter()->hasMaliG57ShaderQuirk())
++      info.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+ #endif
+ 
+     VkPipeline pipeline = VK_NULL_HANDLE;

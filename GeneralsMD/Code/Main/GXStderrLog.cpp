@@ -90,7 +90,7 @@ static bool s_installed = false;
 
 // Linux has neither funopen() (Darwin-only) nor a reason to want one: its
 // stderr is already captured to a file by every harness that runs it.
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(_WIN32) || defined(__APPLE__) || defined(__ANDROID__)
 #define GX_STDERR_SINK_SUPPORTED 1
 #else
 #define GX_STDERR_SINK_SUPPORTED 0
@@ -876,6 +876,102 @@ void GXStderrLog_Settle(void)
 		nanosleep(&ms, NULL);
 	}
 }
+
+int GXStderrLog_GetFd(void)
+{
+	return s_logFd;
+}
+
+#elif defined(__ANDROID__)
+
+// Android: fd 2 of an app goes nowhere. A pipe takes its place and a reader thread feeds every whole line to the
+// capped log file (GXStderrLog_Consume) and to logcat (tag GX), so a player can send it with a bug report.
+#include <android/log.h>
+#include <errno.h>
+#include <pthread.h>
+
+static int s_pipeRead = -1;
+
+static void gxLogcat(const char *buf, int len)
+{
+	char line[1024];
+	int i = 0;
+	while (i < len)
+	{
+		const char *nl = (const char *)memchr(buf + i, '\n', (size_t)(len - i));
+		int seg = nl != NULL ? (int)(nl - (buf + i)) : (len - i);
+		const int n = seg < (int)sizeof(line) - 1 ? seg : (int)sizeof(line) - 1;
+		memcpy(line, buf + i, (size_t)n);
+		line[n] = '\0';
+		if (n > 0)
+			__android_log_write(ANDROID_LOG_INFO, "GX", line);
+		i += seg + (nl != NULL ? 1 : 0);
+	}
+}
+
+static void *gxAndroidPump(void *)
+{
+	// Whole lines only, as on Windows: the classifier judges a line by its prefix.
+	static char buf[16384];
+	int carry = 0;
+	for (;;)
+	{
+		const ssize_t got = read(s_pipeRead, buf + carry, sizeof(buf) - (size_t)carry);
+		if (got < 0 && errno == EINTR)
+			continue;
+		if (got <= 0)
+			break;
+		const int total = carry + (int)got;
+		int end = total;
+		while (end > 0 && buf[end - 1] != '\n')
+			--end;
+		if (end == 0 && total == (int)sizeof(buf))
+			end = total;  // one line longer than the buffer: pass it on in pieces
+		if (end > 0)
+		{
+			GXStderrLog_Consume(buf, end);
+			gxLogcat(buf, end);
+			memmove(buf, buf + end, (size_t)(total - end));
+		}
+		carry = total - end;
+	}
+	return NULL;
+}
+
+static bool gxHookStderr(void)
+{
+	int p[2];
+	if (pipe(p) != 0)
+		return false;
+	fflush(stderr);
+	const int saved = dup(STDERR_FILENO);
+	if (saved < 0 || dup2(p[1], STDERR_FILENO) < 0)
+	{
+		if (saved >= 0)
+			close(saved);
+		close(p[0]);
+		close(p[1]);
+		return false;
+	}
+	close(p[1]);
+	s_pipeRead = p[0];
+	pthread_t th;
+	if (pthread_create(&th, NULL, gxAndroidPump, NULL) != 0)
+	{
+		// No reader: a full pipe would block every printer. Put fd 2 back.
+		dup2(saved, STDERR_FILENO);
+		close(saved);
+		close(s_pipeRead);
+		s_pipeRead = -1;
+		return false;
+	}
+	close(saved);
+	pthread_detach(th);
+	setvbuf(stderr, NULL, _IOLBF, 0);  // line-buffered so a crash still flushes recent lines
+	return true;
+}
+
+void GXStderrLog_Settle(void) {}
 
 int GXStderrLog_GetFd(void)
 {

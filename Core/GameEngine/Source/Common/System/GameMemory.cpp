@@ -3381,7 +3381,7 @@ void MemoryPoolFactory::debugMemoryReport(Int flags, Int startCheckpoint, Int en
 // GLOBAL FUNCTIONS
 //-----------------------------------------------------------------------------
 
-#ifdef DEBUG_CRASHING
+#if defined(DEBUG_CRASHING) && !defined(__ANDROID__)
 static int theLinkTester = 0;
 void verifyLinkTester()
 {
@@ -3439,6 +3439,52 @@ void STLSpecialAlloc::deallocate(void* __p, size_t)
 	DEBUG_ASSERTCRASH(TheDynamicMemoryAllocator != nullptr, ("must init memory manager before calling global operator new"));
 	TheDynamicMemoryAllocator->freeBytes(__p);
 }
+
+#ifdef __ANDROID__
+#include <cstdlib>
+#include <new>
+
+// Android loads the game beside an already loaded libc++. Its STL can release
+// allocations made by the game, so global new must return Bionic heap storage.
+// Keep the original zero initialization and the explicit engine pools.
+static void *newZeroedStorage(size_t size)
+{
+	if (void *storage = std::calloc(1, size != 0 ? size : 1))
+		return storage;
+	throw std::bad_alloc();
+}
+
+void *operator new(size_t size)
+{
+	return newZeroedStorage(size);
+}
+
+void *operator new[](size_t size)
+{
+	return newZeroedStorage(size);
+}
+
+void *operator new(size_t size, const char *, int)
+{
+	return ::operator new(size);
+}
+
+void *operator new[](size_t size, const char *, int)
+{
+	return ::operator new[](size);
+}
+
+void operator delete(void *storage, const char *, int)
+{
+	::operator delete(storage);
+}
+
+void operator delete[](void *storage, const char *, int)
+{
+	::operator delete[](storage);
+}
+
+#else
 
 //-----------------------------------------------------------------------------
 /**
@@ -3629,6 +3675,7 @@ void operator delete[](void *p, size_t, std::align_val_t) noexcept
 	::free(p);
 }
 #endif // !_WIN32
+#endif // Android uses the system heap for global operators
 
 //-----------------------------------------------------------------------------
 #ifdef MEMORYPOOL_OVERRIDE_MALLOC

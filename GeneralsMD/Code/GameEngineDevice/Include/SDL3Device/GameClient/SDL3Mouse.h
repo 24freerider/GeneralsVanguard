@@ -49,6 +49,12 @@ public:
 	SDL3Mouse(SDL_Window* window);
 	virtual ~SDL3Mouse(void);
 
+	/// Window points to the game's internal resolution, as every mouse event is mapped (GXTouchPan.cpp).
+	static void windowToGame(int rawX, int rawY, Uint32 windowID, int& scaledX, int& scaledY)
+	{
+		scaleMouseCoordinates(rawX, rawY, windowID, scaledX, scaledY);
+	}
+
 	// SubsystemInterface
 	virtual void init(void);
 	virtual void reset(void);

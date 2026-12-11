@@ -1,0 +1,66 @@
+diff --git a/src/video/android/SDL_androidwindow.c b/src/video/android/SDL_androidwindow.c
+--- a/src/video/android/SDL_androidwindow.c
++++ b/src/video/android/SDL_androidwindow.c
+@@ -77,6 +77,8 @@
+     }
+     SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, data->native_window);
+ 
++    SDL_SetNumberProperty(SDL_GetWindowProperties(window), "vanguard.android.surface_generation", 1);
++
+     /* Do not create EGLSurface for Vulkan window since it will then make the window
+        incompatible with vkCreateAndroidSurfaceKHR */
+ #ifdef SDL_VIDEO_OPENGL_EGL
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -1245,7 +1245,10 @@
+         SDL_WindowData *data = Android_Window->internal;
+ 
+         data->native_window = Android_JNI_GetNativeWindow();
+-        SDL_SetPointerProperty(SDL_GetWindowProperties(Android_Window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, data->native_window);
++        SDL_PropertiesID props = SDL_GetWindowProperties(Android_Window);
++        SDL_SetPointerProperty(props, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, data->native_window);
++        Sint64 generation = SDL_GetNumberProperty(props, "vanguard.android.surface_generation", 0);
++        SDL_SetNumberProperty(props, "vanguard.android.surface_generation", generation + 1);
+         if (data->native_window == NULL) {
+             SDL_SetError("Could not fetch native window from UI thread");
+         }
+@@ -1313,6 +1316,7 @@
+ #endif
+ 
+         if (data->native_window) {
++            SDL_ClearProperty(SDL_GetWindowProperties(Android_Window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER);
+             ANativeWindow_release(data->native_window);
+             data->native_window = NULL;
+         }
+diff --git a/src/video/android/SDL_androidvulkan.c b/src/video/android/SDL_androidvulkan.c
+--- a/src/video/android/SDL_androidvulkan.c
++++ b/src/video/android/SDL_androidvulkan.c
+@@ -29,6 +29,7 @@
+ #if defined(SDL_VIDEO_VULKAN) && defined(SDL_VIDEO_DRIVER_ANDROID)
+ 
+ #include "../SDL_vulkan_internal.h"
++#include "../../core/android/SDL_android.h"
+ 
+ #include "SDL_androidvideo.h"
+ #include "SDL_androidwindow.h"
+@@ -150,8 +151,19 @@
+     createInfo.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
+     createInfo.pNext = NULL;
+     createInfo.flags = 0;
++    // Keep a reference while the Java thread can destroy or replace this window.
++    Android_LockActivityMutex();
+     createInfo.window = windowData->native_window;
++    if (createInfo.window) {
++        ANativeWindow_acquire(createInfo.window);
++    }
++    Android_UnlockActivityMutex();
++    if (!createInfo.window) {
++        return SDL_SetError("vkCreateAndroidSurfaceKHR failed: VK_ERROR_SURFACE_LOST_KHR");
++    }
++
+     result = vkCreateAndroidSurfaceKHR(instance, &createInfo, allocator, surface);
++    ANativeWindow_release(createInfo.window);
+     if (result != VK_SUCCESS) {
+         if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+             return SDL_SetError("vkCreateAndroidSurfaceKHR failed: %s, was the window created with SDL_WINDOW_VULKAN?", SDL_Vulkan_GetResultString(result));

@@ -17,6 +17,7 @@
 */
 
 #include "thread_compat.h"
+#include <cerrno>
 #include <map>
 #include <mutex>
 
@@ -76,5 +77,9 @@ void* CreateThread(void *lpSecure, size_t dwStackSize, start_routine lpStartAddr
 
 int TerminateThread(void *hThread, unsigned long dwExitCode)
 {
+#ifdef __ANDROID__
+	return ENOTSUP;
+#else
 	return pthread_cancel((pthread_t)hThread);
+#endif
 }

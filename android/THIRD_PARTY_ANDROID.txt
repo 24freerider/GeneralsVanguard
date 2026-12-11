@@ -1,0 +1,30 @@
+Generals Vanguard Android
+
+Corresponding source and the Android build scripts are available at
+https://github.com/24freerider/GeneralsVanguard-Android.
+Each release should identify its exact source commit and any optional engine bundle.
+
+The Android build links OpenAL Soft 1.24.2 (LGPL-2.0-or-later) and FFmpeg 7.1.6
+(LGPL-2.1-or-later) statically into the GPL-3.0-or-later game library. You can
+rebuild and re-sign the APK with modified versions of those libraries using
+scripts/build/android. The library licenses are included in this APK. Sources:
+https://github.com/kcat/openal-soft/tree/1.24.2
+https://ffmpeg.org/releases/ffmpeg-7.1.6.tar.xz
+
+Android DXVK (zlib) is built as separate shared libraries from:
+https://github.com/molotovgit/dxvk/tree/b77ea3c558a342f1e344a0d1ec5840216eae9b52
+The Android adaptations are recorded in scripts/build/android/build-dxvk.sh.
+
+The OpenGL ES renderer (GPL-3.0-or-later) is based on MYSOREZ's Android port
+v1.4.3, which adapted Lolendor's Generals-WebAssembly D3D8 renderer.
+https://github.com/MYSOREZ/GeneralsZH-Android-Port/tree/aeaaf33727eef5e4ba4ab11ccc9a3f7a75867a7e/Core/Libraries/Source/d3d8gles
+https://github.com/Lolendor/Generals-WebAssembly
+The renderer and Vanguard changes are under android/renderer/d3d8gles.
+
+The Android build uses FreeType 2.14.1 (GPL-2.0-or-later option), GLM 1.0.1
+(MIT), SDL 3.4.2 (zlib) and SDL_image 3.4.0 (zlib). See the dependency pins in
+cmake/android-dependencies.cmake and cmake/sdl3.cmake, and the general notices.
+
+ANGLE (BSD-style license, see ANGLE-LICENSE.txt)
+https://github.com/google/angle
+The ARM64 libraries staged by stage-angle.sh are from MYSOREZ GeneralsZH-Android-Port v1.4.3.

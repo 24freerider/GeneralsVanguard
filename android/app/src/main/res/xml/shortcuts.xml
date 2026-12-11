@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="play" android:enabled="true"
+        android:shortcutShortLabel="@string/play"
+        android:shortcutLongLabel="@string/play_now">
+        <intent android:action="org.generalsvanguard.android.PLAY"
+            android:targetPackage="org.generalsvanguard.android"
+            android:targetClass="org.generalsvanguard.android.SetupActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="manage_data" android:enabled="true"
+        android:shortcutShortLabel="@string/manage_data_short"
+        android:shortcutLongLabel="@string/manage_data_long">
+        <intent android:action="org.generalsvanguard.android.MANAGE_DATA"
+            android:targetPackage="org.generalsvanguard.android"
+            android:targetClass="org.generalsvanguard.android.SetupActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="settings" android:enabled="true"
+        android:shortcutShortLabel="@string/settings"
+        android:shortcutLongLabel="@string/settings">
+        <intent android:action="android.intent.action.VIEW"
+            android:targetPackage="org.generalsvanguard.android"
+            android:targetClass="org.generalsvanguard.android.SettingsActivity" />
+    </shortcut>
+</shortcuts>

@@ -44,6 +44,7 @@
 #include "Common/OptionPreferences.h"
 #include "GameClient/GameClient.h"
 #include "GameLogic/PartitionManager.h"
+#include <cstdlib>
 
 
 //-----------------------------------------------------------------------------
@@ -97,7 +98,7 @@ W3DShroud::W3DShroud()
 	m_cellHeight=DEFAULT_SHROUD_CELL_SIZE;
 	m_numCellsX=0;
 	m_numCellsY=0;
-	m_shroudFilter=TextureFilterClass::FILTER_TYPE_DEFAULT;
+	setShroudFilter(TRUE);
 }
 
 //-----------------------------------------------------------------------------
@@ -891,10 +892,15 @@ Bool W3DShroud::isFadingUnder(const SphereClass &sphere) const
 //-----------------------------------------------------------------------------
 void W3DShroud::setShroudFilter(Bool enable)
 {
-	if (enable)
-		m_shroudFilter=TextureFilterClass::FILTER_TYPE_DEFAULT;
-	else
-		m_shroudFilter=TextureFilterClass::FILTER_TYPE_NONE;
+#ifdef __ANDROID__
+	static const char *filter = std::getenv("GX_ANDROID_FOG_FILTER");
+	if (filter && (filter[0] == '0' || filter[0] == '1'))
+		enable = filter[0] == '1';
+
+	m_shroudFilter = enable ? TextureFilterClass::FILTER_TYPE_LINEAR : TextureFilterClass::FILTER_TYPE_NONE;
+#else
+	m_shroudFilter = enable ? TextureFilterClass::FILTER_TYPE_DEFAULT : TextureFilterClass::FILTER_TYPE_NONE;
+#endif
 }
 
 //-----------------------------------------------------------------------------

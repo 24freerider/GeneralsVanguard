@@ -1,0 +1,51 @@
+// The standard app does not load Python or require a second engine.
+def source = rootProject.file('openworld/launcher')
+def bundleProperty = providers.gradleProperty('vanguardOpenWorldBundle')
+android.sourceSets.main.java.srcDir(new File(source, 'common'))
+if (!bundleProperty.isPresent() || providers.gradleProperty('vanguardEnableOpenWorld').orNull == 'false') {
+    android.sourceSets.main.java.srcDir(new File(source, 'stock'))
+    return
+}
+
+def bundle = file(bundleProperty.get())
+def manifest = new File(bundle, 'versions.json')
+def nativeEngine = new File(bundle, 'apk-libs/arm64-v8a/libopenworld.so')
+if (!manifest.isFile()) {
+    throw new GradleException('Prepare the Open World bundle with android/openworld/prepare.py first.')
+}
+def versionInfo = new groovy.json.JsonSlurper().parse(manifest)
+apply plugin: 'com.chaquo.python'
+
+android {
+    buildFeatures { buildConfig true }
+    defaultConfig {
+        buildConfigField 'int', 'OPEN_WORLD_PROTOCOL', versionInfo.protocol.toString()
+    }
+    sourceSets.main {
+        java.srcDir(new File(source, 'bundled'))
+        jniLibs.srcDir(new File(bundle, 'apk-libs'))
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version '3.13'
+        extractPackages 'worldserver', 'generator'
+        pip {
+            install 'numpy==1.26.2'
+            install 'Pillow==11.0.0'
+            install 'requests==2.32.5'
+        }
+    }
+    sourceSets {
+        main { srcDir(new File(bundle, 'python')) }
+    }
+}
+
+tasks.named('preBuild') {
+    doFirst {
+        if (!nativeEngine.isFile()) {
+            throw new GradleException('This Open World source bundle still needs its ARM64 engine.')
+        }
+    }
+}

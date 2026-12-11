@@ -830,11 +830,16 @@ public:
 	// d3d8to9 compiled into the x64 exe; Init then loads no D3D8.DLL and the device is Windows' own d3d9 underneath. Set
 	// before Init. Render-only: nothing the simulation reads may depend on it.
 	typedef IDirect3D8 *(WINAPI *Direct3DCreate8Fn)(UINT sdkVersion);
-	static void Set_Direct3DCreate8_Override(Direct3DCreate8Fn fn, const char *reason) { Create8Override = fn; Create8OverrideReason = reason; }
-	static bool Is_Compat_D3D9() { return Create8Override != nullptr; }
+	static void Set_Direct3DCreate8_Override(Direct3DCreate8Fn fn, const char *reason, bool usesD3D9 = true) { Create8Override = fn; Create8OverrideReason = reason; Create8OverrideUsesD3D9 = usesD3D9; }
+	static bool Is_Compat_D3D9() { return Create8Override != nullptr && Create8OverrideUsesD3D9; }
 	static const char *Compat_D3D9_Reason() { return Create8OverrideReason != nullptr ? Create8OverrideReason : ""; }	///< GXD3DBackend.h's word
 	static Direct3DCreate8Fn Create8Override;
 	static const char *Create8OverrideReason;
+	static bool Create8OverrideUsesD3D9;
+#ifdef __ANDROID__
+	static bool Is_Android_GLES() { return Create8Override != nullptr && !Create8OverrideUsesD3D9; }
+	static void Set_Android_Virtual_Backbuffer(bool (*configure)(int, int));
+#endif
 	// GeneralsX: compatibility graphics' crash marker (WinMain gxDeviceStage, GXD3DBackend.h): stage 0 just before Init brings
 	// the D3D8 library and interface up, stage 1 once Create_Device has a device. A start that never reaches 1 leaves its marker.
 	typedef void (*DeviceStageHook)(int stage);
@@ -1165,6 +1170,7 @@ protected:
 	static IDirect3DSurface8*			s_savedDepth;
 
 	static bool								Pillarbox_Setup(int gameW, int gameH);
+	static void Set_Pillarbox_Rect(int gameW, int gameH, int bbW, int bbH, float density);
 	static void								Pillarbox_Cleanup();
 
 	static int								ZBias;

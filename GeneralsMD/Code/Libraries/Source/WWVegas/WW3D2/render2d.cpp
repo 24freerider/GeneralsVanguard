@@ -198,6 +198,13 @@ void	  Render2DClass::Update_Bias()
 
 	BiasedCoordinateOffset = CoordinateOffset;
 
+#ifdef __ANDROID__
+	// GLES and ANGLE place pixel centers at half-integer coordinates already.
+	// The D3D offset makes bilinear sampling pick up the next atlas texel at UI tile joins.
+	if (DX8Wrapper::Is_Android_GLES())
+		return;
+#endif
+
 	if ( WW3D::Is_Screen_UV_Biased() ) {	// Global bais setting
 		Vector2 bais_add( -0.5f ,-0.5f );	// offset by -0.5,-0.5 in pixels
 

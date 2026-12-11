@@ -38,6 +38,7 @@
 #include "GameClient/GameClient.h"
 #include "Common/OptionPreferences.h"
 #include "Common/Recorder.h"
+#include <cstdlib>
 
 #define DEFINE_PARTICLE_SYSTEM_NAMES
 #include "GameClient/ParticleSys.h"
@@ -595,6 +596,17 @@ void GameLODManager::applyStaticLODLevel(StaticGameLODLevel level)
 		requestedTrees = m_memPassed;
 	}
 
+	Bool smoothShore = lodInfo->m_showSoftWaterEdge;
+	Bool heatEffects = lodInfo->m_useHeatEffects;
+#ifdef __ANDROID__
+	const char *shore = getenv("GX_ANDROID_SOFT_SHORES");
+	const char *heat = getenv("GX_ANDROID_HEAT_EFFECTS");
+	// Mobile hardware detection often selects Low. Preserve custom settings,
+	// and keep these two presentation effects available on the named presets.
+	smoothShore = (shore && *shore) ? *shore == '1' : level != STATIC_GAME_LOD_CUSTOM || smoothShore;
+	heatEffects = (heat && *heat) ? *heat == '1' : level != STATIC_GAME_LOD_CUSTOM || heatEffects;
+#endif
+
 	if (TheGlobalData)
 	{
 		TheWritableGlobalData->m_maxParticleCount=lodInfo->m_maxParticleCount;
@@ -617,9 +629,17 @@ void GameLODManager::applyStaticLODLevel(StaticGameLODLevel level)
 
 		TheWritableGlobalData->m_useCloudMap=lodInfo->m_useCloudMap;
 		TheWritableGlobalData->m_useLightMap=lodInfo->m_useLightMap;
-		TheWritableGlobalData->m_showSoftWaterEdge=lodInfo->m_showSoftWaterEdge;
+#ifdef __ANDROID__
+		const Bool previousShore = TheGlobalData->m_showSoftWaterEdge;
+#endif
+		TheWritableGlobalData->m_showSoftWaterEdge = smoothShore;
 		//Check if shoreline blending mode has changed
-		if (m_currentStaticLOD == STATIC_GAME_LOD_UNKNOWN || lodInfo->m_showSoftWaterEdge != prevLodInfo->m_showSoftWaterEdge)
+#ifdef __ANDROID__
+		if (m_currentStaticLOD == STATIC_GAME_LOD_UNKNOWN || smoothShore != previousShore ||
+			lodInfo->m_showSoftWaterEdge != prevLodInfo->m_showSoftWaterEdge)
+#else
+		if (m_currentStaticLOD == STATIC_GAME_LOD_UNKNOWN || smoothShore != prevLodInfo->m_showSoftWaterEdge)
+#endif
 		{
 			if (TheTerrainVisual)
 				TheTerrainVisual->setShoreLineDetail();
@@ -630,7 +650,7 @@ void GameLODManager::applyStaticLODLevel(StaticGameLODLevel level)
 		TheWritableGlobalData->m_maxTankTrackFadeDelay=lodInfo->m_maxTankTrackFadeDelay;
 		TheWritableGlobalData->m_useTreeSway=lodInfo->m_useTreeSway;
 		TheWritableGlobalData->m_useDrawModuleLOD=!lodInfo->m_useBuildupScaffolds;
-		TheWritableGlobalData->m_useHeatEffects=lodInfo->m_useHeatEffects;
+		TheWritableGlobalData->m_useHeatEffects = heatEffects;
 		TheWritableGlobalData->m_enableDynamicLOD = lodInfo->m_enableDynamicLOD;
 		// GeneralsX: A detail preset no longer switches the frame limiter. Its
 		// UseFPSLimit field is kept (GameLOD.ini parses it, Custom records it) but writes nothing: the

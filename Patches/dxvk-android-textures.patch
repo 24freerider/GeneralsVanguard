@@ -1,0 +1,313 @@
+diff --git a/src/d3d8/d3d8_device.cpp b/src/d3d8/d3d8_device.cpp
+--- a/src/d3d8/d3d8_device.cpp
++++ b/src/d3d8/d3d8_device.cpp
+@@ -612,13 +612,9 @@
+         constexpr UINT blockHeight = 4;
+ 
+         // Compute rect dimensions in 4x4 blocks
+-        UINT rectWidthBlocks  = cols / blockWidth;
+-        UINT rectHeightBlocks = rows / blockHeight;
+-
+-        // Compute total texture width in blocks
+-        // to derive block size in bytes using the pitch.
+-        UINT texWidthBlocks = std::max(srcDesc.Width / blockWidth, 1u);
+-        UINT bytesPerBlock  = srcLocked.Pitch / texWidthBlocks;
++        UINT rectWidthBlocks  = (cols + blockWidth - 1) / blockWidth;
++        UINT rectHeightBlocks = (rows + blockHeight - 1) / blockHeight;
++        UINT bytesPerBlock    = srcDesc.Format == d3d9::D3DFMT_DXT1 ? 8 : 16;
+ 
+         // Copy H/4 rows of W/4 blocks
+         amplitude = rectWidthBlocks * bytesPerBlock;
+@@ -776,8 +772,8 @@
+             case d3d9::D3DPOOL_MANAGED: {
+               // MANAGED -> DEFAULT: UpdateTextureFromBuffer
+               return logError(m_bridge->UpdateTextureFromBuffer(
++                dst->GetD3D9(),
+                 src->GetD3D9(),
+-                dst->GetD3D9(),
+                 &srcRect,
+                 &dstPt
+               ));
+diff --git a/src/d3d9/d3d9_adapter.cpp b/src/d3d9/d3d9_adapter.cpp
+--- a/src/d3d9/d3d9_adapter.cpp
++++ b/src/d3d9/d3d9_adapter.cpp
+@@ -165,17 +165,13 @@
+     if (mapping.FormatColor == VK_FORMAT_UNDEFINED)
+       return D3DERR_NOTAVAILABLE;
+ 
+-    if (mapping.FormatSrgb  == VK_FORMAT_UNDEFINED && srgb)
+-      return D3DERR_NOTAVAILABLE;
+-
+     if (RType == D3DRTYPE_CUBETEXTURE && mapping.Aspect != VK_IMAGE_ASPECT_COLOR_BIT)
+       return D3DERR_NOTAVAILABLE;
+ 
+     // Let's actually ask Vulkan now that we got some quirks out the way!
+-    VkFormat format = mapping.FormatColor;
+-    if (unlikely(mapping.ConversionFormatInfo.FormatColor != VK_FORMAT_UNDEFINED)) {
+-      format = mapping.ConversionFormatInfo.FormatColor;
+-    }
++    VkFormat format = mapping.GetImageFormat(srgb);
++    if (format == VK_FORMAT_UNDEFINED)
++      return D3DERR_NOTAVAILABLE;
+     return CheckDeviceVkFormat(format, Usage, RType);
+   }
+ 
+diff --git a/src/d3d9/d3d9_bridge.cpp b/src/d3d9/d3d9_bridge.cpp
+--- a/src/d3d9/d3d9_bridge.cpp
++++ b/src/d3d9/d3d9_bridge.cpp
+@@ -75,12 +75,10 @@
+                              0u };
+ 
+     m_device->UpdateTextureFromBuffer(
+-      srcTextureInfo, dstTextureInfo,
+-      src->GetSubresource(), dst->GetSubresource(),
++      dstTextureInfo, srcTextureInfo,
++      dst->GetSubresource(), src->GetSubresource(),
+       srcOffset, extent, dstOffset
+     );
+-
+-    dstTextureInfo->SetNeedsReadback(dst->GetSubresource(), true);
+ 
+     if (dstTextureInfo->IsAutomaticMip())
+       m_device->MarkTextureMipsDirty(dstTextureInfo);
+diff --git a/src/d3d9/d3d9_common_texture.cpp b/src/d3d9/d3d9_common_texture.cpp
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -330,9 +330,7 @@
+   Rc<DxvkImage> D3D9CommonTexture::CreatePrimaryImage(D3DRESOURCETYPE ResourceType, bool TryOffscreenRT, HANDLE* pSharedHandle) const {
+     DxvkImageCreateInfo imageInfo;
+     imageInfo.type            = GetImageTypeFromResourceType(ResourceType);
+-    imageInfo.format          = m_mapping.ConversionFormatInfo.FormatColor != VK_FORMAT_UNDEFINED
+-                              ? m_mapping.ConversionFormatInfo.FormatColor
+-                              : m_mapping.FormatColor;
++    imageInfo.format          = m_mapping.GetImageFormat(false);
+     imageInfo.flags           = 0;
+     imageInfo.sampleCount     = VK_SAMPLE_COUNT_1_BIT;
+     imageInfo.extent.width    = m_desc.Width;
+@@ -376,16 +374,17 @@
+     // The image must be marked as mutable if it can be reinterpreted
+     // by a view with a different format. Depth-stencil formats cannot
+     // be reinterpreted in Vulkan, so we'll ignore those.
+-    auto formatProperties = lookupFormatInfo(m_mapping.FormatColor);
+-
+-    bool isMutable     = m_mapping.FormatSrgb != VK_FORMAT_UNDEFINED;
++    auto formatProperties = lookupFormatInfo(imageInfo.format);
++
++    VkFormat viewFormats[] = { imageInfo.format, m_mapping.GetImageFormat(true) };
++    bool isMutable     = IsSrgbCompatible();
+     bool isColorFormat = (formatProperties->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+ 
+     if (isMutable && isColorFormat) {
+       imageInfo.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+ 
+       imageInfo.viewFormatCount = 2;
+-      imageInfo.viewFormats     = m_mapping.Formats;
++      imageInfo.viewFormats     = viewFormats;
+     }
+ 
+     const bool hasAttachmentFeedbackLoops =
+@@ -635,9 +634,7 @@
+           VkImageUsageFlags      UsageFlags,
+           bool                   Srgb) {    
+     DxvkImageViewKey viewInfo;
+-    viewInfo.format    = m_mapping.ConversionFormatInfo.FormatColor != VK_FORMAT_UNDEFINED
+-                       ? PickSRGB(m_mapping.ConversionFormatInfo.FormatColor, m_mapping.ConversionFormatInfo.FormatSrgb, Srgb)
+-                       : PickSRGB(m_mapping.FormatColor, m_mapping.FormatSrgb, Srgb);
++    viewInfo.format    = PickSRGB(m_mapping.GetImageFormat(false), m_mapping.GetImageFormat(true), Srgb);
+     viewInfo.aspects   = lookupFormatInfo(viewInfo.format)->aspectMask;
+     viewInfo.usage     = UsageFlags;
+     viewInfo.viewType  = GetImageViewTypeFromResourceType(m_type, Layer);
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -1002,9 +1002,6 @@
+     // The source surface must be in D3DPOOL_SYSTEMMEM so we just treat it as just another texture upload except with a different source.
+     UpdateTextureFromBuffer(dstTextureInfo, srcTextureInfo, dst->GetSubresource(), src->GetSubresource(), srcOffset, extent, dstOffset);
+ 
+-    // The contents of the mapping no longer match the image.
+-    dstTextureInfo->SetNeedsReadback(dst->GetSubresource(), true);
+-
+     if (dstTextureInfo->IsAutomaticMip())
+       MarkTextureMipsDirty(dstTextureInfo);
+ 
+@@ -1081,9 +1078,6 @@
+ 
+         // The source surface must be in D3DPOOL_SYSTEMMEM so we just treat it as just another texture upload except with a different source.
+         UpdateTextureFromBuffer(dstTexInfo, srcTexInfo, dstSubresource, srcSubresource, offset, extent, offset);
+-
+-        // The contents of the mapping no longer match the image.
+-        dstTexInfo->SetNeedsReadback(dstSubresource, true);
+       }
+     }
+ 
+@@ -4892,6 +4886,13 @@
+     // Skip readback if we discard is specified. We can only do this for textures that have an associated Vulkan image.
+     // Any other texture might write to the Vulkan staging buffer directly. (GetBackbufferData for example)
+     needsReadback &= pResource->GetImage() != nullptr || !(Flags & D3DLOCK_DISCARD);
++    if (needsReadback && IsCpuBcConversionFormat(formatMapping.ConversionFormatInfo.FormatType)) {
++      // GPU-only writes have no BC representation. A readback of the RGBA8
++      // image would overrun the caller's compressed mapping.
++      if (!(Flags & D3DLOCK_DISCARD))
++        return D3DERR_INVALIDCALL;
++      needsReadback = false;
++    }
+     pResource->SetNeedsReadback(Subresource, false);
+ 
+     if (unlikely(pResource->GetMapMode() == D3D9_COMMON_TEXTURE_MAP_MODE_BACKED || needsReadback)) {
+@@ -5154,6 +5155,7 @@
+     VkExtent3D srcTexLevelExtent = util::computeMipLevelExtent(pSrcTexture->GetExtent(), srcSubresource.mipLevel);
+ 
+     auto convertFormat = pDestTexture->GetFormatMapping().ConversionFormatInfo;
++    const bool externalUpload = pDestTexture != pSrcTexture || DestSubresource != SrcSubresource;
+ 
+     if (unlikely(pSrcTexture->NeedsReadback(SrcSubresource))) {
+       // The src texutre has to be in POOL_SYSTEMEM, so it cannot use AUTOMIPGEN.
+@@ -5223,9 +5225,7 @@
+ 
+       TrackTextureMappingBufferSequenceNumber(pSrcTexture, SrcSubresource);
+     }
+-    else if (convertFormat.FormatType == D3D9ConversionFormat_BC1
+-          || convertFormat.FormatType == D3D9ConversionFormat_BC2
+-          || convertFormat.FormatType == D3D9ConversionFormat_BC3) {
++    else if (IsCpuBcConversionFormat(convertFormat.FormatType)) {
+       // @port Android: the GPU can't sample BC/DXT (textureCompressionBC=0), so
+       // the image was created as RGBA8. Decode the app's compressed blocks to
+       // RGBA8 on the CPU and upload them.
+@@ -5237,21 +5237,26 @@
+       VkOffset3D alignedDestOffset = {
+         int32_t(alignDown(DestOffset.x, formatInfo->blockSize.width)),
+         int32_t(alignDown(DestOffset.y, formatInfo->blockSize.height)),
+-        0 };
++        DestOffset.z };
+       VkOffset3D alignedSrcOffset = {
+         int32_t(alignDown(SrcOffset.x, formatInfo->blockSize.width)),
+         int32_t(alignDown(SrcOffset.y, formatInfo->blockSize.height)),
+-        0 };
++        SrcOffset.z };
+       VkExtent3D extent = SrcExtent;
+       extent.width  += SrcOffset.x - alignedSrcOffset.x;
+       extent.height += SrcOffset.y - alignedSrcOffset.y;
+-      extent.depth   = 1;
+       VkExtent3D extentBlockCount = util::computeBlockCount(extent, formatInfo->blockSize);
+       VkExtent3D alignedExtent = util::computeBlockExtent(extentBlockCount, formatInfo->blockSize);
+-      alignedExtent.depth = 1;
++      if (uint32_t(alignedDestOffset.x) >= dstTexLevelExtent.width
++       || uint32_t(alignedDestOffset.y) >= dstTexLevelExtent.height
++       || uint32_t(alignedDestOffset.z) >= dstTexLevelExtent.depth
++       || uint32_t(alignedSrcOffset.x) >= srcTexLevelExtent.width
++       || uint32_t(alignedSrcOffset.y) >= srcTexLevelExtent.height
++       || uint32_t(alignedSrcOffset.z) >= srcTexLevelExtent.depth)
++        return;
+       alignedExtent = util::snapExtent3D(alignedDestOffset, alignedExtent, dstTexLevelExtent);
+       alignedExtent = util::snapExtent3D(alignedSrcOffset, alignedExtent, srcTexLevelExtent);
+-      if (alignedExtent.width == 0 || alignedExtent.height == 0)
++      if (alignedExtent.width == 0 || alignedExtent.height == 0 || alignedExtent.depth == 0)
+         return;
+ 
+       const void* mapPtr = MapTexture(pSrcTexture, SrcSubresource);
+@@ -5259,21 +5264,48 @@
+       // formatInfo is the BC (source) info: 4x4 blocks, 8 or 16 bytes each.
+       VkExtent3D srcBlockCount = util::computeBlockCount(srcTexLevelExtent, formatInfo->blockSize);
+       VkDeviceSize srcPitch = align(srcBlockCount.width * formatInfo->elementSize, 4);
++      VkDeviceSize srcSlicePitch = srcPitch * srcBlockCount.height;
+       const uint8_t* srcData = reinterpret_cast<const uint8_t*>(mapPtr)
++        + VkDeviceSize(alignedSrcOffset.z) * srcSlicePitch
+         + VkDeviceSize(alignedSrcOffset.y / int32_t(formatInfo->blockSize.height)) * srcPitch
+         + VkDeviceSize(alignedSrcOffset.x / int32_t(formatInfo->blockSize.width)) * formatInfo->elementSize;
+ 
+       const uint32_t w = alignedExtent.width;
+       const uint32_t h = alignedExtent.height;
+-      D3D9BufferSlice slice = AllocStagingBuffer(VkDeviceSize(w) * VkDeviceSize(h) * 4u);
++      VkDeviceSize decodedSlicePitch = VkDeviceSize(w) * VkDeviceSize(h) * 4u;
++      D3D9BufferSlice slice = AllocStagingBuffer(decodedSlicePitch * alignedExtent.depth);
+ 
+       D3D9BcFormat bcFormat = convertFormat.FormatType == D3D9ConversionFormat_BC1 ? D3D9BcFormat::Bc1
+                             : convertFormat.FormatType == D3D9ConversionFormat_BC2 ? D3D9BcFormat::Bc2
+                             : D3D9BcFormat::Bc3;
+ 
+-      DecodeBCToRGBA8(bcFormat, srcData, size_t(srcPitch),
+-        reinterpret_cast<uint8_t*>(slice.mapPtr), size_t(w) * 4u,
+-        w, h);
++      for (uint32_t z = 0; z < alignedExtent.depth; z++) {
++        DecodeBCToRGBA8(bcFormat, srcData + z * srcSlicePitch, size_t(srcPitch),
++          reinterpret_cast<uint8_t*>(slice.mapPtr) + z * decodedSlicePitch, size_t(w) * 4u, w, h);
++      }
++
++      if (externalUpload && pDestTexture->Desc()->IsLockable) {
++        // Keep the original blocks for subsequent locks of a dynamic or
++        // off-screen surface. The GPU image only has the decoded pixels.
++        pDestTexture->CreateBuffer(true);
++        auto* dstData = static_cast<uint8_t*>(MapTexture(pDestTexture, DestSubresource));
++        VkExtent3D dstBlocks = util::computeBlockCount(dstTexLevelExtent, formatInfo->blockSize);
++        VkDeviceSize dstPitch = align(dstBlocks.width * formatInfo->elementSize, 4);
++        VkDeviceSize dstSlicePitch = dstPitch * dstBlocks.height;
++        dstData += VkDeviceSize(alignedDestOffset.z) * dstSlicePitch
++          + VkDeviceSize(alignedDestOffset.y / int32_t(formatInfo->blockSize.height)) * dstPitch
++          + VkDeviceSize(alignedDestOffset.x / int32_t(formatInfo->blockSize.width)) * formatInfo->elementSize;
++        VkExtent3D copyBlocks = util::computeBlockCount(alignedExtent, formatInfo->blockSize);
++        VkDeviceSize copyBytes = VkDeviceSize(copyBlocks.width) * formatInfo->elementSize;
++        for (uint32_t z = 0; z < copyBlocks.depth; z++) {
++          for (uint32_t y = 0; y < copyBlocks.height; y++) {
++            std::memcpy(dstData + z * dstSlicePitch + y * dstPitch,
++              srcData + z * srcSlicePitch + y * srcPitch, copyBytes);
++          }
++        }
++        if (alignedDestOffset == VkOffset3D{ 0, 0, 0 } && alignedExtent == dstTexLevelExtent)
++          pDestTexture->SetNeedsReadback(DestSubresource, false);
++      }
+ 
+       EmitCs([
+         cSrcSlice       = slice.slice,
+@@ -5339,6 +5371,8 @@
+           cConvertFormat, cDstImage, cDstLayers, cSrcSlice);
+       });
+     }
++    if (externalUpload && !IsCpuBcConversionFormat(convertFormat.FormatType))
++      pDestTexture->SetNeedsReadback(DestSubresource, true);
+     UnmapTextures();
+     ConsiderFlush(GpuFlushType::ImplicitWeakHint);
+   }
+diff --git a/src/d3d9/d3d9_common_texture.h b/src/d3d9/d3d9_common_texture.h
+--- a/src/d3d9/d3d9_common_texture.h
++++ b/src/d3d9/d3d9_common_texture.h
+@@ -288,7 +288,7 @@
+      * \returns Whether the format is sRGB compatible.
+      */
+     bool IsSrgbCompatible() const {
+-      return m_mapping.FormatSrgb;
++      return m_mapping.GetImageFormat(true) != VK_FORMAT_UNDEFINED;
+     }
+ 
+     /**
+diff --git a/src/d3d9/d3d9_format.h b/src/d3d9/d3d9_format.h
+--- a/src/d3d9/d3d9_format.h
++++ b/src/d3d9/d3d9_format.h
+@@ -148,10 +148,11 @@
+   // via a GPU compute converter, so they must not pull in STORAGE image usage
+   // (RGBA8 storage isn't guaranteed on Mali) or the compute-shader upload path.
+   inline bool IsGpuConversionFormat(D3D9ConversionFormat format) {
+-    return format != D3D9ConversionFormat_None
+-        && format != D3D9ConversionFormat_BC1
+-        && format != D3D9ConversionFormat_BC2
+-        && format != D3D9ConversionFormat_BC3;
++    return format != D3D9ConversionFormat_None && format < D3D9ConversionFormat_BC1;
++  }
++
++  inline bool IsCpuBcConversionFormat(D3D9ConversionFormat format) {
++    return format >= D3D9ConversionFormat_BC1 && format <= D3D9ConversionFormat_BC3;
+   }
+ 
+   struct D3D9_CONVERSION_FORMAT_INFO {
+@@ -186,6 +187,12 @@
+     D3D9_CONVERSION_FORMAT_INFO ConversionFormatInfo = { };
+ 
+     bool IsValid() const { return FormatColor != VK_FORMAT_UNDEFINED; }
++
++    VkFormat GetImageFormat(bool Srgb) const {
++      if (ConversionFormatInfo.FormatColor != VK_FORMAT_UNDEFINED)
++        return Srgb ? ConversionFormatInfo.FormatSrgb : ConversionFormatInfo.FormatColor;
++      return Srgb ? FormatSrgb : FormatColor;
++    }
+   };
+ 
+   D3D9_VK_FORMAT_MAPPING ConvertFormatUnfixed(D3D9Format Format);

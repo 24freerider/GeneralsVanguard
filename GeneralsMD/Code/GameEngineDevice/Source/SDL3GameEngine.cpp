@@ -143,8 +143,11 @@ static bool SDLCALL iosLifecycleWatcher(void *userdata, SDL_Event *event)
 	return true;
 }
 
+#endif // iOS lifecycle
+
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 // ---------------------------------------------------------------------------
-// iOS touch -> mouse gesture translation. SDL touch-mouse synthesis is off on iOS (SDL3Main.cpp), so every mouse
+// Mobile touch -> mouse gesture translation. SDL touch-mouse synthesis is off (SDL3Main.cpp), so every mouse
 // event is synthesized here through SDL3Mouse::addSDLEvent. 1 finger tap/drag = left click/drag; 1 finger long-press
 // = right click; 2 finger pinch = wheel zoom; 3 finger drag = right-button drag (camera scroll). In a shell menu two
 // fingers scroll lists.
@@ -358,6 +361,24 @@ void beginPan(SDL3Mouse *mouse, SDL_Window *window, int winW, int winH)
 	s_touch.phase = TouchState::PAN;
 }
 
+#ifdef __ANDROID__
+bool cancelArmedTouchCommand()
+{
+	if (TheInGameUI == nullptr || (TheShell != nullptr && TheShell->isShellActive()))
+		return false;
+
+	if (TheInGameUI->getPendingPlaceType() != nullptr) {
+		TheInGameUI->placeBuildAvailable(nullptr, nullptr);
+		return true;
+	}
+	if (TheInGameUI->getGUICommand() != nullptr) {
+		TheInGameUI->setGUICommand(nullptr);
+		return true;
+	}
+	return false;
+}
+#endif
+
 void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &event)
 {
 	// SDL_tfinger.x/y are normalised 0..1; scale them to window POINTS, not pixels. SDL3Mouse::scaleMouseCoordinates()
@@ -388,6 +409,19 @@ void handleTouchEvent(SDL3Mouse *mouse, SDL_Window *window, const SDL_Event &eve
 			// pans. Five is unreachable by accident during play.
 			sendSyntheticEscape(window);
 		}
+#ifdef __ANDROID__
+		if (s_touch.activeFingers == 2 &&
+		    (s_touch.phase == TouchState::PENDING || s_touch.phase == TouchState::DRAGGING) &&
+		    cancelArmedTouchCommand()) {
+			// Clear the pending action before releasing a held left button. The placement
+			// translator treats that release as a click while a building is still armed.
+			if (s_touch.phase == TouchState::DRAGGING)
+				sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_UP,
+				                   s_touch.lastX, s_touch.lastY, SDL_BUTTON_LEFT);
+			s_touch.phase = TouchState::LONGPRESSED;
+			break;
+		}
+#endif
 		if (s_touch.phase == TouchState::IDLE) {
 			// Defer all BUTTON output: a finger landing could become a tap, a
 			// drag-box, a long-press, or the first finger of a camera pan. A
@@ -790,6 +824,12 @@ void updateTouchLongPress(SDL3Mouse *mouse, SDL_Window *window)
 
 	if (s_touch.phase == TouchState::PENDING &&
 	    (SDL_GetTicks() - s_touch.downTicks) >= LONG_PRESS_MS) {
+#ifdef __ANDROID__
+		if (cancelArmedTouchCommand()) {
+			s_touch.phase = TouchState::LONGPRESSED;
+			return;
+		}
+#endif
 		// No LMB was sent yet (deferred), so this is a pure right-click.
 		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_MOTION, s_touch.downX, s_touch.downY);
 		sendSyntheticMouse(mouse, window, SDL_EVENT_MOUSE_BUTTON_DOWN,
@@ -801,7 +841,7 @@ void updateTouchLongPress(SDL3Mouse *mouse, SDL_Window *window)
 }
 
 } // anonymous namespace
-#endif // TARGET_OS_IPHONE
+#endif // Mobile touch
 
 namespace {
 
@@ -1330,7 +1370,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			case SDL_EVENT_MOUSE_BUTTON_UP:
 			case SDL_EVENT_MOUSE_WHEEL:
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 				// Belt-and-braces: drop SDL's own touch-synthesized mouse events.
 				// The gesture translator owns all touch->mouse conversion; double
 				// delivery would produce phantom second clicks.
@@ -1348,7 +1388,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 				}
 				break;
 
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 			case SDL_EVENT_FINGER_DOWN:
 			case SDL_EVENT_FINGER_MOTION:
 			case SDL_EVENT_FINGER_UP:
@@ -1374,7 +1414,7 @@ void SDL3GameEngine::pollSDL3Events(void)
 		updateTextInputState();
 	}
 
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
 	// Poll the long-press timer every frame; a stationary finger emits no events.
 	if (TheMouse && m_SDLWindow) {
 		SDL3Mouse* touchMouse = dynamic_cast<SDL3Mouse*>(TheMouse);

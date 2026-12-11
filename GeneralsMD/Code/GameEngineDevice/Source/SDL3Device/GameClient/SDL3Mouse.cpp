@@ -29,6 +29,7 @@
 
 // GeneralsX: Fix include path (fighter19 pattern)
 #include "SDL3Device/GameClient/SDL3Mouse.h"
+#include "SDL3Device/GameClient/GXTouchPan.h"	// Android one-finger map scroll, run per frame from update()
 #include <cstdio>
 #include <cstring>
 
@@ -412,6 +413,7 @@ void SDL3Mouse::update(void)
 {
 	// Call parent update (processes events, updates m_currMouse)
 	Mouse::update();
+	GXTouchPanUpdate();
 }
 
 /**

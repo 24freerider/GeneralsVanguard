@@ -1186,6 +1186,8 @@ function(SetupSimDigestMonitoring)
             -DSIMDIGEST_ALLOW_NO_GIT=${SIMDIGEST_ALLOW_NO_GIT}
             -DSIMDIGEST_PRE_CONFIGURE_FILE=${SIMDIGEST_PRE_CONFIGURE_FILE}
             -DSIMDIGEST_POST_CONFIGURE_FILE=${SIMDIGEST_POST_CONFIGURE_FILE}
+            -DSIMDIGEST_PIN_ZEROHOUR=${SIMDIGEST_PIN_ZEROHOUR}
+            -DSIMDIGEST_PIN_GENERALS=${SIMDIGEST_PIN_GENERALS}
             -P "${CMAKE_CURRENT_LIST_FILE}")
 endfunction()
 
@@ -1207,6 +1209,18 @@ function(Main)
         # scripts/build/simid-digest.sh reports dirt from the watcher's own path lists instead of a copy of them that
         # drifts (the CMakeLists.txt added to SIMDIGEST_PATHS_BUILD were missing from the copy).
         message(STATUS "SimID dirty overlay: ZH=${SIM_SOURCE_DIGEST_ZEROHOUR_DIRTY} G=${SIM_SOURCE_DIGEST_GENERALS_DIRTY}")
+        # Android: report the source id of the upstream release this port is based on.
+        # scripts/build/android/simid-pin.py sets these only after it has checked that
+        # the port's own edits to the hashed files are the reviewed, platform-only set.
+        foreach(_game ZEROHOUR GENERALS)
+            if(NOT "${SIMDIGEST_PIN_${_game}}" STREQUAL "")
+                if(NOT "${SIMDIGEST_PIN_${_game}}" MATCHES "^[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]$")
+                    message(FATAL_ERROR "SIMDIGEST_PIN_${_game} must be eight uppercase hex digits")
+                endif()
+                message(STATUS "SimID source digest ${_game} pinned to upstream release: 0x${SIMDIGEST_PIN_${_game}} (tree 0x${SIM_SOURCE_DIGEST_${_game}})")
+                set(SIM_SOURCE_DIGEST_${_game} "${SIMDIGEST_PIN_${_game}}")
+            endif()
+        endforeach()
         configure_file("${SIMDIGEST_PRE_CONFIGURE_FILE}" "${SIMDIGEST_POST_CONFIGURE_FILE}" @ONLY)
     else()
         SetupSimDigestMonitoring()

@@ -398,8 +398,14 @@ Render2DSentenceClass::Build_Textures ()
 
 		new_texture->Get_Filter().Set_U_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		new_texture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
-		new_texture->Get_Filter().Set_Min_Filter(TextureFilterClass::FILTER_TYPE_NONE);
-		new_texture->Get_Filter().Set_Mag_Filter(TextureFilterClass::FILTER_TYPE_NONE);
+		auto glyphFilter = TextureFilterClass::FILTER_TYPE_NONE;
+#ifdef __ANDROID__
+		static const char *smoothText = std::getenv("GX_ANDROID_TEXT_SMOOTH");
+		if (!smoothText || smoothText[0] != '0')
+			glyphFilter = TextureFilterClass::FILTER_TYPE_LINEAR;
+#endif
+		new_texture->Get_Filter().Set_Min_Filter(glyphFilter);
+		new_texture->Get_Filter().Set_Mag_Filter(glyphFilter);
 		new_texture->Get_Filter().Set_Mip_Mapping(TextureFilterClass::FILTER_TYPE_NONE);
 
 		//
@@ -1849,7 +1855,32 @@ FontCharsClass::Update_Current_Buffer (int char_width)
 
 #if defined(SAGE_USE_FREETYPE) && !defined(_WIN32)
 
-#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+#if defined(__ANDROID__)
+
+#include <strings.h>
+#include <unistd.h>
+
+const char *
+FontCharsClass::Locate_Font_FontConfig (const char *font_name)
+{
+	const char *preferred = nullptr;
+	if (font_name != nullptr) {
+		if (strcasestr(font_name, "courier") || strcasestr(font_name, "mono"))
+			preferred = "/system/fonts/DroidSansMono.ttf";
+		else if (strcasestr(font_name, "times") || strcasestr(font_name, "serif"))
+			preferred = "/system/fonts/NotoSerif-Regular.ttf";
+	}
+	for (const char *path : { preferred, "/system/fonts/Roboto-Regular.ttf",
+	                         "/system/fonts/Roboto-Regular.otf", "/system/fonts/Roboto.ttf" }) {
+		if (path != nullptr && access(path, R_OK) == 0) {
+			FreetypeFontPath = path;
+			return FreetypeFontPath;
+		}
+	}
+	return nullptr;
+}
+
+#elif defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
 
 #include <cctype>
 #include <cstdio>

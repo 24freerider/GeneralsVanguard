@@ -1,0 +1,237 @@
+diff --git a/generator/mapio.py b/generator/mapio.py
+index 418f571..a51e8ed 100644
+--- a/generator/mapio.py
++++ b/generator/mapio.py
+@@ -165,12 +165,13 @@ class MapFile:
+             if name == 'HeightMapData' and self.height: payload = self.height.dump()
+             elif name == 'BlendTileData' and self.blend: payload = self.blend.dump()
+             elif name == 'ObjectsList': payload = self._dump_objects()
+-            out.append(struct.pack('<IHI', ids[name], ver, len(payload)) + payload)
+-        data = b''.join(out)
+-        if compress:                         # RefPack "EAR" - Zero Hour loads it like the official maps
+-            import refpack
+-            data = refpack.compress_map(data)
+-        open(path, 'wb').write(data)
++            out.extend((struct.pack('<IHI', ids[name], ver, len(payload)), payload))
++        with open(path, 'wb') as file:
++            if compress:                     # RefPack "EAR" - Zero Hour loads it like the official maps
++                import refpack
++                file.write(refpack.compress_map(b''.join(out)))
++            else:
++                file.writelines(out)
+ 
+ if __name__ == '__main__':
+     import sys
+diff --git a/worldserver/prebake.py b/worldserver/prebake.py
+index 5269e73..1e40705 100644
+--- a/worldserver/prebake.py
++++ b/worldserver/prebake.py
+@@ -16,12 +16,12 @@ own generation keep theirs), at most 4 (each holds a World: the game's models).
+ """
+ import concurrent.futures as cf
+ import math
+-import multiprocessing as mp
+ import os
+ import threading
+ import time
+ 
+ BLOCK = 8
++EMBEDDED = False
+ _W = {}                                         # in a worker process: its World and Session
+ 
+ 
+@@ -82,7 +82,10 @@ def _init(root, lat, lon, options, parent=None, low=True):
+ 
+ def _bake(cx0, cy0):
+     """Generate (and cache) the block's chunks that are not on disk; how many are on disk after it."""
+-    s = _W['session']
++    return _bake_session(_W['session'], cx0, cy0)
++
++
++def _bake_session(s, cx0, cy0):
+     cache = s.world.cache
+     keys = [(cx0 + i, cy0 + j) for j in range(BLOCK) for i in range(BLOCK)]
+ 
+@@ -106,7 +109,7 @@ def _ping():
+ 
+ def live_workers():
+     """The live pool's size: half the cores less two, 1..6 (24 threads: 6; 8: 3)."""
+-    return max(1, min(6, ((os.cpu_count() or 2) - 2) // 2))
++    return 1 if EMBEDDED else max(1, min(6, ((os.cpu_count() or 2) - 2) // 2))
+ 
+ 
+ class LivePool:
+@@ -119,6 +122,7 @@ class LivePool:
+     def __init__(self, root, lat, lon, options, log):
+         self.log = log
+         self.workers = live_workers()
++        import multiprocessing as mp
+         ctx = mp.get_context('spawn')
+         self.pool = cf.ProcessPoolExecutor(max_workers=self.workers, mp_context=ctx, initializer=_init,
+                                            initargs=(root, lat, lon, dict(options or {}), os.getpid(), False))
+@@ -222,14 +226,20 @@ class Prebake:
+             asking = threading.Thread(target=self._ask_overpass, daemon=True, name='prebake-overpass')
+             asking.start()
+             # (the live pool has its share of the cores: live_workers)
+-            workers = max(1, min(4, (os.cpu_count() or 2) - 2 - live_workers()))
++            workers = 1 if EMBEDDED else max(1, min(4, (os.cpu_count() or 2) - 2 - live_workers()))
+             self.log(f'prebake {self.size_km} km: {self.total} chunks, {self.done} on disk, {workers} workers')
+-            ctx = mp.get_context('spawn')                   # the same on every system (fork would copy the server)
+-            root = self.s.world.root
+-            ex = self.s.world.extras
+             skipped = 0
+-            with cf.ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init,
+-                                        initargs=(root, self.lat, self.lon, self.options, os.getpid())) as pool:
++            if EMBEDDED:
++                # The launcher embeds Python. Reuse the session and its generator lock.
++                pool = cf.ThreadPoolExecutor(max_workers=workers, thread_name_prefix='prebake')
++                bake, args = _bake_session, (self.s,)
++            else:
++                import multiprocessing as mp
++                ctx = mp.get_context('spawn')
++                pool = cf.ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init,
++                                              initargs=(self.s.world.root, self.lat, self.lon, self.options, os.getpid()))
++                bake, args = _bake, ()
++            with pool:
+                 # a block goes to the workers once its Overpass tiles are on disk (made before, its chunks would come
+                 # out incomplete and be thrown away: the work for nothing, and the game's frames for nothing); the
+                 # nearest first, a few at a time so the nearest stay first as their answers come
+@@ -247,7 +257,7 @@ class Prebake:
+                         if len(inflight) >= workers * 2:
+                             still.append(b)
+                         else:
+-                            inflight[pool.submit(_bake, b[0], b[1])] = b
++                            inflight[pool.submit(bake, *args, *b)] = b
+                     waiting = still
+                     if inflight:
+                         finished, _ = cf.wait(list(inflight), timeout=2.0, return_when=cf.FIRST_COMPLETED)
+diff --git a/worldserver/server.py b/worldserver/server.py
+index 3724180..4fa096a 100644
+--- a/worldserver/server.py
++++ b/worldserver/server.py
+@@ -355,7 +355,8 @@ class Connection:
+         # the live pool's workers open the same session (a new place: new workers)
+         self._close_live()
+         try:
+-            self.live = prebake.LivePool(self.world.root, lat, lon, opts, log)
++            if not prebake.EMBEDDED:
++                self.live = prebake.LivePool(self.world.root, lat, lon, opts, log)
+         except Exception as ex:
+             log(f'live chunks: no worker processes ({ex}) - made in the server')
+             self.live = None
+@@ -556,20 +557,40 @@ class Server:
+         self.world = World(root, log)
+         self.port = port or self.world.cfg['port']
+ 
+-    def serve(self):
+-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+-        try:
+-            srv.bind(('127.0.0.1', self.port))
+-        except OSError as ex:
+-            log(f'port {self.port} is in use ({ex}) - is another world server already running?')
+-            return 1
+-        srv.listen(2)
+-        log(f'world server listening on 127.0.0.1:{self.port}; cache {self.world.cache.root}')
+-        while True:
+-            sock, addr = srv.accept()
+-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+-            threading.Thread(target=Connection(self, sock, addr).run, daemon=True, name='game').start()
++    def serve(self, ready=None, stop=None):
++        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as srv:
++            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
++            try:
++                srv.bind(('127.0.0.1', self.port))
++            except OSError as ex:
++                log(f'port {self.port} is in use ({ex}) - is another world server already running?')
++                return 1
++            srv.listen(2)
++            if stop is not None:
++                srv.settimeout(0.25)
++            if ready is not None:
++                ready.set()
++            log(f'world server listening on 127.0.0.1:{self.port}; cache {self.world.cache.root}')
++            clients = []
++            try:
++                while stop is None or not stop.is_set():
++                    try:
++                        sock, addr = srv.accept()
++                    except TimeoutError:
++                        continue
++                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
++                    thread = threading.Thread(target=Connection(self, sock, addr).run, daemon=True, name='game')
++                    thread.start()
++                    if stop is not None:
++                        clients = [(client, task) for client, task in clients if task.is_alive()]
++                        clients.append((sock, thread))
++            finally:
++                for client, thread in clients:
++                    try:
++                        client.shutdown(socket.SHUT_RDWR)
++                    except OSError:
++                        pass
++                    thread.join(timeout=1)
+ 
+ 
+ def main():
+diff --git a/worldserver/worldmap.py b/worldserver/worldmap.py
+index f543103..ec96a12 100644
+--- a/worldserver/worldmap.py
++++ b/worldserver/worldmap.py
+@@ -21,6 +21,8 @@ import struct
+ import sys
+ import threading
+ 
++import numpy as np
++
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ sys.path.insert(0, os.path.join(HERE, '..', 'generator'))
+ sys.path.insert(0, HERE)
+@@ -90,8 +92,7 @@ def height_chunk_v5(w, h, border, z):
+     out += struct.pack('<I', 1) + struct.pack('<II', w - 2 * border, h - 2 * border)
+     out += struct.pack('<I', n)
+     out += struct.pack('<Iff', HEIGHT_FORMAT_F32, 1.0, 0.0)
+-    out += struct.pack(f'<{n}f', *([float(z)] * n))
+-    return out
++    return out + struct.pack('<f', z) * n
+ 
+ 
+ def key(m, name, t):
+@@ -158,15 +159,14 @@ def build(root, window=None, chunk_cells=None, log=print, zombie=False, conquest
+     names = [c[4] for c in tail.classes]
+ 
+     # ground: every cell grass (class 0), no blends, no cliffs
+-    xs = [x for _ in range(size) for x in range(size)]
+-    ys = [y for y in range(size) for _ in range(size)]
+-    cls0 = tail.classes[0]
+-    tiles = [int(mapio.tile_index(cls0, x, y)) for x, y in zip(xs, ys)]
+-    zeros = [0] * (size * size)
++    cells = size * size
++    coords = np.arange(size, dtype=np.int16)
++    tiles = mapio.tile_index(tail.classes[0], coords[None, :], coords[:, None]).astype('<i2', copy=False)
+     tail.cliff_state = bytes(((size + 7) // 8) * size)
+     tail.blends, tail.cliffs = [], []
+-    m.blend = mapio.BlendTile(size, size, tiles, list(zeros), list(zeros), list(zeros), tail.dump())
+-    # version 7+ of BlendTileData stores the flip state before the tail; the template is version 8
++    # Four little-endian arrays as in BlendTile.dump, without lists of Python integers.
++    blend = b''.join((struct.pack('<I', cells), tiles.tobytes(), bytes(cells * 6), tail.dump()))
++    m.blend = None
+     m.height = None                                    # written by hand below (version 5)
+ 
+     # objects: only the camera start, in the middle of the window
+@@ -189,11 +189,14 @@ def build(root, window=None, chunk_cells=None, log=print, zombie=False, conquest
+         if c[0] == 'HeightMapData':
+             c[1] = 5
+             c[2] = height_chunk_v5(size, size, 0, chunkgen.ZBASE)
++        elif c[0] == 'BlendTileData':
++            c[2] = blend
+         elif c[0] == 'SidesList':
+             c[2] = sides
+     path = map_path(root, window, zombie=zombie, conquest=conquest)
+     os.makedirs(os.path.dirname(path), exist_ok=True)
+-    m.write(path)
++    m.write(path + '.tmp')
++    os.replace(path + '.tmp', path)
+     with open(os.path.join(os.path.dirname(path), 'map.ini'), 'wb') as f:
+         f.write(map_ini(zombie, conquest))
+     log(f'{path}: {window} x {window} chunks, {size} x {size} vertices, ground z {chunkgen.ZBASE:.0f}, '

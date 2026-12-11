@@ -168,6 +168,8 @@ cd ~/GeneralsX/GeneralsZH && ./run.sh -win
 
 **iPhone / iPad** — [docs/BUILD/IOS.md](docs/BUILD/IOS.md).
 
+**Android (ARM64 port)** — [build and installation](docs/BUILD/ANDROID.md), [architecture and developer guide](docs/BUILD/ANDROID-ARCHITECTURE.md).
+
 **Linux (x86_64)** — prerequisites in [docs/BUILD/LINUX.md](docs/BUILD/LINUX.md):
 
 ```sh

@@ -71,9 +71,19 @@ Vector3 LightPosWorld[ MAX_SHADOW_LIGHTS ] =
 	Vector3( 94.0161f, 50.499f, 200.0f)
 };
 
+static bool drawObjectShadows()
+{
+#ifdef __ANDROID__
+	static const char *setting = std::getenv("GX_ANDROID_DRAW_SHADOWS");
+	return !setting || setting[0] != '0';
+#else
+	return true;
+#endif
+}
+
 void PrepareShadows()
 {
-	if (TheW3DProjectedShadowManager)
+	if (drawObjectShadows() && TheW3DProjectedShadowManager)
 		TheW3DProjectedShadowManager->prepareShadows();
 }
 
@@ -84,10 +94,11 @@ void DoShadows(RenderInfoClass & rinfo, Bool stencilPass)
 	shadowCameraFrustum=&rinfo.Camera.Get_Frustum();
 	shadowCamera=&rinfo.Camera;
 	Int projectionCount=0;
+	const bool drawShadows = drawObjectShadows();
 
 	//Projected shadows render first because they may fill the stencil buffer
 	//which will be used by the shadow volumes
-	if (stencilPass == FALSE  && TheW3DProjectedShadowManager)
+	if (drawShadows && !stencilPass && TheW3DProjectedShadowManager)
 	{
 			if (TheW3DShadowManager->isShadowScene())
 				projectionCount=TheW3DProjectedShadowManager->renderShadows(rinfo);
@@ -96,7 +107,7 @@ void DoShadows(RenderInfoClass & rinfo, Bool stencilPass)
 	if (stencilPass == TRUE)
 		W3DShadowMapStencilBoundary();	// GeneralsX: the shadow map's receivers end here
 
-	if (stencilPass == TRUE && TheW3DVolumetricShadowManager)
+	if (drawShadows && stencilPass && TheW3DVolumetricShadowManager)
 	{
 
 //		TheW3DShadowManager->loadTerrainShadows();

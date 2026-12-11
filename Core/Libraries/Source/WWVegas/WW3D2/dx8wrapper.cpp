@@ -149,6 +149,16 @@ IDirect3DSurface8* DX8Wrapper::s_savedDepth = nullptr;
 // is on; Pillarbox_End resolves it into s_offscreenSurf. Null when MSAA is off or the GPU refused it.
 static IDirect3DSurface8* s_msaaSurf = nullptr;
 
+#ifdef __ANDROID__
+static bool (*s_configureVirtualBackbuffer)(int, int) = nullptr;
+static bool s_virtualBackbufferActive = false;
+
+void DX8Wrapper::Set_Android_Virtual_Backbuffer(bool (*configure)(int, int))
+{
+	s_configureVirtualBackbuffer = configure;
+}
+#endif
+
 void DX8Wrapper::Set_Display_Size_Provider(DisplaySizeFunc nativeSize, DisplaySizeFunc windowSize)
 {
 	s_getNativeDisplaySize = nativeSize;
@@ -167,6 +177,12 @@ bool DX8Wrapper::GetWindowSize(int& outW, int& outH, float& outDensity)
 
 void DX8Wrapper::Pillarbox_Cleanup()
 {
+#ifdef __ANDROID__
+	if (s_virtualBackbufferActive) {
+		s_configureVirtualBackbuffer(0, 0);
+		s_virtualBackbufferActive = false;
+	}
+#endif
 	if (s_savedBackbuffer) { s_savedBackbuffer->Release(); s_savedBackbuffer = nullptr; }
 	if (s_savedDepth) { s_savedDepth->Release(); s_savedDepth = nullptr; }
 	if (s_depthSurf) { s_depthSurf->Release(); s_depthSurf = nullptr; }
@@ -175,6 +191,23 @@ void DX8Wrapper::Pillarbox_Cleanup()
 	if (s_offscreenTex) { s_offscreenTex->Release(); s_offscreenTex = nullptr; }
 	s_pillarboxEnabled = false;
 	s_pillarboxActive = false;
+}
+
+void DX8Wrapper::Set_Pillarbox_Rect(int gameW, int gameH, int bbW, int bbH, float density)
+{
+	s_bbW = bbW;
+	s_bbH = bbH;
+	s_pixelDensity = density;
+	if (int64_t(bbW) * gameH > int64_t(bbH) * gameW) {
+		s_dstW = int(int64_t(bbH) * gameW / gameH);
+		s_dstH = bbH;
+	} else {
+		s_dstW = bbW;
+		s_dstH = int(int64_t(bbW) * gameH / gameW);
+	}
+	s_dstX = (bbW - s_dstW) / 2;
+	s_dstY = (bbH - s_dstH) / 2;
+	s_pillarboxEnabled = true;
 }
 
 // GeneralsX: the bool means "pillarbox now enabled", not "succeeded"; false is also the healthy 1:1 exit.
@@ -217,6 +250,17 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 		}
 	}
 
+#ifdef __ANDROID__
+	if (s_configureVirtualBackbuffer) {
+		s_virtualBackbufferActive = s_configureVirtualBackbuffer(gameW, gameH);
+		if (s_virtualBackbufferActive) {
+			// The GLES renderer presents its own backbuffer. Keep the same fit rect for input.
+			Set_Pillarbox_Rect(gameW, gameH, bbW, bbH, density);
+			return true;
+		}
+	}
+#endif
+
 	// No pillarbox needed if backbuffer matches game resolution
 	// GeneralsX: log this exit: it was the only silent one, so a healthy run and a run that never left the placeholder
 	// window looked the same. macOS fullscreen creates the device against SDL3Main's 1024x768 placeholder window, and
@@ -238,6 +282,7 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 			density);
 		return false;
 	}
+
 
 	// GeneralsX: allocation failures log an ERROR: silently returning false left s_pillarboxEnabled false, so the scene
 	// drew onto a window-sized backbuffer while Render2DClass and the viewport kept the GAME resolution.
@@ -327,18 +372,7 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 	}
 
 	// Cache backbuffer size and compute aspect-correct fit rect once
-	s_bbW = bbW; s_bbH = bbH;
-	s_pixelDensity = density;
-	float gameAspect = (float)gameW / (float)gameH;
-	float bbAspect = (float)bbW / (float)bbH;
-	if (bbAspect > gameAspect) {
-		s_dstW = (int)(bbH * gameAspect); s_dstH = bbH;
-		s_dstX = (bbW - s_dstW) / 2; s_dstY = 0;
-	} else {
-		s_dstW = bbW; s_dstH = (int)(bbW / gameAspect);
-		s_dstX = 0; s_dstY = (bbH - s_dstH) / 2;
-	}
-	s_pillarboxEnabled = true;
+	Set_Pillarbox_Rect(gameW, gameH, bbW, bbH, density);
 	// GeneralsX: density printed here for the reason given at the 1:1 exit
 	// above, and it matters more on this path: this is the branch where the rect actually gets used,
 	// so a wrong density lands on the player's cursor rather than merely on a log line.
@@ -418,7 +452,11 @@ void DX8Wrapper::Pillarbox_End()
 	D3DDevice->Clear(0, nullptr, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
 
 	// Use DX8Wrapper's cached state setters so the cache stays in sync — no invalidation needed.
-	D3DDevice->SetTexture(0, s_offscreenTex);
+	DWORD depthTest = D3DZB_TRUE;
+	DWORD depthWrite = TRUE;
+	D3DDevice->GetRenderState(D3DRS_ZENABLE, &depthTest);
+	D3DDevice->GetRenderState(D3DRS_ZWRITEENABLE, &depthWrite);
+	Set_DX8_Texture(0, s_offscreenTex);
 	Set_DX8_Render_State(D3DRS_ZENABLE, FALSE);
 	Set_DX8_Render_State(D3DRS_ZWRITEENABLE, FALSE);
 	Set_DX8_Render_State(D3DRS_LIGHTING, FALSE);
@@ -449,7 +487,9 @@ void DX8Wrapper::Pillarbox_End()
 	D3DDevice->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1);
 	D3DDevice->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(BV));
 	DX8Wrapper::Record_Direct_Draw();	// [GXGFX] dc=
-	D3DDevice->SetTexture(0, nullptr);
+	Set_DX8_Texture(0, nullptr);
+	Set_DX8_Render_State(D3DRS_ZENABLE, depthTest);
+	Set_DX8_Render_State(D3DRS_ZWRITEENABLE, depthWrite);
 }
 
 bool DX8Wrapper::Pillarbox_Get_Rect(int& x, int& y, int& w, int& h)
@@ -706,6 +746,7 @@ DX8Wrapper::DeviceWrapHook	DX8Wrapper::Device_Wrap_Hook							= nullptr;
 DX8Wrapper::InterfaceWrapHook	DX8Wrapper::Interface_Wrap_Hook						= nullptr;
 DX8Wrapper::Direct3DCreate8Fn	DX8Wrapper::Create8Override							= nullptr;
 const char *						DX8Wrapper::Create8OverrideReason					= nullptr;
+bool DX8Wrapper::Create8OverrideUsesD3D9 = true;
 DX8Wrapper::DeviceStageHook		DX8Wrapper::Device_Stage_Hook						= nullptr;
 IDirect3DSurface8 *			DX8Wrapper::CurrentRenderTarget						= nullptr;
 IDirect3DSurface8 *			DX8Wrapper::CurrentDepthBuffer						= nullptr;
@@ -1486,22 +1527,21 @@ bool DX8Wrapper::Init(void * hwnd, bool lite)
 			fprintf(stderr, "ERROR: DX8Wrapper::Init() - dlerror(): %s\n", error ? error : "unknown");
 		}
 #else
-		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Loading libdxvk_d3d8.so (Linux)...\n");
-		D3D8Lib = LoadLibrary("libdxvk_d3d8.so");
+		D3D8Lib = Create8Override ? nullptr : LoadLibrary("libdxvk_d3d8.so");
 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - LoadLibrary result: %p\n", (void*)D3D8Lib);
-		if (D3D8Lib == nullptr) {
+		if (D3D8Lib == nullptr && !Create8Override) {
 			const char* error = dlerror();
 			fprintf(stderr, "ERROR: DX8Wrapper::Init() - dlerror(): %s\n", error ? error : "unknown");
 		}
 #endif
 
-		if (D3D8Lib == nullptr && !Is_Compat_D3D9()) {
+		if (D3D8Lib == nullptr && !Create8Override) {
 			fprintf(stderr, "ERROR: DX8Wrapper::Init() - Failed to load D3D8 library\n");
 			return false;	// Return false at this point if init failed
 		}
 
 		fprintf(stderr, "DEBUG: DX8Wrapper::Init() - Getting Direct3DCreate8 function pointer...\n");
-		Direct3DCreate8Ptr = Is_Compat_D3D9() ? Create8Override : (Direct3DCreate8Type) GetProcAddress(D3D8Lib, "Direct3DCreate8");
+		Direct3DCreate8Ptr = Create8Override ? Create8Override : (Direct3DCreate8Type) GetProcAddress(D3D8Lib, "Direct3DCreate8");
 		if (Direct3DCreate8Ptr == nullptr) {
 			fprintf(stderr, "ERROR: DX8Wrapper::Init() - Failed to get Direct3DCreate8 function\n");
 			return false;
@@ -2402,14 +2442,28 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 	** - if in windowed mode, the backbuffer must use the current display format.
 	** - the depth buffer must use
 	*/
-	// GeneralsX: Windows borderless is a windowed present, so it takes the
-	// windowed branch's desktop format. The SDL3 platforms keep the exclusive branch they always had.
-	if (IsWindowed || Win32_Presents_Borderless()) {
+	// Android presents to a window surface even when the game fills the screen.
+	// Its surface size need not be listed as an exclusive D3D adapter mode.
+#ifdef __ANDROID__
+	const bool useWindowedFormats = _PresentParameters.Windowed;
+#else
+	const bool useWindowedFormats = IsWindowed || Win32_Presents_Borderless();
+#endif
+	if (useWindowedFormats) {
 
 		GxModeSearch = -1;
 		D3DDISPLAYMODE desktop_mode;
 		::ZeroMemory(&desktop_mode, sizeof(D3DDISPLAYMODE));
+#ifdef __ANDROID__
+		// Query capabilities against a D3D color format independently of the
+		// Android compositor format. DXVK converts the backbuffer when presenting.
+		desktop_mode.Format = D3DFMT_X8R8G8B8;
+		if (FAILED(D3DInterface->CheckDeviceType(CurRenderDevice, WW3D_DEVTYPE,
+			desktop_mode.Format, desktop_mode.Format, TRUE)))
+			return false;
+#else
 		D3DInterface->GetAdapterDisplayMode( CurRenderDevice, &desktop_mode );
+#endif
 
 		DisplayFormat=_PresentParameters.BackBufferFormat = desktop_mode.Format;
 
@@ -2429,7 +2483,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 			return false;
 		}
 
-		if (BitDepth==32 && D3DInterface->CheckDeviceType(0,D3DDEVTYPE_HAL,desktop_mode.Format,D3DFMT_A8R8G8B8, TRUE) == D3D_OK)
+		if (BitDepth==32 && D3DInterface->CheckDeviceType(CurRenderDevice,WW3D_DEVTYPE,desktop_mode.Format,D3DFMT_A8R8G8B8, TRUE) == D3D_OK)
 		{	//promote 32-bit modes to include destination alpha
 			_PresentParameters.BackBufferFormat = D3DFMT_A8R8G8B8;
 		}
@@ -2526,7 +2580,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 			CurRenderDevice,
 			D3DDEVTYPE_HAL,
 			_PresentParameters.BackBufferFormat,
-			IsWindowed || Win32_Presents_Borderless(),
+			useWindowedFormats,
 			MultiSampleAntiAliasing
 		);
 
@@ -2534,7 +2588,7 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 			CurRenderDevice,
 			D3DDEVTYPE_HAL,
 			_PresentParameters.AutoDepthStencilFormat,
-			IsWindowed || Win32_Presents_Borderless(),
+			useWindowedFormats,
 			MultiSampleAntiAliasing
 		);
 

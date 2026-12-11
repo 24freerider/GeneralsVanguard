@@ -1,9 +1,23 @@
-add_executable(z_generals WIN32)
+if(ANDROID)
+    add_library(z_generals SHARED)
+else()
+    add_executable(z_generals WIN32)
+endif()
 
 # Use a binary name that doesn't conflict with original game.
 # GeneralsX: Linux branding update
 if("${CMAKE_SYSTEM}" MATCHES "Windows")
     set_target_properties(z_generals PROPERTIES OUTPUT_NAME "generalszh${RTS_BUILD_OUTPUT_SUFFIX}")
+elseif(ANDROID)
+    set_target_properties(z_generals PROPERTIES OUTPUT_NAME main)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/android/renderer/d3d8gles ${CMAKE_BINARY_DIR}/android-d3d8gles)
+    target_sources(z_generals PRIVATE GXAndroidGraphics.cpp)
+    target_link_libraries(z_generals PRIVATE d3d8gles log)
+    if(RTS_BUILD_OPTION_FFMPEG)
+        # FFmpeg's AArch64 assembly addresses internal tables directly.
+        target_link_options(z_generals PRIVATE
+            "LINKER:--exclude-libs,libavformat.a:libavcodec.a:libswscale.a:libavutil.a")
+    endif()
 else()
     # GeneralsX: Linux branding update
     set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)

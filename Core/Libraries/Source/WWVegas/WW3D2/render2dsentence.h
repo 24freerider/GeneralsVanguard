@@ -56,7 +56,7 @@
         #include <TargetConditionals.h>
     #endif
     // iOS has no fontconfig; fonts resolve from a bundled fonts/ directory instead
-    #if !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
+    #if !defined(__ANDROID__) && !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)
         #include <fontconfig/fontconfig.h>
     #endif
 #endif

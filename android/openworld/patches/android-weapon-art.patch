@@ -1,0 +1,51 @@
+--- a/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXUnitView.cpp
++++ b/Core/GameEngineDevice/Source/W3DDevice/GameClient/GXUnitView.cpp
+@@ -151,6 +151,7 @@
+ 	Real w = 0.0f, h = 0.0f, muzzleX = 0.0f, muzzleY = 0.0f;
+ 	Real cropX = 0.0f, cropY = 0.0f, frameW = 0.0f, frameH = 0.0f;	///< its place in the first person's whole view (0: none)
+ 	Bool tried = FALSE;
++	double retryAfter = 0.0;
+ };
+ std::map<std::string, WeaponArt> s_art;
+ 
+@@ -169,13 +170,28 @@
+ {
+ 	WeaponArt &a = s_art[name];
+ 	if (a.tried) return a.image != nullptr ? &a : nullptr;
+-	a.tried = TRUE;
++	std::string directory = "Data\\ZeroHourEarth\\Weapons\\";
++	bool downloading = false;
++#ifdef __ANDROID__
++	if (const char *art = std::getenv("VANGUARD_OPENWORLD_ART_DIR"); art && *art) {
++		directory = std::string(art) + '/';
++		downloading = true;
++	}
++#endif
++	const double now = nowSeconds();
++	if (a.retryAfter > now) return nullptr;
+ 	std::vector<unsigned char> d;
+-	const std::string path = std::string("Data\\ZeroHourEarth\\Weapons\\") + name + ".tga";
++	const std::string path = directory + name + ".tga";
+ 	if (!readWhole(path.c_str(), d) || d.size() < 18) {
+-		fprintf(stderr, "[WORLD] unit view: no %s (run tools/gen_weapons.py)\n", path.c_str());
++		if (downloading) {
++			a.retryAfter = now + 1.0;
++		} else {
++			a.tried = TRUE;
++			fprintf(stderr, "[WORLD] unit view: no %s (run tools/gen_weapons.py)\n", path.c_str());
++		}
+ 		return nullptr;
+ 	}
++	a.tried = TRUE;
+ 	const Int idLen = d[0], type = d[2], w = d[12] | (d[13] << 8), h = d[14] | (d[15] << 8), bits32 = d[16];
+ 	const Bool topDown = (d[17] & 0x20) != 0;
+ 	if (type != 2 || bits32 != 32 || w <= 0 || h <= 0 || d.size() < (size_t)(18 + idLen) + (size_t)w * h * 4) return nullptr;
+@@ -220,7 +236,7 @@
+ 	a.muzzleX = (Real)w * 0.25f;
+ 	a.muzzleY = (Real)h * 0.37f;
+ 	std::vector<unsigned char> list;
+-	if (readWhole("Data\\ZeroHourEarth\\Weapons\\weapons.txt", list)) {
++	if (readWhole((directory + "weapons.txt").c_str(), list)) {
+ 		list.push_back(0);
+ 		const char *p = (const char *)list.data();
+ 		while (p != nullptr && *p != 0) {

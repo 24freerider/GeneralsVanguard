@@ -46,6 +46,10 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <stdlib.h>
+#ifdef __ANDROID__
+#include <cstdio>
+#include <unordered_map>
+#endif
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "GameClient/Gadget.h"
@@ -57,6 +61,7 @@
 #include "GameClient/Color.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/HotKey.h"
+#include "GameClient/Image.h"
 #include "W3DDevice/GameClient/W3DGameWindow.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/W3DGadget.h"
@@ -438,6 +443,47 @@ void W3DGadgetPushButtonImageDraw( GameWindow *window,
 	}
 }
 
+#ifdef __ANDROID__
+static void traceCameo(GameWindow *window, const Image *image, const PushButtonData *button, unsigned tint)
+{
+	static const bool enabled = [] {
+		const char *setting = getenv("VANGUARD_ANDROID_DIAGNOSTICS");
+		return setting && setting[0] == '1';
+	}();
+	if (!enabled)
+		return;
+
+	const auto status = window->winGetStatus();
+	const unsigned visualState = status &
+		(WIN_STATUS_ENABLED | WIN_STATUS_NOT_READY | WIN_STATUS_ALWAYS_COLOR);
+	const auto *overlay = button ? button->overlayImage : nullptr;
+	const int clock = button ? button->drawClock : NO_CLOCK;
+	struct Visual {
+		const Image *image;
+		const Image *overlay;
+		unsigned state;
+		unsigned tint;
+		int clock;
+		bool operator==(const Visual &) const = default;
+	};
+	static std::unordered_map<Int, Visual> last;
+	const Int slot = window->winGetWindowId();
+	const Visual draw = {image, overlay, visualState, tint, clock};
+	auto previous = last.find(slot);
+	if (previous != last.end() && previous->second == draw)
+		return;
+	last.insert_or_assign(slot, draw);
+	const auto *uv = image->getUV();
+	const char *state = status & WIN_STATUS_ENABLED ? "available" :
+		status & WIN_STATUS_NOT_READY ? "not-ready" :
+		status & WIN_STATUS_ALWAYS_COLOR ? "disabled-color" : "restricted";
+	fprintf(stderr, "[GXCAMEO] slot=%d state=%s image=%s atlas=%s uv=%.3f,%.3f:%.3f,%.3f "
+		"tint=%08X overlay=%s clock=%d progress=%d\n", slot, state, image->getName().str(),
+		image->getFilename().str(), uv->lo.x, uv->lo.y, uv->hi.x, uv->hi.y, tint,
+		overlay ? overlay->getName().str() : "-", clock, button ? button->percentClock : 0);
+}
+#endif
+
 void W3DGadgetPushButtonImageDrawOne( GameWindow *window,
 																	 WinInstanceData *instData )
 {
@@ -512,7 +558,13 @@ void W3DGadgetPushButtonImageDrawOne( GameWindow *window,
 					//we want to show the button in color with just the clock overlay.
 					if( !BitIsSet( window->winGetStatus(), WIN_STATUS_ALWAYS_COLOR ) )
 					{
+#ifdef __ANDROID__
+						// Keep the atlas alpha when dimming. The legacy greyscale
+						// draw uses an opaque shader and exposes hidden RGB texels.
+						colorMultiplier = 0xff606060;
+#else
 						drawMode=Display::DRAW_IMAGE_GRAYSCALE;
+#endif
 					}
 					else
 					{
@@ -521,6 +573,14 @@ void W3DGadgetPushButtonImageDrawOne( GameWindow *window,
 				}
 			}
 		}
+#ifdef __ANDROID__
+		static const char *dimCameos = getenv("GX_ANDROID_DIM_CAMEOS");
+		if (dimCameos && dimCameos[0] == '0')
+			colorMultiplier = 0xffffffff;
+		if( BitIsSet( window->winGetStatus(), WIN_STATUS_USE_OVERLAY_STATES ) )
+			traceCameo(window, image, static_cast<const PushButtonData *>(window->winGetUserData()),
+				static_cast<unsigned>(colorMultiplier));
+#endif
 		TheDisplay->drawImage( image, start.x, start.y, end.x, end.y, colorMultiplier, drawMode );
 	}
 

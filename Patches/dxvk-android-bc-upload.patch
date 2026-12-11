@@ -1,0 +1,76 @@
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 85d7fe4..e6ed06c 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -5228,24 +5228,50 @@ namespace dxvk {
+           || convertFormat.FormatType == D3D9ConversionFormat_BC3) {
+       // @port Android: the GPU can't sample BC/DXT (textureCompressionBC=0), so
+       // the image was created as RGBA8. Decode the app's compressed blocks to
+-      // RGBA8 on the CPU and upload. Generals loads each surface with a single
+-      // full LockRect, so we decode the whole subresource (SrcOffset == 0).
++      // RGBA8 on the CPU and upload them.
++      // Only the requested rect, read from the source level's own layout and
++      // written at DestOffset, as the uncompressed path does. Decoding the
++      // destination's whole extent from the source read past a smaller source
++      // (UpdateSurface from a sub-rect staging surface) and dropped DestOffset:
++      // other textures' memory ended up in smoke, water and dialog art.
++      VkOffset3D alignedDestOffset = {
++        int32_t(alignDown(DestOffset.x, formatInfo->blockSize.width)),
++        int32_t(alignDown(DestOffset.y, formatInfo->blockSize.height)),
++        0 };
++      VkOffset3D alignedSrcOffset = {
++        int32_t(alignDown(SrcOffset.x, formatInfo->blockSize.width)),
++        int32_t(alignDown(SrcOffset.y, formatInfo->blockSize.height)),
++        0 };
++      VkExtent3D extent = SrcExtent;
++      extent.width  += SrcOffset.x - alignedSrcOffset.x;
++      extent.height += SrcOffset.y - alignedSrcOffset.y;
++      extent.depth   = 1;
++      VkExtent3D extentBlockCount = util::computeBlockCount(extent, formatInfo->blockSize);
++      VkExtent3D alignedExtent = util::computeBlockExtent(extentBlockCount, formatInfo->blockSize);
++      alignedExtent.depth = 1;
++      alignedExtent = util::snapExtent3D(alignedDestOffset, alignedExtent, dstTexLevelExtent);
++      alignedExtent = util::snapExtent3D(alignedSrcOffset, alignedExtent, srcTexLevelExtent);
++      if (alignedExtent.width == 0 || alignedExtent.height == 0)
++        return;
++
+       const void* mapPtr = MapTexture(pSrcTexture, SrcSubresource);
+ 
+       // formatInfo is the BC (source) info: 4x4 blocks, 8 or 16 bytes each.
+       VkExtent3D srcBlockCount = util::computeBlockCount(srcTexLevelExtent, formatInfo->blockSize);
+       VkDeviceSize srcPitch = align(srcBlockCount.width * formatInfo->elementSize, 4);
++      const uint8_t* srcData = reinterpret_cast<const uint8_t*>(mapPtr)
++        + VkDeviceSize(alignedSrcOffset.y / int32_t(formatInfo->blockSize.height)) * srcPitch
++        + VkDeviceSize(alignedSrcOffset.x / int32_t(formatInfo->blockSize.width)) * formatInfo->elementSize;
+ 
+-      const uint32_t w = dstTexLevelExtent.width;
+-      const uint32_t h = dstTexLevelExtent.height;
++      const uint32_t w = alignedExtent.width;
++      const uint32_t h = alignedExtent.height;
+       D3D9BufferSlice slice = AllocStagingBuffer(VkDeviceSize(w) * VkDeviceSize(h) * 4u);
+ 
+       D3D9BcFormat bcFormat = convertFormat.FormatType == D3D9ConversionFormat_BC1 ? D3D9BcFormat::Bc1
+                             : convertFormat.FormatType == D3D9ConversionFormat_BC2 ? D3D9BcFormat::Bc2
+                             : D3D9BcFormat::Bc3;
+ 
+-      DecodeBCToRGBA8(bcFormat,
+-        reinterpret_cast<const uint8_t*>(mapPtr), size_t(srcPitch),
++      DecodeBCToRGBA8(bcFormat, srcData, size_t(srcPitch),
+         reinterpret_cast<uint8_t*>(slice.mapPtr), size_t(w) * 4u,
+         w, h);
+ 
+@@ -5253,11 +5279,12 @@ namespace dxvk {
+         cSrcSlice       = slice.slice,
+         cDstImage       = image,
+         cDstLayers      = dstLayers,
+-        cDstLevelExtent = dstTexLevelExtent
++        cDstExtent      = alignedExtent,
++        cDstOffset      = alignedDestOffset
+       ] (DxvkContext* ctx) {
+         ctx->copyBufferToImage(
+           cDstImage, cDstLayers,
+-          VkOffset3D{ 0, 0, 0 }, cDstLevelExtent,
++          cDstOffset, cDstExtent,
+           cSrcSlice.buffer(), cSrcSlice.offset(),
+           0, 0, VK_FORMAT_UNDEFINED);
+       });

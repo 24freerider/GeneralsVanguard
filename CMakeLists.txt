@@ -52,6 +52,11 @@ include(cmake/debug_strip.cmake)
 
 include(FetchContent)
 
+if(ANDROID)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    include(cmake/android-dependencies.cmake)
+endif()
+
 # MinGW-w64 specific configuration
 if(MINGW)
     include(cmake/mingw.cmake)

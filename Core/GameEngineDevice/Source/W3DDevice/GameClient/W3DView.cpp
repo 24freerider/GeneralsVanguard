@@ -34,7 +34,7 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////////////////////////
 #include <chrono>
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__ANDROID__)
 #include <execinfo.h>	// GX_CAMTEST: who ends a test move (gxCamTestWhoEnds)
 #endif
 #include <stdlib.h>
@@ -1619,7 +1619,7 @@ static void gxCamTestWhoEnds(const char *what)
 		return;
 	said = TRUE;
 	fprintf(stderr, "[GXCAMTEST] %s at f=%u\n", what, TheGameLogic ? (unsigned)TheGameLogic->getFrame() : 0u);
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__ANDROID__)
 	void *frames[14];
 	backtrace_symbols_fd(frames, backtrace(frames, 14), 2);
 #endif
