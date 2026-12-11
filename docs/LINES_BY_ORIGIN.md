@@ -8,15 +8,15 @@ Fighter19 → fbraz3 → ammaarreshi line (`c5c8c4d3`), and otherwise this fork.
 
 | Engine C/C++ | Lines | Share |
 |---|---:|---:|
-| EA's 2003 release | 1,407,179 | 70.0% |
-| TheSuperHackers | 216,083 | 10.8% |
+| EA's 2003 release | 1,407,170 | 69.9% |
+| TheSuperHackers | 216,077 | 10.7% |
 | Fighter19 / fbraz3 / ammaarreshi, not in upstream | 26,892 | 1.3% |
-| This fork | 358,860 | 17.9% |
-| **Total** | **2,009,014** | |
+| This fork | 361,660 | 18.0% |
+| **Total** | **2,011,799** | |
 
-Of this fork's 358,860 engine lines, 45,529 are vendored third-party code (Vulkan Memory Allocator, volk, AMD
+Of this fork's 361,660 engine lines, 45,529 are vendored third-party code (Vulkan Memory Allocator, volk, AMD
 FidelityFX FSR 1, dr_wav/dr_mp3), 30,576 are SPIR-V shader bytecode generated into headers, 35,001 are tests, and
-247,754 are hand-written engine code. Outside the engine C/C++, most lines are this fork's: the build and packaging
+250,554 are hand-written engine code. Outside the engine C/C++, most lines are this fork's: the build and packaging
 scripts, the data generators, and the generated [`THIRD_PARTY_NOTICES.txt`](../THIRD_PARTY_NOTICES.txt).
 
 To reproduce, fetch the base commits (all public) and run the script:

@@ -22,6 +22,7 @@
 // closeRightClickMenu deletes whatever is still attached, so a dismissed menu cannot leak.
 // BY_SLOT actions revalidate m_nick against the live roster first, because slots are recycled.
 // SELF is the player's own roster row (RCLocalPlayerMenu.wnd, its one button relabelled Sign Out): no id or slot.
+// BY_HANDLE is a row of the Settings tab's blocked list (the relay's, by presence handle): its one button is Unblock.
 #pragma once
 
 #include "GameNetwork/GameSpy/PeerDefs.h"	// GameSpyRCMenuData, RCItemType, GPProfile
@@ -36,11 +37,12 @@ enum { GX_RC_PEER_MAX = 255 + 64, GX_RC_HANDLE_MAX = 16 };
 class GXRCMenuData : public GameSpyRCMenuData
 {
 public:
-	enum Kind { BY_ID = 0, BY_SLOT = 1, SELF = 2 };
+	enum Kind { BY_ID = 0, BY_SLOT = 1, SELF = 2, BY_HANDLE = 3 };
 
 	Kind m_gxKind;
 	char m_gxId[GX_PLAYER_ID_LEN + 1];	///< BY_ID: the durable id, copied - store pointers die on mutation
-	char m_gxHandle[GX_RC_HANDLE_MAX];	///< BY_SLOT: the account the peer was when the menu opened (GXRelayPeerHandle), "" for a slot
+	char m_gxHandle[GX_RC_HANDLE_MAX];	///< BY_SLOT: the account the peer was when the menu opened (GXRelayPeerHandle), "" for a slot;
+										///< BY_HANDLE: the blocked account
 	Int  m_gxSlot;						///< BY_SLOT: the peer the click landed on - a room slot or a remote peer; 0 = nobody to act on
 
 	GXRCMenuData()

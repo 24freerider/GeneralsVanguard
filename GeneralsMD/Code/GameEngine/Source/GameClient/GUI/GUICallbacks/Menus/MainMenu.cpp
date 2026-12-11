@@ -1095,6 +1095,28 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 		return;
 	}
 
+#if defined(GX_TEST_INSTRUMENTS)
+	// GeneralsX: GX_TEST_ONLINE_LOBBY=1: press Online once, two seconds into a main menu that holds a
+	// verified sign-in (a bot login, GX_IDENTITY_FILE), so a rig can take pictures of the Online screens without clicking
+	// through menus. Once per process. Test-instruments builds only: a shipping build never compiles it.
+	{
+		static Bool s_testOnlineDone = FALSE;
+		static UnsignedInt s_testOnlineAt = 0;
+		if (!s_testOnlineDone && getenv("GX_TEST_ONLINE_LOBBY") != nullptr && TheShell->top() == layout
+			&& TheWindowManager->winGetModal() == nullptr && GXPlayerIdentity::hasVerifiedIdentity())
+		{
+			if (s_testOnlineAt == 0)
+				s_testOnlineAt = timeGetTime();
+			else if (timeGetTime() - s_testOnlineAt >= 2000)
+			{
+				s_testOnlineDone = TRUE;
+				fprintf(stderr, "[GXTEST] GX_TEST_ONLINE_LOBBY: entering the Online lobby\n");
+				gxEnterOnlineLobby();
+			}
+		}
+	}
+#endif
+
 	// After the player signs in via the browser, carry them into the lobby when the login lands. Watched here
 	// because GXLoginFlow does not know which screen is on top.
 	// Must stay BELOW the in-game guard: Shell::update() runs every layout on the stack,

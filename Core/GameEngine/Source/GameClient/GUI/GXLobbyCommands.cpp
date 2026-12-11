@@ -125,6 +125,9 @@ static const GXLobbyCommandDef s_commands[] =
 	// /ignore takes a friend CODE too, for somebody absent.
 	{ "ignore",   L"<name, P3 or code>", "GUI:GXHelpIgnore",   L"hide someone's chat - a code works even when they are not here", GX_ON_ONLINE, GX_LOBBY_GROUP_CHAT },
 	{ "unignore", L"<name, P3 or code>", "GUI:GXHelpUnignore", L"stop hiding them",                            GX_ON_ONLINE,      GX_LOBBY_GROUP_CHAT    },
+	// GeneralsX: Block: the ignore, plus the relay's block for your account where it keeps one (set1).
+	{ "block",    L"<name, P3 or code>", "GUI:GXHelpBlock",    L"block someone: no chat, messages or invites from them, on every device where the relay keeps it", GX_ON_ONLINE, GX_LOBBY_GROUP_CHAT },
+	{ "unblock",  L"<name, P3 or code>", "GUI:GXHelpUnblock",  L"unblock them",                                GX_ON_ONLINE,      GX_LOBBY_GROUP_CHAT    },
 	{ "friends",  nullptr,           "GUI:GXHelpFriends",  L"your friends list, and who is online",            GX_ON_ONLINE,      GX_LOBBY_GROUP_FRIENDS },
 	{ "add",      L"<code> [name]",  "GUI:GXHelpAdd",      L"add somebody by friend code",                     GX_ON_ONLINE,      GX_LOBBY_GROUP_FRIENDS },
 	{ "remove",   L"<name or code>", "GUI:GXHelpRemove",   L"take somebody off your friends list",             GX_ON_ONLINE,      GX_LOBBY_GROUP_FRIENDS },
@@ -947,10 +950,26 @@ Color GXChatMutedColor( void )
 	return GX_CHAT_MUTED_COLOR;
 }
 
+static Color gxChatTone( unsigned int rgb )
+{
+	return GameMakeColor( (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, 255 );
+}
+
 Color GXChatNoticeColor( Color requested )
 {
 	(void)requested;		// every notice is gray: a red refusal read like an admin's crimson
 	return GX_CHAT_MUTED_COLOR;
+}
+
+Color GXChatNoticeColorOf( GXNoticeKind kind, Color requested )
+{
+	switch (kind)
+	{
+		case GX_NOTICE_WHISPER_SENT: return gxChatTone( GX_CHAT_TONE_WHISPER_SENT );
+		case GX_NOTICE_WHISPER_RECV: return gxChatTone( GX_CHAT_TONE_WHISPER_RECV );
+		case GX_NOTICE_WHISPER_NOTE: return gxChatTone( GX_CHAT_TONE_WHISPER_NOTE );
+		default:                     return GXChatNoticeColor( requested );
+	}
 }
 
 Bool GXChatBoxUseTimeColumn( GameWindow *listbox )

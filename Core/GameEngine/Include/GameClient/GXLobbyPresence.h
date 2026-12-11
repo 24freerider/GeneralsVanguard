@@ -33,6 +33,7 @@
 #include "GameClient/GXHwReport.h"		// the hardware report: GXHwGate, GXHwFacts
 #include "GameClient/GXLobbyIdentity.h"	// m_identity - the sign-in copy, cleared whole on sign-out
 #include "GameClient/GXRelayAuth.h"		// m_relayAuth - the relay's registration secret
+#include "GameClient/GXFriendsSettings.h"	// the GXSET ops and the GXSETS assembly (header-only, no engine types)
 
 class UDP;
 
@@ -166,6 +167,12 @@ public:
 	Int  getPresenceCount( void ) const { return m_presCount; }
 	Int  getPresenceTotal( void ) const { return m_presTotal; }	///< everybody the relay found; > count when it left some out
 	UnsignedInt getPresenceGeneration( void ) const { return m_presGen; }	///< moves on every publish: the list's repaint trigger
+	/// GeneralsX @feature Moves on every NEW relay secret: the first admission, or a relay that restarted and re-admitted this
+	/// socket (relay.js hands a new secret per process). A handle seen before it may name somebody else after it.
+	UnsignedInt getAdmissionEpoch( void ) const { return m_admitEpoch; }
+	/// Moves whenever the held sign-in changes - another account, a renewed assertion of the same one, a sign-out: a reader that
+	/// gave up on the last one (the settings sync after 'auth', friends-settings c3 P2) may try again.
+	UnsignedInt getIdentityGeneration( void ) const { return m_identityGen; }
 	char getPresenceState( Int i ) const;
 	char getPresenceRole( Int i ) const;
 	const char *getPresenceOS( Int i ) const;
@@ -195,6 +202,33 @@ public:
 	Bool takeSocial( char *outHandle, char *outNick, char *outText );
 	/// What became of one sendSocial, oldest first, with the line it was: GX_SOC_HANDLE_MAX, GX_LOBBY_PEER_TEXT_MAX, GX_SOC_CODE_MAX.
 	Bool takeSocialResult( char *outHandle, char *outText, char *outCode );
+
+	/// GeneralsX @feature FRIEND SETTINGS AND BLOCKS, KEPT BY THE RELAY (relay.js SET_TAG, GXFriendsSettings.h): one GXSET op
+	/// per call - "s <4 letters>", "b+ <handle>", "b- <handle>", "f <ver> <i> <n> [<handle> ...]" or "?" - repeated with one req
+	/// until answered, exactly as sendSocial. Only to a relay whose latest GXCAPS said 'set1' (re-read from every GXCAPS like
+	/// soc1, and FORGOTTEN on every way the membership ends and at a new admission epoch, so a relay restarted or rolled back
+	/// meanwhile must say it again), signed in and admitted; a relay without the word is never sent the line. FALSE: nothing queued.
+	enum { GX_SET_OUT = 8, GX_SET_OP_MAX = 896 };		///< an f op of 64 handles is 847 characters
+	Bool relaySaidSet1( void ) const
+	{
+		return m_relaySet1 && m_relaySet1Addr == m_relayAddr && m_relaySet1Port == m_relayPort;
+	}
+	Bool sendSetting( const char *op );
+	/// What became of one sendSetting, oldest first: the op, and the relay's code (ok slow full auth bad self old) or "lost" when
+	/// no answer came; `outArg`, when given, the number after the code (old: the friends-list version the relay holds), else 0.
+	/// Buffers GX_SET_OP_MAX and GX_SOC_CODE_MAX. The queue and these belong to one membership of one account: an op still
+	/// queued when it ends is dropped unanswered (the reader starts over with getSettingsEpoch).
+	Bool takeSettingResult( char *outOp, char *outCode, UnsignedInt *outArg = NULL );
+	/// The latest WHOLE GXSETS answer (all n pages of one burst) this membership heard for this account: the four letters and
+	/// the block list. Forgotten on every way the membership ends, an account change, and a new admission epoch.
+	Bool hasSettings( void ) const { return m_setHave; }
+	const char *getSettings( void ) const { return m_setSettings.c_str(); }
+	Int getBlockCount( void ) const { return (Int)m_setBlocks.size(); }
+	const char *getBlock( Int i ) const { return (i >= 0 && i < (Int)m_setBlocks.size()) ? m_setBlocks[i].c_str() : ""; }
+	UnsignedInt getSettingsGeneration( void ) const { return m_setGen; }	///< moves on every publish
+	/// Moves every time the answer above is forgotten: whoever acts on it (the Communicator's sync) starts over and asks again.
+	UnsignedInt getSettingsEpoch( void ) const { return m_setEpoch; }
+
 	Int  getRosterCount( void ) const { return m_rosterCount; }
 
 	/// Publish the name we want shown beside our address. Kept across a re-acquire.
@@ -306,6 +340,10 @@ private:
 	UnsignedInt   m_relaySoc1Addr;		///< ...and came from this relay endpoint
 	UnsignedShort m_relaySoc1Port;
 	void clearRelaySoc1( void ) { m_relaySoc1 = FALSE; m_relaySoc1Addr = 0; m_relaySoc1Port = 0; }
+	Bool          m_relaySet1;			///< the latest GXCAPS said 'set1' - see relaySaidSet1
+	UnsignedInt   m_relaySet1Addr;		///< ...and came from this relay endpoint
+	UnsignedShort m_relaySet1Port;
+	void clearRelaySet1( void ) { m_relaySet1 = FALSE; m_relaySet1Addr = 0; m_relaySet1Port = 0; }
 	struct PresEntry
 	{
 		char        state;
@@ -323,6 +361,8 @@ private:
 	Int           m_presTotal;
 	UnsignedInt   m_presAtMs;				///< when it was published, 0 = never
 	UnsignedInt   m_presGen;
+	UnsignedInt   m_admitEpoch;			///< see getAdmissionEpoch
+	UnsignedInt   m_identityGen;		///< see getIdentityGeneration
 	PresEntry     m_presBuild[GX_PRES_MAX];	///< pages of one seq being assembled
 	Int           m_presBuildCount;
 	Int           m_presBuildSeq;			///< -1 = nothing being assembled
@@ -415,6 +455,38 @@ private:
 	Int           m_socResultCount;
 	char          m_socTaken[GX_SOC_TAKEN][GX_SOC_ID_MAX];	///< shown already: a repeat is acknowledged again, not shown again
 	Int           m_socTakenNext;
+
+	// GeneralsX @feature The settings ops - see sendSetting. Shaped as the social ones. All of it - the out-queue and its results
+	// (clearSettingsOut), the published answer and a half-built one (clearSettingsIn), and the 'set1' word - belongs to one
+	// membership of one account: cleared by clearSlotSpace, clearSocial and a new admission epoch (c1 P1).
+	struct SettingOut
+	{
+		UnsignedInt req;					///< 0 = free; numbered from m_socReq, so no req is used twice on this socket
+		Int         tries;
+		UnsignedInt nextMs;
+		char        op[GX_SET_OP_MAX];
+	};
+	struct SettingResult
+	{
+		char op[GX_SET_OP_MAX];
+		char code[GX_SOC_CODE_MAX];
+		UnsignedInt arg;
+	};
+	void  clearSettingsOut( void );
+	void  clearSettingsIn( void );
+	void  pumpSettings( UnsignedInt now );
+	void  parseSettingAnswer( char *body );		///< "GXSETK", after "<room> ": <req> <code>
+	void  parseSettingsPage( char *body );		///< "GXSETS", after "<room> ": <tag> <req> <i> <n> <settings> [<handle> ...]
+	void  finishSetting( SettingOut &out, const char *code, UnsignedInt arg = 0 );
+	SettingOut    m_setOut[GX_SET_OUT];
+	SettingResult m_setResult[GX_SET_OUT];
+	Int           m_setResultCount;
+	GXFriendsSettings::Assembly m_setBuild;
+	Bool          m_setHave;
+	std::string   m_setSettings;
+	std::vector<std::string> m_setBlocks;
+	UnsignedInt   m_setGen;
+	UnsignedInt   m_setEpoch;
 };
 
 extern GXLobbyPresence *TheGXLobbyPresence;

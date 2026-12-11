@@ -54,7 +54,11 @@ namespace GXProRules
 		/// of the stock queue orders, so the simulation sees what as many single clicks send (buildBatch). GitHub issue #4.
 		SHIFT_PRODUCTION_QUEUE		= 1u << 13,
 		NO_SUPERWEAPONS						= 1u << 14,	///< ours: every superweapon structure, the Superweapon General's cannon too
-		ALL												= 0x7FFFu,	///< Reforged's 17 = tunnels uncapped: nothing to enforce
+		/// Reforged's Shift placement (always on there, GitHub issue #2): a human's builder, given a Shift placement while it is on a
+		/// build, is not taken off it; the site is made and paid at once and waits, with no builder, until that builder is free
+		/// (BuildAssistant::buildObjectNow, DozerPrimaryIdleState). Simulation: the 4th argument of MSG_DOZER_CONSTRUCT.
+		SHIFT_PLACE_BUILDINGS			= 1u << 15,
+		ALL												= 0xFFFFu,	///< Reforged's 17 = tunnels uncapped: nothing to enforce
 		/// Saves: the rules the first saves that carry a mask (GameLogic 12, SkirmishGameInfo 7) were written with - all a reader of
 		/// those versions knows. A mask with any other bit saves one version later, which such a reader refuses (needsNewerSave).
 		SAVE_V1_ALL								= 0x1FFFu
@@ -62,8 +66,8 @@ namespace GXProRules
 
 	enum
 	{
-		COUNT = 15,
-		WIRE_MAX = 16,										///< "7FFF" + NUL fits; the room "PR=FFFFFFFF;" needs is in LANAPI.h's budget
+		COUNT = 16,
+		WIRE_MAX = 16,										///< "FFFF" + NUL fits; the room "PR=FFFFFFFF;" needs is in LANAPI.h's budget
 		ENEMY_CLEARANCE = 300,						///< past the 225 a Patriot or a Stinger Site reaches on the ground
 		DERRICK_GROUP_RADIUS = 300,				///< derricks this close are one group; a tower this close to one counts against it
 		DEFENCES_PER_DERRICK = 2,
@@ -133,7 +137,7 @@ namespace GXProRules
 		static const char *const ids[ COUNT ] = { "GUI:GXProRule1", "GUI:GXProRule2", "GUI:GXProRule3", "GUI:GXProRule4",
 			"GUI:GXProRule5", "GUI:GXProRule6", "GUI:GXProRule7", "GUI:GXProRule8", "GUI:GXProRule9", "GUI:GXProRule10",
 			"GUI:GXProRule11", "GUI:GXProRule12", "GUI:GXProRule13", "GUI:GXProRule14",
-			"GUI:GXProRule15" };
+			"GUI:GXProRule15", "GUI:GXProRule16" };
 		return ( i >= 0 && i < COUNT ) ? ids[ i ] : "GUI:GXProRules";
 	}
 	inline const char *tooltipId( int i )
@@ -141,7 +145,7 @@ namespace GXProRules
 		static const char *const ids[ COUNT ] = { "TOOLTIP:GXProRule1", "TOOLTIP:GXProRule2", "TOOLTIP:GXProRule3",
 			"TOOLTIP:GXProRule4", "TOOLTIP:GXProRule5", "TOOLTIP:GXProRule6", "TOOLTIP:GXProRule7", "TOOLTIP:GXProRule8",
 			"TOOLTIP:GXProRule9", "TOOLTIP:GXProRule10", "TOOLTIP:GXProRule11", "TOOLTIP:GXProRule12", "TOOLTIP:GXProRule13",
-			"TOOLTIP:GXProRule14", "TOOLTIP:GXProRule15" };
+			"TOOLTIP:GXProRule14", "TOOLTIP:GXProRule15", "TOOLTIP:GXProRule16" };
 		return ( i >= 0 && i < COUNT ) ? ids[ i ] : "TOOLTIP:GXProRules";
 	}
 	inline const char *englishLabel( int i )
@@ -161,7 +165,8 @@ namespace GXProRules
 			"Carpet Bomb from rank 3",
 			"Two defences per oil derrick",
 			"Shift-click queues 5 units",
-			"No superweapons" };
+			"No superweapons",
+			"Shift places buildings in a row" };
 		return ( i >= 0 && i < COUNT ) ? text[ i ] : "Pro Rules";
 	}
 	inline const char *englishTip( int i )
@@ -181,7 +186,8 @@ namespace GXProRules
 			"The Carpet Bomb cannot be used before its owner reaches rank 3.",
 			"At most two of your own Patriots, Gattling Cannons or Stinger Sites by each oil derrick; derricks within 300 of each other share two.",
 			"On a unit's build button Shift queues 5, Ctrl 20 and Ctrl+Shift up to 100, as far as the queue and the money go. Right-click with the same keys takes as many back out.",
-			"Nobody may build any superweapon: Particle Cannon, SCUD Storm, Nuclear Missile or any general's own. The Superweapon General gets none, and China loses the silo's upgrades." };
+			"Nobody may build any superweapon: Particle Cannon, SCUD Storm, Nuclear Missile or any general's own. The Superweapon General gets none, and China loses the silo's upgrades.",
+			"Hold Shift while placing a building to place more. Each is paid when placed, and the same Dozer or Worker finishes what it is on, then builds the rest in the order you placed them." };
 		return ( i >= 0 && i < COUNT ) ? text[ i ] : "Tournament rules the host switches on one by one.";
 	}
 

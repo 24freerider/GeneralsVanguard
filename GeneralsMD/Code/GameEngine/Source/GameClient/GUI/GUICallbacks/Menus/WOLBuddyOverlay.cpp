@@ -61,6 +61,17 @@
 #include "GameClient/GUICallbacks.h"	// GeneralsX: GXBuddyOverlayClose
 #include "GameClient/GXPlayerIdentity.h"	// GeneralsX: the local store
 #include "GameClient/GXBuddyRCData.h"	// GeneralsX: gx RC payload
+#include "GameClient/GXFriendsPanel.h"	// GeneralsX: the Communicator panel's spot, open state and friend status
+#include "Common/GlobalData.h"			// GeneralsX: getPath_UserData, for GXHud.ini
+#include "GameClient/GXLobbyPresence.h"	// GeneralsX: the relay's friend settings and blocks (GXSET)
+#include "GameClient/GXFriendsSettings.h"	// GeneralsX: ...and their pure rules
+#include <algorithm>
+#include <ctime>
+#include <deque>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
 
@@ -124,14 +135,495 @@ void GXBuddyOverlaySetGxMode( Bool on )
 	}
 }
 
+// GeneralsX: THE COMMUNICATOR PANEL'S SPOT AND OPEN STATE, in <userdata>/GXHud.ini
+// (GXFriendsPanel.h says why there, and how a spot stays on screen at any resolution). Read once a session; a file that
+// exists and cannot be read is never written over this session. Every save merges only these keys into the file as it
+// is then, so the HUD's and the launcher's lines are kept.
+static GXFriendsPanel::Prefs s_gxPanel;
+static Bool s_gxPanelRead = FALSE;
+static Bool s_gxPanelUnreadable = FALSE;
+
+static AsciiString gxPanelPath()
+{
+	AsciiString path = TheGlobalData ? TheGlobalData->getPath_UserData() : AsciiString::TheEmptyString;
+	path.concat( "GXHud.ini" );
+	return path;
+}
+
+static void gxPanelLoad()
+{
+	if (s_gxPanelRead)
+		return;
+	s_gxPanelRead = TRUE;
+	bool unreadable = false;
+	std::string why;
+	s_gxPanel = GXFriendsPanel::loadPrefs( gxPanelPath().str(), &unreadable, &why );
+	s_gxPanelUnreadable = unreadable ? TRUE : FALSE;
+	if (unreadable)
+		fprintf( stderr, "[GXFRIENDS] %s\n", why.c_str() );
+}
+
+static void gxPanelSave()
+{
+	if (s_gxPanelUnreadable)
+		return;
+	std::string why;
+	if (!GXFriendsPanel::savePrefs( gxPanelPath().str(), s_gxPanel, &why ))
+		fprintf( stderr, "[GXFRIENDS] %s\n", why.c_str() );
+}
+
+Bool GXBuddyOverlaySavedOpen( void )
+{
+	gxPanelLoad();
+	return s_gxPanel.open ? TRUE : FALSE;
+}
+
+void GXBuddyOverlaySaveOpen( Bool open )
+{
+	gxPanelLoad();
+	if ((s_gxPanel.open ? TRUE : FALSE) == (open ? TRUE : FALSE))
+		return;
+	s_gxPanel.open = (open != FALSE);
+	gxPanelSave();
+}
+
+/// Where the player left it, on this screen: the same share of the free space, so it is on screen at any resolution.
+static void gxPanelPlace( GameWindow *panel )
+{
+	gxPanelLoad();
+	if (!s_gxPanel.placed || panel == nullptr || TheDisplay == nullptr)
+		return;
+	Int w = 0, h = 0;
+	panel->winGetSize( &w, &h );
+	panel->winSetPosition( GXFriendsPanel::placeFromShare( s_gxPanel.x, (Int)TheDisplay->getWidth(), w ),
+		GXFriendsPanel::placeFromShare( s_gxPanel.y, (Int)TheDisplay->getHeight(), h ) );
+}
+
+/// A drag ended: remember the spot as shares of this screen's free space.
+static void gxPanelRememberSpot( GameWindow *panel )
+{
+	if (panel == nullptr || TheDisplay == nullptr)
+		return;
+	gxPanelLoad();
+	Int x = 0, y = 0, w = 0, h = 0;
+	panel->winGetPosition( &x, &y );
+	panel->winGetSize( &w, &h );
+	s_gxPanel.x = GXFriendsPanel::shareFromPlace( x, (Int)TheDisplay->getWidth(), w );
+	s_gxPanel.y = GXFriendsPanel::shareFromPlace( y, (Int)TheDisplay->getHeight(), h );
+	s_gxPanel.placed = true;
+	gxPanelSave();
+}
+
+// The drag: the parent is DRAGABLE in the retail layout, but the window manager moves only a window that took the
+// press (GameWindowManager.cpp: m_grabWindow), and this layout's input callback never took one - so the Communicator
+// never moved. It takes a press on its TITLE BAR now (above the tabs; the title text passes mouse input up), and the
+// window manager does the rest: it follows the mouse while the button is held, keeps the panel whole on screen, and
+// sends the release here, where the spot is saved.
+static ICoord2D s_gxDragFrom = { 0, 0 };
+static Bool s_gxDragging = FALSE;		///< a press on the title bar is held (not a position: a clamped spot can be negative)
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: FRIEND SETTINGS AND BLOCKS KEPT BY THE RELAY - the sync (GUICallbacks.h GXFriendsSyncPump).
+// The wire is GXLobbyPresence's (sendSetting), the rules GXFriendsSettings.h's. Everything here belongs to one admission of one
+// signed-in account to a set1 relay: the presence socket moves getSettingsEpoch whenever that ends, and the sync starts over.
+//
+// The player's changes are INTENTS in the model (the settings asked for, each handle's wanted block); the op that carries one
+// is derived from it (Model::wantedOps) and only one op per key is ever in flight (opKey), so a later click never overtakes an
+// earlier op on the wire (c1 P1). An intent is settled only by its own op's answer or by a snapshot that shows it, and
+// only then is the player told (GXRelayBlockSettled); 'lost' asks the relay again and resends (the ops are idempotent), three
+// times; a 'lost' op no intent carries any more asks too (c2 P1). The rest - the ask, the friends list's pages, the local
+// ignores moved across - go out of `work` in order. One op a frame; 'slow' (12 then one per 1.5 s per account) pauses everything
+// for GX_SYNC_SLOW_MS; 'auth' for GX_SYNC_AUTH_MS (a sign-in on its way: a lost GXIDN goes again with the next keepalive), and
+// GX_SYNC_AUTHS of them in a row stop it all (c2 P1).
+//-------------------------------------------------------------------------------------------------
+namespace
+{
+	const UnsignedInt GX_SYNC_SLOW_MS    = 1600;		///< relay.js SET_REFILL_MS, and a little
+	const UnsignedInt GX_SYNC_ASK_MS     = 5000;		///< an ok to '?' whose pages never came is asked again after this
+	const Int         GX_SYNC_ASKS       = 5;			///< ...this many times, then the tab says the relay did not answer
+	const UnsignedInt GX_SYNC_FRIENDS_MS = 1000;		///< how often the friends list is compared with what was uploaded
+	const UnsignedInt GX_SYNC_AUTH_MS    = 6000;		///< after an 'auth': one keepalive (GXLobbyPresence GX_KEEPALIVE_MS 5 s) and a little
+	const Int         GX_SYNC_AUTHS      = 3;			///< 'auth' pauses this many times in a row: the relay never takes this login
+	const Int         GX_SYNC_MIGRATIONS = 3;			///< the local blocks are moved across at most this many times an admission
+
+	struct FriendsSync
+	{
+		Bool active = FALSE;				///< admitted to a set1 relay, signed in
+		UnsignedInt epoch = 0;				///< GXLobbyPresence::getSettingsEpoch this state belongs to
+		GXFriendsSettings::Model model;
+		UnsignedInt seenGen = 0;			///< the presence socket's published answer last taken
+		std::deque<std::string> work;		///< the ask, f pages, migrated b+: in order
+		std::set<std::string> out;			///< opKey of every op handed to the socket and not answered yet
+		GXFriendsSettings::SyncHold hold;	///< the 'slow' back-off and the 'auth' pause, apart (s6 P2)
+		Bool askOut = FALSE;
+		Bool askAgain = FALSE;				///< an intent's op was lost: what the relay holds is not known - ask
+		Int asks = 0;						///< asks since the last answer
+		UnsignedInt askDue = 0;
+		Bool refused = FALSE;				///< 'auth' GX_SYNC_AUTHS times in a row: the relay never takes this login - nothing more
+		GXFriendsSettings::AuthRun auth;	///< 'auth' pauses in a row (one pause however many answers say it)
+		UnsignedInt identityGen = 0;		///< GXLobbyPresence::getIdentityGeneration when the sync began
+		Int migrations = 0;
+		Bool migrated = FALSE;
+		Bool uploaded = FALSE;
+		std::vector<std::string> uploadedList;
+		Int friendsOut = 0;					///< f pages queued or unanswered
+		Bool friendsStop = FALSE;			///< the relay refused the list ('full', 'bad'): not again this admission
+		Bool friendsOldRetried = FALSE;		///< this list went again once past another device's newer version ('old')
+		UnsignedInt friendsCheckMs = 0;
+	};
+	FriendsSync s_sync;
+	std::map<std::string, std::string> s_blockNick;		///< this session: the name a handle was blocked under
+	unsigned long long s_friendsVer = 0;				///< the last f version sent (nextVersion: it must keep growing)
+
+	Bool gxSyncDue( UnsignedInt now, UnsignedInt at )
+	{
+		return (Int)(now - at) >= 0;
+	}
+}
+
+/// The best name known for an account by its handle - the relay-wide list's first (it is who holds that handle NOW), then a
+/// friend's, then the one it was blocked under this session; "" when none. Never anything of an id: an id is a credential.
+static AsciiString gxBlockedNick( const std::string &h )
+{
+	if (!GXFriendsSettings::isHandle(h))
+		return AsciiString::TheEmptyString;
+	GXLobbyPresence *p = TheGXLobbyPresence;
+	if (p != NULL && p->isAdmitted() && p->hasPresenceList())
+	{
+		for (Int i = 0; i < p->getPresenceCount(); ++i)
+		{
+			if (h == p->getPresenceHandle(i) && p->getPresenceNick(i)[0] != '\0')
+				return AsciiString(p->getPresenceNick(i));
+		}
+	}
+	const char *id = GXPlayerIdentity::getIdOfHandle(h.c_str());
+	const char *nick = (id != NULL && id[0] != '\0') ? GXPlayerIdentity::getFriendNickById(id) : "";
+	if (nick != NULL && nick[0] != '\0')
+		return AsciiString(nick);
+	std::map<std::string, std::string>::const_iterator it = s_blockNick.find(h);
+	return (it != s_blockNick.end()) ? AsciiString(it->second.c_str()) : AsciiString::TheEmptyString;
+}
+
+/// The name a blocked row or note shows: gxBlockedNick, else "Player " and the HANDLE's first six characters, else (no handle
+/// at all) "Blocked player" - never an id fragment (the Mini run showed one).
+static UnicodeString gxBlockedName( const std::string &h )
+{
+	const AsciiString nick = gxBlockedNick(h);
+	UnicodeString name;
+	if (!nick.isEmpty())
+		name.translate(nick);
+	else if (GXFriendsSettings::isHandle(h))
+		name.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBlockedPlayer", L"Player %hs").str(), h.substr(0, 6).c_str());
+	else
+		name = TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBlockedNoName", L"Blocked player");
+	return name;
+}
+
+/// Tell the player how a Block or Unblock ended on the relay - only now, from its answer (c1 P1).
+static void gxSyncSettled( const std::string &h, Bool on, Int outcome, const std::string &code )
+{
+	if (outcome == GXFriendsSettings::DONE || outcome == GXFriendsSettings::REFUSED || outcome == GXFriendsSettings::LOST)
+		GXRelayBlockSettled(gxBlockedName(h), on, outcome, outcome == GXFriendsSettings::LOST ? "lost" : code.c_str());
+}
+
+static void gxSyncAnswer( const std::string &op, const std::string &code, UnsignedInt arg, UnsignedInt now )
+{
+	s_sync.out.erase(GXFriendsSettings::opKey(op));
+	const Bool slow = code == "slow";
+	// 'auth': the relay does not have this account signed in - as a rule a sign-in on its way, so a pause and the same again;
+	// only GX_SYNC_AUTHS PAUSES in a row are final (below). Every answer that says it inside one pause is that pause - ops already
+	// on their way when it began (c3 P1) - and only an answer given to a signed-in account (not 'lost', which the relay
+	// never said) ends the run.
+	const Bool authPause = s_sync.auth.answer(code, now, GX_SYNC_AUTH_MS, GX_SYNC_AUTHS) == GXFriendsSettings::AuthRun::PAUSE;
+	// Two deadlines, each to its own end: the sync waits for the later live one (SyncHold), so the 'ok' that ends an auth run
+	// never ends a 'slow' back-off still running, and an 'auth' never shortens one (s6 P2).
+	if (slow)
+		s_sync.hold.slow(now, GX_SYNC_SLOW_MS);
+	if (authPause)
+		s_sync.hold.authPause(s_sync.auth.until);
+	else if (s_sync.hold.authLive() && code != "auth" && code != "lost")
+		s_sync.hold.authEnd();				// the run ended (AuthRun::reset): so does its pause (s5 P2)
+	const GXFriendsSettings::Outcome outcome = s_sync.model.answer(op, code);
+	if (op == "?")
+	{
+		s_sync.askOut = FALSE;
+		if (slow || authPause)
+			s_sync.askDue = s_sync.hold.until(now);
+		else if (code == "lost")
+			s_sync.askDue = now;
+	}
+	else if (op[0] == 'f')
+	{
+		if (slow)
+			s_sync.work.push_front(op);			// the same page: the relay is still building that version
+		else if (--s_sync.friendsOut < 0)
+			s_sync.friendsOut = 0;
+		if (code == "lost" || authPause)
+			s_sync.uploaded = FALSE;			// all of it again, as a newer version
+		else if (code == "old")
+		{
+			// Another device of this account sent a version at or past ours (the same second, a clock ahead, or one still
+			// arriving): ours went nowhere. Once, all of it again past the relay's (c2 P2); after that theirs stands.
+			if ((unsigned long long)arg > s_friendsVer)
+				s_friendsVer = arg;
+			if (!s_sync.friendsOldRetried)
+			{
+				s_sync.friendsOldRetried = TRUE;
+				s_sync.uploaded = FALSE;
+			}
+		}
+		else if (!slow && code != "ok" && code != "auth")
+			s_sync.friendsStop = TRUE;
+	}
+	else if (outcome == GXFriendsSettings::NOTHING && (slow || authPause) && op.compare(0, 3, "b+ ") == 0
+		&& s_sync.model.want.find(op.substr(3)) == s_sync.model.want.end())
+	{
+		s_sync.work.push_front(op);				// a migrated b+ (no intent): the same op again
+	}
+	if (outcome == GXFriendsSettings::UNSURE)
+		s_sync.askAgain = TRUE;
+	// A migrated b+ (no intent) lost: the relay may not have it - the local blocks are moved across again, the ones the relay
+	// does not list, GX_SYNC_MIGRATIONS times an admission (c3 P1; b+ is idempotent).
+	if (outcome == GXFriendsSettings::UNSURE && op.compare(0, 3, "b+ ") == 0 && s_sync.model.want.count(op.substr(3)) == 0
+		&& s_sync.migrations < GX_SYNC_MIGRATIONS)
+		s_sync.migrated = FALSE;
+	if (op.compare(0, 3, "b+ ") == 0 || op.compare(0, 3, "b- ") == 0)
+		gxSyncSettled(op.substr(3), op[1] == '+', outcome, code);
+	if (code == "auth" && !authPause)
+	{
+		// GX_SYNC_AUTHS in a row: signed in here, never to the relay (a bot login, by design) - every intent ends now, and
+		// nothing more is asked this admission.
+		s_sync.refused = TRUE;
+		for (std::map<std::string, bool>::const_iterator it = s_sync.model.want.begin(); it != s_sync.model.want.end(); ++it)
+			gxSyncSettled(it->first, it->second, GXFriendsSettings::REFUSED, code);
+		s_sync.model.want.clear();
+		s_sync.model.pending.clear();
+		s_sync.work.clear();
+	}
+}
+
+void GXFriendsSyncPump( void )
+{
+	GXLobbyPresence *p = TheGXLobbyPresence;
+	const Bool live = p != NULL && p->isAdmitted() && p->relaySaidSet1() && GXPlayerIdentity::hasVerifiedIdentity();
+	if (!live)
+	{
+		if (s_sync.active)
+			s_sync = FriendsSync();
+		return;
+	}
+	const UnsignedInt now = timeGetTime();
+	// A new membership or account starts over - and so does a sync that gave up on 'auth', once the sign-in itself changes (a
+	// renewed login of the same account: c3 P2).
+	if (!s_sync.active || p->getSettingsEpoch() != s_sync.epoch || (s_sync.refused && p->getIdentityGeneration() != s_sync.identityGen))
+	{
+		// A restart for a renewed sign-in alone keeps the admission's migration count: its bound is per admission (c4 P2).
+		const Int migrations = (s_sync.active && p->getSettingsEpoch() == s_sync.epoch) ? s_sync.migrations : 0;
+		s_sync = FriendsSync();
+		s_sync.migrations = migrations;
+		s_sync.active = TRUE;
+		s_sync.epoch = p->getSettingsEpoch();
+		s_sync.identityGen = p->getIdentityGeneration();
+		// Deadlines from now, never 0: the wrap-safe test reads 0 as the future once the clock is past 2^31 ms (~25 days).
+		s_sync.askDue = s_sync.friendsCheckMs = now;
+	}
+
+	char op[GXLobbyPresence::GX_SET_OP_MAX], code[GXLobbyPresence::GX_SOC_CODE_MAX];
+	UnsignedInt arg = 0;
+	while (p->takeSettingResult(op, code, &arg))
+		gxSyncAnswer(op, code, arg, now);
+	if (s_sync.refused)
+		return;
+	if (p->hasSettings() && p->getSettingsGeneration() != s_sync.seenGen)
+	{
+		s_sync.seenGen = p->getSettingsGeneration();
+		std::vector<std::string> blocks;
+		for (Int i = 0; i < p->getBlockCount(); ++i)
+			blocks.push_back(p->getBlock(i));
+		const std::vector<std::pair<std::string, bool> > settled = s_sync.model.snapshot(p->getSettings(), blocks);
+		for (size_t i = 0; i < settled.size(); ++i)
+			gxSyncSettled(settled[i].first, settled[i].second, GXFriendsSettings::DONE, "ok");
+		s_sync.asks = 0;
+		s_sync.auth.reset();				// a whole answer: the relay has this account signed in
+		s_sync.hold.authEnd();				// ...and the 'auth' pause ends with the run (a 'slow' back-off does not)
+	}
+
+	// Ask: once an admission, again when its pages never came, and after a lost op (what the relay holds is then not known).
+	if ((!s_sync.model.have || s_sync.askAgain) && !s_sync.askOut && s_sync.asks < GX_SYNC_ASKS && gxSyncDue(now, s_sync.askDue))
+	{
+		s_sync.work.push_front("?");
+		s_sync.askOut = TRUE;
+		s_sync.askAgain = FALSE;
+		++s_sync.asks;
+		s_sync.askDue = now + GX_SYNC_ASK_MS;
+	}
+	if (s_sync.model.have)
+	{
+		// MIGRATE, once an admission: the local ignores with a handle that the relay does not list (GXFriendsSettings::toBlock).
+		if (!s_sync.migrated && s_sync.migrations < GX_SYNC_MIGRATIONS)
+		{
+			s_sync.migrated = TRUE;
+			++s_sync.migrations;
+			std::vector<std::string> local;
+			for (Int i = 0; i < GXPlayerIdentity::getIgnoreCount(); ++i)
+				local.push_back(GXPlayerIdentity::getHandleOfId(GXPlayerIdentity::getIgnoreId(i)));
+			const std::vector<std::string> add = GXFriendsSettings::toBlock(local, s_sync.model.blocks);
+			for (size_t i = 0; i < add.size(); ++i)
+				s_sync.work.push_back("b+ " + add[i]);
+		}
+		// The friends list's handles (the relay's "friends only"), once an admission and whenever they change, each upload with
+		// a version past every earlier one of this account's (GXFriendsSettings::nextVersion).
+		if (!s_sync.friendsStop && s_sync.friendsOut == 0 && gxSyncDue(now, s_sync.friendsCheckMs))
+		{
+			s_sync.friendsCheckMs = now + GX_SYNC_FRIENDS_MS;
+			std::vector<std::string> handles;
+			for (Int i = 0; i < GXPlayerIdentity::getFriendCount(); ++i)
+				handles.push_back(GXPlayerIdentity::getHandleOfId(GXPlayerIdentity::getFriendId(i)));
+			const std::vector<std::string> list = GXFriendsSettings::canonical(handles);
+			if (!s_sync.uploaded || list != s_sync.uploadedList)
+			{
+				if (list != s_sync.uploadedList)
+					s_sync.friendsOldRetried = FALSE;		// a list of its own: it may go past another device's once again
+				s_friendsVer = GXFriendsSettings::nextVersion(s_friendsVer, (unsigned long long)time(NULL));
+				const std::vector<std::string> pages = GXFriendsSettings::friendPages(list, s_friendsVer);
+				for (size_t i = 0; i < pages.size(); ++i)
+					s_sync.work.push_back(pages[i]);
+				s_sync.friendsOut = (Int)pages.size();
+				s_sync.uploaded = TRUE;
+				s_sync.uploadedList = list;
+			}
+		}
+	}
+
+	// One op this frame: the player's intents first, then `work` in order; never a second op for a key already out.
+	if (!gxSyncDue(now, s_sync.hold.until(now)))
+		return;
+	std::string next;
+	Bool fromWork = FALSE;
+	const std::vector<std::string> wanted = s_sync.model.wantedOps();
+	for (size_t i = 0; i < wanted.size() && next.empty(); ++i)
+	{
+		if (s_sync.out.count(GXFriendsSettings::opKey(wanted[i])) == 0)
+			next = wanted[i];
+	}
+	while (next.empty() && !s_sync.work.empty())
+	{
+		const std::string &w = s_sync.work.front();
+		// A migrated b+ for a handle the player has an intent about is the intent's business; an op the socket would never
+		// take is dropped rather than left to block the queue.
+		if (!GXFriendsSettings::opOk(w.c_str()) || (w.compare(0, 3, "b+ ") == 0 && s_sync.model.want.count(w.substr(3)) != 0))
+		{
+			s_sync.work.pop_front();
+			continue;
+		}
+		if (s_sync.out.count(GXFriendsSettings::opKey(w)) != 0)
+			break;
+		next = w;
+		fromWork = TRUE;
+	}
+	if (!next.empty() && p->sendSetting(next.c_str()))
+	{
+		s_sync.out.insert(GXFriendsSettings::opKey(next));
+		if (fromWork)
+			s_sync.work.pop_front();
+	}
+}
+
+Bool GXFriendsSyncBlock( const char *handle, Bool on, const char *nick )
+{
+	if (handle == NULL || !GXFriendsSettings::isHandle(handle))
+		return FALSE;
+	if (on && nick != NULL && nick[0] != '\0')
+		s_blockNick[handle] = nick;
+	// Not live: the local ignore is all there is. A durable one goes across with the next admission's migration.
+	if (!s_sync.active || s_sync.refused)
+		return FALSE;
+	s_sync.model.wantBlock(handle, on != FALSE);
+	return TRUE;
+}
+
+Bool GXFriendsSyncIsBlocked( const char *handle )
+{
+	return s_sync.active && handle != NULL && s_sync.model.blocked(handle);
+}
+
+/// A click on setting row `pos`: the next value from what the row shows, wanted of the relay. The row says "..." until the
+/// relay answers (GXFriendsSettings::Model::pending). FALSE: nothing to change it on (not live).
+static Bool gxFriendsSyncClick( Int pos )
+{
+	if (!s_sync.active || s_sync.refused || !s_sync.model.have || pos < 0 || pos >= GXFriendsSettings::POSITIONS)
+		return FALSE;
+	s_sync.model.wantSettings(GXFriendsSettings::cycled(s_sync.model.shown(), pos));
+	return TRUE;
+}
+
+/// The Settings tab's two columns, label | value: retail's Ignore list is 50/50, too narrow for "Whispers while I'm in a game"
+/// (it wrapped at 1920x1080). Widened in code as WOLLobbyMenu.cpp relayFixPlayerListColumns widens the player list: the
+/// percentages live in ListboxData and become pixels by one formula, so no layout changes.
+static void gxFixSettingsColumns( GameWindow *listbox )
+{
+	ListboxData *list = (listbox != nullptr) ? (ListboxData *)listbox->winGetUserData() : nullptr;
+	if (list == nullptr || list->columnWidth == nullptr || list->columnWidthPercentage == nullptr || list->columns != 2)
+		return;			// a modded layout keeps whatever its author intended
+	list->columnWidthPercentage[0] = 64;
+	list->columnWidthPercentage[1] = 36;
+	Int totalWidth, height;
+	listbox->winGetSize(&totalWidth, &height);
+	if (list->slider)
+	{
+		ICoord2D sliderSize;
+		list->slider->winGetSize(&sliderSize.x, &sliderSize.y);
+		totalWidth -= sliderSize.x;
+	}
+	for (Int i = 0; i < 2; ++i)
+		list->columnWidth[i] = list->columnWidthPercentage[i] * totalWidth / 100;
+}
+
+/// What the Settings tab can show: signed out (or the relay says so - 'auth'), not in the online lobby (in a match the socket is
+/// parked), a relay without set1, the relay's answer on its way, no answer after every ask, or live.
+enum { GXSV_SIGNED_OUT, GXSV_AWAY, GXSV_OLD_RELAY, GXSV_LOADING, GXSV_NO_ANSWER, GXSV_LIVE };
+static Int gxSettingsView( void )
+{
+	if (!GXPlayerIdentity::hasVerifiedIdentity() || (s_sync.active && s_sync.refused))
+		return GXSV_SIGNED_OUT;
+	if (TheGXLobbyPresence == NULL || !TheGXLobbyPresence->isAdmitted())
+		return GXSV_AWAY;
+	if (!TheGXLobbyPresence->relaySaidSet1())
+		return GXSV_OLD_RELAY;
+	if (s_sync.active && s_sync.model.have)
+		return GXSV_LIVE;
+	return (s_sync.active && !s_sync.askOut && s_sync.asks >= GX_SYNC_ASKS) ? GXSV_NO_ANSWER : GXSV_LOADING;
+}
+
 // gx row payloads. The listbox item-data carries INDEX+1 into these arrays - 0 means an info row
 // with nothing behind it, so a click on "No friends yet" can never act on anything. The arrays
 // are rewritten wholesale on every refresh and the ids are COPIED in: GXPlayerIdentity's returned
 // pointers die on the next store mutation and row indices have no stability across refreshes -
 // the LobbyFriendsPanel idiom, kept for the same reasons.
 enum { GX_BUDDY_ROWS = 128 };
-static char s_gxBuddyRowId[GX_BUDDY_ROWS][GX_PLAYER_ID_LEN + 1];
+// The friend rows: as many as the store holds (friends-panel - 128 fixed rows hid the 129th friend on, while
+// the section counts named them). Rebuilt with the list.
+static std::vector<AsciiString> s_gxBuddyRowIds;
+static Bool gxBuddyRow( Int idx )
+{
+	return idx > 0 && idx <= (Int)s_gxBuddyRowIds.size();
+}
+// A header row's item data: below every request row's -slot, one per section, so the list can find "the same row" again
+// after a refill (the RC menu and the message pane refuse anything at or below -GX_RC_PEER_MAX).
+enum { GX_BUDDY_HDR_BASE = -(GX_RC_PEER_MAX + 1) };
 static char s_gxIgnoreRowId[GX_BUDDY_ROWS][GX_PLAYER_ID_LEN + 1];
+// GeneralsX: The Settings tab (retail's Ignore tab) shares that listbox: a setting row's item data is
+// -(position + 1), a row of the relay's block list GX_BLOCK_ROW_BASE + index into s_gxBlockRowHandle, a local ignore INDEX+1 as
+// before, and 0 an info row.
+enum { GX_BLOCK_ROW_BASE = 1000 };
+static std::vector<std::string> s_gxBlockRowHandle;
+static Bool gxIsSettingRow( Int d ) { return d <= -1 && d >= -GXFriendsSettings::POSITIONS; }
+static Bool gxIsBlockRow( Int d ) { return d >= GX_BLOCK_ROW_BASE && d < GX_BLOCK_ROW_BASE + (Int)s_gxBlockRowHandle.size(); }
+/// Blocked, as the menus say it: ignored here, or blocked by the relay for this account (WOLLobbyMenu.cpp relayPeerBlocked).
+static Bool gxIdBlocked( const char *id )
+{
+	return GXPlayerIdentity::isIgnored(id) || GXFriendsSyncIsBlocked(GXPlayerIdentity::getHandleOfId(id));
+}
 // RightClick pointers ---------------------------------------------------------------------
 static GameWindow *rcMenu = nullptr;
 static WindowLayout *noticeLayout = nullptr;
@@ -279,7 +771,7 @@ WindowMsgHandledType BuddyControlSystem( GameWindow *window, UnsignedInt msg,
 					{
 						const Int idx = static_cast<Int>(reinterpret_cast<intptr_t>(
 							GadgetListBoxGetItemData(control, rc->pos, 0)));
-						if (idx == 0 || idx < -GX_RC_PEER_MAX || idx > GX_BUDDY_ROWS)
+						if (idx == 0 || idx < -GX_RC_PEER_MAX || (idx > 0 && !gxBuddyRow(idx)))
 							break;
 						GadgetListBoxSetSelected(control, rc->pos);
 						if (idx < 0)
@@ -304,9 +796,8 @@ WindowMsgHandledType BuddyControlSystem( GameWindow *window, UnsignedInt msg,
 							break;
 						}
 						gxOpenRCMenu("Menus/RCBuddiesMenu.wnd", GXRCMenuData::BY_ID,
-							s_gxBuddyRowId[idx - 1], 0, GadgetListBoxGetText(control, rc->pos),
-							rc->mouseX, rc->mouseY, ITEM_BUDDY,
-							GXPlayerIdentity::isIgnored(s_gxBuddyRowId[idx - 1]));
+							s_gxBuddyRowIds[idx - 1].str(), 0, GadgetListBoxGetText(control, rc->pos),
+							rc->mouseX, rc->mouseY, ITEM_BUDDY, gxIdBlocked(s_gxBuddyRowIds[idx - 1].str()));
 						break;
 					}
 
@@ -400,7 +891,7 @@ WindowMsgHandledType BuddyControlSystem( GameWindow *window, UnsignedInt msg,
 						idx = static_cast<Int>(reinterpret_cast<intptr_t>(
 							GadgetListBoxGetItemData(buddyControls.listboxBuddies, selected, 0)));
 					}
-					if (idx <= 0 || idx > GX_BUDDY_ROWS)
+					if (!gxBuddyRow(idx))
 					{
 						// No friend row selected (info and pending rows do not receive messages).
 						if (buddyControls.listboxChat)
@@ -417,7 +908,7 @@ WindowMsgHandledType BuddyControlSystem( GameWindow *window, UnsignedInt msg,
 					AsciiString text;
 					text.translate(entry);
 					AsciiString cmd;
-					cmd.format("/msg %s %s", s_gxBuddyRowId[idx - 1], text.str());
+					cmd.format("/msg %s %s", s_gxBuddyRowIds[idx - 1].str(), text.str());
 					GXRelayRunSocialCommand(cmd);
 					break;
 				}
@@ -541,80 +1032,114 @@ void updateBuddyInfo()
 {
 	// GeneralsX: gx: the list IS the local store, plus relay presence.
 	//
-	// Friends from GXPlayerIdentity, status from GXRelayPresenceFor - the lobby's already-decoded
-	// three-valued answer (1 online / 0 offline / -1 unknown), never a second Transport consumer:
-	// takeRelayPresence is a destructive read with exactly one permitted caller. Names render in
-	// the id-quality friend blue the player list already established; the status column speaks
-	// retail's own Buddy:Online / Buddy:Offline strings.
+	// GeneralsX: THE COMMUNICATOR, REDONE (see friends when they are offline,
+	// better, movable). Sections, each under a header row with its count, in the lavender the lobby's player list uses
+	// for its own section caps: REQUESTS first (answer them with a right-click, as the chat line says), then ONLINE -
+	// in the lobby, in a game room, playing, online, away, in that order - then CHECKING (no answer yet) and OFFLINE,
+	// greyed. Alphabetical inside each. Status per friend from GXRelayFriendStatus (the relay-wide list by handle, then
+	// GXSEEN); never from a second Transport consumer - takeRelayPresence is a destructive read with one caller.
+	// No "last seen": nothing on the client or the relay records it, and it is not invented here.
 	if (s_gxMode)
 	{
 		if (!buddyControls.isInit || buddyControls.listboxBuddies == nullptr)
 			return;
 
+		struct FriendRow
+		{
+			Int store;						///< index in GXPlayerIdentity's friend list
+			GXFriendsPanel::Status status;
+			UnicodeString name;
+		};
+		std::vector<FriendRow> friends;
+		const char *self = GXPlayerIdentity::getPlayerId();
+		const Bool haveSelf = (self != NULL && self[0] != '\0');
+
 		// Rebuild ONLY when the rendered state would differ: reset wipes selection and scroll,
 		// and the 1 Hz tick must not fight the player's mouse. The fingerprint covers everything
-		// a row is drawn from - ids, nicks, presence, the pending set.
+		// a row is drawn from - ids, nicks, status, the pending set.
 		AsciiString fingerprint;
+		if (!haveSelf)
 		{
-			const char *fpSelf = GXPlayerIdentity::getPlayerId();
-			if (fpSelf == NULL || fpSelf[0] == '\0')
+			fingerprint = "!";
+		}
+		else
+		{
+			const Int fn = GXPlayerIdentity::getFriendCount();
+			for (Int i = 0; i < fn; ++i)
 			{
-				fingerprint = "!";
+				const char *fid = GXPlayerIdentity::getFriendId(i);
+				if (fid == NULL || fid[0] == '\0')
+					continue;
+				FriendRow r;
+				r.store = i;
+				r.status = (GXFriendsPanel::Status)GXRelayFriendStatus(fid);
+				const char *fnick = GXPlayerIdentity::getFriendNick(i);
+				if (fnick != NULL && fnick[0] != '\0')
+				{
+					r.name.translate(AsciiString(fnick));
+				}
+				else
+				{
+					char prefixBuf[8];
+					strlcpy(prefixBuf, fid, 7);	// enough to recognise it; never the whole credential
+					r.name.translate(AsciiString(prefixBuf));
+				}
+				friends.push_back(r);
+				fingerprint.concat(fid);
+				fingerprint.concat((char)('a' + (Int)r.status));
+				if (fnick != NULL)
+					fingerprint.concat(fnick);
+				fingerprint.concat('\n');
 			}
-			else
+			const Int fpend = GXRelayPendingRequestCount();
+			for (Int p = 0; p < fpend; ++p)
 			{
-				const Int fn = GXPlayerIdentity::getFriendCount();
-				for (Int i = 0; i < fn; ++i)
-				{
-					const char *fid = GXPlayerIdentity::getFriendId(i);
-					if (fid == NULL || fid[0] == '\0')
-						continue;
-					fingerprint.concat(fid);
-					fingerprint.concat((char)('a' + 1 + GXRelayPresenceFor(fid)));	// -1,0,1 -> a,b,c
-					const char *fnick = GXPlayerIdentity::getFriendNick(i);
-					if (fnick != NULL)
-						fingerprint.concat(fnick);
-					fingerprint.concat('\n');
-				}
-				const Int fpend = GXRelayPendingRequestCount();
-				for (Int p = 0; p < fpend; ++p)
-				{
-					Int fslot = 0;
-					AsciiString fpnick;
-					if (!GXRelayPendingRequestAt(p, &fslot, &fpnick))
-						continue;
-					AsciiString fkey;
-					fkey.format("#%d %s ", fslot, GXRelayPeerHandle(fslot));
-					fingerprint.concat(fkey);
-					fingerprint.concat(fpnick);
-					fingerprint.concat('\n');
-				}
+				Int fslot = 0;
+				AsciiString fpnick;
+				if (!GXRelayPendingRequestAt(p, &fslot, &fpnick))
+					continue;
+				AsciiString fkey;
+				fkey.format("#%d %s ", fslot, GXRelayPeerHandle(fslot));
+				fingerprint.concat(fkey);
+				fingerprint.concat(fpnick);
+				fingerprint.concat('\n');
 			}
 		}
 		if (fingerprint == s_gxListFingerprint)
 			return;
 		s_gxListFingerprint = fingerprint;
 
-		// Remember which FRIEND was selected, by id - the row index means nothing after a reset.
-		char keepSelId[GX_PLAYER_ID_LEN + 1];
-		keepSelId[0] = '\0';
+		// Remember which FRIEND was selected, by id - the row index means nothing after a reset - and where the list
+		// was scrolled to, so a friend coming online does not throw the reader back to the top.
+		// The top row is kept by WHO it is too (friends-panel): a friend changing section moves every row under it,
+		// and the same index would then show the reader somebody else.
+		AsciiString keepSelId, keepTopId;
+		Int keepTopData = 0;
+		const Int keepTop = GadgetListBoxGetTopVisibleEntry(buddyControls.listboxBuddies);
 		{
+			// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file
 			Int selRow = -1;
 			GadgetListBoxGetSelected(buddyControls.listboxBuddies, &selRow);
 			if (selRow >= 0)
 			{
-				// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file
 				const Int selIdx = static_cast<Int>(reinterpret_cast<intptr_t>(
 					GadgetListBoxGetItemData(buddyControls.listboxBuddies, selRow, 0)));
-				if (selIdx > 0 && selIdx <= GX_BUDDY_ROWS)
-					strlcpy(keepSelId, s_gxBuddyRowId[selIdx - 1], sizeof(keepSelId));
+				if (gxBuddyRow(selIdx))
+					keepSelId = s_gxBuddyRowIds[selIdx - 1];
+			}
+			if (keepTop >= 0 && keepTop < GadgetListBoxGetNumEntries(buddyControls.listboxBuddies))
+			{
+				keepTopData = static_cast<Int>(reinterpret_cast<intptr_t>(
+					GadgetListBoxGetItemData(buddyControls.listboxBuddies, keepTop, 0)));
+				if (gxBuddyRow(keepTopData))
+					keepTopId = s_gxBuddyRowIds[keepTopData - 1];
 			}
 		}
 
 		GadgetListBoxReset(buddyControls.listboxBuddies);
+		s_gxBuddyRowIds.clear();
 
-		const char *self = GXPlayerIdentity::getPlayerId();
-		if (self == NULL || self[0] == '\0')
+		if (!haveSelf)
 		{
 			// The CSPRNG-failure state is real and documented: an empty id means the store could
 			// not mint an identity, and every friends feature is honestly unavailable. It is also
@@ -627,71 +1152,40 @@ void updateBuddyInfo()
 			return;
 		}
 
-		const Int n = GXPlayerIdentity::getFriendCount();
-		Int shown = 0;
-		const Int friendRows = GX_BUDDY_ROWS - min(GXRelayPendingRequestCount(), GX_BUDDY_ROWS / 2);		// a request always has a row to answer it on
-		for (Int i = 0; i < n && shown < friendRows; ++i)
+		const Color hdrColor = GameMakeColor(178, 183, 255, 255);	// WOLLobbyMenu.cpp GX_PRES_LAVENDER: the player list's caps
+		const Color reqColor = GameMakeColor(255, 200, 120, 255);
+		const Color nameOnline = GameMakeColor(105, 190, 255, 255);
+		const Color nameOffline = GameMakeColor(140, 140, 140, 255);
+		const Color statusOnline = GameMakeColor(220, 220, 220, 255);
+		const Color statusQuiet = GameMakeColor(128, 128, 128, 255);
+		GameWindow *list = buddyControls.listboxBuddies;
+		// Every row fits: retail's list holds 100, and a store can hold more friends than that.
+		const Int rowsNeeded = (Int)friends.size() + GXRelayPendingRequestCount() + 5;
+		if (GadgetListBoxGetListLength(list) < rowsNeeded)
+			GadgetListBoxSetListLength(list, rowsNeeded);
+		auto header = [&]( const char *label, const wchar_t *fallback, Int count, Int section )
 		{
-			const char *id = GXPlayerIdentity::getFriendId(i);
-			const char *nick = GXPlayerIdentity::getFriendNick(i);
-			if (id == NULL || id[0] == '\0')
-				continue;
-			strlcpy(s_gxBuddyRowId[shown], id, sizeof(s_gxBuddyRowId[shown]));
+			UnicodeString text;
+			text.format(TheGameText->FETCH_OR_SUBSTITUTE(label, fallback).str(), count);
+			const Int row = GadgetListBoxAddEntryText(list, text, hdrColor, -1, 0);
+			// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file. A header is nobody: no menu, no message.
+			if (row >= 0)
+				GadgetListBoxSetItemData(list, reinterpret_cast<void *>(static_cast<intptr_t>(GX_BUDDY_HDR_BASE - section)), row, 0);
+		};
 
-			UnicodeString name;
-			if (nick != NULL && nick[0] != '\0')
-			{
-				name.translate(AsciiString(nick));
-			}
-			else
-			{
-				char prefixBuf[8];
-				strlcpy(prefixBuf, id, 7);	// enough to recognise it; never the whole credential
-				name.translate(AsciiString(prefixBuf));
-			}
-
-			UnicodeString status;
-			Color statusColor;
-			const Int here = GXRelayPresenceFor(s_gxBuddyRowId[shown]);
-			if (here == 1)
-			{
-				status = TheGameText->fetch("Buddy:Online");
-				statusColor = GameMakeColor(220, 220, 220, 255);
-			}
-			else if (here == 0)
-			{
-				status = TheGameText->fetch("Buddy:Offline");
-				statusColor = GameMakeColor(128, 128, 128, 255);
-			}
-			else
-			{
-				status = TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBuddyChecking", L"checking...");
-				statusColor = GameMakeColor(128, 128, 128, 255);
-			}
-
-			const Color nameColor = GameMakeColor(105, 190, 255, 255);
-			const Int row = GadgetListBoxAddEntryText(buddyControls.listboxBuddies, name, nameColor, -1, 0);
-			GadgetListBoxAddEntryText(buddyControls.listboxBuddies, status, statusColor, row, 1);
-			// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file
-			GadgetListBoxSetItemData(buddyControls.listboxBuddies,
-				reinterpret_cast<void *>(static_cast<intptr_t>(shown + 1)), row, 0);
-			if (keepSelId[0] != '\0' && strcmp(keepSelId, s_gxBuddyRowId[shown]) == 0)
-				GadgetListBoxSetSelected(buddyControls.listboxBuddies, row);
-			++shown;
-		}
-
-		// Pending requests, after the friends: rows for slots whose occupant sent "fq". These are
-		// BY_SLOT - an inbound "fq" deliberately carries no id - so the item-data is the NEGATED
-		// slot and the latched nick is kept beside it for the right-click's snapshot. A transient
-		// chat line is never the only record of a request; that is the Phase 0 lesson.
-		Int pendingShown = 0;
+		// Pending requests, first: rows for peers who sent "fq". These are BY_SLOT - an inbound "fq" deliberately
+		// carries no id - so the item-data is the NEGATED slot and the latched nick is kept beside it for the
+		// right-click's snapshot. A transient chat line is never the only record of a request; that is the Phase 0 lesson.
 		const Int pend = GXRelayPendingRequestCount();
-		for (Int p = 0; p < pend && (shown + pendingShown) < GX_BUDDY_ROWS; ++p)
+		Int pendingShown = 0;
+		for (Int p = 0; p < pend; ++p)
 		{
 			Int slot = 0;
 			AsciiString pnick;
 			if (!GXRelayPendingRequestAt(p, &slot, &pnick) || slot < 1 || slot > GX_RC_PEER_MAX)
 				continue;
+			if (pendingShown == 0)
+				header("GUI:GXBuddyHdrRequests", L"REQUESTS %d", pend, 0);
 			s_gxPendingNick[slot] = pnick;
 			s_gxPendingHandle[slot] = GXRelayPeerHandle(slot);
 
@@ -701,24 +1195,119 @@ void updateBuddyInfo()
 			else
 				name.format(L"P%d", slot);
 
-			const Color reqColor = GameMakeColor(255, 200, 120, 255);
-			const Int row = GadgetListBoxAddEntryText(buddyControls.listboxBuddies, name, reqColor, -1, 0);
-			GadgetListBoxAddEntryText(buddyControls.listboxBuddies,
+			const Int row = GadgetListBoxAddEntryText(list, name, reqColor, -1, 0);
+			if (row < 0)
+				break;
+			GadgetListBoxAddEntryText(list,
 				TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBuddyWantsFriends", L"wants to be friends"),
 				reqColor, row, 1);
 			// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file
-			GadgetListBoxSetItemData(buddyControls.listboxBuddies,
-				reinterpret_cast<void *>(static_cast<intptr_t>(-slot)), row, 0);
+			GadgetListBoxSetItemData(list, reinterpret_cast<void *>(static_cast<intptr_t>(-slot)), row, 0);
 			++pendingShown;
+		}
+
+		// Friends: online first, by what they are doing, then the ones nobody has answered for, then offline.
+		std::stable_sort(friends.begin(), friends.end(), []( const FriendRow &a, const FriendRow &b )
+		{
+			const Int ra = GXFriendsPanel::rankOf(a.status), rb = GXFriendsPanel::rankOf(b.status);
+			if (ra != rb)
+				return ra < rb;
+			return a.name.compareNoCase(b.name) < 0;
+		});
+		Int online = 0, checking = 0, offline = 0;
+		for (size_t i = 0; i < friends.size(); ++i)
+		{
+			if (GXFriendsPanel::isOnline(friends[i].status))
+				++online;
+			else if (friends[i].status == GXFriendsPanel::ST_UNKNOWN)
+				++checking;
+			else
+				++offline;
+		}
+
+		Int shown = 0;
+		Int section = -1;		// 0 online, 1 checking, 2 offline: a header row opens each
+		for (size_t i = 0; i < friends.size(); ++i)
+		{
+			const FriendRow &f = friends[i];
+			const Bool isOn = GXFriendsPanel::isOnline(f.status);
+			const Int sec = isOn ? 0 : (f.status == GXFriendsPanel::ST_UNKNOWN ? 1 : 2);
+			if (sec != section)
+			{
+				section = sec;
+				if (sec == 0)
+					header("GUI:GXBuddyHdrOnline", L"ONLINE %d", online, 1);
+				else if (sec == 1)
+					header("GUI:GXBuddyHdrChecking", L"CHECKING %d", checking, 2);
+				else
+					header("GUI:GXBuddyHdrOffline", L"OFFLINE %d", offline, 3);
+			}
+
+			s_gxBuddyRowIds.push_back(AsciiString(GXPlayerIdentity::getFriendId(f.store)));
+
+			UnicodeString status;
+			Color statusColor = statusOnline;
+			switch (f.status)
+			{
+				case GXFriendsPanel::ST_LOBBY:
+					status = TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBuddyInLobby", L"In the lobby");
+					break;
+				case GXFriendsPanel::ST_ROOM:
+					status = TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBuddyInRoom", L"In a game room");
+					break;
+				case GXFriendsPanel::ST_MATCH:
+					status = TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBuddyInMatch", L"Playing a match");
+					break;
+				case GXFriendsPanel::ST_ONLINE:
+					status = TheGameText->fetch("Buddy:Online");
+					break;
+				case GXFriendsPanel::ST_AWAY:
+					status = TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBuddyAway", L"Away");
+					statusColor = statusQuiet;
+					break;
+				case GXFriendsPanel::ST_UNKNOWN:
+					status = TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBuddyChecking", L"checking...");
+					statusColor = statusQuiet;
+					break;
+				default:
+					status = TheGameText->fetch("Buddy:Offline");
+					statusColor = statusQuiet;
+					break;
+			}
+
+			const Int row = GadgetListBoxAddEntryText(list, f.name, isOn ? nameOnline : nameOffline, -1, 0);
+			if (row < 0)
+				break;
+			GadgetListBoxAddEntryText(list, status, statusColor, row, 1);
+			// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file
+			GadgetListBoxSetItemData(list, reinterpret_cast<void *>(static_cast<intptr_t>(shown + 1)), row, 0);
+			if (!keepSelId.isEmpty() && keepSelId == s_gxBuddyRowIds[shown])
+				GadgetListBoxSetSelected(list, row);
+			++shown;
 		}
 
 		if (shown == 0 && pendingShown == 0)
 		{
-			GadgetListBoxAddEntryText(buddyControls.listboxBuddies,
+			GadgetListBoxAddEntryText(list,
 				TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBuddyEmpty",
 					L"No friends yet. Right-click a player in the lobby list, or /add <code>."),
 				GameMakeColor(128, 128, 128, 255), -1, 0);
 		}
+		// Back to the reader's row - the top, the first time. Retail's list is AUTOSCROLL, so a refill that is longer than the box
+		// otherwise ends at its LAST row, and the requests above everything would be scrolled out of sight. The row is found by
+		// who it is (a friend's id, a request's slot, a section's header); its old index only when it is gone. A reader at the
+		// START stays at the start, so a request arriving above everything is seen, not scrolled past (Mini, fp6-b).
+		const Int entries = GadgetListBoxGetNumEntries(list);
+		Int top = -1;
+		for (Int r = 0; r < entries && top < 0 && keepTop > 0 && (keepTopData != 0 || !keepTopId.isEmpty()); ++r)
+		{
+			const Int d = static_cast<Int>(reinterpret_cast<intptr_t>(GadgetListBoxGetItemData(list, r, 0)));
+			if (!keepTopId.isEmpty() ? (gxBuddyRow(d) && s_gxBuddyRowIds[d - 1] == keepTopId) : d == keepTopData)
+				top = r;
+		}
+		if (top < 0)
+			top = (keepTop > 0 && keepTop < entries) ? keepTop : 0;
+		GadgetListBoxSetTopVisibleEntry(list, top);
 		return;
 	}
 
@@ -1104,6 +1693,20 @@ void WOLBuddyOverlayInit( WindowLayout *layout, void *userData )
 
 	InitBuddyControls(BUDDY_WINDOW_BUDDIES);
 
+	// GeneralsX: Where the player left it, and the tab named as the lobby names it (the FRIENDS
+	// button, the Friends filter): retail's "Buddies" was GameSpy's word.
+	if (s_gxMode)
+	{
+		gxPanelPlace( parent );
+		s_gxDragging = FALSE;
+		if (radioButtonBuddies != nullptr)
+			GadgetRadioSetText( radioButtonBuddies, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXBuddyFriendsTab", L"Friends" ) );
+		// GeneralsX: Retail's Ignore tab is the Settings tab: who may reach you, and who is blocked.
+		if (radioButtonIgnore != nullptr)
+			GadgetRadioSetText( radioButtonIgnore, TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXSettingsTab", L"Settings" ) );
+		gxFixSettingsColumns( listboxIgnore );
+	}
+
 	GadgetRadioSetSelection(radioButtonBuddies,FALSE);
 	parentBuddies->winHide(FALSE);
 	parentIgnore->winHide(TRUE);
@@ -1192,6 +1795,45 @@ WindowMsgHandledType WOLBuddyOverlayInput( GameWindow *window, UnsignedInt msg,
 {
 	switch( msg )
 	{
+		// GeneralsX: Drag by the title bar - see s_gxDragFrom.
+		case GWM_LEFT_DOWN:
+		{
+			if (!s_gxMode || radioButtonBuddies == nullptr)
+				break;
+			Int px = 0, py = 0, tx = 0, ty = 0;
+			window->winGetScreenPosition( &px, &py );
+			radioButtonBuddies->winGetScreenPosition( &tx, &ty );
+			const Int mouseY = (Int)HILONGTOSHORT( mData1 );
+			if (mouseY < py || mouseY >= ty)
+				break;		// below the title bar: not a drag; the controls take their own clicks
+			window->winGetPosition( &s_gxDragFrom.x, &s_gxDragFrom.y );
+			s_gxDragging = TRUE;
+			window->winBringToTop();
+			return MSG_HANDLED;
+		}
+		case GWM_LEFT_DRAG:
+		{
+			if (!s_gxMode || !s_gxDragging)
+				break;
+			// The window manager has moved it already (GameWindowManager.cpp), keeping its FAR edge on screen; a panel bigger
+			// than the screen then goes negative (friends-panel). Its title bar - the handle - stays reachable.
+			Int x = 0, y = 0;
+			window->winGetPosition( &x, &y );
+			if (x < 0 || y < 0)
+				window->winSetPosition( x < 0 ? 0 : x, y < 0 ? 0 : y );
+			return MSG_HANDLED;
+		}
+		case GWM_LEFT_UP:
+		{
+			if (!s_gxMode || !s_gxDragging)
+				break;
+			ICoord2D now;
+			window->winGetPosition( &now.x, &now.y );
+			if (now.x != s_gxDragFrom.x || now.y != s_gxDragFrom.y)
+				gxPanelRememberSpot( window );
+			s_gxDragging = FALSE;
+			return MSG_HANDLED;
+		}
 
 		// --------------------------------------------------------------------------------------------
 		case GWM_CHAR:
@@ -1286,6 +1928,15 @@ WindowMsgHandledType WOLBuddyOverlaySystem( GameWindow *window, UnsignedInt msg,
 					{
 						const Int idx = static_cast<Int>(reinterpret_cast<intptr_t>(
 							GadgetListBoxGetItemData(control, rc->pos)));
+						// A row of the relay's block list: the stranger menu with Unblock alone (BY_HANDLE).
+						if (gxIsBlockRow(idx))
+						{
+							GadgetListBoxSetSelected(control, rc->pos);
+							gxOpenRCMenu("Menus/RCNonBuddiesMenu.wnd", GXRCMenuData::BY_HANDLE,
+								s_gxBlockRowHandle[idx - GX_BLOCK_ROW_BASE].c_str(), 0, GadgetListBoxGetText(control, rc->pos),
+								rc->mouseX, rc->mouseY, ITEM_NONBUDDY, TRUE);
+							break;
+						}
 						if (idx <= 0 || idx > GX_BUDDY_ROWS)
 							break;
 						GadgetListBoxSetSelected(control, rc->pos);
@@ -1293,8 +1944,7 @@ WindowMsgHandledType WOLBuddyOverlaySystem( GameWindow *window, UnsignedInt msg,
 						const Bool rowIsFriend = GXPlayerIdentity::isFriend(rowId);
 						gxOpenRCMenu(rowIsFriend ? "Menus/RCBuddiesMenu.wnd" : "Menus/RCNonBuddiesMenu.wnd",
 							GXRCMenuData::BY_ID, rowId, 0, GadgetListBoxGetText(control, rc->pos),
-							rc->mouseX, rc->mouseY, rowIsFriend ? ITEM_BUDDY : ITEM_NONBUDDY,
-							GXPlayerIdentity::isIgnored(rowId));
+							rc->mouseX, rc->mouseY, rowIsFriend ? ITEM_BUDDY : ITEM_NONBUDDY, gxIdBlocked(rowId));
 						break;
 					}
 
@@ -1349,6 +1999,23 @@ WindowMsgHandledType WOLBuddyOverlaySystem( GameWindow *window, UnsignedInt msg,
 				}
 				break;
 			}
+		// GeneralsX: A left click on a setting row of the Settings tab cycles it (GXFriendsSyncClick).
+		// The selection is dropped again at once, so a second click on the same row is a click too, not a deselect.
+		case GLM_SELECTED:
+			{
+				GameWindow *control = (GameWindow *)mData1;
+				if (!s_gxMode || control == nullptr || listboxIgnore == nullptr || control != listboxIgnore)
+					return MSG_IGNORED;
+				const Int row = (Int)mData2;
+				if (row < 0)
+					break;
+				const Int d = static_cast<Int>(reinterpret_cast<intptr_t>(GadgetListBoxGetItemData(control, row, 0)));
+				GadgetListBoxSetSelected(control, -1);
+				if (gxIsSettingRow(d) && gxFriendsSyncClick(-d - 1))
+					refreshIgnoreList();
+				break;
+			}
+
 		case GBM_SELECTED:
 			{
 				GameWindow *control = (GameWindow *)mData1;
@@ -1361,7 +2028,7 @@ WindowMsgHandledType WOLBuddyOverlaySystem( GameWindow *window, UnsignedInt msg,
 					// close. Its owner closes it, with the same runShutdown/destroy sequence.
 					if (s_gxMode)
 					{
-						GXBuddyOverlayClose();
+						GXBuddyOverlayCloseByPlayer();	// EXIT and Esc: the player closed it, so it stays closed
 						break;
 					}
 					GameSpyCloseOverlay( GSOVERLAY_BUDDY );
@@ -1775,6 +2442,18 @@ static void gxOpenRCMenu( const char *layoutName, Int gxKind, const char *id, In
 		gxCloneRCButton(rcMenu, TheWindowManager->winGetWindowFromId(rcMenu, buttonIgnoreID), buttonInviteID,
 			TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXInvite", L"Invite"));
 
+	// A row of the relay's block list (the Settings tab): Unblock is the one thing to do to an account known only by its handle.
+	if (gxKind == GXRCMenuData::BY_HANDLE)
+	{
+		const NameKeyType others[] = { buttonAddID, buttonDeleteID, buttonStatsID, buttonPlayID, buttonInviteID };
+		for (size_t i = 0; i < sizeof(others) / sizeof(others[0]); ++i)
+		{
+			GameWindow *w = TheWindowManager->winGetWindowFromId(rcMenu, others[i]);
+			if (w != nullptr)
+				w->winHide(TRUE);
+		}
+	}
+
 	// Nobody to act on (WOLLobbyMenu's right-click handler says why): the menu opens, greyed.
 	if (gxKind == GXRCMenuData::BY_SLOT && slot <= 0)
 	{
@@ -1795,16 +2474,17 @@ static void gxOpenRCMenu( const char *layoutName, Int gxKind, const char *id, In
 
 
 	// The label helper: same control lookup as setUnignoreText. The caller answers the "is this
-	// one ignored" question from whichever store owns the row - the id store for BY_ID rows, the
-	// session slot bookkeeping for roster rows - because only the caller knows which applies.
-	if (flipIgnoreLabel)
+	// one blocked" question from whichever store owns the row - the id store for BY_ID rows, the
+	// session slot bookkeeping for roster rows, the relay's list for both - because only the caller knows which applies.
+	// GeneralsX: Retail's Ignore is Block here, on every menu: the local ignore plus the relay's block.
 	{
 		AsciiString controlName;
 		controlName.format("%s:ButtonIgnore", rcLayout->getFilename().str()+6);
 		GameWindow *win = TheWindowManager->winGetWindowFromId(rcLayout->getFirstWindow(),
 			TheNameKeyGenerator->nameToKey( controlName ));
 		if (win)
-			GadgetButtonSetText(win, TheGameText->fetch("GUI:Unignore"));
+			GadgetButtonSetText(win, flipIgnoreLabel ? TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXUnblock", L"Unblock")
+				: TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBlock", L"Block"));
 	}
 
 	GXRCMenuData *rcData = NEW GXRCMenuData;
@@ -1814,6 +2494,11 @@ static void gxOpenRCMenu( const char *layoutName, Int gxKind, const char *id, In
 	rcData->m_gxSlot = slot;
 	if (gxKind == GXRCMenuData::BY_SLOT)
 		strlcpy(rcData->m_gxHandle, GXRelayPeerHandle(slot), sizeof(rcData->m_gxHandle));
+	if (gxKind == GXRCMenuData::BY_HANDLE)
+	{
+		rcData->m_gxId[0] = '\0';		// `id` was the handle
+		strlcpy(rcData->m_gxHandle, id != NULL ? id : "", sizeof(rcData->m_gxHandle));
+	}
 	rcData->m_nick.translate(nickWide);
 	rcData->m_itemType = requestMenu ? ITEM_REQUEST : itemType;
 	rcMenu->winSetUserData((void *)rcData);
@@ -1960,12 +2645,18 @@ WindowMsgHandledType WOLBuddyOverlayRCMenuSystem( GameWindow *window, UnsignedIn
 						if (controlID == buttonDeleteID)
 							line.format("/remove %s", gx->m_gxId);
 						else if (controlID == buttonIgnoreID)
-							line.format(GXPlayerIdentity::isIgnored(gx->m_gxId)
-								? "/unignore %s" : "/ignore %s", gx->m_gxId);
+							line.format(gxIdBlocked(gx->m_gxId) ? "/unignore %s" : "/ignore %s", gx->m_gxId);
 						else if (controlID == buttonAddID)
 							line.format("/add %s %s", gx->m_gxId, gx->m_nick.str());
 						else if (controlID == buttonInviteID)
 							acted = GXRelayInviteFriend(gx->m_gxId);
+					}
+					else if (gx->m_gxKind == GXRCMenuData::BY_HANDLE)
+					{
+						UnicodeString name;
+						name.translate(gx->m_nick);
+						if (controlID == buttonIgnoreID)
+							acted = GXRelayUnblockHandle(gx->m_gxHandle, name);
 					}
 					else if (gx->m_gxKind == GXRCMenuData::SELF)
 					{
@@ -2161,72 +2852,156 @@ void setUnignoreText( WindowLayout *layout, AsciiString nick, GPProfile id)
 
 void refreshIgnoreList()
 {
-	// GeneralsX: gx: the ignore tab reads the local store. The store
-	// keeps only ids - there is no ignore nick - so a row shows the friend nick when the ignored
-	// id is also a known friend, and a six-character prefix otherwise; never the whole credential.
-	// Rendered in the grey the player list already uses for ignored rows.
+	// GeneralsX: gx: THE SETTINGS TAB (retail's Ignore tab, same listbox, its two columns: label |
+	// value, as the friends tab's name | status, so nothing wraps). Four rows - who may send you direct messages, friend
+	// requests on or off, who may invite you, whispers while you play - with what the RELAY confirmed, "..." while a change is
+	// unanswered; a left click cycles one (WOLBuddyOverlaySystem, GLM_SELECTED). With no confirmed value (signed out, 'auth',
+	// outside the lobby, a relay without set1, no answer) the value is blank and a note row says why - never an endless "...".
+	// Then BLOCKED <n> in the friends tab's lavender and the blocked: on a set1 relay the relay's list and the blocks still on
+	// their way ("..."), right-click -> Unblock; anywhere else the local ignores. Every name is looked up by HANDLE (the
+	// relay-wide list first) and never shows any part of an id, which is a credential (gxBlockedName).
 	if (s_gxMode)
 	{
 		if (listboxIgnore == nullptr)
 			return;
+		const Int view = gxSettingsView();
+		const GXFriendsSettings::Model &m = s_sync.model;
+		const Bool live = view == GXSV_LIVE;
 
-		// Same rule as the buddy list: the 1 Hz tick must not reset selection and scroll under
-		// the player's mouse, so rebuild only when the ignore set actually differs.
-		AsciiString fingerprint;
+		// The blocked rows: (handle, still on its way), and beside each the local ignore's id when it is THIS DEVICE's ("" for
+		// a row of the relay's). Live: the relay's list, then wanted blocks it does not show yet, then every local ignore the
+		// relay does not list - one it refused ('full', 'bad') or without a handle: still enforced here, so shown, marked so,
+		// and unblocked here (c2 P2). Elsewhere: the local ignores.
+		std::vector<std::pair<std::string, Bool> > rows;
+		std::vector<std::string> rowIds;
+		if (live)
 		{
-			const Int fn = GXPlayerIdentity::getIgnoreCount();
-			for (Int i = 0; i < fn; ++i)
+			for (size_t i = 0; i < m.blocks.size(); ++i)
 			{
-				const char *fid = GXPlayerIdentity::getIgnoreId(i);
-				if (fid == NULL || fid[0] == '\0')
-					continue;
-				fingerprint.concat(fid);
-				const char *fnick = GXPlayerIdentity::getFriendNickById(fid);
-				if (fnick != NULL)
-					fingerprint.concat(fnick);
-				fingerprint.concat('\n');
+				std::map<std::string, bool>::const_iterator w = m.want.find(m.blocks[i]);
+				rows.push_back(std::make_pair(m.blocks[i], w != m.want.end() && !w->second));
+				rowIds.push_back(std::string());
 			}
+			for (std::map<std::string, bool>::const_iterator w = m.want.begin(); w != m.want.end(); ++w)
+				if (w->second && !m.blocked(w->first))
+				{
+					rows.push_back(std::make_pair(w->first, TRUE));
+					rowIds.push_back(std::string());
+				}
+		}
+		Int localRows = 0;
+		for (Int i = 0; i < GXPlayerIdentity::getIgnoreCount() && localRows < GX_BUDDY_ROWS; ++i)
+		{
+			const char *id = GXPlayerIdentity::getIgnoreId(i);
+			if (id == NULL || id[0] == '\0')
+				continue;
+			const std::string h = GXPlayerIdentity::getHandleOfId(id);
+			if (live && GXFriendsSettings::isHandle(h) && (m.blocked(h) || m.want.count(h) != 0))
+				continue;		// the relay's row above says it
+			rows.push_back(std::make_pair(h, FALSE));
+			rowIds.push_back(std::string(id));
+			++localRows;
+		}
+		std::vector<UnicodeString> names;
+		for (size_t i = 0; i < rows.size(); ++i)
+			names.push_back(gxBlockedName(rows[i].first));
+
+		// Rebuild ONLY when the rendered state would differ: the 1 Hz tick must not reset scroll under the player's mouse.
+		AsciiString fingerprint;
+		fingerprint.format("%d %s %s\n", view, m.settings.c_str(), m.pending.c_str());
+		for (size_t i = 0; i < rows.size(); ++i)
+		{
+			AsciiString line;
+			line.translate(names[i]);
+			fingerprint.concat(rows[i].first.c_str());
+			fingerprint.concat(rows[i].second ? '+' : ' ');
+			// A local row by the id behind it, not only its kind: two rows that look alike must not keep a stale id for the
+			// right-click (c3 P2). Held in memory here as in s_gxIgnoreRowId, never shown or logged.
+			fingerprint.concat(rowIds[i].empty() ? "r" : rowIds[i].c_str());
+			fingerprint.concat(line);
+			fingerprint.concat('\n');
 		}
 		if (fingerprint == s_gxIgnoreFingerprint)
 			return;
 		s_gxIgnoreFingerprint = fingerprint;
 
+		const Int keepTop = GadgetListBoxGetTopVisibleEntry(listboxIgnore);
 		GadgetListBoxReset(listboxIgnore);
-		const Int n = GXPlayerIdentity::getIgnoreCount();
-		Int shown = 0;
-		for (Int i = 0; i < n && shown < GX_BUDDY_ROWS; ++i)
-		{
-			const char *id = GXPlayerIdentity::getIgnoreId(i);
-			if (id == NULL || id[0] == '\0')
-				continue;
-			strlcpy(s_gxIgnoreRowId[shown], id, sizeof(s_gxIgnoreRowId[shown]));
+		s_gxBlockRowHandle.clear();
+		const Int rowsNeeded = GXFriendsSettings::POSITIONS + 3 + (Int)rows.size();
+		if (GadgetListBoxGetListLength(listboxIgnore) < rowsNeeded)
+			GadgetListBoxSetListLength(listboxIgnore, rowsNeeded);
 
-			UnicodeString name;
-			const char *nick = GXPlayerIdentity::getFriendNickById(s_gxIgnoreRowId[shown]);
-			if (nick != NULL && nick[0] != '\0')
+		const Color textOn = GameMakeColor(220, 220, 220, 255);
+		const Color textQuiet = GameMakeColor(128, 128, 128, 255);
+		const Color hdrColor = GameMakeColor(178, 183, 255, 255);	// the friends tab's section caps (updateBuddyInfo)
+		const Color blockedColor = GameMakeColor(110, 110, 110, 255);	// the grey the player list uses for ignored rows
+		auto add = [&]( const UnicodeString &text, Color color, Int data, const UnicodeString &value, Color valueColor )
+		{
+			const Int row = GadgetListBoxAddEntryText(listboxIgnore, text, color, -1, 0);
+			if (row < 0)
+				return false;
+			if (!value.isEmpty())
+				GadgetListBoxAddEntryText(listboxIgnore, value, valueColor, row, 1);
+			// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file
+			GadgetListBoxSetItemData(listboxIgnore, reinterpret_cast<void *>(static_cast<intptr_t>(data)), row, 0);
+			return true;
+		};
+		const UnicodeString none, asking(L"...");
+
+		for (Int pos = 0; pos < GXFriendsSettings::POSITIONS; ++pos)
+		{
+			const GXFriendsSettings::Label rl = GXFriendsSettings::rowLabel(pos);
+			const GXFriendsSettings::Label vl = GXFriendsSettings::valueLabel(pos, m.settings[pos]);
+			const Bool changing = live && !m.pending.empty() && m.pending[pos] != m.settings[pos];
+			UnicodeString value;
+			if (view == GXSV_LOADING || changing)
+				value = asking;
+			else if (live)
+				value = TheGameText->FETCH_OR_SUBSTITUTE(vl.key, vl.fallback);
+			add(TheGameText->FETCH_OR_SUBSTITUTE(rl.key, rl.fallback), (live && !changing) ? textOn : textQuiet, -(pos + 1),
+				value, (live && !changing) ? textOn : textQuiet);
+		}
+		if (view == GXSV_SIGNED_OUT)
+			add(TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXSetSignIn", L"Sign in to change these"), textQuiet, 0, none, textQuiet);
+		else if (view == GXSV_AWAY)
+			add(TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXSetLobbyOnly", L"Change these in the online lobby"), textQuiet, 0, none, textQuiet);
+		else if (view == GXSV_OLD_RELAY)
+			add(TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXSetNeedsRelay", L"Needs a newer relay"), textQuiet, 0, none, textQuiet);
+		else if (view == GXSV_NO_ANSWER)
+			add(TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXSetNoAnswer", L"The relay did not answer"), textQuiet, 0, none, textQuiet);
+
+		UnicodeString hdr;
+		hdr.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXSetHdrBlocked", L"BLOCKED %d").str(), (Int)rows.size());
+		add(hdr, hdrColor, 0, none, hdrColor);
+		const UnicodeString thisDevice = TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBlockedHere", L"This device");
+		Int shown = 0, local = 0;
+		for (size_t i = 0; i < rows.size(); ++i)
+		{
+			// A relay row: Unblock BY_HANDLE (GX_BLOCK_ROW_BASE + its index in s_gxBlockRowHandle). A local one: BY_ID, its id
+			// copied in (INDEX+1 into s_gxIgnoreRowId), and live, marked as this device's.
+			Int data;
+			UnicodeString value = rows[i].second ? asking : none;
+			if (rowIds[i].empty())
 			{
-				name.translate(AsciiString(nick));
+				data = GX_BLOCK_ROW_BASE + (Int)s_gxBlockRowHandle.size();
+				s_gxBlockRowHandle.push_back(rows[i].first);
 			}
 			else
 			{
-				char prefixBuf[8];
-				strlcpy(prefixBuf, id, 7);
-				name.translate(AsciiString(prefixBuf));
+				strlcpy(s_gxIgnoreRowId[local], rowIds[i].c_str(), sizeof(s_gxIgnoreRowId[0]));
+				data = ++local;
+				if (live)
+					value = thisDevice;
 			}
-
-			const Int row = GadgetListBoxAddEntryText(listboxIgnore, name,
-				GameMakeColor(110, 110, 110, 255), -1);
-			// GeneralsX: 64-bit safe pointer cast, as elsewhere in this file
-			GadgetListBoxSetItemData(listboxIgnore,
-				reinterpret_cast<void *>(static_cast<intptr_t>(shown + 1)), row);
+			if (!add(names[i], blockedColor, data, value, textQuiet))
+				break;
 			++shown;
 		}
 		if (shown == 0)
-		{
-			GadgetListBoxAddEntryText(listboxIgnore,
-				TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXIgnoreEmpty", L"Nobody ignored."),
-				GameMakeColor(128, 128, 128, 255), -1);
-		}
+			add(TheGameText->FETCH_OR_SUBSTITUTE("GUI:GXBlockedEmpty", L"Nobody blocked."), textQuiet, 0, none, textQuiet);
+		const Int entries = GadgetListBoxGetNumEntries(listboxIgnore);
+		GadgetListBoxSetTopVisibleEntry(listboxIgnore, (keepTop > 0 && keepTop < entries) ? keepTop : 0);
 		return;
 	}
 

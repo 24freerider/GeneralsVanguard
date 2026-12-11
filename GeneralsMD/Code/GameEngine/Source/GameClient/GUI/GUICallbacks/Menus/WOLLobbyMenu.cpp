@@ -91,6 +91,9 @@
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameClient/GXFriendsKey.h"	// GXFriendsKeyOnline
+#include "GameClient/GXFriendsPanel.h"	// GXFriendsPanel::statusOf - the Communicator's friend status
+#include <set>
+#include <string>
 #include "GameClient/GXBuddyRCData.h"	// GX_RC_PEER_MAX
 #include "GameNetwork/NetworkInterface.h"	// TheNetwork, for GXFriendsKeyHere
 #include "GameNetwork/Transport.h"
@@ -1268,6 +1271,15 @@ static Bool relaySlotIsIgnored( UnsignedInt slot )
 	return relaySeatIgnored(slot);
 }
 
+/// GeneralsX: Blocked, as the menus say it: ignored here, or blocked by the relay for this account (from
+/// any device) - so the menu offers Unblock for both, and its Unblock clears both.
+static Bool relayPeerBlocked( UnsignedInt peer )
+{
+	if (relaySlotIsIgnored(peer))
+		return TRUE;
+	return GXFriendsSyncIsBlocked(relayIsRemotePeer(peer) ? relayRemoteHandle(peer) : relayHandleForSlot(peer));
+}
+
 /// Resolve a chat argument to a room slot: "P3", "3", or a nickname currently in the roster.
 /// 0 when nothing matches.
 static UnsignedInt relayResolveRoomSlot( const AsciiString &arg )
@@ -1525,7 +1537,7 @@ static UnicodeString relayLabelFor( UnsignedInt slot );
 
 /// One line into the lobby chat box. Every message this feature produces is local - none of it is
 /// ever sent to the relay, which is the whole point of doing the filtering on the receive side.
-static void relaySocialSay( const UnicodeString &line, Color color )
+static void relaySocialSayKind( const UnicodeString &line, Color color, GXNoticeKind kind )
 {
 	// Single output chokepoint for relay/friends output. With no chat listbox (headless) lines go to stderr
 	// with a [GXLOBBY] prefix a harness can grep. Client-originated lines get a "[S]HH:MM " prefix here
@@ -1533,7 +1545,7 @@ static void relaySocialSay( const UnicodeString &line, Color color )
 	if (TheGameSpyInfo == nullptr || listboxLobbyChat == nullptr)
 	{
 		// The answer to an invite sent from a game's setup room belongs in that room's chat.
-		if (GXLanGameNotice(line, color))
+		if (GXLanGameNotice(line, color, kind))
 			return;
 		AsciiString plain;
 		plain.translate(line);
@@ -1542,7 +1554,13 @@ static void relaySocialSay( const UnicodeString &line, Color color )
 		return;
 	}
 
-	GXChatBoxAdd(listboxLobbyChat, UnicodeString(L"[S]"), line, GXChatNoticeColor(color));
+	GXChatBoxAdd(listboxLobbyChat, UnicodeString(L"[S]"), line, GXChatNoticeColorOf(kind, color));
+}
+
+/// The two-argument form is the GXLobbySayFunc the shared lobby commands take (function-pointer type).
+static void relaySocialSay( const UnicodeString &line, Color color )
+{
+	relaySocialSayKind(line, color, GX_NOTICE_PLAIN);
 }
 
 // GXKEY and GXSEEN/GXHERE: the client half of the presence protocol in tools/relay/relay.js.
@@ -1741,6 +1759,74 @@ static Int relayPresenceFor( const char *id )
 Int GXRelayPresenceFor( const char *id )
 {
 	return relayPresenceFor(id);
+}
+
+// GeneralsX: The Communicator's status for one friend (GXFriendsPanel::statusOf says why each
+// answer). The relay-wide list is looked up by the handle kept with the friend - never by name, which a stranger can
+// share - and is read only while it is current; GXSEEN covers what it cannot.
+// review friends-panel: a handle names an account only in the relay process that gave it out - without RELAY_SOCIAL_KEY
+// every relay restart renames everybody - so a STORED handle may match nobody, and its absence from a whole list would read
+// an online friend as offline. A stored handle counts only once a presence list of THIS admission has carried it; losing the
+// admission, or a relay that restarted and re-admitted us with a new secret while we stayed admitted (friends-panel:
+// GXLobbyPresence::getAdmissionEpoch), forgets them all.
+static std::set<std::string> s_handlesSeen;
+static UnsignedInt s_handlesGen = 0;
+static Bool s_handlesAdmitted = FALSE;
+static UnsignedInt s_handlesEpoch = 0;
+static void gxNoteSeenHandles( void )
+{
+	if (!gxHaveLobbyPresence())
+	{
+		s_handlesSeen.clear();
+		s_handlesAdmitted = FALSE;
+		return;
+	}
+	if (!s_handlesAdmitted || TheGXLobbyPresence->getAdmissionEpoch() != s_handlesEpoch)
+	{
+		s_handlesSeen.clear();
+		s_handlesAdmitted = TRUE;
+		s_handlesEpoch = TheGXLobbyPresence->getAdmissionEpoch();
+		s_handlesGen = TheGXLobbyPresence->getPresenceGeneration();	// the list on hand may predate it: learn from the next one
+	}
+	const UnsignedInt gen = TheGXLobbyPresence->getPresenceGeneration();
+	if (gen == s_handlesGen || !TheGXLobbyPresence->hasPresenceList())
+		return;
+	s_handlesGen = gen;
+	const Int n = TheGXLobbyPresence->getPresenceCount();
+	for (Int i = 0; i < n; ++i)
+	{
+		const char *h = TheGXLobbyPresence->getPresenceHandle(i);
+		// Only handles the store keeps (a friend's or an ignored person's): bounded by the store, and nobody else's is ever
+		// asked about (friends-panel - a flat cap filled up with strangers and stopped learning friends).
+		const char *known = (h != nullptr && h[0] != '\0') ? GXPlayerIdentity::getIdOfHandle(h) : "";
+		if (known != nullptr && known[0] != '\0')
+			s_handlesSeen.insert(std::string(h));
+	}
+}
+
+Int GXRelayFriendStatus( const char *id )
+{
+	gxNoteSeenHandles();
+	const Int seen = relayPresenceFor(id);
+	const Bool haveList = gxHaveLobbyPresence() && TheGXLobbyPresence->hasPresenceList();
+	const Bool whole = haveList && TheGXLobbyPresence->getPresenceTotal() <= TheGXLobbyPresence->getPresenceCount();
+	char state = '\0';
+	const char *handle = (id != nullptr && id[0] != '\0') ? GXPlayerIdentity::getHandleOfId(id) : "";
+	if (haveList && handle != nullptr && handle[0] != '\0')
+	{
+		const Int n = TheGXLobbyPresence->getPresenceCount();
+		for (Int i = 0; i < n; ++i)
+		{
+			if (strcmp(TheGXLobbyPresence->getPresenceHandle(i), handle) != 0)
+				continue;
+			state = TheGXLobbyPresence->getPresenceState(i);
+			if (state == '\0')
+				state = '?';		// listed with no state letter: connected, and that is all it says
+			break;
+		}
+	}
+	const Bool handleKnown = handle != nullptr && handle[0] != '\0' && s_handlesSeen.count(std::string(handle)) != 0;
+	return (Int)GXFriendsPanel::statusOf(haveList != FALSE, whole != FALSE, handleKnown != FALSE, state, seen);
 }
 
 static void relayRebuildStagingRooms()
@@ -2237,6 +2323,46 @@ static void relayPrintFriends()
 	}
 }
 
+/// GeneralsX: How a Block or Unblock ended on the relay - see GUICallbacks.h. Said only from the relay's
+/// answer (or a snapshot that shows it), never when it was merely asked (c1 P1): the local half has its own line at the click.
+void GXRelayBlockSettled( const UnicodeString &name, Bool on, Int outcome, const char *code )
+{
+	UnicodeString note;
+	if (outcome == GXFriendsSettings::DONE)
+	{
+		note.format(on ? TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayBlockDone",
+				L"Blocked %ls for your account: it holds on every device you sign in on.")
+			: TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayUnblockDone", L"Unblocked %ls for your account."), name.str());
+		relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+		return;
+	}
+	note.format(on ? TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayBlockFailed",
+			L"%ls is not blocked for your account; they stay blocked on this device.")
+		: TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayUnblockFailed",
+			L"%ls may still be blocked for your account; try Unblock again in Settings."), name.str());
+	// The reason as its own sentence, so no line here composes two names' worth of %ls (chat-line-invariant.sh check 2).
+	UnicodeString why;
+	if (outcome == GXFriendsSettings::LOST)
+		why = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayBlockWhyLost", L"The relay did not answer.");
+	else if (code != nullptr && strcmp(code, "full") == 0)
+		why = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayBlockWhyFull", L"Your block list is full (100).");
+	else if (code != nullptr && strcmp(code, "auth") == 0)
+		why = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayBlockWhyAuth", L"The relay does not have you signed in.");
+	else
+		why.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayBlockWhyCode", L"The relay said %hs.").str(), code != nullptr ? code : "");
+	note.concat(L" ");
+	note.concat(why);
+	relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+}
+
+/// Blocking a friend ends the friendship (the product decision), and the player is told so.
+static void relayUnfriendedNote( const UnicodeString &wide )
+{
+	UnicodeString note;
+	note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayBlockUnfriended", L"%ls is no longer on your friends list."), wide.str());
+	relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+}
+
 /// Ignore, or stop ignoring, one peer. `wide` is the name the player used for them, for the line that says so.
 static void relayIgnorePeer( UnsignedInt slot, Bool wantIgnore, const UnicodeString &wide )
 {
@@ -2245,6 +2371,15 @@ static void relayIgnorePeer( UnsignedInt slot, Bool wantIgnore, const UnicodeStr
 	// Copied before use: relaySlotDurableId returns a pointer into s_slotId, and the durable path drops the session entry.
 	char durableId[GX_LOBBY_ID_MAX];
 	strlcpy(durableId, relayPersonId(slot), sizeof(durableId));
+	// GeneralsX: BLOCK: this ignore, plus the relay's block for the account (GXFriendsSyncBlock) and,
+	// for a friend, the end of the friendship. The account's handle and name are read here, before anything below changes the
+	// store (removeIgnore drops a handle kept only for the ignore) or moves `slot` to the remote peer.
+	char handle[GX_RC_HANDLE_MAX];
+	strlcpy(handle, relayIsRemotePeer(slot) ? relayRemoteHandle(slot) : relayHandleForSlot(slot), sizeof(handle));
+	if (handle[0] == '\0' && durableId[0] != '\0')
+		strlcpy(handle, GXPlayerIdentity::getHandleOfId(durableId), sizeof(handle));
+	char nickNow[GX_LOBBY_NICK_MAX];
+	strlcpy(nickNow, relayRosterNickForSlot(slot), sizeof(nickNow));
 	// One person, one entry: a seat whose account we can name is ignored by account, or their handle messages would still arrive.
 	const UnsignedInt seat = relayIsRemotePeer(slot) ? relaySeatOfRemote(slot) : slot;
 	if (!relayIsRemotePeer(slot))
@@ -2263,6 +2398,9 @@ static void relayIgnorePeer( UnsignedInt slot, Bool wantIgnore, const UnicodeStr
 		wentDurable = wantIgnore ? GXPlayerIdentity::addIgnore(durableId)
 		                         : GXPlayerIdentity::removeIgnore(durableId);
 	}
+	// After the ignore, so the store keeps the handle with it (removeFriend keeps one an ignore still holds).
+	const Bool unfriended = wantIgnore && haveId && GXPlayerIdentity::isFriend(durableId) && GXPlayerIdentity::removeFriend(durableId);
+	GXFriendsSyncBlock(handle, wantIgnore, nickNow);		// the relay's half: told when it answers (GXRelayBlockSettled)
 
 	// The session entry is maintained either way. On the durable path it is cleared rather than
 	// set, so a player who was session-ignored and is now permanently ignored does not carry two
@@ -2298,7 +2436,41 @@ static void relayIgnorePeer( UnsignedInt slot, Bool wantIgnore, const UnicodeStr
 		note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreCleared",
 			L"No longer ignoring %ls (P%d)."), wide.str(), (Int)slot);
 	relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+	if (unfriended)
+		relayUnfriendedNote(wide);
 	PopulateLobbyPlayerListbox();
+}
+
+// GeneralsX: Unblock from the Settings tab's list, which names accounts by handle - see GUICallbacks.h.
+Bool GXRelayUnblockHandle( const char *handle, const UnicodeString &name )
+{
+	if (!GXLobbyPresence::isSocialHandle(handle))
+		return FALSE;
+	char h[GX_RC_HANDLE_MAX];
+	strlcpy(h, handle, sizeof(h));			// the caller's may be the menu's payload
+	char id[GX_LOBBY_ID_MAX];
+	strlcpy(id, GXPlayerIdentity::getIdOfHandle(h), sizeof(id));		// copied: removeIgnore may erase what it points into
+	if (id[0] != '\0' && GXPlayerIdentity::isIgnored(id))
+		GXPlayerIdentity::removeIgnore(id);
+	// This session's ignores of the same account: as a remote peer, and as whoever holds a room seat under that handle now.
+	const UnsignedInt remote = relayFindRemotePeer(h);
+	if (remote != 0)
+	{
+		s_ignoreSlot[remote] = FALSE;
+		s_ignoreNick[remote][0] = '\0';
+	}
+	for (Int s = 1; s <= GX_ROOM_SLOTS; ++s)
+	{
+		if (s_ignoreSlot[s] && strcmp(relayHandleForSlot((UnsignedInt)s), h) == 0)
+		{
+			s_ignoreSlot[s] = FALSE;
+			s_ignoreNick[s][0] = '\0';
+		}
+	}
+	(void)name;		// the row's name: GXRelayBlockSettled names them when the relay answers
+	GXFriendsSyncBlock(h, FALSE, NULL);
+	PopulateLobbyPlayerListbox();
+	return TRUE;
 }
 
 /// Handle one of this feature's slash commands. TRUE when the line was consumed.
@@ -2446,15 +2618,15 @@ static Bool relayHandleSocialCommand( const AsciiString &verb, AsciiString rest 
 		return TRUE;
 	}
 
-	if (verb == "ignore" || verb == "unignore")
+	if (verb == "ignore" || verb == "unignore" || verb == "block" || verb == "unblock")		// Block is the ignore, plus the relay's
 	{
-		const Bool wantIgnore = (verb == "ignore");
+		const Bool wantIgnore = (verb == "ignore" || verb == "block");
 		rest.trim();
 
 		if (rest.isEmpty())
 		{
 			relaySocialSay(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreUsage",
-				L"Usage: /ignore <name, P3 or code>, /unignore <name, P3 or code>. For a stranger it "
+				L"Usage: /block <name, P3 or code>, /unblock <name, P3 or code> (or /ignore, /unignore). For a stranger it "
 				L"lasts while you are in this lobby; with a friend code it is permanent, because "
 				L"there is then something real to key it on."),
 				GameSpyColor[GSCOLOR_MOTD]);
@@ -2494,13 +2666,24 @@ static Bool relayHandleSocialCommand( const AsciiString &verb, AsciiString rest 
 					shown.translate(AsciiString(prefixBuf));
 				}
 
+				// Block's other halves (see relayIgnorePeer): the account's handle, read before the store changes, and the name.
+				char handle[GX_RC_HANDLE_MAX];
+				strlcpy(handle, GXPlayerIdentity::getHandleOfId(code.str()), sizeof(handle));
+				AsciiString nickA;
+				nickA.translate(shown);
+				const Bool named = knownNick != NULL && knownNick[0] != '\0';		// read now: removeFriend frees what it points into
 				UnicodeString note;
 				if (wantIgnore)
 				{
 					// The return value is the SAVE, not the intent: addIgnore writes memory first
 					// and answers FALSE only when persisting failed. Malformed and self are already
 					// excluded above, so FALSE here has exactly one meaning.
-					if (GXPlayerIdentity::addIgnore(code.str()))
+					const Bool saved = GXPlayerIdentity::addIgnore(code.str());
+					const Bool unfriended = GXPlayerIdentity::isFriend(code.str()) && GXPlayerIdentity::removeFriend(code.str());
+					// The relay's half whether or not the local list saved: it is the half that outlives this session. Its
+					// outcome is said when the relay answers (GXRelayBlockSettled).
+					GXFriendsSyncBlock(handle, TRUE, named ? nickA.str() : NULL);
+					if (saved)
 						note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayIgnoreSetByCode",
 							L"Ignoring %ls permanently by friend code. They do not have to be here "
 							L"for it to hold."), shown.str());
@@ -2510,29 +2693,39 @@ static Bool relayHandleSocialCommand( const AsciiString &verb, AsciiString rest 
 							L"that GXPlayer.ini in your user data folder is writable, or this will "
 							L"not survive a restart."), shown.str());
 					relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+					if (unfriended)
+						relayUnfriendedNote(shown);
 					return TRUE;
 				}
 
 				// Unignore: "was never there" and "could not save" both come back FALSE from
-				// removeIgnore, so the two are told apart by asking first.
-				if (!GXPlayerIdentity::isIgnored(code.str()))
+				// removeIgnore, so the two are told apart by asking first. Blocked by the relay alone (from another device) is
+				// still blocked: the relay's half is undone without a local entry to remove.
+				if (!GXPlayerIdentity::isIgnored(code.str()) && GXFriendsSyncIsBlocked(handle) && GXFriendsSyncBlock(handle, FALSE, NULL))
+				{
+					// told when the relay answers (GXRelayBlockSettled)
+				}
+				else if (!GXPlayerIdentity::isIgnored(code.str()))
 				{
 					note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayUnignoreByCodeAbsent",
 						L"%ls is not on your ignore list."), shown.str());
 				}
 				else if (GXPlayerIdentity::removeIgnore(code.str()))
 				{
+					GXFriendsSyncBlock(handle, FALSE, NULL);		// the relay's half: told when it answers
 					note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayUnignoreByCode",
 						L"No longer ignoring %ls."), shown.str());
 				}
 				else
 				{
+					GXFriendsSyncBlock(handle, FALSE, NULL);		// removed in memory: the relay's half follows it
 					note.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayUnignoreByCodeSaveFailed",
 						L"%ls is unignored for this session, but the list could not be saved - check "
 						L"that GXPlayer.ini in your user data folder is writable, or they will still "
 						L"be ignored after a restart."), shown.str());
 				}
-				relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+				if (!note.isEmpty())
+					relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
 				return TRUE;
 			}
 
@@ -2673,7 +2866,7 @@ static Bool relayHandleSocialCommand( const AsciiString &verb, AsciiString rest 
 		UnicodeString shown;
 		shown.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayMsgSentRow",
 			L"[to %ls, private] %ls"), wideTarget.str(), wideText.str());
-		relaySocialSay(shown, GameMakeColor( 220, 160, 255, 255 ));
+		relaySocialSayKind(shown, GameSpyColor[GSCOLOR_MOTD], GX_NOTICE_WHISPER_SENT);
 		return TRUE;
 	}
 
@@ -5182,8 +5375,10 @@ static void relayDrainSocialResults()
 			else
 				note = TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelaySocLost", L"The relay did not answer. Try again.");
 		}
+		// The answer to a whisper (held, gone, slow, ...) is drawn in the whisper's own dim tone; chosen by the
+		// card's kind, not by the words.
 		if (!note.isEmpty())
-			relaySocialSay(note, GameSpyColor[GSCOLOR_MOTD]);
+			relaySocialSayKind(note, GameSpyColor[GSCOLOR_MOTD], isWords ? GX_NOTICE_WHISPER_NOTE : GX_NOTICE_PLAIN);
 	}
 }
 
@@ -5239,14 +5434,14 @@ Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot, c
 
 	if (action == GX_RC_ACT_IGNORE && remote)
 	{
-		relayIgnorePeer((UnsignedInt)slot, !relaySlotIsIgnored((UnsignedInt)slot), relayLabelFor((UnsignedInt)slot));
+		relayIgnorePeer((UnsignedInt)slot, !relayPeerBlocked((UnsignedInt)slot), relayLabelFor((UnsignedInt)slot));
 		return TRUE;
 	}
 
 	if (action == GX_RC_ACT_IGNORE)
 	{
 		AsciiString line;
-		line.format(relaySlotIsIgnored((UnsignedInt)slot) ? "/unignore P%d" : "/ignore P%d", slot);
+		line.format(relayPeerBlocked((UnsignedInt)slot) ? "/unignore P%d" : "/ignore P%d", slot);
 		return GXRelayRunSocialCommand(line);
 	}
 
@@ -5556,7 +5751,7 @@ static void relayHandlePeerLine( UnsignedInt from, const char *line )
 		UnicodeString shown;
 		shown.format(TheGameText->FETCH_OR_SUBSTITUTE("GUI:RelayMsgRecvRow",
 			L"[%ls, private to you] %ls"), relayLabelForPrivate(from).str(), wideText.str());
-		relaySocialSay(shown, GameMakeColor( 220, 160, 255, 255 ));
+		relaySocialSayKind(shown, GameSpyColor[GSCOLOR_MOTD], GX_NOTICE_WHISPER_RECV);
 
 		// /r answers the most recent sender. Set AFTER the line is shown so a reply always
 		// answers something the player has actually seen. The name is latched with it; see the
@@ -6258,6 +6453,7 @@ void refreshPlayerList( Bool forceRefresh )
 // A layout outside overlayLayouts[] owns its lifecycle: create + runInit on open, runUpdate pumped from
 // WOLLobbyMenuUpdate, runShutdown then destroyWindows + deleteInstance on close. gx mode wraps runInit..destruction.
 static WindowLayout *s_gxOverlay = nullptr;
+static Bool s_gxOverlayMissing = FALSE;		///< the layout did not load once: the pump does not try again every frame
 
 Bool GXBuddyOverlayIsOpen( void )
 {
@@ -6278,6 +6474,7 @@ void GXBuddyOverlayOpen( void )
 		// The layout ships inside WindowZH.big; failing to load it means the data is damaged.
 		// Clear the mode rather than leaving the next GameSpy overlay poisoned by it.
 		GXBuddyOverlaySetGxMode(FALSE);
+		s_gxOverlayMissing = TRUE;
 		return;
 	}
 	s_gxOverlay->runInit();
@@ -6301,24 +6498,219 @@ void GXBuddyOverlayClose( void )
 	layout->destroyWindows();
 	deleteInstance(layout);
 	GXBuddyOverlaySetGxMode(FALSE);
+	// The relay-wide list was asked for for the panel (GXBuddyOverlayPump); the lobby screen asks for its own while it is up.
+	if (gxHaveLobbyPresence() && listboxLobbyChat == nullptr)
+		TheGXLobbyPresence->setPresenceListWanted(FALSE);
+}
+
+// GeneralsX: THE PLAYER'S OWN OPEN AND CLOSE are what the panel comes back as on the next Online
+// screen and after a restart (GXBuddyOverlaySaveOpen). Only on an Online screen: F5 in a match opens it for that match,
+// and nothing ever brings it back over a match on its own - it must never cost frames or take input there unasked.
+static Bool gxInShell( void )
+{
+	return TheShell != nullptr && TheShell->isShellActive();
 }
 
 void GXBuddyOverlayToggle( void )
 {
 	if (GXBuddyOverlayIsOpen())
+	{
 		GXBuddyOverlayClose();
+		if (gxInShell())
+			GXBuddyOverlaySaveOpen(FALSE);
+	}
 	else
+	{
 		GXBuddyOverlayOpen();
+		if (gxInShell() && GXBuddyOverlayIsOpen())
+			GXBuddyOverlaySaveOpen(TRUE);
+	}
 }
+
+void GXBuddyOverlayCloseByPlayer( void )
+{
+	if (gxInShell())
+		GXBuddyOverlaySaveOpen(FALSE);
+	GXBuddyOverlayClose();
+}
+
+// GeneralsX: The Online screens the panel lives on: the relay lobby and a relay game's setup
+// screen (LanGameOptionsMenu). Not the score screen, not a match, not under a message box, not while the lobby animates out.
+static Bool gxPanelHome( void )
+{
+	if (!gxInShell() || TheWindowManager == nullptr || TheWindowManager->winGetModal() != nullptr)
+		return FALSE;
+	if (s_relayLobby && listboxLobbyChat != nullptr && !isShuttingDown)
+		return TRUE;
+	return relayTransport() != nullptr && GXLanGameHasChat();
+}
+
+#if defined(GX_TEST_INSTRUMENTS)
+#include "Common/MessageStream.h"	// the raw mouse messages Mouse.cpp posts
+// GeneralsX: GX_TEST_FRIENDS_PICTURES=<open>,<dx>,<dy>[,<host>]: pictures of the Communicator from inside the
+// Online lobby, for a rig that may not touch the screen. Counted from the first frame in the lobby: at 6 s, <open>=1 opens
+// the panel as the FRIENDS button does (a player's open: it is saved); at 16 s a PNG shot of the backbuffer (Ctrl+F12's);
+// with a drag, at 18 s a press on the title bar's middle, 20 moves summing to (dx, dy) and a release, posted as the very
+// MSG_RAW_MOUSE_* messages Mouse.cpp posts for a real mouse, so WindowXlat, the window manager's grab and clamp and the
+// overlay's own handler all run; at 24 s a second shot. <host>=1: at 28 s host a game (the lobby's own host path), and 10 s into
+// its setup screen a third shot - the panel must have come back there by itself. Test-instruments builds only.
+static void gxTestFriendsPictures( void )
+{
+	// s_hostGame, not s_host: Windows' <inaddr.h> defines s_host as a macro (S_un.S_un_b.s_b2), which broke the win64 test-instruments build
+	static Int s_on = -1, s_open = 0, s_dx = 0, s_dy = 0, s_hostGame = 0, s_tab = 0, s_step = 0, s_moves = 0;
+	static UnsignedInt s_t0 = 0, s_setupAt = 0;
+	static ICoord2D s_at = { 0, 0 };
+	if (s_on < 0)
+	{
+		const char *e = getenv("GX_TEST_FRIENDS_PICTURES");
+		s_on = (e != nullptr && sscanf(e, "%d,%d,%d,%d,%d", &s_open, &s_dx, &s_dy, &s_hostGame, &s_tab) >= 3) ? 1 : 0;
+	}
+	if (s_on == 0 || TheMessageStream == nullptr)
+		return;
+	if (s_step == 10)
+	{
+		// Hosting: the game's setup screen (LanGameOptionsMenu) is up when its chat box is.
+		if (!GXLanGameHasChat())
+			return;
+		if (s_setupAt == 0)
+			s_setupAt = timeGetTime();
+		else if (timeGetTime() - s_setupAt >= 10000)
+		{
+			TheDisplay->takeScreenShot(SCREENSHOT_PNG);
+			fprintf(stderr, "[GXTEST] friends pictures: shot 3 (game setup), panel %s\n", GXBuddyOverlayIsOpen() ? "open" : "closed");
+			s_step = 11;
+		}
+		return;
+	}
+	if (!(s_relayLobby && listboxLobbyChat != nullptr))
+		return;
+	const UnsignedInt now = timeGetTime();
+	if (s_t0 == 0)
+		s_t0 = now;
+	const UnsignedInt t = now - s_t0;
+	auto post = [&]( GameMessage::Type type, const ICoord2D &pos, const ICoord2D *delta )
+	{
+		GameMessage *m = TheMessageStream->appendMessage(type);
+		m->appendPixelArgument(pos);
+		if (delta != nullptr)
+			m->appendPixelArgument(*delta);
+		m->appendIntegerArgument(0);
+		if (delta == nullptr)
+			m->appendIntegerArgument((Int)now);	// Mouse.cpp: a press or release carries its time, a drag does not
+	};
+	if (s_step == 0 && t >= 6000)
+	{
+		if (s_open && !GXBuddyOverlayIsOpen())
+			GXBuddyOverlayToggle();
+		// <tab>=1 (a fifth field): the Settings tab, pressed as a click on it would (GBM_SELECTED to the panel).
+		GameWindow *panel = (s_gxOverlay != nullptr) ? s_gxOverlay->getFirstWindow() : nullptr;
+		const NameKeyType tabId = TheNameKeyGenerator->nameToKey("WOLBuddyOverlay.wnd:RadioButtonIgnore");
+		GameWindow *tab = (panel != nullptr && s_tab) ? TheWindowManager->winGetWindowFromId(panel, tabId) : nullptr;
+		if (tab != nullptr)
+		{
+			GadgetRadioSetSelection(tab, FALSE);
+			TheWindowManager->winSendSystemMsg(panel, GBM_SELECTED, (WindowMsgData)tab, tabId);
+		}
+		fprintf(stderr, "[GXTEST] friends pictures: panel %s%s\n", GXBuddyOverlayIsOpen() ? "open" : "closed", tab != nullptr ? ", Settings tab" : "");
+		s_step = 1;
+	}
+	else if (s_step == 1 && t >= 16000)
+	{
+		TheDisplay->takeScreenShot(SCREENSHOT_PNG);
+		fprintf(stderr, "[GXTEST] friends pictures: shot 1\n");
+		s_step = (s_dx != 0 || s_dy != 0) ? 2 : 9;
+	}
+	else if (s_step == 2 && t >= 18000)
+	{
+		GameWindow *panel = (s_gxOverlay != nullptr) ? s_gxOverlay->getFirstWindow() : nullptr;
+		GameWindow *tab = (panel != nullptr) ? TheWindowManager->winGetWindowFromId(panel,
+			TheNameKeyGenerator->nameToKey("WOLBuddyOverlay.wnd:RadioButtonBuddies")) : nullptr;
+		if (panel == nullptr || tab == nullptr)
+		{
+			fprintf(stderr, "[GXTEST] friends pictures: no panel to drag\n");
+			s_step = 9;
+			return;
+		}
+		Int px = 0, py = 0, pw = 0, ph = 0, tx = 0, ty = 0;
+		panel->winGetScreenPosition(&px, &py);
+		panel->winGetSize(&pw, &ph);
+		tab->winGetScreenPosition(&tx, &ty);
+		s_at.x = px + pw / 2;
+		s_at.y = py + (ty - py) / 2;
+		fprintf(stderr, "[GXTEST] friends pictures: drag from (%d,%d), panel at (%d,%d) %dx%d\n", s_at.x, s_at.y, px, py, pw, ph);
+		post(GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN, s_at, nullptr);
+		s_moves = 0;
+		s_step = 3;
+	}
+	else if (s_step == 3)
+	{
+		if (s_moves < 20)
+		{
+			ICoord2D d;
+			d.x = (s_dx * (s_moves + 1)) / 20 - (s_dx * s_moves) / 20;
+			d.y = (s_dy * (s_moves + 1)) / 20 - (s_dy * s_moves) / 20;
+			s_at.x += d.x;
+			s_at.y += d.y;
+			post(GameMessage::MSG_RAW_MOUSE_LEFT_DRAG, s_at, &d);
+			++s_moves;
+		}
+		else
+		{
+			post(GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP, s_at, nullptr);
+			s_step = 4;
+		}
+	}
+	else if (s_step == 4 && t >= 24000)
+	{
+		GameWindow *panel = (s_gxOverlay != nullptr) ? s_gxOverlay->getFirstWindow() : nullptr;
+		Int px = -1, py = -1;
+		if (panel != nullptr)
+			panel->winGetScreenPosition(&px, &py);
+		TheDisplay->takeScreenShot(SCREENSHOT_PNG);
+		fprintf(stderr, "[GXTEST] friends pictures: shot 2, panel at (%d,%d)\n", px, py);
+		s_step = 9;
+	}
+	else if (s_step == 9 && s_hostGame && t >= 28000)
+	{
+		fprintf(stderr, "[GXTEST] friends pictures: hosting a game\n");
+		s_step = 10;
+		GXRelayHostGameWithOptions(UnicodeString(L"Ridgeback"), AsciiString::TheEmptyString);
+	}
+}
+#endif
 
 void GXBuddyOverlayPump( void )
 {
+#if defined(GX_TEST_INSTRUMENTS)
+	gxTestFriendsPictures();
+#endif
+	// Every frame, panel open or not: the relay's copy of the friend settings, the friends list and the blocks (WOLBuddyOverlay.cpp).
+	GXFriendsSyncPump();
 	// Every frame, wherever we are: an invite waits for the game it is to, and its answer for a chat box to say it in.
 	relayPumpInvite();
 	if (listboxLobbyChat != nullptr || GXLanGameHasChat())
 		relayDrainSocialResults();
 	if (s_gxOverlay == nullptr)
-		return;
+	{
+		// GeneralsX: Left open, it stays open: every screen change closes it (Shell::doPush/doPop),
+		// and the first frame of the next Online screen opens it again, over that screen, where the player put it.
+		// Opened for the player, not by them: the keyboard stays where the screen put it (the chat box), since the
+		// overlay's Init takes the focus as retail's did when it was only ever opened by a click.
+		if (!s_gxOverlayMissing && gxPanelHome() && GXBuddyOverlaySavedOpen())
+		{
+			GameWindow *focus = TheWindowManager->winGetFocus();
+			GXBuddyOverlayOpen();
+			if (s_gxOverlay != nullptr)
+				TheWindowManager->winSetFocus(focus);
+		}
+		if (s_gxOverlay == nullptr)
+			return;
+	}
+	// The relay-wide list is what says lobby / game room / match / away for each friend (GXRelayFriendStatus). The lobby
+	// screen asks for it for its player list; in a game's setup screen the panel asks. A suspended socket (a match) sends
+	// nothing, so there the panel says what GXSEEN says.
+	if (gxHaveLobbyPresence())
+		TheGXLobbyPresence->setPresenceListWanted(TRUE);
 	// GeneralsX: Presence follows the overlay out of the lobby. The lobby
 	// screen polls it (WOLLobbyMenuUpdate); in a game room or a match that screen is gone, so while the overlay
 	// is open there, poll from here - GXSEEN needs no room (Transport::requestRelayPresence) and this stays the
@@ -7680,7 +8072,7 @@ WindowMsgHandledType WOLLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 					// presentation, not identity.
 					GXBuddyOpenRosterRCMenu(layoutName, (Int)peer,
 						AsciiString(peer != 0 ? relayRosterNickForSlot(peer) : who.nick),
-						rc->mouseX, rc->mouseY, peer != 0 && relaySlotIsIgnored(peer));
+						rc->mouseX, rc->mouseY, peer != 0 && relayPeerBlocked(peer));
 					break;
 				}
 

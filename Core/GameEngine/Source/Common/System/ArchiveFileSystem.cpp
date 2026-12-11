@@ -160,7 +160,9 @@ void ArchiveFileSystem::loadIntoDirectoryTree(ArchiveFile *archiveFile, Bool ove
 		if (overwrite)
 		{
 			// When overwriting, try place the new value at the beginning of the key list.
-			fileIt = dirInfo->m_files.find(token);
+			// GeneralsX: TheSuperHackers #3571 (b9642f643): lower_bound, not find. A multimap's find may
+			// return any of the equal keys (libc++ 22 does), and insert(hint) goes just before the hint: the mod could land mid-list.
+			fileIt = dirInfo->m_files.lower_bound(token);
 		}
 		else
 		{

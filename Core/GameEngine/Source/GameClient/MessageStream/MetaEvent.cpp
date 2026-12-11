@@ -615,6 +615,62 @@ static Bool isMessageUsable(CommandUsableInType usableIn)
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX: SHIFT_PRODUCTION_QUEUE - each key's press as this translator saw it, from its fresh key-down to its key-up.
+// NONE: no press seen since the key's last release here - a focused text box took it, or it went down before a reset; CLEAN:
+// seen, and no binding on this key ate it; EATEN: a binding on this key ate it (a CommandMap record, a General key). The mods-only
+// branch below (Shift or Ctrl changing in the same keyboard update as the letter) is not a binding on the letter. At a key-up the
+// press moves to s_gxReleasePress for the hotkeys, which see that same key-up next (GXMetaOwnsChord), and the key starts again.
+enum { GX_PRESS_NONE = 0, GX_PRESS_CLEAN = 1, GX_PRESS_EATEN = 2 };
+static UnsignedByte s_gxPress[256];
+static Int s_gxReleaseKey = -1;
+static UnsignedByte s_gxReleasePress = GX_PRESS_NONE;
+static Bool s_gxModsOnlyAte = FALSE;
+
+static void gxNotePress(const GameMessage *msg, GameMessageDisposition disp)
+{
+	const GameMessage::Type t = msg->getType();
+	const Int key = msg->getArgument(0)->integer;
+	const Int state = msg->getArgument(1)->integer;
+	if (t == GameMessage::MSG_RAW_KEY_UP)
+		s_gxReleaseKey = -1;
+	if (key < 0 || key >= 256)
+		return;
+	if (t == GameMessage::MSG_RAW_KEY_DOWN)
+	{
+		if (!(state & KEY_STATE_AUTOREPEAT))
+			s_gxPress[key] = (disp == DESTROY_MESSAGE && !s_gxModsOnlyAte) ? GX_PRESS_EATEN : GX_PRESS_CLEAN;
+	}
+	else if (t == GameMessage::MSG_RAW_KEY_UP)
+	{
+		s_gxReleaseKey = key;
+		s_gxReleasePress = s_gxPress[key];
+		s_gxPress[key] = GX_PRESS_NONE;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: See MetaEvent.h. Only a release whose press this translator saw go by clean is not owned: one a binding on this key
+// ate is the binding's whatever is held now (Ctrl+B, then Shift added), and one it never saw is nobody's to batch
+// Otherwise the chord held now is asked of the same records and usability onKeyEvent fires from.
+Bool GXMetaOwnsChord(Int key, Int modState)
+{
+	if (TheMetaMap == nullptr || key == MK_NONE)
+		return FALSE;
+	if (key != s_gxReleaseKey || s_gxReleasePress != GX_PRESS_CLEAN)
+		return TRUE;
+	if (isMessageUsable(COMMANDUSABLE_GAME)
+		&& ((key == s_gxSelectInfantry.key && modState == s_gxSelectInfantry.mods)
+			|| (key == s_gxSelectAllUnits.key && modState == s_gxSelectAllUnits.mods)
+			|| (s_gxRemastered.mods != NONE && key == s_gxRemastered.key && modState == s_gxRemastered.mods)
+			|| (s_gxCameraReset.key != MK_NONE && key == s_gxCameraReset.key && modState == s_gxCameraReset.mods)))
+		return TRUE;
+	for (const MetaMapRec *map = TheMetaMap->getFirstMetaMapRec(); map; map = map->m_next)
+		if (map->m_key == key && map->m_modState == modState && isMessageUsable(map->m_usableIn))
+			return TRUE;
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessage *msg)
 {
 	GameMessageDisposition disp = KEEP_MESSAGE;
@@ -623,6 +679,7 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 	if (t == GameMessage::MSG_RAW_KEY_DOWN || t == GameMessage::MSG_RAW_KEY_UP)
 	{
 		onKeyEvent(msg, disp);
+		gxNotePress(msg, disp);	// GeneralsX: SHIFT_PRODUCTION_QUEUE, see GXMetaOwnsChord
 	}
 	else if (t > GameMessage::MSG_RAW_MOUSE_BEGIN && t < GameMessage::MSG_RAW_MOUSE_END )
 	{
@@ -767,6 +824,7 @@ static void gxToggleRemastered()
 // in MetaEvent.h.
 void MetaEventTranslator::onKeyEvent(const GameMessage *msg, GameMessageDisposition &disp)
 {
+	s_gxModsOnlyAte = FALSE;	// GeneralsX: see gxNotePress
 	const Int systemKey = msg->getArgument(0)->integer;
 	const Int systemKeyState = msg->getArgument(1)->integer;
 
@@ -883,6 +941,7 @@ void MetaEventTranslator::onKeyEvent(const GameMessage *msg, GameMessageDisposit
 			//DEBUG_LOG(("Frame %d: MetaEventTranslator::translateGameMessage() Mods-only change: %s", TheGameLogic->getFrame(), findGameMessageNameByType(map->m_meta)));
 			/*GameMessage *metaMsg =*/ TheMessageStream->appendMessage(map->m_meta);
 			gxObserveMeta(map->m_meta, systemKey);
+			s_gxModsOnlyAte = TRUE;	// GeneralsX: not a binding on this key (gxNotePress)
 			disp = DESTROY_MESSAGE;
 			break;
 		}

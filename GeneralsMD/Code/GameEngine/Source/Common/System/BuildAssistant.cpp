@@ -50,6 +50,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/DozerAIUpdate.h"	// GeneralsX: SHIFT_PLACE_BUILDINGS, is the builder on a build
 #include "GameLogic/Module/BehaviorModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/CreateModule.h"
@@ -321,7 +322,7 @@ void BuildAssistant::xferTheSellList( Xfer *xfer )
 /** Nice little method to wrap up creating an object from a build */
 //-------------------------------------------------------------------------------------------------
 Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTemplate *what,
-																			  const Coord3D *pos, Real angle, Player *owningPlayer )
+																			  const Coord3D *pos, Real angle, Player *owningPlayer, Bool queued )
 {
 
 	// sanity
@@ -338,6 +339,11 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 											 ("buildObjectNow: Constructor object player is not the same as the controlling player passed in\n") );
 
 	}
+
+	// GeneralsX: SHIFT_PLACE_BUILDINGS - a placement without Shift is an order by hand and ends the builder's Shift list, refused
+	// below or not; nothing without the match's rule or for a computer player's builder.
+	if( !queued )
+		gxEndShiftList( constructorObject );
 
 	// Need to validate that we can make this in case someone fakes their CommandSet
 	// A nullptr constructor Object means a script built building so let it slide.
@@ -368,6 +374,13 @@ Object *BuildAssistant::buildObjectNow( Object *constructorObject, const ThingTe
 
 		if( ai )
 		{
+			// GeneralsX: SHIFT_PLACE_BUILDINGS - a Shift placement for a builder already on a build, or with sites already waiting (the
+			// frame between finishing one and taking the next): the site is made and paid now and waits its turn, and the
+			// builder is neither stopped nor taken off the one it is on.
+			DozerAIInterface *dozerAI = queued ? ai->getDozerAIInterface() : nullptr;
+			if( dozerAI != nullptr && ( dozerAI->isTaskPending( DOZER_TASK_BUILD ) || gxHasShiftList( constructorObject ) ) )
+				return ai->construct( what, pos, angle, owningPlayer, FALSE, TRUE );
+
 			ai->aiIdle(CMD_FROM_AI); // stop any current behavior.
 			return ai->construct( what, pos, angle, owningPlayer, FALSE );
 		}

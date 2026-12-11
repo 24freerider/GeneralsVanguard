@@ -2887,9 +2887,15 @@ static void lanGameRow( const UnicodeString &tag, const UnicodeString &line, Col
 }
 
 // A notice this client raised: "[S]", gray (a refusal keeps its red).
+static void lanGameSayKind( const UnicodeString &line, Color color, GXNoticeKind kind )
+{
+	lanGameRow(UnicodeString(L"[S]"), line, GXChatNoticeColorOf(kind, color));
+}
+
+/// Two arguments on purpose: the shared lobby commands take it as a function pointer (GXLobbySayFunc).
 static void lanGameSay( const UnicodeString &line, Color color )
 {
-	lanGameRow(UnicodeString(L"[S]"), line, GXChatNoticeColor(color));
+	lanGameSayKind(line, color, GX_NOTICE_PLAIN);
 }
 
 Bool GXLanGameHasChat( void )
@@ -2897,11 +2903,11 @@ Bool GXLanGameHasChat( void )
 	return listboxChatWindowLanGame != nullptr;
 }
 
-Bool GXLanGameNotice( const UnicodeString &line, Color color )
+Bool GXLanGameNotice( const UnicodeString &line, Color color, GXNoticeKind kind )
 {
 	if (listboxChatWindowLanGame == nullptr)
 		return FALSE;
-	lanGameSay(line, color);
+	lanGameSayKind(line, color, kind);
 	return TRUE;
 }
 

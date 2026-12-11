@@ -28,6 +28,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/BuildAssistant.h"
+#include "Common/GXProRules.h"	// GeneralsX: SHIFT_PLACE_BUILDINGS
 #include "Common/GameAudio.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -38,6 +39,7 @@
 #include "GameClient/ControlBar.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/Eva.h"
+#include "GameClient/Keyboard.h"	// GeneralsX: SHIFT_PLACE_BUILDINGS, is Shift held
 #include "GameClient/PlaceEventTranslator.h"
 
 #include "GameLogic/GameLogic.h"
@@ -187,6 +189,16 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 
 				Object *builderObj = TheGameLogic->findObjectByID( TheInGameUI->getPendingPlaceSourceObjectID() );
 
+				// GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - with the match's rule on and Shift held (not a wall line), the
+				// order says so (a busy builder puts it up after the one it is on, GameLogic::onDozerConstruct) and the building stays
+				// on the cursor for the next spot. Otherwise the retail 3-argument order and the cursor ends.
+#if RTS_ZEROHOUR
+				const Bool gxKeepPlacing = !isLineBuild && TheGameLogic->isGxProRule( GXProRules::SHIFT_PLACE_BUILDINGS )
+					&& TheKeyboard != nullptr && TheKeyboard->isShift();
+#else
+				const Bool gxKeepPlacing = FALSE;
+#endif
+
 				//Kris: September 27, 2002
 				//Make sure we have enough CASH to build it! It's possible that between the
 				//time we initiated it and the time we confirm it, a hacker has stolen some of
@@ -194,6 +206,8 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 				CanMakeType cmt = TheBuildAssistant->canMakeUnit( builderObj, build );
 				if( cmt != CANMAKE_OK )
 				{
+					if( gxKeepPlacing )
+						TheInGameUI->setPlacementStart( nullptr );	// GeneralsX: a refused Shift click starts the next afresh
 					if (cmt == CANMAKE_NO_MONEY)
 					{
 						TheEva->setShouldPlay(EVA_InsufficientFunds);
@@ -282,10 +296,16 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 						placeMsg->appendLocationArgument( worldEnd );
 					}
 
+					if( gxKeepPlacing )
+						placeMsg->appendBooleanArgument( TRUE );
+
 					pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), placeMsg->getType() );
 
 					// get out of pending placement mode, this will also clear the arrow anchor status
-					TheInGameUI->placeBuildAvailable( nullptr, nullptr );
+					if( gxKeepPlacing )
+						TheInGameUI->setPlacementStart( nullptr );	// GeneralsX: only unhook the anchor, as a refused spot below does
+					else
+						TheInGameUI->placeBuildAvailable( nullptr, nullptr );
 
 				}
 				else

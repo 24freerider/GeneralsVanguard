@@ -144,7 +144,7 @@ public:
 	virtual Object *construct( const ThingTemplate *what,
 														 const Coord3D *pos, Real angle,
 														 Player *owningPlayer,
-														 Bool isRebuild ) override;			///< construct a building
+														 Bool isRebuild, Bool queueBehind = FALSE ) override;	///< construct a building
 
 	// get task information
 	virtual DozerTask getMostRecentCommand() override;				///< return task that was most recently issued

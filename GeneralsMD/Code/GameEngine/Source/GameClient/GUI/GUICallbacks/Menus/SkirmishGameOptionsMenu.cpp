@@ -1836,7 +1836,9 @@ void SkirmishGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 		if(initialGadgetDelay == 1)
 		{
 			stillNeedsToSetOptions = TRUE;
-			TheWindowManager->winSetFocus( parentSkirmishGameOptions );
+			// GeneralsX: not while the Pro Rules panel holds the keyboard; it hands back what Init focused when it closes
+			if( !GXProRulesPanel::isOpen() )
+				TheWindowManager->winSetFocus( parentSkirmishGameOptions );
 			initialGadgetDelay = 2;
 			justEntered = FALSE;
 		}
@@ -2236,7 +2238,7 @@ static void skirmishProRulesCreate( GameWindow *checkBoxLimitSuperweaponsIn, Gam
 	looks.title = TheWindowManager->winGetWindowFromId( screen,
 		TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:StaticTextMapPreview" ) );
 	looks.caption = mapDisplay;
-	looks.floor = start;	// the panel stays above the action row: PLAY GAME, BACK and this box stay in reach
+	looks.floor = start;	// the panel stays above the action row: PLAY GAME, BACK and this box stay in sight
 	GXProRulesPanel::create( looks, x, y, w, "SkirmishGameOptionsMenu.wnd", skirmishProRulesChanged );
 }
 

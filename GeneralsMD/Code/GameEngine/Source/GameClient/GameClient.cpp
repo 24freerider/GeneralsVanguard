@@ -120,6 +120,7 @@
 #include "GameLogic/PartitionManager.h"	// GX_TEST_REVEAL_SCRIPT's probe
 #include "GameLogic/TerrainLogic.h"		// GX_TEST_CHEAT_SCRIPT's spawn point
 #include "Common/BuildAssistant.h"			// GX_TEST_PRO_RULES_TRIGGER: the build check a Dozer's order asks
+#include "Common/Money.h"					// GX_TEST_PRO_RULES_TRIGGER: PR16's bill
 #include "Common/GXProRules.h"				// GX_TEST_PRO_RULES_TRIGGER: the derrick group, the Carpet Bomb's rank
 #include "GameLogic/Weapon.h"				// GX_TEST_PRO_RULES_TRIGGER: did the Microwave fire
 #include "GameLogic/Module/ActiveBody.h"	// GX_TEST_PRO_RULES_TRIGGER: PR7's door, canBeSubdued
@@ -3148,7 +3149,8 @@ static Bool gxSendOrdersBeforeDraw( void )
 // GeneralsX: GX_TEST_PRO_RULES_TRIGGER=1 - PRO RULES IN A MATCH (Common/GXProRules.h), a TEST INSTRUMENT. Only in a sandbox (at
 // most one human: GameLogic::gxCheatsAllowed, the gate the scene's cheat orders pass) the local player gives, through the message
 // stream, the orders its own clicks would - a Dozer's build order, a force-attack, a rider boarding, a power fired from the
-// building that carries it - for the six rules that hold only in a running match: PR3, PR6, PR7, PR8, PR12, PR13. One
+// building that carries it - for the six rules that hold only in a running match: PR3, PR6, PR7, PR8, PR12, PR13 - and PR16's
+// Shift placements (three for one Dozer in one frame: off, retail builds one; on, all three in order). One
 // [GXPRTRIG] verdict per case: ACCEPTED (the match did what the order asked), REFUSED (it did not, and every precondition a
 // stock refusal could hide behind was checked), or NOTRUN (a precondition failed: the case says nothing). Each verdict also
 // carries door=: the rule's own door asked directly, read-only, for this exact subject and target when the order is given
@@ -3499,6 +3501,89 @@ namespace
 		}
 		return nullptr;
 	}
+
+	// PR16 (SHIFT_PLACE_BUILDINGS): three Shift placements for one Dozer in one frame. The spots, the sites made there, the frame
+	// each was finished and the bill.
+	Coord3D s_shiftAt[ 3 ];
+	ObjectID s_shiftSite[ 3 ] = { INVALID_ID, INVALID_ID, INVALID_ID };
+	UnsignedInt s_shiftDone[ 3 ] = { 0, 0, 0 };
+	UnsignedInt s_shiftMoney = 0;	///< the bank just before the orders
+	Int s_shiftPaid = -1;			///< what the bank lost to them (-1 = not read yet)
+	Int s_shiftCost = 0;			///< one Power Plant
+
+	/// Order Dozer `d` to build Power Plants at the three spots in one frame, each as a Shift-held click sends it (the 4th argument,
+	/// PlaceEventTranslator). Nothing else spends then, so the bank's loss is these three foundations' bill.
+	void prtShiftPlace( PrtCase &c, Object *d, Player *me )
+	{
+		const ThingTemplate *t = TheThingFactory->findTemplate( "AmericaPowerPlant" );
+		if( d == nullptr || t == nullptr )
+		{
+			prtLine( "PR16: no dozer (%p) or template", (void *)d );
+			prtVerdict( c, "NOTRUN", "no fixture" );
+			return;
+		}
+		c.after = TheGameLogic->getObjectIDCounter();
+		c.product = "AmericaPowerPlant";
+		c.orderedOn = TheGameLogic->getFrame();
+		c.door = TheGameLogic->isGxProRule( GXProRules::SHIFT_PLACE_BUILDINGS ) ? 1 : 0;
+		s_shiftMoney = me->getMoney()->countMoney();
+		s_shiftCost = t->calcCostToBuild( me );
+		prtSelect( d->getID() );
+		for( Int k = 0; k < 3; ++k )
+		{
+			GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_DOZER_CONSTRUCT );
+			msg->appendIntegerArgument( t->getTemplateID() );
+			msg->appendLocationArgument( s_shiftAt[ k ] );
+			msg->appendRealArgument( 0.0f );
+			msg->appendBooleanArgument( TRUE );
+		}
+		prtLine( "PR16 ordered 3 Power Plants with Shift at %.0f,%.0f %.0f,%.0f %.0f,%.0f bank=%u cost=%d rule=%d", s_shiftAt[ 0 ].x,
+			s_shiftAt[ 0 ].y, s_shiftAt[ 1 ].x, s_shiftAt[ 1 ].y, s_shiftAt[ 2 ].x, s_shiftAt[ 2 ].y, s_shiftMoney, s_shiftCost, c.door );
+	}
+	/// ACCEPTED when all three foundations were made and paid at the orders (3 x cost) and all three were finished, in the order
+	/// they were placed; REFUSED when 12 x PRT_WATCH frames pass without that (retail: each placement takes the Dozer off the one
+	/// before, so only the last is built). code = foundations made, towers = foundations finished.
+	void prtWatchShiftPlace( PrtCase &c, Player *me )
+	{
+		if( c.done || c.orderedOn == 0 )
+			return;
+		const UnsignedInt f = TheGameLogic->getFrame();
+		if( s_shiftPaid < 0 )
+		{
+			if( f < c.orderedOn + 30 )
+				return;
+			s_shiftPaid = (Int)s_shiftMoney - (Int)me->getMoney()->countMoney();
+			c.code = 0;
+			for( Int k = 0; k < 3; ++k )
+			{
+				Object *o = prtFind( me, c.product, s_shiftAt[ k ], c.after, 40 );
+				s_shiftSite[ k ] = o != nullptr ? o->getID() : INVALID_ID;
+				c.code += o != nullptr ? 1 : 0;
+			}
+			prtLine( "PR16 foundations=%d paid=%d (3 x %d = %d) sites=%u,%u,%u", c.code, s_shiftPaid, s_shiftCost, 3 * s_shiftCost,
+				(unsigned)s_shiftSite[ 0 ], (unsigned)s_shiftSite[ 1 ], (unsigned)s_shiftSite[ 2 ] );
+		}
+		c.towers = 0;
+		for( Int k = 0; k < 3; ++k )
+		{
+			Object *o = TheGameLogic->findObjectByID( s_shiftSite[ k ] );
+			if( s_shiftDone[ k ] == 0 && o != nullptr && !o->isEffectivelyDead() && !o->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+			{
+				s_shiftDone[ k ] = f;
+				prtLine( "PR16 site %d (%u) finished", k, (unsigned)s_shiftSite[ k ] );
+			}
+			c.towers += s_shiftDone[ k ] != 0 ? 1 : 0;
+		}
+		const Bool paid = c.code == 3 && s_shiftPaid == 3 * s_shiftCost;
+		if( c.towers == 3 )
+		{
+			const Bool inOrder = s_shiftDone[ 0 ] < s_shiftDone[ 1 ] && s_shiftDone[ 1 ] < s_shiftDone[ 2 ];
+			prtVerdict( c, ( paid && inOrder ) ? "ACCEPTED" : "REFUSED", paid ? ( inOrder ? "three Shift placements built in order"
+				: "three built, not in the order placed" ) : "three built, but not made and paid at the orders" );
+		}
+		else if( f >= c.orderedOn + 12 * PRT_WATCH )
+			prtVerdict( c, "REFUSED", paid ? "three paid, not all three built" : "not all three made and paid at the orders" );
+	}
 }
 
 static void gxTestProRulesTrigger()
@@ -3591,6 +3676,8 @@ static void gxTestProRulesTrigger()
 				s_v.y * ( k < 2 ? 180 : -180 ) + s_u.y * ( k % 2 ? 120 : -120 ) ) );
 		prtCase( "PR12" ).at = prtAt( s_base, s_u.x * 1000, s_u.y * 1000 );	// where the bombs go
 		prtSpawn( me, "AirF_AmericaStrategyCenter", prtAt( s_base, s_u.x * 450 + s_v.x * 250, s_u.y * 450 + s_v.y * 250 ) );
+		prtCase( "PR16" ).at = prtAt( s_base, s_u.x * 650 - s_v.x * 650, s_u.y * 650 - s_v.y * 650 );	// clear of every other scene
+		prtSpawn( me, "AmericaVehicleDozer", prtCase( "PR16" ).at );
 		s_step = 1;
 		return;
 	}
@@ -3637,6 +3724,42 @@ static void gxTestProRulesTrigger()
 		s_step = 2;
 		return;
 	}
+	// PR16 (frame 360, between the build orders of steps 1 and 2, so the bank's loss is its own): three Shift placements near its
+	// Dozer, each a spot the build check passes and at least 180 from the others - the orders cannot see each other's foundations yet.
+	if( s_step == 2 && f >= 360 && prtCase( "PR16" ).orderedOn == 0 && !prtCase( "PR16" ).done )
+	{
+		PrtCase &c16 = prtCase( "PR16" );
+		Object *d16 = prtFind( me, "AmericaVehicleDozer", c16.at, INVALID_ID, 300 );
+		const ThingTemplate *plant = TheThingFactory->findTemplate( "AmericaPowerPlant" );
+		Bool spots = d16 != nullptr && plant != nullptr;
+		for( Int k = 0; spots && k < 3; ++k )
+		{
+			spots = FALSE;
+			for( Real r = 0.0f; !spots && r <= 400.0f; r += 20.0f )
+				for( Int a = 0; !spots && a < 24; ++a )
+				{
+					const Coord3D p = prtAt( c16.at, r * Cos( a * PI / 12.0f ), r * Sin( a * PI / 12.0f ) );
+					Bool apart = TRUE;
+					for( Int j = 0; j < k; ++j )
+					{
+						const Real dx = p.x - s_shiftAt[ j ].x, dy = p.y - s_shiftAt[ j ].y;
+						apart = apart && dx * dx + dy * dy >= 180.0f * 180.0f;
+					}
+					if( apart && TheBuildAssistant->isLocationLegalToBuild( &p, plant, 0.0f, PRT_OPTS, d16, me ) == LBC_OK )
+					{
+						s_shiftAt[ k ] = p;
+						spots = TRUE;
+					}
+				}
+		}
+		if( spots )
+			prtShiftPlace( c16, d16, me );
+		else
+		{
+			prtLine( "PR16: dozer %p, template %p or a spot missing", (void *)d16, (const void *)plant );
+			prtVerdict( c16, "NOTRUN", "no fixture" );
+		}
+	}
 	// 2 (frame 480): the third tower of the derrick group, the control rider, the force-attack on the scaffold.
 	if( s_step == 2 && f >= 480 )
 	{
@@ -3681,6 +3804,7 @@ static void gxTestProRulesTrigger()
 		prtWatchBuilt( prtCase( "PR13c" ), me, "a second Patriot in the derrick group" );
 		prtWatchEnter( prtCase( "PR6" ), "a Terrorist in the Combat Cycle's saddle" );
 		prtWatchEnter( prtCase( "PR6c" ), "a Rebel in the Combat Cycle's saddle" );
+		prtWatchShiftPlace( prtCase( "PR16" ), me );
 	}
 	// 3: the rest, watched every frame.
 	if( s_step == 3 )

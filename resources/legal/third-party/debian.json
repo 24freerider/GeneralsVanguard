@@ -397,9 +397,9 @@
   ],
   "homepage": "https://libexpat.github.io/",
   "source": "expat",
-  "source_version": "2.6.1-2ubuntu0.8",
+  "source_version": "2.6.1-2ubuntu0.9",
   "text": "60919fe1a156",
-  "version": "2.6.1-2ubuntu0.8"
+  "version": "2.6.1-2ubuntu0.9"
  },
  "libffi8": {
   "files": [
@@ -672,9 +672,9 @@
   ],
   "homepage": "https://www.freedesktop.org/wiki/Software/HarfBuzz",
   "source": "harfbuzz",
-  "source_version": "8.3.0-2build2",
+  "source_version": "8.3.0-2ubuntu0.1",
   "text": "6ffcef5a169f",
-  "version": "8.3.0-2build2"
+  "version": "8.3.0-2ubuntu0.1"
  },
  "libharfbuzz0b": {
   "files": [
@@ -683,9 +683,9 @@
   ],
   "homepage": "https://www.freedesktop.org/wiki/Software/HarfBuzz",
   "source": "harfbuzz",
-  "source_version": "8.3.0-2build2",
+  "source_version": "8.3.0-2ubuntu0.1",
   "text": "6ffcef5a169f",
-  "version": "8.3.0-2build2"
+  "version": "8.3.0-2ubuntu0.1"
  },
  "libhogweed6t64": {
   "files": [
@@ -729,9 +729,9 @@
   ],
   "homepage": "https://icu.unicode.org/",
   "source": "icu",
-  "source_version": "74.2-1ubuntu3.2",
+  "source_version": "74.2-1ubuntu3.3",
   "text": "5bbff5f646ce",
-  "version": "74.2-1ubuntu3.2"
+  "version": "74.2-1ubuntu3.3"
  },
  "libidn2-0": {
   "files": [
@@ -999,9 +999,9 @@
   ],
   "homepage": "https://www.openjpeg.org",
   "source": "openjpeg2",
-  "source_version": "2.5.0-2ubuntu0.5",
+  "source_version": "2.5.0-2ubuntu0.6",
   "text": "eee37e01db9d",
-  "version": "2.5.0-2ubuntu0.5"
+  "version": "2.5.0-2ubuntu0.6"
  },
  "libopenmpt0t64": {
   "files": [
@@ -1930,9 +1930,9 @@
   ],
   "homepage": "https://github.com/facebook/zstd",
   "source": "libzstd",
-  "source_version": "1.5.5+dfsg2-2build1.1",
+  "source_version": "1.5.5+dfsg2-2ubuntu0.1",
   "text": "35e85e8e9bbb",
-  "version": "1.5.5+dfsg2-2build1.1"
+  "version": "1.5.5+dfsg2-2ubuntu0.1"
  },
  "libzvbi0t64": {
   "files": [

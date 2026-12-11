@@ -19,7 +19,9 @@
 // GeneralsX: PRO RULES on a game-setup screen (LAN / online and skirmish), Common/GXProRules.h. One "Pro Rules" box in the
 // Starting Cash row - ticked when any rule is on - opens a panel of the 15 rules for everyone: the host switches each one there,
 // every other player and observer reads them at full contrast and cannot touch them. Built from the screen's own retail
-// gadgets (no CodeGui look). A child of the screen's gadget parent, so it dies with the screen; destroy() forgets the pointers.
+// gadgets (no CodeGui look). The box is a child of the screen's gadget parent and dies with it; the open panel is a modal root
+// window, as the game's own popups are, so nothing behind it takes a wheel, click, hover or key while it is open (Esc or its X
+// close it and hand the keyboard back). destroy() closes it.
 
 #pragma once
 
@@ -37,7 +39,7 @@ namespace GXProRulesPanel
 		GameWindow *frame;		///< the screen's framed panel (the gadget parent)
 		GameWindow *title;		///< a header label (Map Preview)
 		GameWindow *caption;	///< a small static text (the map name under the preview)
-		GameWindow *floor;		///< the screen's action row (its Start / Accept button): the panel stays above it; may be null
+		GameWindow *floor;		///< the screen's action row (its Start / Accept button): the panel stays above it, so it is in sight; may be null
 	};
 
 	/// The host switched rules: the screen sends the new mask round exactly as for Limit Superweapons.
@@ -45,7 +47,7 @@ namespace GXProRulesPanel
 
 	/// Build the "Pro Rules" box at (x, y) in the check box's own parent, `width` wide. `idPrefix` is the screen's .wnd name.
 	void create( const Looks &looks, Int x, Int y, Int width, const char *idPrefix, ChangedFunc changed );
-	/// Screen shutdown: the windows go with the screen; forget them.
+	/// Screen shutdown: close the panel (a root window, it does not go with the screen) and forget the box.
 	void destroy( void );
 	/// A GBM_SELECTED on the screen: TRUE when it was the box (the panel opens or closes; the box keeps the game's state).
 	/// `mayOpen` FALSE: a closed panel stays closed (a start is under way); `*refused` is set for that click only, never for the

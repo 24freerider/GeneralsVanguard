@@ -250,7 +250,8 @@ static Bool modProvidesMonolithicObjectIni(const AsciiString &iniDir)
 	TheFileSystem->getFileListInDirectory(dir, "*.ini", files, FALSE);
 	for (FilenameList::const_iterator it = files.begin(); it != files.end(); ++it)
 	{
-		// archives list every depth whatever the flag says; only the top level holds monoliths
+		// only the top level holds monoliths; FALSE already lists only it (archives honour the flag since TheSuperHackers
+		// #3458), the leaf check keeps that true whatever a file system returns
 		const char *leaf = it->str() + dir.getLength();
 		if (strchr(leaf, '\\') == nullptr && strchr(leaf, '/') == nullptr && modProvidesMonolithicIni(*it) && archivesBlankThis(*it))
 			return TRUE;
@@ -389,8 +390,9 @@ UnsignedInt INI::loadDirectory( AsciiString dirName, INILoadType loadType, Xfer 
 		++it;
 	}
 
-	// GeneralsX: archives list every depth whatever subdirs says (ArchiveFile::getFileListInDirectory), so the flag is
-	// applied here. Every caller passed TRUE until the mod Object rule above.
+	// GeneralsX: the flag is applied here as well: archives listed every depth whatever subdirs said until
+	// TheSuperHackers #3458 (ArchiveFile::getFileListInDirectory), and FALSE must mean the top level either way. Every
+	// caller passed TRUE until the mod Object rule above.
 	it = filenameList.begin();
 	while (subdirs && it != filenameList.end())
 	{

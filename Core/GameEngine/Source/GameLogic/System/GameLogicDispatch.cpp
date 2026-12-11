@@ -60,6 +60,7 @@
 #include "Common/GXCheatPalette.h"	// GeneralsX: the Debug menu's Powers tab and Spawned list
 #if RTS_ZEROHOUR
 #include "GameLogic/GXCheatPower.h"	// GeneralsX: MSG_GX_CHEAT_FIRE_POWER
+#include "Common/GXProRules.h"		// GeneralsX: SHIFT_PLACE_BUILDINGS, onDozerConstruct
 #endif
 #include "GameLogic/GXStress.h"	// GeneralsX: the spawn lattice's step, shared with the stress keep-out
 #include "GameLogic/Locomotor.h"
@@ -3490,8 +3491,34 @@ bool GameLogic::onDozerConstruct(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curr
 
 	if( msg->getType() == GameMessage::MSG_DOZER_CONSTRUCT )
 	{
+#if RTS_ZEROHOUR
+		// GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - a placement made with Shift held carries a 4th argument, TRUE
+		// (PlaceEventTranslator): a builder already on a build keeps it, and this site waits for it (BuildAssistant::buildObjectNow).
+		// Read only under the match's rule, so with the rule off every order is the retail one whatever a client sends.
+		const Bool queued = msg->getArgumentCount() > 3 && msg->getArgumentDataType( 3 ) == ARGUMENTDATATYPE_BOOLEAN
+			&& msg->getArgument( 3 )->boolean && isGxProRule( GXProRules::SHIFT_PLACE_BUILDINGS )
+			&& constructorObject->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN;	// a computer's builders never queue
+		const Object *built = TheBuildAssistant->buildObjectNow( constructorObject, place, &loc, angle,
+																				constructorObject->getControllingPlayer(), queued );
+		// A queued placement the logic refuses (the money spent by the ones before it, a spot one of them took while the orders
+		// travelled) tells its own player why, as the click would have; the click checked before those landed. Client words only.
+		if( built == nullptr && queued && constructorObject->isLocallyControlled() )
+		{
+			if( TheBuildAssistant->canMakeUnit( constructorObject, place ) == CANMAKE_NO_MONEY )
+				TheInGameUI->message( "GUI:NotEnoughMoneyToBuild" );
+			else
+			{
+				const LegalBuildCode lbc = TheBuildAssistant->isLocationLegalToBuild( &loc, place, angle,
+					BuildAssistant::TERRAIN_RESTRICTIONS | BuildAssistant::CLEAR_PATH | BuildAssistant::NO_OBJECT_OVERLAP
+						| BuildAssistant::SHROUD_REVEALED, constructorObject, nullptr );
+				if( lbc != LBC_OK )
+					TheInGameUI->displayCantBuildMessage( lbc );
+			}
+		}
+#else
 		TheBuildAssistant->buildObjectNow( constructorObject, place, &loc, angle,
 																				constructorObject->getControllingPlayer() );
+#endif
 	}
 	else
 	{

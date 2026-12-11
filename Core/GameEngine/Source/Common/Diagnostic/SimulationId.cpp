@@ -288,8 +288,8 @@ static const SimIdLooseScan SIMID_LOOSE_SCANS[] =
 	// that a mod which adds a third bundle is caught rather than silently tolerated.
 	{ "Data\\Scripts\\", "*.scb", FALSE, nullptr },
 
-	// The #80 surface. subdirs=TRUE matters for the local half: ArchiveFile recurses unconditionally, the local filesystem
-	// honours the flag. The pattern stays *.ini and allowPrefixes narrows it: SearchStringMatches is case-sensitive, and a
+	// The #80 surface. subdirs=TRUE: both halves honour the flag (ArchiveFile since TheSuperHackers #3458; before it, only
+	// the local filesystem did). The pattern stays *.ini and allowPrefixes narrows it: SearchStringMatches is case-sensitive, and a
 	// directory-wide *.ini returns 147 files, past SIMID_LOOSE_MAX_FILES, so filtering after the cap would truncate.
 	{ "Data\\INI\\", "*.ini", TRUE, SIMID_ALLOW_COMMANDBAR },
 };

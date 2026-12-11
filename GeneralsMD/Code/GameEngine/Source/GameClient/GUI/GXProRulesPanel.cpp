@@ -31,12 +31,13 @@
 #include "GameClient/GameText.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
+#include "GameClient/KeyDefs.h"
 
 namespace
 {
 	// The rows in reading order, by kind: superweapons (all of them, then each on its own), the bomber, upgrades, the power,
-	// units, placement, the build buttons.
-	const Int s_rowOrder[ GXProRules::COUNT ] = { 14, 0, 1, 2, 3, 4, 8, 9, 10, 11, 5, 6, 7, 12, 13 };
+	// units, placement, then the two Shift keys: the build buttons (PR14) and placing in a row (PR16).
+	const Int s_rowOrder[ GXProRules::COUNT ] = { 14, 0, 1, 2, 3, 4, 8, 9, 10, 11, 5, 6, 7, 12, 13, 15 };
 
 	GXProRulesPanel::Looks s_looks = { nullptr, nullptr, nullptr, nullptr };
 	GXProRulesPanel::ChangedFunc s_changed = nullptr;
@@ -51,6 +52,8 @@ namespace
 	UnsignedInt s_mask = 0;
 	Bool s_editable = FALSE;
 	Bool s_syncing = FALSE;			///< GadgetCheckBoxSetChecked answers with a GBM_SELECTED of its own: not a click
+	GameWindow *s_focusBefore = nullptr;	///< what held the keyboard when the panel took it (the chat box, as a rule)...
+	Int s_focusBeforeId = 0;				///< ...and its id, to find it still there before handing the keyboard back
 
 	UnicodeString wide( const char *text )
 	{
@@ -124,9 +127,44 @@ namespace
 				: TheGameText->FETCH_OR_SUBSTITUTE( "GUI:GXProRulesGuestNote", L"Set by the host." ) );
 	}
 
+	void forgetPanel( void )
+	{
+		s_panel = s_close = s_all = s_count = s_footer = nullptr;
+		for( Int i = 0; i < GXProRules::COUNT; ++i )
+			s_rows[ i ] = nullptr;
+	}
+
+	/// Esc closes the panel, on the key's UP: the edge the screen's own Esc (BACK, leave the game) acts on, so that one never
+	/// arrives. The mouse needs nothing here: a modal root gets every mouse event and has no parent to pass one up to.
+	WindowMsgHandledType panelInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
+	{
+		if( msg != GWM_CHAR || mData1 != KEY_ESC )
+			return MSG_IGNORED;	// other keys go on as they do from the game's own popups (PopupJoinGameInput)
+		if( BitIsSet( mData2, KEY_STATE_UP ) )
+			GXProRulesPanel::close();
+		return MSG_HANDLED;
+	}
+
 	/// A click inside the panel. The new mask goes to the screen; the rows follow the game's mask when it comes back (sync).
 	WindowMsgHandledType panelSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
 	{
+		if( msg == GWM_INPUT_FOCUS )
+		{
+			*(Bool *)mData2 = mData1 != 0;	// it holds the keyboard while open
+			return MSG_HANDLED;
+		}
+		if( msg == GWM_DESTROY )
+		{
+			// A match transition takes every window at once (GameWindowManager::reset -> winDestroyAll) without close(). The
+			// identity test: close() already forgot the panel it destroyed, and by now another may be open.
+			if( window == s_panel )
+			{
+				forgetPanel();
+				s_focusBefore = nullptr;
+				s_focusBeforeId = 0;
+			}
+			return MSG_HANDLED;
+		}
 		if( msg != GBM_SELECTED )
 			return MSG_IGNORED;
 		GameWindow *control = (GameWindow *)mData1;
@@ -171,14 +209,14 @@ namespace
 		if( parent == nullptr || s_panel != nullptr )
 			return;
 
-		Int pw = 0, ph = 0, bw = 0, bh = 0;
+		Int pw = 0, ph = 0, bw = 0, bh = 0, px = 0, py = 0;
 		parent->winGetSize( &pw, &ph );
+		parent->winGetScreenPosition( &px, &py );
 		s_box->winGetSize( &bw, &bh );
 		// Above the screen's action row: a joiner's Accept must stay clickable while the rules are open (UI r2).
 		if( s_looks.floor != nullptr )
 		{
-			Int px = 0, py = 0, fx = 0, fy = 0;
-			parent->winGetScreenPosition( &px, &py );
+			Int fx = 0, fy = 0;
 			s_looks.floor->winGetScreenPosition( &fx, &fy );
 			if( fy - py > 0 && fy - py < ph )
 				ph = fy - py;
@@ -199,11 +237,20 @@ namespace
 
 		GameWindow *frame = s_looks.frame != nullptr ? s_looks.frame : s_looks.checkbox;
 		// A plain colour panel, not the frame's adopted look: a frame drawn from an image could leave it see-through (UI r1).
-		s_panel = CodeGuiPanel( parent, x, y, w, h, nullptr, id( "PanelGXProRules" ) );
+		// A modal ROOT window, as the game's own popups are (PopupJoinGame, gogoMessageBox): winSetModal takes roots only, and
+		// while one is modal the window manager hands it every mouse event and walks no further up than it. As a child of the
+		// screen's frame the panel passed the wheel up to the seat rows' owner, which scrolled the Players list behind it, and
+		// left every row beside it live. It holds the keyboard too: the chat box gets it back on close.
+		s_panel = CodeGuiPanel( nullptr, px + x, py + y, w, h, nullptr, id( "PanelGXProRules" ) );
 		if( s_panel == nullptr )
 			return;
 		s_panel->winSetSystemFunc( panelSystem );
-		// winCreate put it at the head of the parent's children: drawn last and first to take a click, over every seat row.
+		s_panel->winSetInputFunc( panelInput );
+		s_focusBefore = TheWindowManager->winGetFocus();
+		s_focusBeforeId = s_focusBefore != nullptr ? s_focusBefore->winGetWindowId() : 0;
+		TheWindowManager->winSetFocus( s_panel );
+		TheWindowManager->winSetModal( s_panel );
+		// winCreate put it at the head of the window list: drawn last, over the whole screen.
 		// The screen's frame is authored see-through (LanGameOptionsMenu.wnd GadgetParent: 2,2,2 at 193 of 255) because nothing
 		// sits under it; this panel sits over the seat rows, which read through it (Mini frame 24/11). So the frame's own colour
 		// at full strength (2,2,2 when the frame has none), edged in the lobby's chat-box blue (ListboxChatWindowLanGame's 49,55,168).
@@ -271,10 +318,9 @@ namespace GXProRulesPanel
 
 	void destroy( void )
 	{
-		// The windows are children of the screen and go with it (winDestroyAll); only the pointers are ours.
-		s_box = s_panel = s_close = s_all = s_count = s_footer = nullptr;
-		for( Int i = 0; i < GXProRules::COUNT; ++i )
-			s_rows[ i ] = nullptr;
+		close();	// the panel is a root window (openPanel): it does not go with the screen
+		// The box is a child of the screen and goes with it; only the pointer is ours.
+		s_box = nullptr;
 		s_looks.checkbox = s_looks.frame = s_looks.title = s_looks.caption = s_looks.floor = nullptr;
 		s_changed = nullptr;
 		s_mask = 0;
@@ -325,10 +371,17 @@ namespace GXProRulesPanel
 	{
 		if( s_panel == nullptr )
 			return;
-		TheWindowManager->winDestroy( s_panel );	// deferred: safe from inside the panel's own click
-		s_panel = s_close = s_all = s_count = s_footer = nullptr;
-		for( Int i = 0; i < GXProRules::COUNT; ++i )
-			s_rows[ i ] = nullptr;
+		TheWindowManager->winDestroy( s_panel );	// deferred: safe from inside the panel's own click; off the modal stack now
+		forgetPanel();
+		// The keyboard back to where it was, if that window is still there (a lookup, so a gone one is never touched), nothing
+		// else took it meanwhile (a message box raised over the panel keeps it) and no other popup on top shuts that window out.
+		GameWindow *focus = s_focusBeforeId != 0 ? TheWindowManager->winGetWindowFromId( nullptr, s_focusBeforeId ) : nullptr;
+		GameWindow *modal = TheWindowManager->winGetModal();
+		if( focus != nullptr && focus == s_focusBefore && TheWindowManager->winGetFocus() == nullptr
+			&& ( modal == nullptr || modal == focus || modal->winIsChild( focus ) ) )
+			TheWindowManager->winSetFocus( focus );
+		s_focusBefore = nullptr;
+		s_focusBeforeId = 0;
 	}
 
 	UnicodeString summary( UnsignedInt mask )
