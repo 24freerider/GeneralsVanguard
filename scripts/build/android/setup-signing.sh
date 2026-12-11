@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 
-repository=${1:-24freerider/GeneralsVanguard-Android}
+repository=${1:?Pass the repository as owner/name}
 key_directory=${VANGUARD_SIGNING_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/vanguard-android-signing"}
 secret_names=$(gh secret list --repo "$repository" --json name --jq '.[].name')
 fingerprint=$(gh variable list --repo "$repository" --json name,value \
