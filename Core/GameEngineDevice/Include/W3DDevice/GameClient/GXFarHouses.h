@@ -58,8 +58,10 @@ namespace GXFarHouses
 		Bool solid;										///< drawn near too: its objects (the boxes) are unseen; fallen, its rubble is
 		UnsignedInt firstBox, boxCount;
 	};
+	struct Portal { Real x, y, z, angle, width; };
 	struct Houses
 	{
+		std::vector<Portal> portals;
 		std::vector<House> houses;
 		std::vector<Real> xy;
 		std::vector<UnsignedByte> index;
@@ -68,7 +70,7 @@ namespace GXFarHouses
 		const House *find(unsigned long long id) const;
 	};
 	/// The end of a chunk's payload (any thread). Nothing or garbage there: null, and the chunk's houses are drawn as before.
-	std::shared_ptr<const Houses> read(const unsigned char *data, size_t size);
+	std::shared_ptr<const Houses> read(const unsigned char *data, size_t size, size_t &used, std::vector<Portal> &portals);
 
 	void reset();														///< a world ends or starts
 	void setLight(const GXFarBuildings::Light &light);	///< the map's, for this time of day
@@ -86,4 +88,13 @@ namespace GXFarHouses
 
 	/// In the scene, once its opaque world is in: with its depth.
 	void draw(CameraClass &camera);
+
+	/// THEIR SHADOWS (13/12/2026): stencil volumes as the game's own objects cast, laid with the houses into static buffers.
+	/// Between draw() and the end of the scene, from W3DVolumetricShadowManager::renderShadows, which has set the states for
+	/// counting. lowBits: the stencil's bits the count may use.
+	Bool shadowsWanted();
+	void drawShadows(UnsignedInt lowBits);
+	/// In how many of those volumes the eye is: so much the count is short of (a camera at street level, in a house's shade).
+	Int shadowsOverEye();
+	void sceneEnds();												///< no more shadows until the next draw()
 }

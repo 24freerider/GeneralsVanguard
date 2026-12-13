@@ -37,6 +37,7 @@
 #include "Lib/BaseType.h"
 #include "Common/GameType.h"
 #include "W3DDevice/GameClient/WorldHeightMap.h"
+#include "W3DDevice/GameClient/GXBridges.h"
 
 #define MAX_ENABLED_DYNAMIC_LIGHTS 20
 typedef HeightSample HeightSampleType;	//type of data to store in heightmap
@@ -47,6 +48,7 @@ struct W3DRoadStreamSegment;
 /// GeneralsX @feature ZeroHourEarth: one streamed bridge (BaseHeightMapRenderObjClass::streamSetBridges)
 struct W3DStreamBridge
 {
+	GXBridges::Placement model;
 	Real x1, y1, z1, x2, y2, z2;		///< the deck's two ends, world units of the current window
 	const char *name;								///< Roads.ini bridge, e.g. EuropeanBridgeAsphalt
 	Real width;											///< world units, the real bridge's (0 = as the model is)

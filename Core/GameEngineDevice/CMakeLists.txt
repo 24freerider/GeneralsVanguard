@@ -224,9 +224,11 @@ set(GAMEENGINEDEVICE_SRC
     Include/W3DDevice/GameClient/GXFarBuildings.h
     Include/W3DDevice/GameClient/GXFarBuildingsFile.h
     Include/W3DDevice/GameClient/GXFarHouses.h
+    Include/W3DDevice/GameClient/GXBridges.h
     Include/W3DDevice/GameClient/GXHorizon.h
     Source/W3DDevice/GameClient/GXFarBuildings.cpp
     Source/W3DDevice/GameClient/GXFarHouses.cpp
+    Source/W3DDevice/GameClient/GXBridges.cpp
     Source/W3DDevice/GameClient/GXHorizon.cpp
     Source/W3DDevice/GameClient/W3DTreeBuffer.cpp
     Source/W3DDevice/GameClient/W3DVideoBuffer.cpp

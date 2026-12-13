@@ -61,6 +61,7 @@
 #include "W3DDevice/GameClient/GXHorizon.h"
 #include "W3DDevice/GameClient/GXFarBuildings.h"
 #include "W3DDevice/GameClient/GXFarHouses.h"
+#include "W3DDevice/GameClient/GXBridges.h"
 #include "W3DDevice/GameClient/TerrainTex.h"				// GXGround_Sat* (satellite fields)
 #include "GameClient/GXGroundSteps.h"
 #if defined(__APPLE__)
@@ -78,6 +79,7 @@
 #include "W3DDevice/GameClient/W3DTreeBuffer.h"	// GX_TREE_MAX_TREES
 #include "W3DDevice/Common/W3DRadar.h"		// gxRadarSetStreamPicture: the minimap's picture
 #include "Common/GXParallel.h"
+#include "Common/UserPreferences.h"
 
 #include "Common/GameCommon.h"
 #include "Common/GlobalData.h"
@@ -207,7 +209,7 @@ enum
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 19;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail; 9: SITES; 10: SATELLITE; 11: GLOBE; 12: WARM, STATUS; 17: BUILDINGS (worldserver/server.py)
+const unsigned int kProtocol = 22; // BRG1 road textures and verified tunnel mouths
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 // 27/11/2026: level 0 every 16 cells (40 m) on 255 samples (the most a 16-bit index reaches), was 32 on 129
@@ -442,6 +444,7 @@ struct ChunkObject
 /// chunk, bends), chunk-relative world units. A bridge keeps its deck height in z; its type is a Roads.ini bridge.
 struct ChunkLine
 {
+	GXBridges::Id bridgeId = 0;
 	unsigned short tmpl;
 	unsigned char flags;
 	Real width = 0.0f;				///< a bridge's deck width (world units), as the real one is
@@ -465,6 +468,7 @@ struct Chunk
 	std::vector<Real> heights;					///< n * n world z, rows south to north
 	std::vector<UnsignedByte> ground;		///< n * n ground classes
 	std::vector<ChunkLine> lines;
+	GXBridges::Chunk bridges;
 	std::vector<ChunkObject> objects;
 	Bool applied;												///< its ground is in the window, at the window's current place
 	Bool populated;											///< its objects were queued / created
@@ -486,6 +490,7 @@ struct Chunk
 /// A road as it comes: the centre of every ribbon point and its height.
 struct RawRoad
 {
+	GXBridges::Id bridgeId = 0;
 	unsigned short tmpl;
 	unsigned char flags;
 	Real width;					///< world units (a bridge's is the real deck's)
@@ -541,10 +546,10 @@ Chunk *parseChunk(const std::string &payload)
 		}
 		if (points >= 2 && road.tmpl < c->strings.size()) raw.push_back(road);
 	}
-	if (r.ok) prepareChunkLines(c, raw);
 	const unsigned int numObjects = r.get<unsigned int>();
 	if (!r.ok || numObjects > 200000) { delete c; return nullptr; }
 	c->objects.reserve(numObjects);
+	std::vector<GXFarHouses::Portal> portals;
 	for (unsigned int i = 0; i < numObjects && r.ok; ++i) {
 		ChunkObject o;
 		o.tmpl = r.get<unsigned short>();
@@ -555,7 +560,13 @@ Chunk *parseChunk(const std::string &payload)
 		o.id = r.get<unsigned long long>();
 		o.created = INVALID_ID;
 		o.model = INVALID_DRAWABLE_ID;
-		if (r.ok && o.tmpl < c->strings.size()) c->objects.push_back(o);
+		if (!r.ok || o.tmpl >= c->strings.size()) continue;
+		if (o.kind == KIND_PROP && c->strings[o.tmpl] == "GXRoadPortal") {
+			// Static scenery in the existing block buffer, no game object.
+			if (o.scale >= 8 && o.scale <= 100 && fabsf(o.x) < 1.e5f && fabsf(o.y) < 1.e5f &&
+					fabsf(o.z) < 1.e6f && fabsf(o.angle) <= 6.29f)
+				portals.push_back({o.x, o.y, o.z, o.angle, o.scale});
+		} else c->objects.push_back(o);
 	}
 	if (!r.ok) { delete c; return nullptr; }
 	// water: rectangles (any polygon is taken by its bounds)
@@ -581,7 +592,17 @@ Chunk *parseChunk(const std::string &payload)
 		}
 		if (w.x1 - w.x0 >= 1.0f && w.y1 - w.y0 >= 1.0f) c->water.push_back(w);
 	}
-	if (r.ok) c->houses = GXFarHouses::read(r.p, (size_t)(r.end - r.p));
+	if (r.ok) {
+		size_t used = 0;
+		const size_t left = (size_t)(r.end - r.p);
+		c->houses = GXFarHouses::read(r.p, left, used, portals);
+		if (used && used < left && raw.size() == numRoads &&
+				GXBridges::read(r.p + used, left - used, numRoads, c->bridges)) {
+			for (const auto &link : c->bridges.links)
+				if (raw[link.road].flags & ROAD_FLAG_BRIDGE) raw[link.road].bridgeId = link.id;
+		}
+		prepareChunkLines(c, raw);
+	}
 	return c;
 }
 
@@ -594,7 +615,7 @@ public:
 	static constexpr Real kCell = 2.0f;
 	static constexpr Real kWeld = 1.0f;
 	std::vector<Real> x, y;
-	Int add(Real px, Real py)
+	Int add(Real px, Real py, GXBridges::Id deck = 0)
 	{
 		const Int ix = (Int)floorf(px / kCell), iy = (Int)floorf(py / kCell);
 		for (Int j = iy - 1; j <= iy + 1; ++j) {
@@ -603,6 +624,8 @@ public:
 				if (it == m_cells.end()) continue;
 				for (size_t k = 0; k < it->second.size(); ++k) {
 					const Int id = it->second[k];
+					// Coincident XY on two decks (or on a road below) must not share a height.
+					if ((size_t(id) < m_decks.size() ? m_decks[id] : 0ULL) != deck) continue;
 					const Real dx = x[id] - px, dy = y[id] - py;
 					if (dx * dx + dy * dy <= kWeld * kWeld) return id;
 				}
@@ -611,10 +634,15 @@ public:
 		const Int id = (Int)x.size();
 		x.push_back(px);
 		y.push_back(py);
+		if (deck) {
+			m_decks.resize(x.size());
+			m_decks[id] = deck;
+		}
 		m_cells[key(ix, iy)].push_back(id);
 		return id;
 	}
 private:
+	std::vector<GXBridges::Id> m_decks;
 	static long long key(Int i, Int j) { return ((long long)i << 32) ^ (unsigned int)j; }
 	std::unordered_map<long long, std::vector<Int> > m_cells;
 };
@@ -668,7 +696,7 @@ void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw)
 {
 	PointWelder welder;
 	std::vector<Real> z;
-	struct Line { unsigned short tmpl; unsigned char flags; Real eps, width; std::vector<Int> ids; };
+	struct Line { unsigned short tmpl; unsigned char flags; Real eps, width; GXBridges::Id bridgeId; std::vector<Int> ids; };
 	std::vector<Line> lines;
 	for (size_t k = 0; k < raw.size(); ++k) {
 		const RawRoad &road = raw[k];
@@ -676,11 +704,12 @@ void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw)
 		line.tmpl = road.tmpl;
 		line.flags = road.flags;
 		line.width = road.width;
+		line.bridgeId = road.bridgeId;
 		// a bridge keeps its points (its deck rises and falls along them: rebuildBridges cuts its spans)
 		line.eps = (road.flags & 1) ? 2.0f : (isMinorRoad(c->strings[road.tmpl]) ? 10.0f : 5.0f);
 		const size_t points = road.xyz.size() / 3;
 		for (size_t p = 0; p < points; ++p) {
-			const Int id = welder.add(road.xyz[3 * p], road.xyz[3 * p + 1]);
+			const Int id = welder.add(road.xyz[3 * p], road.xyz[3 * p + 1], road.bridgeId);
 			if ((size_t)id >= z.size()) z.resize((size_t)id + 1, road.xyz[3 * p + 2]);
 			if (line.ids.empty() || line.ids.back() != id) line.ids.push_back(id);
 		}
@@ -704,10 +733,12 @@ void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw)
 				start = i;
 			}
 		}
+		if (lines[l].bridgeId) GXBridges::keepProfile(ids, welder.x, welder.y, z, keep);
 		ChunkLine out;
 		out.tmpl = lines[l].tmpl;
 		out.flags = lines[l].flags;
 		out.width = lines[l].width;
+		out.bridgeId = lines[l].bridgeId;
 		Int prev = 0;
 		out.xyz.push_back(welder.x[ids[0]]); out.xyz.push_back(welder.y[ids[0]]); out.xyz.push_back(z[ids[0]]);
 		for (Int i = 1; i < count; ++i) {
@@ -987,6 +1018,10 @@ private:
 	std::vector<Sight> m_sights;
 	UnsignedInt m_sightsRid = 0;
 	Bool m_sightsHave = FALSE, m_sightsOpen = FALSE, m_sightsHover = FALSE;
+	Int m_namesOn = -1;									///< the names over the sights: shown or not (kept in OpenWorld.ini); -1 not looked up yet
+	Int m_namesSet = -1, m_namesX = 0, m_namesY = 0, m_namesW = 0, m_namesH = 0;
+	Bool m_namesHover = FALSE;
+	DisplayString *m_namesText = nullptr;
 	double m_sightsAskedAt = -100.0;
 	Int m_sightHover = -1, m_sightPressed = -1;		///< -2: the button
 	DisplayString *m_sightsText = nullptr, *m_loadingText = nullptr;
@@ -5025,7 +5060,8 @@ of bridges changed (the pathfinder must then classify its layers again). Unchang
 Bool GXWorldStream::rebuildBridges(Bool force)
 {
 	if (TheTerrainRenderObject == nullptr) return FALSE;
-	struct Piece { std::string name; std::vector<Int> ids; Bool used; Real width; };
+	struct Piece { std::string name; std::vector<Int> ids; Bool used; Real width; GXBridges::Id bridgeId; unsigned surface; };
+	std::map<GXBridges::Id, GXBridges::Placement> models;
 	std::vector<Piece> pieces;
 	std::vector<Real> z;
 	PointWelder welder;
@@ -5035,6 +5071,9 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 			Chunk *c = it->second;
 			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
 			const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+			if (!m_settings.skirmish()) {
+				for (const auto &body : c->bridges.bodies) models[body->id] = {body, ox, oy};
+			}
 			for (size_t k = 0; k < c->lines.size(); ++k) {
 				const ChunkLine &line = c->lines[k];
 				if (!(line.flags & ROAD_FLAG_BRIDGE)) continue;
@@ -5048,10 +5087,12 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 				}
 				Piece piece;
 				piece.name = c->strings[line.tmpl];
+				piece.bridgeId = m_settings.skirmish() ? 0 : line.bridgeId;
 				piece.used = FALSE;
 				piece.width = line.width;
+				piece.surface = line.flags & 6u;
 				for (Int p = 0; p < line.points(); ++p) {
-					const Int id = welder.add(ox + line.xyz[3 * p], oy + line.xyz[3 * p + 1]);
+					const Int id = welder.add(ox + line.xyz[3 * p], oy + line.xyz[3 * p + 1], piece.bridgeId);
 					if ((size_t)id >= z.size()) z.resize((size_t)id + 1, line.xyz[3 * p + 2]);
 					if (piece.ids.empty() || piece.ids.back() != id) piece.ids.push_back(id);
 				}
@@ -5076,6 +5117,7 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 			grew = FALSE;
 			for (size_t j = 0; j < pieces.size(); ++j) {
 				if (pieces[j].used || pieces[j].name != pieces[i].name) continue;
+				if (pieces[j].bridgeId != pieces[i].bridgeId) continue;
 				const std::vector<Int> &q = pieces[j].ids;
 				if (q.front() == chain.back() && ends[q.front()] == 2) chain.insert(chain.end(), q.begin() + 1, q.end());
 				else if (q.back() == chain.back() && ends[q.back()] == 2) chain.insert(chain.end(), q.rbegin() + 1, q.rend());
@@ -5090,7 +5132,10 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 		// straight spans: the chain's bends (the chunk-edge joins in a straight bridge go away) ...
 		std::vector<char> keep(chain.size(), 0);
 		keep.front() = keep.back() = 1;
-		simplifyRun(welder, chain, 0, (Int)chain.size() - 1, 30.0f, keep);
+		const auto model = models.find(pieces[i].bridgeId);
+		const bool flyover = model != models.end() && model->second.body->style >= GXBridges::Motorway;
+		const Real tolerance = model == models.end() ? 30.0f : (std::min)(width * .20f, 8.0f);
+		simplifyRun(welder, chain, 0, (Int)chain.size() - 1, tolerance, keep);
 		// ... and where the deck rises and falls (over a river, over a road): a span is straight in height too
 		for (Bool split = TRUE; split;) {
 			split = FALSE;
@@ -5100,15 +5145,29 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 				const Real x0 = welder.x[chain[a]], y0 = welder.y[chain[a]], x1 = welder.x[chain[k]], y1 = welder.y[chain[k]];
 				const Real len = sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0));
 				Int worst = -1;
-				Real worstDz = 6.0f;		// 1.5 m off the straight deck
-				for (Int m = a + 1; m < k && len > 160.0f; ++m) {
+				Real worstDz = flyover ? .25f * model->second.body->upm : 6.0f;
+				const Real minSpan = flyover ? 24.f : 60.f;
+				for (Int m = a + 1; m < k && len > (flyover ? 48.f : 160.f); ++m) {
 					const Real t = sqrtf((welder.x[chain[m]] - x0) * (welder.x[chain[m]] - x0) + (welder.y[chain[m]] - y0) * (welder.y[chain[m]] - y0)) / len;
-					if (t * len < 60.0f || (1.0f - t) * len < 60.0f) continue;		// no stub spans of a few metres
+					if (t * len < minSpan || (1.0f - t) * len < minSpan) continue;
 					const Real dz = fabsf(z[chain[m]] - (z[chain[a]] + (z[chain[k]] - z[chain[a]]) * t));
 					if (dz > worstDz) { worstDz = dz; worst = m; }
 				}
 				if (worst >= 0) { keep[worst] = 1; split = TRUE; }
 				a = k;
+			}
+		}
+		// The engine ignores spans shorter than 6 m. Merge a short bend into
+		// its neighbour before emitting spans so the deck remains continuous.
+		if (model != models.end()) {
+			Int anchor = 0;
+			for (Int k = 1; k < (Int)chain.size(); ++k) {
+				if (!keep[k]) continue;
+				const Real dx = welder.x[chain[k]] - welder.x[chain[anchor]];
+				const Real dy = welder.y[chain[k]] - welder.y[chain[anchor]];
+				if (dx * dx + dy * dy >= 24.f * 24.f) anchor = k;
+				else if (k + 1 < (Int)chain.size()) keep[k] = 0;
+				else if (anchor > 0) keep[anchor] = 0;
 			}
 		}
 		Whole whole = { 0.0f, 0.0f, width };
@@ -5130,6 +5189,10 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 				s.x2 = welder.x[b]; s.y2 = welder.y[b]; s.z2 = z[b];
 				s.name = nullptr;
 				s.width = width;
+				if (model != models.end()) {
+					s.model = model->second;
+					s.model.surface = pieces[i].surface;
+				}
 				spans.push_back(s);
 				names.push_back(pieces[i].name);
 				wholeOf.push_back(wholes.size());
@@ -5158,6 +5221,10 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 		char key[96];
 		snprintf(key, sizeof(key), "%.0f,%.0f,%.0f,%.0f;", spans[i].x1, spans[i].y1, spans[i].x2, spans[i].y2);
 		keys[i] = key + names[i];
+		if (spans[i].model.body) {
+			snprintf(key, sizeof(key), "#%llu/%.2f/%.2f/%.2f", spans[i].model.body->id, spans[i].z1, spans[i].z2, spans[i].width);
+			keys[i] += key;
+		}
 	}
 	std::vector<size_t> order(spans.size());
 	for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -5275,8 +5342,9 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
 	if (s_trace) {
 		for (size_t i = 0; i < chosen.size(); ++i) {
-			wsLog("bridge %s %.0f,%.0f,%.0f -> %.0f,%.0f,%.0f, %.1f m wide", chosenNames[i].c_str(), chosen[i].x1, chosen[i].y1, chosen[i].z1,
-				chosen[i].x2, chosen[i].y2, chosen[i].z2, chosen[i].width / 4.0f);
+			const auto &body = chosen[i].model.body;
+			wsLog("bridge %s %.0f,%.0f,%.0f -> %.0f,%.0f,%.0f, %.1f m wide, BRG1=%llu", chosenNames[i].c_str(), chosen[i].x1, chosen[i].y1, chosen[i].z1,
+				chosen[i].x2, chosen[i].y2, chosen[i].z2, chosen[i].width / (body ? body->upm : 4.0f), body ? body->id : 0ULL);
 		}
 	}
 	return TRUE;
@@ -5478,10 +5546,10 @@ void GXWorldStream::updateFarHouses()
 			Chunk *c = it->second;
 			if (c->houses == nullptr || !c->applied || !inWindow(c->cx, c->cy)) continue;
 			// (a chunk of objects is looked at again as the camera comes up here, and every second or two while it stays)
-			if (!on && !c->houses->anySolid) continue;
+			if (!on && !c->houses->anySolid && c->houses->portals.empty()) continue;
 			if (c->housesSerial == 0 || (c->houses->anySolid && c->populated && ((++n + m_housesTick) & 15) == 0) || (m_housesAloft && c->populated && (!was || ((++n + m_housesTick) & 63) == 0))) lookForFallen(c);
 			const Bool objects = c->populated && coming.find(it->first) == coming.end();
-			GXFarHouses::put(c->cx, c->cy, c->houses, c->housesFell, c->housesSerial, on && (m_housesAloft || !objects));
+			GXFarHouses::put(c->cx, c->cy, c->houses, c->housesFell, c->housesSerial, on && ((m_housesAloft && !c->houses->anySolid) || !objects));		// (among solid houses the few models left stay themselves)
 		}
 	}
 	GXFarHouses::end();
@@ -6196,7 +6264,7 @@ void GXWorldStream::createQueued(Int budget, double budgetMs)
 		dropFarModel(o);		// the real one takes the model's place, in the same frame
 		const GXFarHouses::House *house = o.kind == KIND_BUILDING && c->houses != nullptr ? c->houses->find(o.id >> 8) : nullptr;
 		const Bool solid = house != nullptr && house->solid && (o.id & 255) < house->boxCount;
-		if (house != nullptr && obj->getDrawable() != nullptr) obj->getDrawable()->setDrawableStatus(DRAWABLE_STATUS_GX_HOUSE);
+		if (house != nullptr && !c->houses->anySolid && obj->getDrawable() != nullptr) obj->getDrawable()->setDrawableStatus(DRAWABLE_STATUS_GX_HOUSE);
 		if (solid) {
 			// (13/12/2026) a house in one piece: the object is its box, unseen; the body is GXFarHouses'
 			const Real *box = &c->houses->box[house->firstBox + (size_t)(o.id & 255) * 2];
@@ -11300,7 +11368,8 @@ void GXWorldStream::drawTravel()
 }
 
 // ---- THE SIGHTS AND THE FLIGHT ------------------------------------------------------------------------------------------
-static const Real kSightsFrom = 2500.0f;			///< the names show from this height up (the camera's units)
+static const char *kPreferences = "OpenWorld.ini";	///< the player's own switches, in the game's user folder
+static const Real kSightsFrom = 4500.0f;			///< the names show from this height up (the camera's units)
 static const Int kSightsAtOnce = 14, kSightRows = 12;
 static const Real kFlyFar = 4800.0f;					///< a flight longer than this (1.2 km) goes over the clouds
 static const double kRestSeconds = 1.5;				///< over the clouds, out of the window: it moves there once the camera rested this long
@@ -11508,7 +11577,7 @@ void GXWorldStream::flightFrame()
 void GXWorldStream::drawSights()
 {
 	for (size_t k = 0; k < m_sights.size(); ++k) m_sights[k].x1 = m_sights[k].rx1 = 0;
-	m_sightsW = 0;
+	m_sightsW = m_namesW = 0;
 	if (m_sights.empty() || TheDisplay == nullptr || m_travelW <= 0 || !flightOn()) return;
 	const Int sw = (Int)TheDisplay->getWidth(), sh = (Int)TheDisplay->getHeight();
 	const double cu = m_n * MAP_XY_FACTOR;
@@ -11530,6 +11599,31 @@ void GXWorldStream::drawSights()
 	TheDisplay->drawFillRect(m_sightsX, m_sightsY, m_sightsW, m_sightsH, m_sightsHover || m_sightsOpen ? 0xD0344A24 : 0xB0101810);
 	TheDisplay->drawOpenRect(m_sightsX, m_sightsY, m_sightsW, m_sightsH, 1.0f, 0xFF6E8A58);
 	m_sightsText->draw(m_sightsX + (m_sightsW - tw) / 2, m_sightsY + (m_sightsH - th) / 2, 0xFFFFFFFF, 0xFF000000);
+	// the names' switch under it
+	if (m_namesOn < 0) {
+		UserPreferences kept;
+		kept.load(AsciiString(kPreferences));
+		m_namesOn = kept.getBool(AsciiString("SightNames"), TRUE) ? 1 : 0;
+	}
+	if (m_namesText == nullptr) {
+		m_namesText = TheDisplayStringManager->newDisplayString();
+		if (m_namesText == nullptr) return;
+		m_namesText->setFont(TheFontLibrary->getFont(AsciiString("Arial"), sh >= 1000 ? 14 : 12, TRUE));
+		m_namesSet = -1;
+	}
+	if (m_namesSet != m_namesOn) {
+		m_namesSet = m_namesOn;
+		m_namesText->setText(UnicodeString(m_namesOn ? L"NAMES ON" : L"NAMES OFF"));
+	}
+	Int nw = 0, nh = 0;
+	m_namesText->getSize(&nw, &nh);
+	m_namesW = std::max(m_sightsW, nw + 20);
+	m_namesH = m_sightsH;
+	m_namesX = m_sightsX + m_sightsW - m_namesW;
+	m_namesY = m_sightsY + m_sightsH + 6;
+	TheDisplay->drawFillRect(m_namesX, m_namesY, m_namesW, m_namesH, m_namesHover ? 0xD0344A24 : 0xB0101810);
+	TheDisplay->drawOpenRect(m_namesX, m_namesY, m_namesW, m_namesH, 1.0f, m_namesOn ? 0xFF6E8A58 : 0xFF707070);
+	m_namesText->draw(m_namesX + (m_namesW - nw) / 2, m_namesY + (m_namesH - nh) / 2, m_namesOn ? 0xFFFFFFFF : 0xFFA0A0A0, 0xFF000000);
 	Int listX0 = sw, listY1 = 0;
 	if (m_sightsOpen) {
 		std::vector<std::pair<double, Int> > order;
@@ -11558,7 +11652,7 @@ void GXWorldStream::drawSights()
 		for (Int i = 0; i < rows; ++i) {
 			Sight &s = m_sights[order[i].second];
 			s.rx0 = x; s.rx1 = x + w;
-			s.ry0 = m_sightsY + m_sightsH + 4 + i * rowH; s.ry1 = s.ry0 + rowH;
+			s.ry0 = m_namesY + m_namesH + 4 + i * rowH; s.ry1 = s.ry0 + rowH;
 			listY1 = s.ry1;
 			TheDisplay->drawFillRect(x, s.ry0, w, rowH - 1, m_sightHover == order[i].second ? 0xE0344A24 : 0xB0101810);
 			// which way it is on the screen
@@ -11574,7 +11668,7 @@ void GXWorldStream::drawSights()
 		}
 	}
 	// the names, the best known first, none over another
-	if (h < kSightsFrom || GXHorizon::eyeHeightMetres() > 45000.0f) return;
+	if (!m_namesOn || h < kSightsFrom || GXHorizon::eyeHeightMetres() > 45000.0f) return;
 	const Real in = (h - kSightsFrom) / 1200.0f;
 	const UnsignedInt alpha = (UnsignedInt)(255.0f * (in < 1.0f ? in : 1.0f));
 	Int shown = 0;
@@ -11599,7 +11693,7 @@ void GXWorldStream::drawSights()
 		const Int x0 = px - w / 2 - 8, x1 = x0 + w + 16, y1 = py - 24, y0 = y1 - hh - 8;
 		if (x0 < 4 || x1 > sw - 4 || y0 < 50 || py > sh * 4 / 5) continue;		// (the command bar is at the bottom)
 		if (x1 > listX0 && y0 < listY1) continue;
-		if (x1 > m_sightsX - 6 && y0 < m_sightsY + m_sightsH + 6) continue;
+		if (x1 > std::min(m_sightsX, m_namesX) - 6 && y0 < m_namesY + m_namesH + 6) continue;
 		Bool free = TRUE;
 		for (size_t j = 0; j < k && free; ++j) {
 			const Sight &o = m_sights[j];
@@ -11653,12 +11747,21 @@ Bool GXWorldStream::sightsInput(GameMessage::Type type, const ICoord2D &at)
 		if ((s.x1 > 0 && at.x >= s.x0 && at.x < s.x1 && at.y >= s.y0 && at.y < s.y1) ||
 				(s.rx1 > 0 && at.x >= s.rx0 && at.x < s.rx1 && at.y >= s.ry0 && at.y < s.ry1)) on = (Int)k;
 	}
+	const Bool names = m_namesW > 0 && at.x >= m_namesX && at.x < m_namesX + m_namesW && at.y >= m_namesY && at.y < m_namesY + m_namesH;
+	m_namesHover = names;
 	m_sightsHover = button;
 	m_sightHover = on;
 	if (type == GameMessage::MSG_RAW_MOUSE_POSITION) return FALSE;
 	if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN) {
-		m_sightPressed = button ? -2 : on;
+		m_sightPressed = button || names ? -2 : on;
 		if (button) m_sightsOpen = !m_sightsOpen;
+		else if (names) {
+			m_namesOn = m_namesOn ? 0 : 1;
+			UserPreferences kept;
+			kept.load(AsciiString(kPreferences));
+			kept.setBool(AsciiString("SightNames"), m_namesOn != 0);
+			kept.write();
+		}
 		else if (on >= 0) flyTo(m_sights[on]);
 		return m_sightPressed != -1;
 	}

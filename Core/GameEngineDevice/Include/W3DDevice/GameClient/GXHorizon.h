@@ -94,6 +94,8 @@ namespace GXHorizon
 	/// the view's fallback after the scene, when the scene's pass did not get there) and disarms.
 	void armFarLand(CameraClass *camera);
 	void drawArmedFarLand(CameraClass *camera);
+	/// (13/12/2026) the houses of it, before the trees and the shadows: those fall on them, and they cast theirs.
+	void drawArmedHouses(CameraClass *camera);
 	/// the cloud deck after the scene - unless drawArmedFarLand already drew it, from under the deck, before the smoke
 	void drawCloudsAfterScene(CameraClass &camera);
 

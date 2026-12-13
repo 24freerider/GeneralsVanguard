@@ -1773,6 +1773,10 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 	SHD_FLUSH;
 	gxGfxSubMark(GXSUB_SHD);
 
+	// GeneralsX @feature ZeroHourEarth 13/12/2026: World Exploration's houses, before the trees in front of them and the shadows
+	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
+		GXHorizon::drawArmedHouses(&rinfo.Camera);
+
 	// Draw the trees last so they alpha blend onto everything correctly.
 	DoTrees(rinfo);
 	gxGfxSubMark(GXSUB_TREES);

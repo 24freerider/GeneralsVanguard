@@ -1398,13 +1398,18 @@ void armFarLand(CameraClass *camera)
 	s_cloudsDrawnFor = nullptr;
 }
 
+void drawArmedHouses(CameraClass *camera)
+{
+	if (s_armedFarCamera != nullptr && camera == s_armedFarCamera) GXFarHouses::draw(*camera);
+}
+
 void drawArmedFarLand(CameraClass *camera)
 {
 	GXDrawCost::Scope gxDrawCost(GXDrawCost::HORIZON);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	if (s_armedFarCamera == nullptr || (camera != nullptr && camera != s_armedFarCamera)) return;
 	CameraClass *cam = s_armedFarCamera;
 	s_armedFarCamera = nullptr;
-	GXFarHouses::draw(*cam);		// the window's houses that are no objects: with the scene's depth, so before the land behind
+	GXFarHouses::sceneEnds();
 	drawGroundShadows(*cam);
 	drawAfterScene(*cam);
 	// the cloud deck too, from under it (the owner, 28/11/2026: the clouds over a nuke's smoke): the smoke is nearer then,

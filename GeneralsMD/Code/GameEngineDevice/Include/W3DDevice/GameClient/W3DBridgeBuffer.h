@@ -58,6 +58,7 @@
 #include "Common/GameType.h"
 #include "Common/Dict.h"
 #include "Common/AsciiString.h"
+#include "W3DDevice/GameClient/GXBridges.h"
 
 //-----------------------------------------------------------------------------
 //           Forward References
@@ -113,6 +114,8 @@ protected:
 	BodyDamageType m_curDamageState;
 	Bool			m_enabled;
 	Bool			m_modelOnly = false;
+	GXBridges::Mesh m_streamMesh;
+	TextureClass *m_streamRoad = nullptr;
 	Int				m_part = 0;						///< GeneralsX @feature ZeroHourEarth: which pair of draw buffers it is in
 
 protected:
@@ -130,6 +133,8 @@ public:
 	void init(Vector3 fromLoc, Vector3 toLoc, AsciiString name);
 	/// GeneralsX @feature ZeroHourEarth: make the loaded model `width` units wide (its height is left as it is)
 	void setWidth(Real width);
+	void setStreamModel(const GXBridges::Placement &place);
+	GXBridges::Id streamModelId() const { return m_streamMesh.id; }
 	AsciiString getTemplateName() {return m_templateName;}
 	const Vector3* getStart() const {return &m_start;}
 	const Vector3* getEnd() const { return &m_end;}

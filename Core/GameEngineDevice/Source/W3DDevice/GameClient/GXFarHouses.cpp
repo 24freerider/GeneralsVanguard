@@ -26,6 +26,10 @@
 //
 // THE PICTURE. One for all, painted here: eight bands one over another, each four bays wide (it repeats along a wall) and four
 // storeys high - a wall higher than that is cut into pieces of four. 128 is the house's own colour (drawn twice as bright).
+// Where the lowest storey is another than those over it (shops, a gate: hasGround), the pieces further up leave it out.
+//
+// SHADOWS. A house's volume: the edges between what the sun shines on and what it does not, drawn out along its rays into the
+// ground. Counted block by block, in front and behind at once, so the count stays small however many houses are in a line.
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "W3DDevice/GameClient/GXFarHouses.h"
@@ -50,6 +54,10 @@
 #include <map>
 #include <utility>
 
+#include "Common/GameType.h"
+#include "GameClient/Color.h"
+#include "W3DDevice/GameClient/W3DShadow.h"		// the sun the shadows fall from
+
 namespace
 {
 
@@ -68,12 +76,14 @@ const double kBudget = 0.0015;							// s a frame for laying blocks (one at leas
 const Real kFoot = 0.80f;										// the light at a wall's foot
 
 const Int kFine = 4;												// the picture is painted so many times finer than its own measures below: some houses are seen near
-const Int kBands = 8, kPaintWidth = 128, kPaintBand = 128;
+const Int kBands = 16, kPaintWidth = 128, kPaintBand = 128;
 const Int kPicWidth = kPaintWidth * kFine, kBand = kPaintBand * kFine, kPicHeight = kBand * kBands, kPicLevels = 8;
 enum { BAND_ROOF, BAND_TILES, BAND_WALL };	// (a house's wall: BAND_WALL + its kind)
-const Int kWalls = kBands - BAND_WALL;
+const Int kWalls = 10;				// houses.WALLS
+enum { WALL_METAL = 5, WALL_MALL = 6, WALL_TOWNHOUSE = 9 };
+const Real kShadowDeeper = 26.0f;		// how far under the house's own ground its shadow reaches: a slope beside it
 
-struct Range { Int part, firstCorner, corners, firstIndex, indices; Bool solid; };
+struct Range { Int part, firstCorner, corners, firstIndex, indices; Bool solid; Int shCorner, shCorners, shIndex, shIndices; };
 struct Cell
 {
 	std::shared_ptr<const Houses> houses;
@@ -82,7 +92,7 @@ struct Cell
 	Bool shown = FALSE, named = FALSE;
 	std::vector<Range> ranges;
 };
-struct Part { DX8VertexBufferClass *vb = nullptr; DX8IndexBufferClass *ib = nullptr; Int corners = 0; };
+struct Part { DX8VertexBufferClass *vb = nullptr, *shVb = nullptr; DX8IndexBufferClass *ib = nullptr, *shIb = nullptr; Int corners = 0; };
 struct Block
 {
 	Cell cells[kSide * kSide];
@@ -100,6 +110,8 @@ TextureClass *s_picture = nullptr;
 Real s_chunkUnits = 640.0f;
 Int s_winCx = 0, s_winCy = 0;
 Bool s_aloft = FALSE;
+Vector3 s_toSun(0.0f, 0.0f, 1.0f);		// of the shadows
+CameraClass *s_shadowCamera = nullptr;		// this scene's, from draw() to its end
 
 double now()
 {
@@ -233,10 +245,89 @@ std::vector<std::vector<UnsignedInt> > paint()
 	// 7: a hall of sheet metal - ribs, high strip windows, a gate in the lowest storey
 	p.band = BAND_WALL + 5;
 	for (Int x = 0; x < kPicWidth; x += 4) { p.shade(x, 0, x + 1, kBand, 0.88f); p.shade(x + 2, 0, x + 3, kBand, 1.06f); }
-	for (Int s = 0; s < 4; ++s)
-		for (Int k = 0; k < 8; ++k) p.pane(k * 16 + 2, s * storey + 4, k * 16 + 14, s * storey + 9);
-	p.grey(bay + 4, kBand - 21, bay + 28, kBand, 96.0f);
-	for (Int y = kBand - 20; y < kBand; y += 4) p.grey(bay + 4, y, bay + 28, y + 1, 84.0f);
+	// Sparse clerestories and recessed loading bays. Keep the concrete plinth
+	// clear of the repeating residential window pattern.
+	for (Int row = 0; row < 4; ++row) {
+		const Int y = row * storey;
+		p.grey(0, y, kPicWidth, y + 1, 88.f);
+		for (Int x : {6, 74, 92}) {
+			p.grey(x, y + 4, x + 17, y + 8, 76.f);
+			p.box(x + 1, y + 5, x + 16, y + 7, 45.f, 57.f, 66.f);
+		}
+	}
+	p.grey(0, kBand - 6, kPicWidth, kBand, 92.f);
+	p.grey(bay - 2, kBand - 24, bay + 32, kBand, 42.f);
+	p.grey(bay + 1, kBand - 22, bay + 29, kBand, 99.f);
+	for (Int y = kBand - 21; y < kBand; y += 3) p.grey(bay + 1, y, bay + 29, y + 1, 76.f);
+	p.grey(bay - 4, kBand - 25, bay + 34, kBand - 23, 155.f);
+
+	// 8: a shopping centre - panels, a strip window high up, shop windows along the street
+	p.band = BAND_WALL + WALL_MALL;
+	p.grain(0.012f);
+	for (Int s = 0; s < 4; ++s) {
+		const Int y = s * storey;
+		p.shade(0, y + storey - 1, kPicWidth, y + storey, 0.80f);
+		for (Int k = 0; k < 8; ++k) {
+			p.shade(k * 16, y, k * 16 + 1, y + storey, 0.84f);
+			if (s < 3 && p.dice(4) == 0) p.shade(k * 16 + 1, y, k * 16 + 16, y + storey - 1, 0.92f);
+		}
+		if (s == 1) for (Int k = 0; k < 16; ++k) p.pane(k * 8 + 1, y + 9, k * 8 + 8, y + 20);
+		if (s == 3) {
+			p.grey(0, y, kPicWidth, y + 5, 96.0f);										// the canopy, its shadow
+			p.shade(0, y + 5, kPicWidth, y + 8, 0.6f);
+			for (Int b = 0; b < 4; ++b) for (Int k = 0; k < 3; ++k) p.pane(b * bay + 3 + k * 9, y + 8, b * bay + 11 + k * 9, y + storey - 1);
+		}
+	}
+	// 9: decks of cars - open between the parapets, a pillar a bay
+	p.band = BAND_WALL + 7;
+	p.grain(0.03f);
+	for (Int s = 0; s < 4; ++s) {
+		const Int y = s * storey;
+		p.grey(0, y + 4, kPicWidth, y + 20, 34.0f);
+		for (Int k = 0; k < 10; ++k) { const Int x = p.dice(kPicWidth - 10); p.grey(x, y + 15, x + 9, y + 20, 50.0f + (Real)p.dice(60)); }
+		for (Int b = 0; b < 4; ++b) p.grey(b * bay, y + 4, b * bay + 4, y + 20, 112.0f);
+		p.shade(0, y + 20, kPicWidth, y + 21, 1.12f);
+	}
+	// 10: newer flats - wide windows, balconies with rails of glass
+	p.band = BAND_WALL + 8;
+	p.grain(0.012f);
+	for (Int s = 0; s < 4; ++s) {
+		const Int y = s * storey;
+		for (Int b = 0; b < 4; ++b) {
+			const Int x = b * bay;
+			if (b % 2 != 0) { p.window(x + 5, y + 8, x + 18, y + 25, 92.0f); p.window(x + 22, y + 8, x + 28, y + 25, 92.0f); continue; }
+			p.grey(x + 2, y + 3, x + 31, y + 29, 84.0f);
+			p.window(x + 5, y + 6, x + 28, y + 28, 60.0f);
+			p.box(x + 1, y + 18, x + 32, y + 29, 92.0f, 104.0f, 108.0f);
+			p.grey(x + 1, y + 17, x + 32, y + 18, 60.0f);
+			p.grey(x + 1, y + 29, x + 32, y + 31, 146.0f);
+		}
+	}
+	// 11: a town house - tall windows in frames, a cornice a storey, shops below
+	p.band = BAND_WALL + WALL_TOWNHOUSE;
+	p.grain(0.02f);
+	for (Int s = 0; s < 4; ++s) {
+		const Int y = s * storey;
+		if (s == 3) {
+			p.shade(0, y, kPicWidth, y + storey, 0.90f);
+			p.grey(0, y, kPicWidth, y + 2, 152.0f);
+			for (Int b = 0; b < 4; ++b) {
+				p.grey(b * bay + 4, y + 6, b * bay + 28, y + storey, 70.0f);
+				if (b == 2) { p.box(b * bay + 8, y + 9, b * bay + 24, y + storey, 74.0f, 52.0f, 38.0f); continue; }
+				p.window(b * bay + 6, y + 9, b * bay + 26, y + storey - 4, 60.0f);
+			}
+			continue;
+		}
+		p.grey(0, y + storey - 3, kPicWidth, y + storey - 1, 148.0f);
+		p.shade(0, y + storey - 1, kPicWidth, y + storey, 0.78f);
+		for (Int b = 0; b < 4; ++b) {
+			const Int x = b * bay;
+			p.grey(x + 8, y + 3, x + 25, y + 27, 152.0f);
+			p.grey(x + 7, y + 2, x + 26, y + 4, 160.0f);
+			p.shade(x + 8, y + 4, x + 25, y + 5, 0.8f);
+			p.window(x + 11, y + 7, x + 22, y + 25, 148.0f);
+		}
+	}
 
 	std::vector<std::vector<UnsignedInt> > levels(1);
 	levels[0].resize((size_t)::kPicWidth * kPicHeight);
@@ -268,13 +359,15 @@ Bool needPicture()
 	if (s_picture != nullptr) return TRUE;
 	if (s_failed) return FALSE;
 	const std::vector<std::vector<UnsignedInt> > levels = paint();
-	s_picture = NEW_REF(TextureClass, ((unsigned)kPicWidth, (unsigned)kPicHeight, WW3D_FORMAT_A8R8G8B8, (MipCountType)kPicLevels, TextureClass::POOL_MANAGED, false, false));
+	const Int most = (Int)DX8Wrapper::Get_Current_Caps()->Get_DX8_Caps().MaxTextureHeight;
+	const Int skip = most > 0 && most < kPicHeight ? 1 : 0;		// (a card without pictures so high: half as fine)
+	s_picture = NEW_REF(TextureClass, ((unsigned)kPicWidth >> skip, (unsigned)kPicHeight >> skip, WW3D_FORMAT_A8R8G8B8, (MipCountType)(kPicLevels - skip), TextureClass::POOL_MANAGED, false, false));
 	if (s_picture != nullptr) {
 		s_picture->Get_Filter().Set_U_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_REPEAT);
 		s_picture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 	}
-	for (Int l = 0; s_picture != nullptr && l < kPicLevels; ++l) {
-		SurfaceClass *surf = s_picture->Get_Surface_Level(l);
+	for (Int l = skip; s_picture != nullptr && l < kPicLevels; ++l) {
+		SurfaceClass *surf = s_picture->Get_Surface_Level(l - skip);
 		int pitch = 0;
 		unsigned char *bits = surf != nullptr ? (unsigned char *)surf->Lock(&pitch) : nullptr;
 		const Int w = kPicWidth >> l, h = kPicHeight >> l;
@@ -330,22 +423,28 @@ struct Mesh
 	void quad(Int a, Int b, Int c, Int d) { triangle(a, b, c); triangle(a, c, d); }
 };
 
+/** Is the picture's lowest storey one that stands on the street only? */
+Bool hasGround(Int wall) { return wall == WALL_METAL || wall == WALL_MALL || wall == WALL_TOWNHOUSE; }
+Int stripsOf(const House &h) { return hasGround(h.wall) && h.storeys > 4 ? 1 + (h.storeys - 4 + 2) / 3 : (h.storeys + 3) / 4; }
+
 void walls(Mesh &m, const House &h, const Real *xy)
 {
 	const Int band = h.wall < kWalls ? BAND_WALL + h.wall : BAND_ROOF;		// (rubble: the gravel)
-	const Int strips = (h.storeys + 3) / 4;
+	const Int strips = stripsOf(h), each = hasGround(h.wall) ? 3 : 4;
 	for (Int k = 0; k < h.corners; ++k) {
 		const Real *a = xy + 2 * k, *b = xy + 2 * ((k + 1) % h.corners);
 		const Real dx = b[0] - a[0], dy = b[1] - a[1], length = sqrtf(dx * dx + dy * dy);
 		if (length < 0.4f) continue;
 		const Real nx = dy / length, ny = -dx / length;
 		const UnsignedInt colour = Mesh::lit(h.colour, nx, ny, 0.0f, 1.0f), foot = Mesh::lit(h.colour, nx, ny, 0.0f, kFoot);
-		const Int bays = length < 0.6f * kBay ? 0 : (Int)(length / kBay + 0.5f) > 0 ? (Int)(length / kBay + 0.5f) : 1;
+		const Real bay = h.wall == WALL_METAL ? 1.65f * kBay : kBay;
+		const Int bays = length < 0.6f * bay ? 0 : (Int)(length / bay + 0.5f) > 0 ? (Int)(length / bay + 0.5f) : 1;
 		const Real u0 = bays > 0 ? 0.0f : 0.02f, u1 = bays > 0 ? (Real)bays * 0.25f : 0.02f;		// (a sliver: the wall between two windows)
 		for (Int s = 0; s < strips; ++s) {
-			const Int from = s * 4, to = from + 4 < h.storeys ? from + 4 : h.storeys;
+			const Int from = s == 0 ? 0 : 4 + (s - 1) * each, many = s == 0 ? 4 : each, to = from + many < h.storeys ? from + many : h.storeys;
+			const Real foot0 = s == 0 ? 1.0f : (Real)each * 0.25f;
 			const Real z0 = s == 0 ? h.z - kDeep : h.z + h.high * from / h.storeys, z1 = h.z + h.high * to / h.storeys;
-			const Real v1 = Mesh::inBand(band, 1.0f - (to - from) * 0.25f), v0 = Mesh::inBand(band, 1.0f);
+			const Real v1 = Mesh::inBand(band, foot0 - (to - from) * 0.25f), v0 = Mesh::inBand(band, foot0);
 			const UnsignedInt low = s == 0 ? foot : colour;
 			m.quad(m.corner(a[0], a[1], z0, low, u0, v0), m.corner(b[0], b[1], z0, low, u1, v0),
 				m.corner(b[0], b[1], z1, colour, u1, v1), m.corner(a[0], a[1], z1, colour, u0, v1));
@@ -419,9 +518,168 @@ void pitchedRoof(Mesh &m, const House &h, const Real *xy)
 	}
 }
 
+// ------------------------------------------------------------------------------------------------ their shadows
+Vector3 cross(const Vector3 &a, const Vector3 &b) { return Vector3(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X); }
+
+struct Shade
+{
+	std::vector<Vector3> corners;
+	std::vector<UnsignedShort> indices;
+	Real ox = 0.0f, oy = 0.0f;
+	/** a -> b: an edge of a sunlit face, counter-clockwise seen from outside; away: the sun's ray to the ground. */
+	void edge(const Vector3 &a, const Vector3 &b, const Vector3 &away)
+	{
+		const Int first = (Int)corners.size();
+		const Vector3 o(ox, oy, 0.0f);
+		corners.push_back(o + b); corners.push_back(o + a); corners.push_back(o + a + away); corners.push_back(o + b + away);
+		const Int at[6] = { 0, 1, 2, 0, 2, 3 };
+		for (Int k = 0; k < 6; ++k) indices.push_back((UnsignedShort)(first + at[k]));
+	}
+};
+
+/** A house with a pitched roof as a solid: its corners (the foot 0-3, the eaves 4-7, the ridge 8, 9) and its faces. */
+struct Pitched
+{
+	Vector3 at[10];
+	static const Int kFaces = 8;
+	static const signed char faces[kFaces][4];
+	Bool good;
+	Pitched(const House &h, const Real *xy)
+	{
+		const Real e0x = xy[2] - xy[0], e0y = xy[3] - xy[1], e1x = xy[4] - xy[2], e1y = xy[5] - xy[3];
+		const Int o = e0x * e0x + e0y * e0y >= e1x * e1x + e1y * e1y ? 0 : 1;
+		const Real L = o ? sqrtf(e1x * e1x + e1y * e1y) : sqrtf(e0x * e0x + e0y * e0y), W = o ? sqrtf(e0x * e0x + e0y * e0y) : sqrtf(e1x * e1x + e1y * e1y);
+		good = L >= 0.5f && W >= 0.5f;
+		if (!good) return;
+		for (Int k = 0; k < 4; ++k) {
+			const Real *p = xy + 2 * ((k + o) % 4);
+			at[k] = Vector3(p[0], p[1], h.z - kDeep);
+			at[k + 4] = Vector3(p[0], p[1], h.z + h.high);
+		}
+		const Real in = h.roof == GXFarHouses::ROOF_HIP ? (W * 0.5f < L * 0.49f ? W * 0.5f : L * 0.49f) : 0.0f;
+		const Vector3 along = (at[5] - at[4]) * (in / L), up(0.0f, 0.0f, kPitch * W);
+		at[8] = (at[4] + at[7]) * 0.5f + along + up;
+		at[9] = (at[5] + at[6]) * 0.5f - along + up;
+	}
+	Int size(Int f) const { return faces[f][3] < 0 ? 3 : 4; }
+	Bool sunny(Int f) const
+	{
+		const Vector3 n = cross(at[faces[f][1]] - at[faces[f][0]], at[faces[f][2]] - at[faces[f][1]]);
+		return Vector3::Dot_Product(n, s_toSun) > 0.0f;
+	}
+};
+const signed char Pitched::faces[Pitched::kFaces][4] = { { 0, 1, 5, 4 }, { 1, 2, 6, 5 }, { 2, 3, 7, 6 }, { 3, 0, 4, 7 },
+	{ 4, 5, 9, 8 }, { 6, 7, 8, 9 }, { 5, 6, 9, -1 }, { 7, 4, 8, -1 } };
+
+Bool wallSunny(const House &h, const Real *xy, Int k)
+{
+	const Real *a = xy + 2 * k, *b = xy + 2 * ((k + 1) % h.corners);
+	return (b[1] - a[1]) * s_toSun.X - (b[0] - a[0]) * s_toSun.Y > 0.0f;
+}
+
+void shade(Shade &s, const House &h, const Real *xy)
+{
+	if (h.roof != GXFarHouses::ROOF_FLAT) {
+		const Pitched p(h, xy);
+		if (!p.good) return;
+		const Vector3 away = s_toSun * (-(p.at[8].Z - h.z + kDeep + kShadowDeeper) / s_toSun.Z);
+		signed char faceOf[10][10];			// the face whose edge runs from one corner to another
+		memset(faceOf, -1, sizeof(faceOf));
+		Bool sunny[Pitched::kFaces];
+		for (Int f = 0; f < Pitched::kFaces; ++f) {
+			sunny[f] = p.sunny(f);
+			for (Int k = 0, n = p.size(f); k < n; ++k) faceOf[p.faces[f][k]][p.faces[f][(k + 1) % n]] = (signed char)f;
+		}
+		for (Int f = 0; f < Pitched::kFaces; ++f) {
+			if (!sunny[f]) continue;
+			for (Int k = 0, n = p.size(f); k < n; ++k) {
+				const Int a = p.faces[f][k], b = p.faces[f][(k + 1) % n], other = faceOf[b][a];
+				if (other >= 0 && !sunny[other]) s.edge(p.at[a], p.at[b], away);		// (no other: the foot, in the ground)
+			}
+		}
+		return;
+	}
+	const Vector3 away = s_toSun * (-(h.high + kDeep + kShadowDeeper) / s_toSun.Z);
+	const Real z0 = h.z - kDeep, z1 = h.z + h.high;
+	Bool before = wallSunny(h, xy, h.corners - 1);
+	for (Int k = 0; k < h.corners; ++k) {
+		const Real *a = xy + 2 * k, *b = xy + 2 * ((k + 1) % h.corners);
+		const Bool sunny = wallSunny(h, xy, k);
+		if (!sunny) s.edge(Vector3(a[0], a[1], z1), Vector3(b[0], b[1], z1), away);		// the roof's edge
+		if (sunny && !before) s.edge(Vector3(a[0], a[1], z1), Vector3(a[0], a[1], z0), away);
+		if (!sunny && before) s.edge(Vector3(a[0], a[1], z0), Vector3(a[0], a[1], z1), away);
+		before = sunny;
+	}
+}
+
+/** How many sunlit faces of the house are between p (from the house's chunk's corner) and the sun. */
+Int facesToSun(const House &h, const Real *xy, const Vector3 &p)
+{
+	Int n = 0;
+	if (h.roof != GXFarHouses::ROOF_FLAT) {
+		const Pitched q(h, xy);
+		if (!q.good) return 0;
+		for (Int f = 0; f < Pitched::kFaces; ++f) {
+			if (!q.sunny(f)) continue;
+			Int left = 0, size = q.size(f);
+			for (Int k = 0; k < size; ++k)			// the ray passes every side of it on the same hand
+				if (Vector3::Dot_Product(cross(q.at[q.faces[f][k]] - p, q.at[q.faces[f][(k + 1) % size]] - p), s_toSun) > 0.0f) ++left;
+			const Vector3 normal = cross(q.at[q.faces[f][1]] - q.at[q.faces[f][0]], q.at[q.faces[f][2]] - q.at[q.faces[f][1]]);
+			if (left == size && Vector3::Dot_Product(q.at[q.faces[f][0]] - p, normal) > 0.0f) ++n;
+		}
+		return n;
+	}
+	const Real z0 = h.z - kDeep, z1 = h.z + h.high;
+	if (p.Z >= z1) return 0;
+	const Real t1 = (z1 - p.Z) / s_toSun.Z, rx = p.X + s_toSun.X * t1, ry = p.Y + s_toSun.Y * t1;
+	Bool in = FALSE;
+	for (Int k = 0, j = h.corners - 1; k < h.corners; j = k++) {
+		const Real *a = xy + 2 * j, *b = xy + 2 * k;
+		if ((a[1] > ry) != (b[1] > ry) && rx < (b[0] - a[0]) * (ry - a[1]) / (b[1] - a[1]) + a[0]) in = !in;
+		const Real dx = b[0] - a[0], dy = b[1] - a[1], across = dy * s_toSun.X - dx * s_toSun.Y;
+		if (across <= 0.0f) continue;
+		const Real t = (dy * (a[0] - p.X) - dx * (a[1] - p.Y)) / across;
+		if (t <= 0.0f || t >= t1 || p.Z + s_toSun.Z * t < z0) continue;
+		const Real along = (p.X + s_toSun.X * t - a[0]) * dx + (p.Y + s_toSun.Y * t - a[1]) * dy;
+		if (along >= 0.0f && along < dx * dx + dy * dy) ++n;
+	}
+	return n + (in ? 1 : 0);
+}
+
+Bool uploadShade(Part &part, const Shade &m)
+{
+	if (m.indices.empty()) return TRUE;
+	part.shVb = NEW_REF(DX8VertexBufferClass, (DX8_FVF_XYZ, (unsigned short)m.corners.size(), DX8VertexBufferClass::USAGE_DEFAULT));
+	part.shIb = NEW_REF(DX8IndexBufferClass, ((unsigned short)m.indices.size(), DX8IndexBufferClass::USAGE_DEFAULT));
+	if (part.shVb == nullptr || part.shIb == nullptr) return FALSE;
+	DX8VertexBufferClass::WriteLockClass lock(part.shVb);
+	DX8IndexBufferClass::WriteLockClass lockib(part.shIb);
+	void *v = lock.Get_Vertex_Array();
+	UnsignedShort *i = lockib.Get_Index_Array();
+	if (v == nullptr || i == nullptr) return FALSE;
+	static_assert(sizeof(Vector3) == 12, "a corner is three floats");
+	memcpy(v, m.corners.data(), m.corners.size() * sizeof(Vector3));
+	memcpy(i, m.indices.data(), m.indices.size() * sizeof(UnsignedShort));
+	return TRUE;
+}
+
+/** The sun the game's own shadows fall from now; another one: every block is laid again. */
+void lookAtSun()
+{
+	if (TheW3DShadowManager == nullptr) return;
+	Vector3 sun = TheW3DShadowManager->getLightPosWorld(0);
+	const Real n = sun.Length();
+	if (!(n > 1.0e-3f)) return;
+	sun *= 1.0f / n;
+	if (sun.Z < 0.2f) { sun.Z = 0.2f; sun.Normalize(); }		// (a sun at the horizon: no shadow is endless)
+	if ((sun - s_toSun).Length2() < 1.0e-8f) return;
+	s_toSun = sun;
+	for (Blocks::iterator it = s_blocks.begin(); it != s_blocks.end(); ++it) it->second.dirty = TRUE;
+}
+
 void release(Block &b)
 {
-	for (size_t k = 0; k < b.parts.size(); ++k) { REF_PTR_RELEASE(b.parts[k].vb); REF_PTR_RELEASE(b.parts[k].ib); }
+	for (size_t k = 0; k < b.parts.size(); ++k) { REF_PTR_RELEASE(b.parts[k].vb); REF_PTR_RELEASE(b.parts[k].ib); REF_PTR_RELEASE(b.parts[k].shVb); REF_PTR_RELEASE(b.parts[k].shIb); }
 	b.parts.clear();
 	for (Int k = 0; k < kSide * kSide; ++k) b.cells[k].ranges.clear();
 }
@@ -443,9 +701,50 @@ Bool upload(Part &part, const Mesh &m)
 }
 
 /** A block's buffers, anew. */
+// Local +X faces out along the open road. One recessed mouth per bore.
+void portalMesh(Mesh &m, const GXFarHouses::Portal &p)
+{
+	const Real c = cosf(p.angle), s = sinf(p.angle), w = .5f * p.width + 1.6f;
+	const Real v = Mesh::inBand(kBands - 1, .5f); // neutral unused part of the atlas
+	auto point = [&](Real x, Real y, Real z, UnsignedInt colour) {
+		return m.corner(p.x + x*c - y*s, p.y + x*s + y*c, p.z + z, 0xff000000u | colour, .5f, v);
+	};
+	auto face = [&](Real x, Real left, Real right, Real bottom, Real top, UnsignedInt colour) {
+		const Int i = point(x, left, bottom, colour);
+		point(x, right, bottom, colour); point(x, right, top, colour); point(x, left, top, colour);
+		m.quad(i, i+1, i+2, i+3);
+	};
+	auto slab = [&](Real x, Real back, Real r, Real z, UnsignedInt colour) {
+		const Int i = point(x, -r, z, colour);
+		point(x, r, z, colour); point(back, r, z, colour); point(back, -r, z, colour);
+		m.quad(i, i+1, i+2, i+3);
+	};
+	face(-2, -w, w, -5, 21, 0x101419);
+	slab(6, -2, w, .4f, 0x383c41);
+	face(5, -w-4, w+4, 21, 25, 0x999d9c);
+	face(6, -w-5, w+5, 25, 26, 0xd4d3c9);
+	slab(6, -17, w+5, 26, 0x9ca19e);
+	for (Real side : {-1.f, 1.f}) {
+		const Real y = side*w, outer = y + side*4;
+		face(5, side < 0 ? outer : y, side < 0 ? y : outer, -7, 21, 0xb1b5b3);
+		face(5.1f, y + side*2 - .7f, y + side*2 + .7f, 3, 7, 0xe7b259);
+		face(4.5f, .65f*y - 1.5f, .65f*y + 1.5f, 19, 20, 0xffedb5);
+		auto wall = [&](Real x0, Real y0, Real h0, Real x1, Real y1, Real h1, UnsignedInt colour) {
+			const Int i = point(x0, y0, -7, colour);
+			point(x1, y1, -7, colour); point(x1, y1, h1, colour); point(x0, y0, h0, colour);
+			m.quad(i, i+1, i+2, i+3);
+			m.quad(i+3, i+2, i+1, i);
+		};
+		wall(-2, y, 21, 5, y, 21, 0x454b50);
+		wall(-17, outer, 26, 5, outer, 26, 0x797f80);
+		wall(5, outer, 22, 23, outer + side*7, 2, 0x999d9a);
+	}
+}
+
 void lay(Block &b)
 {
 	static Mesh s_mesh;				// (kept: no memory asked for each time)
+	static Shade s_shade;
 	release(b);
 	b.dirty = FALSE;
 	b.laidAt = now();
@@ -453,27 +752,46 @@ void lay(Block &b)
 	b.high = -1.0e9f;
 	s_mesh.corners.clear();
 	s_mesh.indices.clear();
+	s_shade.corners.clear();
+	s_shade.indices.clear();
 	auto flush = [&]() {
 		if (!s_mesh.indices.empty()) {
 			b.parts.push_back(Part());
-			if (!upload(b.parts.back(), s_mesh)) { release(b); return; }
+			if (!upload(b.parts.back(), s_mesh) || !uploadShade(b.parts.back(), s_shade)) { release(b); return; }
 		}
 		s_mesh.corners.clear();
 		s_mesh.indices.clear();
+		s_shade.corners.clear();
+		s_shade.indices.clear();
 	};
 	for (Int k = 0; k < kSide * kSide; ++k) {
 		Cell &c = b.cells[k];
 		if (c.houses == nullptr) continue;
 		s_mesh.ox = (Real)(k % kSide) * s_chunkUnits;
 		s_mesh.oy = (Real)(k / kSide) * s_chunkUnits;
+		s_shade.ox = s_mesh.ox;
+		s_shade.oy = s_mesh.oy;
 	  for (Int pass = 0; pass < 2; ++pass) {		// the ordinary ones, then the solid: those are drawn near too
-		if (pass == 1 && !c.houses->anySolid) break;
-		Range r = { (Int)b.parts.size(), (Int)s_mesh.corners.size(), 0, (Int)s_mesh.indices.size(), 0, pass == 1 };
+		if (pass == 1 && !c.houses->anySolid && c.houses->portals.empty()) break;
+		Range r = { (Int)b.parts.size(), (Int)s_mesh.corners.size(), 0, (Int)s_mesh.indices.size(), 0, pass == 1,
+			(Int)s_shade.corners.size(), 0, (Int)s_shade.indices.size(), 0 };
 		auto close = [&]() {
 			r.corners = (Int)s_mesh.corners.size() - r.firstCorner;
 			r.indices = (Int)s_mesh.indices.size() - r.firstIndex;
+			r.shCorners = (Int)s_shade.corners.size() - r.shCorner;
+			r.shIndices = (Int)s_shade.indices.size() - r.shIndex;
 			if (r.indices > 0) c.ranges.push_back(r);
 		};
+		if (pass == 1) for (const auto &p : c.houses->portals) {
+			if (s_mesh.corners.size() + 80 > kMostCorners || s_mesh.indices.size() + 160 > kMostIndices) {
+				close();
+				flush();
+				r = Range{ (Int)b.parts.size(), 0, 0, 0, 0, TRUE, 0, 0, 0, 0 };
+			}
+			portalMesh(s_mesh, p);
+			if (p.z - 7 < b.low) b.low = p.z - 7;
+			if (p.z + 26 > b.high) b.high = p.z + 26;
+		}
 		for (size_t i = 0; i < c.houses->houses.size(); ++i) {
 			House h = c.houses->houses[i];
 			if (h.solid != (pass == 1)) continue;
@@ -487,16 +805,18 @@ void lay(Block &b)
 				memcpy(h.colour, grey, 3);
 				memcpy(h.top, grey, 3);
 			}
-			const Int most = h.corners * 4 * ((h.storeys + 3) / 4) + h.corners + 16;
-			if ((Int)s_mesh.corners.size() + most > kMostCorners || (Int)s_mesh.indices.size() + 2 * most > kMostIndices) {		// the next pair of buffers
+			const Int most = h.corners * 4 * stripsOf(h) + h.corners + 16, mostShade = h.corners * 8 + 64;
+			if ((Int)s_mesh.corners.size() + most > kMostCorners || (Int)s_mesh.indices.size() + 2 * most > kMostIndices ||
+					(Int)s_shade.corners.size() + mostShade > kMostCorners || (Int)s_shade.indices.size() + 2 * mostShade > kMostIndices) {		// the next pair of buffers
 				close();
 				flush();
-				r = Range{ (Int)b.parts.size(), 0, 0, 0, 0, pass == 1 };
+				r = Range{ (Int)b.parts.size(), 0, 0, 0, 0, pass == 1, 0, 0, 0, 0 };
 			}
 			const Real *xy = &c.houses->xy[h.firstCorner];
 			walls(s_mesh, h, xy);
 			if (h.roof == GXFarHouses::ROOF_FLAT) flatRoof(s_mesh, h, xy, &c.houses->index[h.firstIndex]);
 			else pitchedRoof(s_mesh, h, xy);
+			shade(s_shade, h, xy);
 			if (h.z - kDeep < b.low) b.low = h.z - kDeep;
 			const Real top = h.z + h.high + 40.0f;
 			if (top > b.high) b.high = top;
@@ -524,14 +844,16 @@ const House *Houses::find(unsigned long long id) const
 	return nullptr;
 }
 
-std::shared_ptr<const Houses> read(const unsigned char *data, size_t size)
+std::shared_ptr<const Houses> read(const unsigned char *data, size_t size, size_t &used, std::vector<Portal> &portals)
 {
+	used = 0;
 	const size_t kHead = 8 + 4 + 4 + 4 + 6 + 2;
-	if (isOff() || data == nullptr || size < 8) return nullptr;
+	if (data == nullptr || size < 8) return nullptr;
 	UnsignedInt head[2];
 	memcpy(head, data, 8);
 	if (head[0] != kMagic || head[1] > 20000) return nullptr;
 	std::shared_ptr<Houses> out = std::make_shared<Houses>();
+	out->portals.swap(portals);
 	out->houses.reserve(head[1]);
 	size_t p = 8;
 	for (UnsignedInt k = 0; k < head[1]; ++k) {
@@ -576,6 +898,8 @@ std::shared_ptr<const Houses> read(const unsigned char *data, size_t size)
 		}
 		out->houses.push_back(h);
 	}
+	used = p;
+	if (isOff()) return nullptr; // BRG1 still follows HSE1 with house drawing disabled.
 	if (out->index.empty()) out->index.push_back(0);		// (so that &index[0] is one)
 	return out;
 }
@@ -587,6 +911,7 @@ void reset()
 	REF_PTR_RELEASE(s_picture);
 	s_haveLight = FALSE;
 	s_aloft = FALSE;
+	s_shadowCamera = nullptr;
 }
 
 void setLight(const GXFarBuildings::Light &light)
@@ -612,7 +937,7 @@ void begin()
 
 void put(Int cx, Int cy, const std::shared_ptr<const Houses> &houses, const std::vector<unsigned long long> &fell, Int serial, Bool shown)
 {
-	if (houses == nullptr || houses->houses.empty()) return;
+	if (houses == nullptr || (houses->houses.empty() && houses->portals.empty())) return;
 	const Int bx = floorDiv(cx, kSide), by = floorDiv(cy, kSide);
 	Block &b = s_blocks[std::make_pair(bx, by)];
 	Cell &c = b.cells[(cy - by * kSide) * kSide + (cx - bx * kSide)];
@@ -649,7 +974,10 @@ Bool aloft() { return s_aloft; }
 
 void draw(CameraClass &camera)
 {
+	s_shadowCamera = nullptr;
 	if (s_blocks.empty() || !s_haveLight || !needPicture()) return;
+	lookAtSun();
+	s_shadowCamera = &camera;
 	// blocks to lay: those never laid first, a few a frame
 	const double t0 = now();
 	for (Int again = 0; again < 2; ++again) {
@@ -672,7 +1000,7 @@ void draw(CameraClass &camera)
 		if (camera.Cull_Sphere(round)) continue;
 		++blocks;
 		for (Int part = 0; part < (Int)b.parts.size(); ++part) {
-			Range run = { part, 0, 0, 0, 0, FALSE };
+			Range run = { part, 0, 0, 0, 0, FALSE, 0, 0, 0, 0 };
 			auto draw = [&]() {
 				if (run.indices == 0) return;
 				if (!set) {
@@ -744,6 +1072,105 @@ void draw(CameraClass &camera)
 		s_said = t0;
 		fprintf(stderr, "[WORLD] far houses%s: %d of %d blocks, %d draws, %d triangles, %.2f ms\n", s_aloft ? " (aloft)" : "", blocks, (Int)s_blocks.size(), draws, triangles, (now() - t0) * 1000.0);
 	}
+}
+
+Bool shadowsWanted()
+{
+	static const Bool s_off = getenv("ZHE_HOUSESHADOWS") != nullptr && getenv("ZHE_HOUSESHADOWS")[0] == '0';	// (to compare)
+	return s_shadowCamera != nullptr && !s_off;
+}
+
+void sceneEnds() { s_shadowCamera = nullptr; }
+
+void drawShadows(UnsignedInt lowBits)
+{
+	if (!shadowsWanted()) return;
+	Int draws = 0, triangles = 0;
+	const double t0 = now();
+	const Real slant = sqrtf(s_toSun.X * s_toSun.X + s_toSun.Y * s_toSun.Y) / s_toSun.Z;
+	for (Blocks::iterator it = s_blocks.begin(); it != s_blocks.end(); ++it) {
+		Block &b = it->second;
+		if (b.parts.empty()) continue;
+		const Real side = (Real)kSide * s_chunkUnits, up = (b.high - b.low + kShadowDeeper) * 0.5f, reach = 2.0f * up * slant;
+		const Vector3 origin((Real)(it->first.first * kSide - s_winCx) * s_chunkUnits, (Real)(it->first.second * kSide - s_winCy) * s_chunkUnits, 0.0f);
+		const SphereClass round(Vector3(origin.X + side * 0.5f, origin.Y + side * 0.5f, b.low + up), sqrtf(side * side * 0.6f + up * up) + reach);
+		if (s_shadowCamera->Cull_Sphere(round)) continue;
+		// in front, then behind: the whole block before the next one
+		for (Int back = 0; back < 2; ++back) {
+			for (Int part = 0; part < (Int)b.parts.size(); ++part) {
+				if (b.parts[part].shVb == nullptr) continue;
+				Range run = { part, 0, 0, 0, 0, FALSE, 0, 0, 0, 0 };
+				auto draw = [&]() {
+					if (run.shIndices == 0) return;
+					DX8Wrapper::Set_Transform(D3DTS_WORLD, Matrix3D(origin));
+					DX8Wrapper::Set_Vertex_Buffer(b.parts[part].shVb);
+					DX8Wrapper::Set_Index_Buffer(b.parts[part].shIb, 0);
+					DX8Wrapper::Apply_Render_State_Changes();
+					DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, TRUE);
+					DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
+					DX8Wrapper::Set_DX8_Render_State(D3DRS_ZWRITEENABLE, FALSE);
+					DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILENABLE, TRUE);
+					DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILWRITEMASK, lowBits);
+					DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILPASS, back ? D3DSTENCILOP_DECR : D3DSTENCILOP_INCR);		// (round the corner and back: no count is lost)
+					DX8Wrapper::Set_DX8_Render_State(D3DRS_CULLMODE, back ? D3DCULL_CCW : D3DCULL_CW);
+					DX8Wrapper::Draw_Triangles((unsigned short)run.shIndex, (unsigned short)(run.shIndices / 3), (unsigned short)run.shCorner, (unsigned short)run.shCorners);
+					++draws;
+					triangles += run.shIndices / 3;
+					run.shIndices = 0;
+				};
+				for (Int k = 0; k < kSide * kSide; ++k) {
+					const Cell &c = b.cells[k];
+					for (size_t i = 0; i < c.ranges.size(); ++i) {
+						const Range &r = c.ranges[i];
+						if (r.part != part || r.shIndices == 0 || (!c.shown && !r.solid)) continue;
+						if (run.shIndices > 0 && run.shIndex + run.shIndices == r.shIndex) {
+							run.shCorners += r.shCorners;
+							run.shIndices += r.shIndices;
+						} else {
+							draw();
+							run = r;
+						}
+					}
+				}
+				draw();
+			}
+		}
+	}
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_STENCILWRITEMASK, 0xffffffff);
+	DX8Wrapper::Set_Transform(D3DTS_WORLD, Matrix3D(true));
+	static const Bool s_trace = getenv("ZHE_TRACE") != nullptr;
+	static double s_said = -1.0e9;
+	if (s_trace && t0 - s_said >= 5.0) {
+		s_said = t0;
+		fprintf(stderr, "[WORLD] the houses' shadows: %d draws, %d triangles, the eye in %d, %.2f ms\n", draws, triangles, shadowsOverEye(), (now() - t0) * 1000.0);
+	}
+}
+
+Int shadowsOverEye()
+{
+	if (!shadowsWanted()) return 0;
+	const Vector3 eye = s_shadowCamera->Get_Position();
+	const Real slant = sqrtf(s_toSun.X * s_toSun.X + s_toSun.Y * s_toSun.Y) / s_toSun.Z;
+	Int n = 0;
+	for (Blocks::iterator it = s_blocks.begin(); it != s_blocks.end(); ++it) {
+		const Block &b = it->second;
+		if (b.parts.empty() || eye.Z > b.high) continue;
+		const Real reach = (b.high - eye.Z) * slant;
+		for (Int k = 0; k < kSide * kSide; ++k) {
+			const Cell &c = b.cells[k];
+			if (c.houses == nullptr || c.ranges.empty()) continue;
+			const Vector3 p(eye.X - (Real)(it->first.first * kSide + k % kSide - s_winCx) * s_chunkUnits, eye.Y - (Real)(it->first.second * kSide + k / kSide - s_winCy) * s_chunkUnits, eye.Z);
+			const Real wide = reach + s_chunkUnits * 0.5f;		// (a house may stand out of its chunk)
+			if (p.X < -wide || p.Y < -wide || p.X > s_chunkUnits + wide || p.Y > s_chunkUnits + wide) continue;
+			for (size_t i = 0; i < c.houses->houses.size(); ++i) {
+				const House &h = c.houses->houses[i];
+				if ((!c.shown && !h.solid) || p.Z > h.z + h.high + 60.0f) continue;
+				if (std::find(c.fell.begin(), c.fell.end(), h.id) != c.fell.end()) continue;		// (no eye is in a heap's shade)
+				n += facesToSun(h, &c.houses->xy[h.firstCorner], p);
+			}
+		}
+	}
+	return n;
 }
 
 } // namespace GXFarHouses

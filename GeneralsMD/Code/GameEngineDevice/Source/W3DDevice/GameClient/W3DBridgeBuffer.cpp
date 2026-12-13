@@ -140,10 +140,39 @@ are already set.  */
 void W3DBridge::renderBridge(Bool wireframe)
 {
 	if (m_visible && m_numPolygons && m_numVertex) {
-		if (!wireframe) DX8Wrapper::Set_Texture(0,m_bridgeTexture);
-		// Draw all the bridges.
-		DX8Wrapper::Draw_Triangles(	m_firstIndex, m_numPolygons, m_firstVertex,	m_numVertex);
+		const bool custom = !wireframe && m_streamMesh.id && m_curDamageState != BODY_RUBBLE;
+		if (custom) {
+			ShaderClass shader = detailAlphaShader;
+			shader.Set_Texturing(ShaderClass::TEXTURING_DISABLE);
+			DX8Wrapper::Set_Shader(shader);
+			DX8Wrapper::Set_Texture(0, nullptr);
+		} else if (!wireframe) DX8Wrapper::Set_Texture(0,m_bridgeTexture);
+		const Int paved = custom && m_streamRoad ? (Int)m_streamMesh.asphalt / 2 : 0;
+		DX8Wrapper::Draw_Triangles(m_firstIndex, m_numPolygons - paved, m_firstVertex, m_numVertex);
+		if (custom) DX8Wrapper::Set_Shader(detailAlphaShader);
+		if (paved) {
+			DX8Wrapper::Set_Texture(0, m_streamRoad);
+			DX8Wrapper::Draw_Triangles(m_firstIndex + 3 * (m_numPolygons - paved), paved, m_firstVertex, m_numVertex);
+		}
 	}
+}
+
+void W3DBridge::setStreamModel(const GXBridges::Placement &place)
+{
+	REF_PTR_RELEASE(m_streamRoad);
+	auto layout = place;
+	if (place.surface && TheTerrainRoads) {
+		auto *type = TheTerrainRoads->findRoad(AsciiString(place.surface == 4 ? "TwoLaneDarkDotted" : "TwoLane"));
+		if (type) {
+			m_streamRoad = W3DAssetManager::Get_Instance()->Get_Texture(type->getTexture().str(), MIP_LEVELS_3);
+			if (m_streamRoad) {
+				layout.scale = type->getRoadWidth();
+				layout.fraction = type->getRoadWidthInTexture();
+			}
+		}
+	}
+	m_streamMesh = GXBridges::build(layout, m_start.X, m_start.Y, m_start.Z, m_end.X, m_end.Y, m_end.Z,
+		W3DBridgeBuffer::MAX_BRIDGE_VERTEX - 4);
 }
 
 // GeneralsX @feature ZeroHourEarth 12/12/2026: none of it on the screen (a ball round it, with room for its arches and piers)
@@ -165,6 +194,8 @@ Bool W3DBridge::isOutOfView(CameraClass *camera) const
 // GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
 void W3DBridge::clearBridge()
 {
+	m_streamMesh = {};
+	REF_PTR_RELEASE(m_streamRoad);
 	m_visible = false;
 	REF_PTR_RELEASE(m_bridgeTexture);
 	REF_PTR_RELEASE(m_leftMesh);
@@ -212,6 +243,7 @@ void W3DBridge::init(Vector3 fromLoc, Vector3 toLoc, AsciiString bridgeTemplateN
 	m_start = fromLoc;
 	m_end = toLoc;
 	m_templateName = bridgeTemplateName;
+	m_curDamageState = BODY_PRISTINE;
 	m_enabled = true;
 	m_widthScale = 1.0f;
 
@@ -580,6 +612,31 @@ Bool W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatX
 	m_firstIndex = *curIndexP;
 	m_numVertex = 0;
 	m_numPolygons = 0;
+	// Use the original slot, culling, shroud pass and damage handling. A broken
+	// span still uses the game's rubble until persistent damage is implemented.
+	if (m_streamMesh.id && m_curDamageState != BODY_RUBBLE) {
+		const Int n = (Int)m_streamMesh.vertices.size();
+		const Int indices = n / 4 * 6;
+		if (*curVertexP + n >= W3DBridgeBuffer::MAX_BRIDGE_VERTEX ||
+			*curIndexP + indices >= W3DBridgeBuffer::MAX_BRIDGE_INDEX) return false;
+		for (Int i = 0; i < n; ++i) {
+			const auto &v = m_streamMesh.vertices[i];
+			auto &out = destination_vb[*curVertexP + i];
+			out.x = v.x; out.y = v.y; out.z = v.z;
+			out.nx = out.ny = 0.f;
+			out.u1 = v.u; out.v1 = v.v;
+			out.nz = 1.f;
+			out.diffuse = v.colour;
+		}
+		for (Int i = 0; i < n; i += 4) {
+			const Int base = *curVertexP + i;
+			for (Int k : {0, 1, 2, 0, 2, 3}) destination_ib[(*curIndexP)++] = (UnsignedShort)(base + k);
+		}
+		*curVertexP += n;
+		m_numVertex = n;
+		m_numPolygons = indices / 3;
+		return true;
+	}
 	// GeneralsX: A bridge with no model draws nothing, and says nothing.
 	//
 	// addBridge keeps a slot for a bridge whose model did not load (its logic object must exist on

@@ -64,6 +64,7 @@
 #include "GameLogic/TerrainLogic.h"
 #include "WW3D2/dx8caps.h"
 #include "GameClient/Drawable.h"
+#include "W3DDevice/GameClient/GXFarHouses.h"	// ZeroHourEarth: its houses cast shadows too
 #include "GameClient/GXLookGovernor.h"
 #ifdef USE_WWSHADE
 #include "wwshade/shdmesh.h"
@@ -4550,7 +4551,7 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
  	beY = bbox.Extent.Y;
  	beZ = bbox.Extent.Z;
 
-	if (!m_shadowList.empty() && TheGlobalData->m_useShadowVolumes)
+	if ((!m_shadowList.empty() || GXFarHouses::shadowsWanted()) && TheGlobalData->m_useShadowVolumes)
 	{
 
 		LPDIRECT3DDEVICE8 m_pDev=DX8Wrapper::_Get_D3D_Device8();
@@ -4755,6 +4756,38 @@ void W3DVolumetricShadowManager::renderShadows( Bool forceStencilFill )
 		for (nextVb=TheW3DBufferManager->getNextVertexBuffer(nullptr,W3DBufferManager::VBM_FVF_XYZ);nextVb != nullptr; nextVb=TheW3DBufferManager->getNextVertexBuffer(nextVb,W3DBufferManager::VBM_FVF_XYZ))
 		{
 			nextVb->m_renderTaskList=nullptr;
+		}
+
+		// GeneralsX @feature ZeroHourEarth 13/12/2026: World Exploration's houses (GXFarHouses), counted into the same bits. Where
+		// the eye itself is in a house's shade the count is short by that: so much is added over the whole screen.
+		if (GXFarHouses::shadowsWanted())
+		{
+			const UnsignedInt lowBits = ~(UnsignedInt)TheW3DShadowManager->getStencilShadowMask();
+			GXFarHouses::drawShadows(lowBits);
+			const Int over = min(GXFarHouses::shadowsOverEye(), 16);
+			if (over > 0)
+			{
+				Int xpos, ypos;
+				TheTacticalView->getOrigin(&xpos,&ypos);
+				const float x1 = (float)(xpos + TheTacticalView->getWidth()), y1 = (float)(ypos + TheTacticalView->getHeight());
+				struct { D3DXVECTOR4 p; DWORD color; } v[4];
+				v[0].p = D3DXVECTOR4(x1, y1, 0.0f, 1.0f);
+				v[1].p = D3DXVECTOR4(x1, 0.0f, 0.0f, 1.0f);
+				v[2].p = D3DXVECTOR4((float)xpos, y1, 0.0f, 1.0f);
+				v[3].p = D3DXVECTOR4((float)xpos, 0.0f, 0.0f, 1.0f);
+				for (Int k = 0; k < 4; ++k) v[k].color = 0;
+				m_pDev->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
+				GxRawRS(m_pDev, D3DRS_CULLMODE, D3DCULL_NONE);
+				GxRawRS(m_pDev, D3DRS_ZFUNC, D3DCMP_ALWAYS);
+				GxRawRS(m_pDev, D3DRS_STENCILWRITEMASK, lowBits);
+				GxRawRS(m_pDev, D3DRS_STENCILPASS, D3DSTENCILOP_INCR);
+				for (Int k = 0; k < over; ++k)
+				{
+					m_pDev->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(v[0]));
+					DX8Wrapper::Record_Direct_Draw();
+				}
+				GxRawRS(m_pDev, D3DRS_STENCILWRITEMASK, 0xffffffff);
+			}
 		}
 
 		GxRawRS(m_pDev, D3DRS_CULLMODE,D3DCULL_CW);

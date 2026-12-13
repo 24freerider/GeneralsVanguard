@@ -3480,8 +3480,11 @@ Int BaseHeightMapRenderObjClass::streamSetBridges(const W3DStreamBridge *bridges
 	Dict props;
 	for (Int i = 0; i < count; i++) {
 		const W3DStreamBridge &b = bridges[i];
+		const Int slot = m_bridgeBuffer->m_numBridges;
 		m_bridgeBuffer->addBridge(Vector3(b.x1, b.y1, b.z1), Vector3(b.x2, b.y2, b.z2), AsciiString(b.name),
 			(W3DTerrainLogic *)TheTerrainLogic, &props, b.width);
+		if (b.model.body && m_bridgeBuffer->m_numBridges > slot)
+			m_bridgeBuffer->m_bridges[slot].setStreamModel(b.model);
 	}
 	Int standing = 0;
 	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = bridge->getNext()) {
@@ -3510,7 +3513,8 @@ Int BaseHeightMapRenderObjClass::streamSetBridgeModels(const W3DStreamBridge *br
 		for (Int i = 0; i < count && !stays && !old.isEmpty(); i++) {
 			const W3DStreamBridge &b = bridges[i];
 			if (!stands[i] && *old.getStart() == Vector3(b.x1, b.y1, b.z1) && *old.getEnd() == Vector3(b.x2, b.y2, b.z2)
-					&& old.getTemplateName().compare(b.name) == 0) {
+					&& old.getTemplateName().compare(b.name) == 0
+					&& old.streamModelId() == (b.model.body ? b.model.body->id : 0)) {
 				stands[i] = 1;
 				stays = true;
 			}
@@ -3534,6 +3538,7 @@ Int BaseHeightMapRenderObjClass::streamSetBridgeModels(const W3DStreamBridge *br
 		buffer.m_numBridges = slot;		// (addBridge puts it there)
 		buffer.addBridge(Vector3(b.x1, b.y1, b.z1), Vector3(b.x2, b.y2, b.z2), AsciiString(b.name), nullptr, nullptr, b.width);
 		if (buffer.m_numBridges > slot) {
+			if (b.model.body) buffer.m_bridges[slot].setStreamModel(b.model);
 			standing++;
 			if (reuse) {
 				used++;
