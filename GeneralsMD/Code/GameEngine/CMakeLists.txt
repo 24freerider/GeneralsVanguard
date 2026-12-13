@@ -781,6 +781,8 @@ set(GAMEENGINE_SRC
     # GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: the main menu entry and its screen
     Include/GameClient/GXWorldStream.h
     Source/GameClient/GUI/GUICallbacks/Menus/GXWorldExploreMenu.cpp
+    Include/GameClient/GXEarthSkirmish.h
+    Source/GameClient/GUI/GUICallbacks/Menus/GXEarthSkirmish.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/MapSelectMenu.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/NetworkDirectConnect.cpp
     Source/GameClient/GUI/GUICallbacks/Menus/OptionsMenu.cpp

@@ -53,6 +53,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/View.h"
+#include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth: World Exploration's empty houses sleep
 
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
@@ -966,7 +967,40 @@ UpdateSleepTime GarrisonContain::update()
 		 ("GarrisonContain::update - Objects with garrison contain can be spec'd as 'mobile' in the INI. Do you really want to do this?") );
 	}
 
+	// GeneralsX @feature ZeroHourEarth 6/12/2026: an empty house sleeps until something enters or wants in (gxWakeForActivity)
+	if (gxCanSleepEmpty())
+		return UPDATE_SLEEP_FOREVER;
+
 	return UPDATE_SLEEP_NONE;
+}
+
+// ------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 6/12/2026: WORLD EXPLORATION'S EMPTY HOUSES SLEEP. Measured (ZHE_LOGICPROF, FrontLine at
+// Sliac): ~9,000 GarrisonContain updates a logic frame, nearly all for empty civilian houses, 2.8 ms a frame and up to 9.7 ms -
+// the dearest module of the whole logic. With nobody inside, nobody wanting in or out, no door closing and no muzzle flash
+// fading, its update changes nothing but its record of the art (monitorConditionChanges), which the wake-up catches up first.
+// World Exploration only: it has no multiplayer and no CRC, so the changed update order cannot desync anybody, and every
+// other map runs exactly as before.
+// ------------------------------------------------------------------------------------------------
+Bool GarrisonContain::gxCanSleepEmpty() const
+{
+	if (TheWorldStream == nullptr || !TheWorldStream->isActive())
+		return FALSE;
+	if (getContainCount() != 0 || !gxOpenPartQuiet() || getGarrisonContainModuleData()->m_mobileGarrison)
+		return FALSE;
+	for (Int i = 0; i < MAX_GARRISON_POINTS; ++i)
+		if (m_garrisonPointData[ i ].object != nullptr || m_garrisonPointData[ i ].lastEffectFrame != 0)
+			return FALSE;
+	return TRUE;
+}
+
+void GarrisonContain::gxWakeForActivity()
+{
+	// awake: its next call is this frame or the next (getWakeFrame says NONE); asleep only after gxCanSleepEmpty
+	if (getWakeFrame() == UPDATE_SLEEP_NONE)
+		return;
+	monitorConditionChanges();	// the art may have changed while it slept (damage): as its skipped updates would have done
+	setWakeFrame(getObject(), UPDATE_SLEEP_NONE);
 }
 
 

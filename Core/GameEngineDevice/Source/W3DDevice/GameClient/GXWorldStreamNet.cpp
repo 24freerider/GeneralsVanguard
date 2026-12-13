@@ -270,3 +270,30 @@ bool GXWorldInflate(const unsigned char *packed, size_t packedSize, unsigned cha
 	unsigned long got = (unsigned long)rawSize;
 	return uncompress(raw, &got, packed, (unsigned long)packedSize) == 0 /* Z_OK */ && got == (unsigned long)rawSize;
 }
+
+unsigned int GXWorldCrc32(const void *data, size_t size, unsigned int crc)
+{
+	struct Table
+	{
+		unsigned int t[4][256];
+		Table()
+		{
+			for (unsigned int i = 0; i < 256; ++i) {
+				unsigned int c = i;
+				for (int k = 0; k < 8; ++k) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+				t[0][i] = c;
+			}
+			for (unsigned int i = 0; i < 256; ++i)
+				for (int k = 1; k < 4; ++k) t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 255];
+		}
+	};
+	static const Table s_table;
+	const unsigned char *p = (const unsigned char *)data;
+	unsigned int c = ~crc;
+	for (; size >= 4; size -= 4, p += 4) {
+		c ^= (unsigned int)p[0] | (unsigned int)p[1] << 8 | (unsigned int)p[2] << 16 | (unsigned int)p[3] << 24;
+		c = s_table.t[3][c & 255] ^ s_table.t[2][(c >> 8) & 255] ^ s_table.t[1][(c >> 16) & 255] ^ s_table.t[0][c >> 24];
+	}
+	for (; size > 0; --size, ++p) c = s_table.t[0][(c ^ *p) & 255] ^ (c >> 8);
+	return ~c;
+}

@@ -80,7 +80,7 @@ void W3DTracerDraw::setTracerParms(Real speed, Real length, Real width, const RG
 		Vector3 stop( m_length, 0.0f, 0.0f );
 		m_theTracer->Reset(start, stop, m_width);
 		m_theTracer->Re_Color(m_color.red, m_color.green, m_color.blue);
-		m_theTracer->Set_Opacity( m_opacity );
+		m_theTracer->Set_Opacity( m_opacity < 1.0f ? m_opacity : 1.0f );
 		// these calls nuke the internal transform, so re-set it here
 		m_theTracer->Set_Transform( *getDrawable()->getTransformMatrix() );
 	}
@@ -127,7 +127,7 @@ void W3DTracerDraw::doDrawModule(const Matrix3D* transformMtx)
 																	 m_color.red,  // red
 																	 m_color.green,  // green
 																	 m_color.blue,  // blue
-																	 m_opacity );  // transparency
+																	 m_opacity < 1.0f ? m_opacity : 1.0f );  // transparency (ZeroHourEarth: over 1 = whole for longer, see FXList.cpp)
 		W3DDisplay::m_3DScene->Add_Render_Object( m_theTracer );
 
 		// set the transform for the tracer to that of the drawable

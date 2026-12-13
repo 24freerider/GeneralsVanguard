@@ -848,6 +848,9 @@ Bool MapCache::addMap(
 					extension.format(L" (%d)", md.m_numPlayers);
 					(*this)[lowerFname].m_displayName.concat(extension);
 				}
+				// GeneralsX @feature ZeroHourEarth 12/12/2026 (see below)
+				if (gxMapTitleOf != nullptr)
+					gxMapTitleOf(fname, &it->second.m_displayName, &it->second.m_extent);
 			}
 			else
 			{
@@ -971,6 +974,10 @@ Bool MapCache::addMap(
 	}
 
 	getExtent(&(md.m_extent));
+
+	// GeneralsX @feature ZeroHourEarth 12/12/2026 An Earth arena is listed by its place (GXArenaPack.cpp).
+	if (gxMapTitleOf != nullptr)
+		gxMapTitleOf(fname, &md.m_displayName, &md.m_extent);
 
 	// GX-SIMID-BEGIN the simulation reads this - resources/gitinfo/simsourcedigest_watcher.cmake
 	(*this)[lowerFname] = md;
@@ -1683,8 +1690,19 @@ static Bool copyFromBigToDir( const AsciiString& infile, const AsciiString& outf
 	return writeOk;
 }
 
+// GeneralsX @feature ZeroHourEarth 12/12/2026 A map made at run time (the Earth skirmish's, GXEarthSkirmish.cpp) has no
+// picture on the disk: its maker gives it, to the menus and to the load screen.
+Image *(*gxMapPreviewOf)( const AsciiString &mapName ) = nullptr;
+Bool (*gxMapTitleOf)( const AsciiString &mapPath, UnicodeString *title, Region3D *extent ) = nullptr;
+
 Image *getMapPreviewImage( AsciiString mapName )
 {
+	if (gxMapPreviewOf != nullptr)
+	{
+		Image *made = gxMapPreviewOf( mapName );
+		if (made != nullptr)
+			return made;
+	}
 	if(!TheGlobalData)
 		return nullptr;
 	DEBUG_LOG(("%s Map Name", mapName.str()));

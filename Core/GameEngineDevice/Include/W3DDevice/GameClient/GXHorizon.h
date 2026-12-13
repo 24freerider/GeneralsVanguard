@@ -60,6 +60,8 @@ namespace GXHorizon
 	/// The window's south-west chunk (grid chunks): a grid at chunk (ccx, ccy) is drawn (ccx - winCx) chunks east of
 	/// the window's origin. A shift only moves the meshes.
 	void setWindow(Real chunkUnits, Int cellsPerChunk, Int winCx, Int winCy);
+	/// How far inside its edge the ground begins to run into the far land's picture, chunks; 0: as everywhere. reset() forgets it
+	void setEdgeBand(Real chunks);
 	/// A grid came: n x n samples `step` terrain cells apart round the south-west corner of chunk (ccx, ccy), heights in
 	/// world z, rows south to north.
 	void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, const unsigned char *cover, const Look &look);
@@ -67,7 +69,14 @@ namespace GXHorizon
 	/// SATELLITE (ZeroHourEarth 27/11/2026; worldserver/satellite.py: Sentinel-2 cloudless 2023 by EOX, CC BY-NC-SA 4.0):
 	/// the picture of a level's grid from above, size x size RGB (a power of two), rows south to north, spanning the
 	/// grid's vertices exactly. Drawn over the level, lit by its own light, while the level's grid is that one.
-	void submitSatellite(Int level, Int ccx, Int ccy, Int step, Int n, Int size, const unsigned char *rgb);
+	/// water (protocol 18): size x size, 255 where the picture shows water, or nullptr - see THE WATER
+	void submitSatellite(Int level, Int ccx, Int ccy, Int step, Int n, Int size, const unsigned char *rgb, const unsigned char *water = nullptr);
+	/// THE WATER (12/12/2026, the owner: "water made everywhere in the world", "and a gentle overlay so that it is not one
+	/// monotonous texture, some 20 %"): the game's own water on the far land's rivers, lakes and seas, where the satellite shows
+	/// them - and the satellite through it by a fifth, in patches some hundred metres wide (more here, less there, as wind lies
+	/// on water); the window's own water likewise (waterVertex), so nothing shows where one ends and the other begins.
+	Bool waterMixed();							///< waterVertex has something to say (the far land is on, with its first picture)
+	UnsignedInt waterVertex(Real x, Real y, UnsignedInt diffuse);	///< the window's water at (x, y): its colour, the satellite in it
 	Bool satelliteShown();					///< a picture is on the horizon now (its attribution is due on screen)
 	/// A crater's blast mark on the far levels (ZeroHourEarth 03/12/2026): centre in absolute world units (the window's
 	/// origin plus winCx chunks), the mark's whole radius, its seed (the ragged edge). Until reset; the oldest go past 32.
@@ -76,6 +85,9 @@ namespace GXHorizon
 	/// where nothing was drawn. Not in the water's sky pass: the scene draws the water object only while its bounds are
 	/// in view, and the horizon is wanted in every view.
 	void drawAfterScene(CameraClass &camera);
+	/// The far land's depth alone (12/12/2026, for GXFarBuildings: a hill hides a tower behind it), `drop` world units under the
+	/// land as it is drawn - its two fine levels, with the camera as it is, after this frame's drawLevels.
+	void drawLandDepth(CameraClass &camera, Real drop);
 	/// (28/11/2026) The tactical view arms its camera before its scene; the scene draws the far land and the clouds'
 	/// shadows (drawGroundShadows, drawAfterScene) once its opaque world and water are in, before its translucent things
 	/// and particles - so smoke covers the far land. drawArmedFarLand draws them if armed for that camera (nullptr: any;
@@ -117,8 +129,32 @@ namespace GXHorizon
 	void setGeo(double anchorLat, double anchorLon);	///< the grid's anchor: world x = -winCx chunks there (latLonAt)
 	Int globeWidthWanted();					///< the picture asked for: 4096 x 2048 (the iPad: 2048 x 1024)
 	void submitGlobe(Int width, Int height, const unsigned char *rgbNorthToSouth);
-	/// The wheel (spin < 0: out). atCeiling: the game's camera is at its highest. TRUE: taken (the orbit's).
-	Bool orbitWheel(Real spin, Bool atCeiling);
+	/// THE ZOOM (ZeroHourEarth 12/12/2026, the owner: "the passage through the clouds is not smooth"): the game's camera up to its
+	/// ceiling and the orbit over it are ONE height, in the camera's own units (View's height above the ground), moved by one
+	/// spring. They were two, each with its own pace and its own step of the wheel: the eye stood still at the ceiling for a
+	/// second and the picture then jumped to four times the height (tools/gametest.py measures it).
+	/// zoomWheel: a notch (spin < 0: out) from `height`, the height the camera is wanted at -> where it is wanted now. A notch is
+	/// `notch` of the height near the ground (1.1) and up to 1.4 from ~15 km up. FALSE: not taken (no world).
+	Bool zoomWheel(Real spin, Real notch, Real height, Real ceiling, Real *wanted);
+	/// (12/12/2026, the owner: "let me move faster up there") how many times a scroll's step, of the camera's height and the orbit over it
+	Real scrollScale(Real height, Real viewWidth);
+	// (13/12/2026) THE GATE over the clouds: while it is shut the eye comes down to it and waits (the place under it is loading);
+	// an eye already under it is left alone. Heights are the camera's units, the part over its ceiling in them.
+	Real gateHeight();
+	void setGate(Bool shut);
+	Bool gateHeld();								///< the eye waits there now
+	Real zoomHeight();							///< the height now
+	void zoomTo(Real total);				///< go there, as the wheel would
+	Int wheelTurns();								///< one up at every turn of the wheel
+	/// A point of the world on the screen while the eye is over the camera's ceiling. FALSE: not over it (the view's own answer
+	/// holds); *in: it is in the picture.
+	Bool farToScreen(const Coord3D &at, Int *sx, Int *sy, Bool *in);
+	/// W3DView's zoom, once a draw: the camera's height now, wanted, its ceiling -> where the spring puts it (the rest of the
+	/// height goes to the orbit). FALSE: it has arrived.
+	Bool zoomStep(Real height, Real wanted, Real ceiling, Real dt, Real *to);
+	/// The game's camera raised by the orbit, for the scene while the far view is still fading in over it (`camera` itself when
+	/// there is no orbit).
+	CameraClass *raisedCamera(CameraClass &camera);
 	Real orbitHeight();							///< world units the eye is over the game's camera (0: none)
 	Real eyeHeightMetres();					///< the far view's eye over the ground, metres (-1: the far view is off)
 	/// The sound of height (GameAudio.h gxAudioAltitude, set by GXWorldStream): the eye over the ground in metres - the

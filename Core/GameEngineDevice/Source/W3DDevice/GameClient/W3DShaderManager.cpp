@@ -3099,6 +3099,14 @@ ChipsetType W3DShaderManager::getChipset()
 	ChipsetType chip=DC_UNKNOWN;
 	IDirect3D8* d3d8Interface=DX8Wrapper::_Get_D3D8();
 
+	// GeneralsX @perf ZeroHourEarth 12/12/2026: the driver is asked once a device. The water's sheen asks for every patch it draws:
+	// 5 % of the main thread over a 5 km arena, all of it in GetAdapterIdentifier (sampled: tools/sampleprof.py).
+	static const void *s_gxAskedOf[2] = { nullptr, nullptr };
+	static ChipsetType s_gxAnswer = DC_UNKNOWN;
+	const void *const gxNow[2] = { d3d8Interface, DX8Wrapper::_Get_D3D_Device8() };
+	if (s_gxAnswer != DC_UNKNOWN && gxNow[0] == s_gxAskedOf[0] && gxNow[1] == s_gxAskedOf[1])
+		return s_gxAnswer;
+
 	if (d3d8Interface && DX8Wrapper::_Get_D3D_Device8())
 	{
 
@@ -3173,6 +3181,8 @@ ChipsetType W3DShaderManager::getChipset()
 			if (maxTextures >= 8 && pixelShaderVersion >= 2.0f)
 				chip=DC_GENERIC_PIXEL_SHADER_2_0;
 		}
+		s_gxAnswer = chip;
+		s_gxAskedOf[0] = gxNow[0]; s_gxAskedOf[1] = gxNow[1];
 	}
 
 	return chip;

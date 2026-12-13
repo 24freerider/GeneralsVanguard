@@ -63,3 +63,6 @@ bool GXWorldKeyDown(GXWorldKey key);
 
 /// zlib inflate of exactly rawSize bytes; false when the data is damaged.
 bool GXWorldInflate(const unsigned char *packed, size_t packedSize, unsigned char *raw, size_t rawSize);
+
+/// CRC-32, the same number zlib and Python's zlib.crc32 give; `crc`: what came before, to go on from.
+unsigned int GXWorldCrc32(const void *data, size_t size, unsigned int crc = 0);

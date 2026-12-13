@@ -135,6 +135,9 @@ protected:
 	UnsignedInt m_fogPrevTime;				///<render clock at the last fade step
 	Bool m_fogClockSet;						///<m_fogPrevTime is from this map (init clears it: a load screen is not fade time)
 	Bool m_fogSnap;							///<init()'s own refresh: set drawn = logical at once (a same-map rebuild is not new exploration)
+	// GeneralsX @feature ZeroHourEarth 12/12/2026: World Exploration's far land has no fog of war (W3DShroud.cpp gxEdgeLift)
+	Bool m_gxEdgeLift;						///<the levels are drawn lifted toward the map's edge
+	W3DShroudLevel gxEdgeLift(Int x, Int y) const;	///<the least level a cell is drawn with
 	void interpolateFogLevels(RECT *rect);		///<fade current fog levels to actual logic side levels.
 	void fillBorderShroudData(W3DShroudLevel level, SurfaceClass* pDestSurface);	///<fill the destination texture with a known value
 };

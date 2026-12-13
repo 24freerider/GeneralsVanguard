@@ -463,6 +463,10 @@ void ToggleQuitMenu()
 			//if we're not in a multiplayer game, pause the game
 			TheGameLogic->setGamePaused(TRUE);
 		}
+		// GeneralsX @feature ZeroHourEarth 12/12/2026: nor restarted: the end of a game closes the streamed world's session,
+		// and the restart would load the bare base map. Back to the menu and START again instead
+		if (TheWorldStream != nullptr && TheWorldStream->isActive())
+			buttonRestartWin->winEnable(FALSE);
 
 
 		if (quitConfirmationWindow)

@@ -45,6 +45,7 @@
 #include "GameClient/ClientInstance.h"
 #include "GameClient/CodeGui.h"		// the slot rows past what the .wnd authors are built in code
 #include "GameClient/GXProRulesPanel.h"	// GeneralsX: Pro Rules box + panel
+#include "GameClient/GXEarthSkirmish.h"	// GeneralsX @feature ZeroHourEarth 12/12/2026 EARTH SKIRMISH: this screen on a real place
 #include "Common/GXProRules.h"	// GeneralsX: Pro Rules
 static void skirmishProRulesCreate( GameWindow *checkBoxLimitSuperweaponsIn, GameWindow *start, GameWindow *back,
 	GameWindow *mapDisplay, GameWindow *screen );	// GeneralsX: Pro Rules
@@ -198,6 +199,9 @@ SkirmishPreferences::~SkirmishPreferences()
 
 Bool SkirmishPreferences::loadFromIniFile()
 {
+	if (GXEarthSkirmish::active())	// GeneralsX @feature ZeroHourEarth 12/12/2026: its own settings, the stock ones untouched
+		return load(GXEarthSkirmish::preferencesFile());
+
 	if (rts::ClientInstance::getInstanceId() > 1u)
 	{
 		AsciiString fname;
@@ -386,6 +390,7 @@ Bool SkirmishPreferences::write()
 	GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
 	Int maxFPS = GadgetSliderGetPosition( sliderGameSpeed );
 	setInt("FPS", maxFPS);
+	GXEarthSkirmish::save(*this);	// GeneralsX @feature ZeroHourEarth 12/12/2026: its place and starts
 
 	return UserPreferences::write();
 }
@@ -488,6 +493,13 @@ static void startPressed()
 {
 
 	BOOL isReady = FALSE;
+	// GeneralsX @feature ZeroHourEarth 12/12/2026 EARTH SKIRMISH: no place yet: the place is asked for
+	if (GXEarthSkirmish::active() && !GXEarthSkirmish::hasPlace())
+	{
+		buttonPushed = FALSE;
+		GXEarthSkirmish::selectPlace();
+		return;
+	}
 	// GeneralsX: Slot 0 may observe (an all-AI sandbox), so count the seats that
 	// PLAY: an observer takes no start position. Whether the lobby may start at all is the start rule,
 	// GameInfo::getStartVerdict, which every setup screen shares.
@@ -517,7 +529,8 @@ static void startPressed()
 	}
 	// GeneralsX: The map must also have room for every slot next to the
 	// civilian sides it keeps (Common/PlayerCapacity.h). Refused here, never trimmed: owner decision.
-	else if (TheMapCache->getPlayerSlotCapacity(lowerMap) >= 0
+	// GeneralsX @feature ZeroHourEarth 12/12/2026: (an Earth skirmish's map is written for exactly its players, on PLAY GAME)
+	else if (!GXEarthSkirmish::active() && TheMapCache->getPlayerSlotCapacity(lowerMap) >= 0
 		&& TheSkirmishGameInfo->countSlotsTakingPlayers() > TheMapCache->getPlayerSlotCapacity(lowerMap))
 	{
 		buttonPushed = FALSE;
@@ -539,6 +552,13 @@ static void startPressed()
 
 	if(isReady)
 	{
+		// GeneralsX @feature ZeroHourEarth 12/12/2026 EARTH SKIRMISH: the world is prepared first (the update starts the game)
+		if (GXEarthSkirmish::active())
+		{
+			if (!GXEarthSkirmish::start())
+				buttonPushed = FALSE;
+			return;
+		}
 		reallyDoStart();
 	}
 
@@ -1615,6 +1635,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		return;
 
 	stillNeedsToSetOptions = FALSE;
+	GXEarthSkirmish::lobbyOpening();	// GeneralsX @feature ZeroHourEarth 12/12/2026: before anything reads the settings or the map
 
 	sliderGameSpeedID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" );
 
@@ -1696,7 +1717,7 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
   if (checkBoxLimitArmies)
     GadgetCheckBoxSetChecked( checkBoxLimitArmies, TheSkirmishGameInfo->oldFactionsOnly() );
 
-  TheSkirmishGameInfo->setMap(prefs.getPreferredMap());
+  TheSkirmishGameInfo->setMap(GXEarthSkirmish::active() ? GXEarthSkirmish::lobbyMap() : prefs.getPreferredMap());
 	const MapMetaData *md = TheMapCache->findMap(TheSkirmishGameInfo->getMap());
 	if (!md)
 	{
@@ -1709,7 +1730,9 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 		TheSkirmishGameInfo->setMapSize(md->m_filesize);
 	}
 
-	AsciiString lowerMap = prefs.getPreferredMap();
+	GXEarthSkirmish::lobbySlotsRead();	// GeneralsX @feature ZeroHourEarth 12/12/2026
+	GXEarthSkirmish::lobbyBuild( parentSkirmishGameOptions );
+	AsciiString lowerMap = TheSkirmishGameInfo->getMap();
 	lowerMap.toLower();
 	std::map<AsciiString, MapMetaData>::iterator it = TheMapCache->find(lowerMap);
 	if (it != TheMapCache->end())
@@ -1796,6 +1819,7 @@ static void shutdownComplete( WindowLayout *layout )
 void SkirmishGameOptionsMenuShutdown( WindowLayout *layout, void *userData )
 {
 	GXProRulesPanel::destroy();	// GeneralsX: PRO RULES - its windows go with the screen
+	GXEarthSkirmish::lobbyClosed();	// GeneralsX @feature ZeroHourEarth 12/12/2026
 	SignalUIInteraction(SHELL_SCRIPT_HOOK_SKIRMISH_CLOSED);
 
 	TheMouse->setCursor(Mouse::ARROW);
@@ -1850,6 +1874,19 @@ void SkirmishGameOptionsMenuUpdate( WindowLayout * layout, void *userData)
 	{
 		TheTransitionHandler->setGroup("SkirmishGameOptionsMenuFade");
 		stillNeedsToSetOptions = FALSE;
+	}
+
+	// GeneralsX @feature ZeroHourEarth 12/12/2026 EARTH SKIRMISH: the world is in, or its preparing was given up
+	switch (GXEarthSkirmish::lobbyUpdate())
+	{
+		case GXEarthSkirmish::EVENT_START:
+			reallyDoStart();
+			break;
+		case GXEarthSkirmish::EVENT_CANCELLED:
+			buttonPushed = FALSE;
+			break;
+		default:
+			break;
 	}
 
 	if(TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
@@ -2026,6 +2063,8 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 				// GeneralsX: PRO RULES - the box opens or closes the rules panel (its rows report to the panel itself).
 				if( GXProRulesPanel::handleSelected( control ) )
 					break;
+				if( GXEarthSkirmish::selected( control ) )	// GeneralsX @feature ZeroHourEarth 12/12/2026
+					break;
 				if ( controlID == buttonExitID )
 				{
 					buttonPushed = TRUE;
@@ -2052,6 +2091,11 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 				{
 					GXProRulesPanel::close();	// GeneralsX: the map picker opens over the screen
 					sandboxOk = FALSE;
+					if( GXEarthSkirmish::active() )	// GeneralsX @feature ZeroHourEarth 12/12/2026: SELECT PLACE
+					{
+						GXEarthSkirmish::selectPlace();
+						break;
+					}
 					//buttonBack->winEnable( false );
 					skirmishMapSelectLayout = TheWindowManager->winCreateLayout( "Menus/SkirmishMapSelectMenu.wnd" );
 					skirmishMapSelectLayout->runInit();

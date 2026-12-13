@@ -46,6 +46,7 @@
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/AIUpdate.h"
+#include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth 12/12/2026: the player's roads (gxRoadScale)
 
 
 static const Real DONUT_TIME_DELAY_SECONDS=2.5f;
@@ -793,7 +794,27 @@ Real Locomotor::getMaxSpeedForCondition(BodyDamageType condition) const
 	if (speed > m_maxSpeed)
 		speed = m_maxSpeed;
 
-	return speed * m_gxSpeedScale;		// GeneralsX @feature ZeroHourEarth 28/11/2026 (1 but in the unit view)
+	return speed * m_gxSpeedScale * m_gxRoadScale;		// GeneralsX @feature ZeroHourEarth 28/11/2026 (1 but in the unit view), 12/12/2026 (1 off the player's roads)
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 12/12/2026 THE PLAYER'S ROADS (the owner: "only my roads"): on a road a dozer built in
+// this game a ground unit goes faster - on wheels most, on treads less, on foot a little; anyone's unit (a road serves
+// whoever drives it). World Exploration only: single player, not saved, not in the CRC. The world's own roads: nothing.
+static Real gxRoadScale(const Object *obj, LocomotorAppearance look)
+{
+	Real gravel, asphalt;
+	switch (look) {
+		case LOCO_WHEELS_FOUR: case LOCO_MOTORCYCLE: gravel = 1.25f; asphalt = 1.40f; break;
+		case LOCO_TREADS: case LOCO_HOVER: gravel = 1.10f; asphalt = 1.15f; break;
+		case LOCO_LEGS_TWO: case LOCO_CLIMBER: gravel = 1.05f; asphalt = 1.10f; break;
+		default: return 1.0f;
+	}
+	if (TheWorldStream == nullptr || !TheWorldStream->isActive()) return 1.0f;
+	const Coord3D *p = obj->getPosition();
+	const Int surface = TheWorldStream->roadSurfaceAt(p->x, p->y);
+	if (surface == 0 || obj->isSignificantlyAboveTerrain()) return 1.0f;
+	return surface == 2 ? asphalt : gravel;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -954,6 +975,7 @@ void Locomotor::locoUpdate_moveTowardsPosition(Object* obj, const Coord3D& goalP
 																							 Real onPathDistToGoal, Real desiredSpeed, Bool *blocked)
 {
 	setFlag(MAINTAIN_POS_IS_VALID, false);
+	m_gxRoadScale = gxRoadScale(obj, m_template->m_appearance);	// GeneralsX @feature ZeroHourEarth 12/12/2026
 
 	BodyDamageType bdt = obj->getBodyModule()->getDamageState();
 	Real maxSpeed = getMaxSpeedForCondition(bdt);

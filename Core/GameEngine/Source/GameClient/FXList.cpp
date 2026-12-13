@@ -59,6 +59,16 @@
 
 FXListStore *TheFXListStore = nullptr;					///< the FXList store definition
 Real g_gxFXScale = 1.0f;												///< ZeroHourEarth: see FXList.h
+Bool g_gxBulletShots = FALSE;										///< ZeroHourEarth: see FXList.h
+
+Real gxShotPace(Real pace, Real distance)
+{
+	if (!g_gxBulletShots) return pace;
+	const Real kBullet = 4000.0f / LOGICFRAMES_PER_SECONDS_REAL;					// 1000 m/s, an aircraft's cannon
+	const Real kMost = 24000.0f / LOGICFRAMES_PER_SECONDS_REAL;
+	const Real there = min(kMost, distance / (0.1f * LOGICFRAMES_PER_SECONDS_REAL));	// there in a tenth of a second, up to 600 m away
+	return max(pace, max(kBullet, there));
+}
 
 //-------------------------------------------------------------------------------------------------
 static void adjustVector(Coord3D *vec, const Matrix3D* mtx)
@@ -193,10 +203,24 @@ public:
 			tracer->setTransformMatrix( &tracerMtx );
 			tracer->setPosition(primary);
 
-			Real speed = m_speed;
+			Real speed = m_speed, length = m_length, width = m_width, opacity = 1.0f;
+			RGBColor color = m_color;
 			if (speed == 0.0f)
 			{
 				speed = primarySpeed;
+			}
+
+			// ZeroHourEarth: a bullet's pace, and a streak as long as most of what it flies in a frame (dots otherwise) -
+			// 25 m at most: shots at the sky would be a laser's beam
+			if (g_gxBulletShots)
+			{
+				const Real away = calcDist(*primary, *secondary);
+				speed = gxShotPace(speed, away);
+				length = max(length, min(100.0f, min(speed * 0.6f, away * 0.5f)));
+				// ... and bright: it is there for a few frames only (a thin grey line was all but unseen over grass)
+				width = max(width, 0.6f);
+				opacity = 2.5f;
+				if (color.blue > 0.5f) { color.red = 1.0f; color.green = 0.82f; color.blue = 0.4f; }	// (a hero's orange or red stays)
 			}
 
 			TracerDrawInterface* tdi = nullptr;
@@ -204,12 +228,12 @@ public:
 			{
 				if ((tdi = (*d)->getTracerDrawInterface()) != nullptr)
 				{
-					tdi->setTracerParms(speed, m_length, m_width, m_color, 1.0f);
+					tdi->setTracerParms(speed, length, width, color, opacity);
 				}
 			}
 
 			// estimate how long it will take us to get to the destination
-			Real dist = calcDist(*primary, *secondary) - m_length;
+			Real dist = calcDist(*primary, *secondary) - length;
 			Real frames = (dist >= 0.0f && speed >= 0.0f) ? (dist / speed) : 1;
 			Int framesAdjusted = REAL_TO_INT_CEIL(frames * m_decayAt);
 			tracer->setExpirationDate(TheGameLogic->getFrame() + framesAdjusted);

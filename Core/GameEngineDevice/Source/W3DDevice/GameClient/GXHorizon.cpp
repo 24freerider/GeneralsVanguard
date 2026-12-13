@@ -30,6 +30,8 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "W3DDevice/GameClient/GXHorizon.h"
+#include "W3DDevice/GameClient/GXFarBuildings.h"		// the real buildings past the window and in the far view
+#include "W3DDevice/GameClient/GXFarHouses.h"
 #include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 
 #include "WW3D2/dx8wrapper.h"
@@ -70,6 +72,8 @@
 #include <thread>
 #include <vector>
 
+Bool gxWaterFarColour(Real up, Real rgb[3]);		// Water/W3DWater.cpp: the game's water as it looks from `up` units over it, 0..255
+
 namespace
 {
 
@@ -109,6 +113,8 @@ struct SatJob
 	unsigned int serial;
 	Int level, ccx, ccy, step, n, size;
 	std::vector<unsigned char> rgb;		///< size * size * 3, rows south to north
+	std::vector<unsigned char> water;	///< size * size, or empty (THE WATER)
+	Real chunkUnits, cellUnits;
 };
 struct SatBuilt
 {
@@ -116,6 +122,7 @@ struct SatBuilt
 	Int level, ccx, ccy, step, n, size;
 	std::vector<std::vector<UnsignedInt> > mips;	///< 0xFFRRGGBB, level 0 size * size, then halves
 	std::vector<UnsignedInt> atVertex;					///< the picture at each grid vertex (n * n), for the edge band
+	Bool water;		///< the mips' alpha: how much of the game's water lies there
 };
 
 struct Level
@@ -125,6 +132,7 @@ struct Level
 	TextureClass *sat = nullptr;
 	Int satCcx = 0, satCcy = 0, satStep = 0, satN = 0;
 	std::vector<UnsignedInt> satAtVertex;
+	Bool satWater = FALSE;							///< the picture's alpha is its water (THE WATER), not solid
 	std::vector<unsigned char> light;		///< the mesh's light at each vertex (its colour's alpha: half the brightness)
 	std::vector<UnsignedInt> coverColours;	///< the mesh's own colours (the land cover's, lit)
 	std::vector<DX8IndexBufferClass *> ib;		///< parts of at most kIndicesPerPart, drawn in order
@@ -169,6 +177,7 @@ const Int kEdgeTex = 256;									// holds level 0's 129 x 129 (and the mask's 2
 // the band: 640 m (27/11/2026, the owner: the ground into the satellite picture more gently; was 2 chunks, 320 m), at
 // most a quarter of the drawn ground's side (edgeFadeBegin). Its tiles are drawn once more: about half of a 4 km window
 const Real kEdgeBandChunks = 4.0f;
+Real s_edgeBandChunks = kEdgeBandChunks;				// setEdgeBand: an arena's lies wholly past where it is played
 const Real kEdgeLift = 6.0f;							// world units the band is drawn nearer the eye, over roads and decals
 TextureClass *s_edgeColour = nullptr;
 Bool s_edgeColourReady = FALSE;
@@ -184,6 +193,17 @@ Real s_hazeEnd = 1.0f;
 inline Real cellUnits() { return s_chunkUnits / (Real)(s_cellsPerChunk > 0 ? s_cellsPerChunk : 64); }
 
 inline Real clamp01(Real v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
+
+/** THE CANOPY (ZeroHourEarth 11/12/2026, the owner: "no trees in the distance"): a forest's ground stands its trees'
+height higher - kCanopyMetres where the cover all round is trees (ESA WorldCover 10, mangroves 95), less toward its edge
+(the share of trees round the sample, 1-2-1 both ways) - so a wooded ridge has the rough, raised outline of its crowns
+against the sky and a forest's edge a step, as from afar. The window's own trees stand to its edge (GXWorldStream:
+TREES); past it this carries the forest on. ZHE_CANOPY=0: none. */
+const Real kCanopyMetres = 20.0f;
+// (12/12/2026, the owner: "the forests in the background are bad, they spoil it and glitch the view" - the raised
+// canopy stood over the window's own hills by the seam) off unless ZHE_CANOPY=1
+const Bool s_canopyOff = !(getenv("ZHE_CANOPY") != nullptr && getenv("ZHE_CANOPY")[0] == '1');
+inline Bool isTreeCover(unsigned char c) { return c == 10 || c == 95; }
 
 /** A job's vertices: the grid's samples round its middle, z dropped by the Earth's curve, each one the colour of its
 cover lit by the map's lights from the slope there (the haze is the scene's fog, at draw time). The worker's part. */
@@ -239,6 +259,8 @@ void buildVertices(const Job &job, std::vector<VertexFormatXYZDUV1> &out)
 		}
 		base.swap(soft);
 	}
+	// world units a metre (the Earth's radius is 6371 km in them; 4 when it is not given)
+	const Real canopy = s_canopyOff ? 0.0f : kCanopyMetres * (look.earthRadius > 0.0f ? look.earthRadius / 6371000.0f : 4.0f);
 	for (Int j = 0; j < n; ++j) {
 		for (Int i = 0; i < n; ++i) {
 			const size_t k = (size_t)j * n + i;
@@ -247,6 +269,21 @@ void buildVertices(const Job &job, std::vector<VertexFormatXYZDUV1> &out)
 			Real z = job.heights[k];
 			if (!(z > -1.0e7f && z < 1.0e7f)) z = 0.0f;
 			if (look.earthRadius > 0.0f) z -= d * d / (2.0f * look.earthRadius);
+			if (canopy > 0.0f && isTreeCover(job.cover[k])) {
+				Real trees = 0.0f, wsum = 0.0f;
+				for (Int dj = -1; dj <= 1; ++dj) {
+					const Int jj = j + dj;
+					if (jj < 0 || jj >= n) continue;
+					for (Int di = -1; di <= 1; ++di) {
+						const Int ii = i + di;
+						if (ii < 0 || ii >= n) continue;
+						const Real w = (Real)((di == 0 ? 2 : 1) * (dj == 0 ? 2 : 1));
+						if (isTreeCover(job.cover[(size_t)jj * n + ii])) trees += w;
+						wsum += w;
+					}
+				}
+				z += canopy * trees / wsum;
+			}
 			// the slope: central differences (one-sided on the edge)
 			const Int i0 = i > 0 ? i - 1 : i, i1 = i < n - 1 ? i + 1 : i;
 			const Int j0 = j > 0 ? j - 1 : j, j1 = j < n - 1 ? j + 1 : j;
@@ -348,6 +385,60 @@ void emitLevel(Int level, double ms)
 	s_done.push_back(built);
 }
 
+// ---- THE WATER (GXHorizon.h). How much of the satellite shows through the game's water: kWaterMix of it, kWaterPatch more or
+// less by a field of wind patches - value noise stretched along the wind, two sizes of it, the same for the window's water and the far
+// levels' (absolute world units). ZHE_WATERMIX=<percent>: another share (0: none, the plain water), to compare.
+const Real kWaterMix = 0.20f, kWaterPatch = 0.14f;
+const Real kPatchLong = 2400.0f, kPatchWide = 1000.0f;		// a patch: some 600 x 250 m
+const Int kPatchSide = 256, kPatchCells = 32;						// the field: 32 x 32 patches, 8 points each
+std::vector<Real> s_patches;														// made once, before the worker starts; then only read
+Real s_waterMix = kWaterMix;
+
+void needPatches()
+{
+	if (!s_patches.empty()) return;
+	const char *e = getenv("ZHE_WATERMIX");
+	if (e != nullptr && e[0] != '\0') s_waterMix = clamp01((Real)atof(e) / 100.0f);
+	std::vector<Real> lattice((size_t)kPatchCells * kPatchCells);
+	UnsignedInt seed = 20261212u;
+	for (size_t k = 0; k < lattice.size(); ++k) { seed = seed * 1664525u + 1013904223u; lattice[k] = (Real)((seed >> 10) & 0xFFFF) / 32767.5f - 1.0f; }
+	s_patches.resize((size_t)kPatchSide * kPatchSide);
+	const Int per = kPatchSide / kPatchCells;
+	for (Int y = 0; y < kPatchSide; ++y)
+		for (Int x = 0; x < kPatchSide; ++x) {
+			const Int i = x / per, j = y / per, i1 = (i + 1) % kPatchCells, j1 = (j + 1) % kPatchCells;
+			Real u = (Real)(x % per) / per, v = (Real)(y % per) / per;
+			u = u * u * (3.0f - 2.0f * u); v = v * v * (3.0f - 2.0f * v);
+			const Real a = lattice[(size_t)j * kPatchCells + i], b = lattice[(size_t)j * kPatchCells + i1];
+			const Real c = lattice[(size_t)j1 * kPatchCells + i], d = lattice[(size_t)j1 * kPatchCells + i1];
+			s_patches[(size_t)y * kPatchSide + x] = (a + (b - a) * u) * (1.0f - v) + (c + (d - c) * u) * v;
+		}
+}
+
+inline Real patchAt(double u, double v)		///< in patches, any
+{
+	const double pu = u * (kPatchSide / kPatchCells), pv = v * (kPatchSide / kPatchCells);
+	const double fu = floor(pu), fv = floor(pv);
+	const Int i = (Int)((long long)fu & (kPatchSide - 1)), j = (Int)((long long)fv & (kPatchSide - 1));
+	const Int i1 = (i + 1) & (kPatchSide - 1), j1 = (j + 1) & (kPatchSide - 1);
+	const Real a = (Real)(pu - fu), b = (Real)(pv - fv);
+	const Real *p = s_patches.data();
+	return (p[j * kPatchSide + i] * (1.0f - a) + p[j * kPatchSide + i1] * a) * (1.0f - b) + (p[j1 * kPatchSide + i] * (1.0f - a) + p[j1 * kPatchSide + i1] * a) * b;
+}
+
+/** The satellite's share of the water at an absolute place. */
+inline Real waterShare(double ax, double ay)
+{
+	if (s_waterMix <= 0.0f) return 0.0f;
+	const double u = (ax * 0.82 + ay * 0.57) / kPatchLong, v = (ay * 0.82 - ax * 0.57) / kPatchWide;
+	const Real n = 0.65f * patchAt(u, v) + 0.45f * patchAt(u * 0.31 + 7.7, v * 0.27 + 3.1);
+	const Real w = s_waterMix * (1.0f + n * (kWaterPatch * 1.6f / kWaterMix));
+	return w < 0.0f ? 0.0f : w > 0.6f ? 0.6f : w;
+}
+
+const Int kWaterLevels = 3;									// levels 0..2 have it; the last one's runs out toward its edge
+const Real kWaterFrom = 4000.0f, kWaterTo = 24000.0f;	// m of height: from the first on it gives way to the satellite's own
+
 /** A satellite picture's mip chain (2 x 2 box filter down to 1 x 1) and its colour at each grid vertex. The worker's. */
 SatBuilt *buildSat(const SatJob &job)
 {
@@ -361,6 +452,29 @@ SatBuilt *buildSat(const SatJob &job)
 		const unsigned char *p = &job.rgb[k * 3];
 		m0[k] = 0xFF000000u | ((UnsignedInt)p[0] << 16) | ((UnsignedInt)p[1] << 8) | p[2];
 	}
+	b->water = job.water.size() == m0.size();
+	if (b->water) {
+		// the alpha: the water's share there, the satellite's taken off; the last level's less and less from two thirds out
+		const double units = 2.0 * ((job.n - 1) / 2) * job.step * job.cellUnits, pixel = units / s0;
+		const double x0 = (double)job.ccx * job.chunkUnits - units * 0.5, y0 = (double)job.ccy * job.chunkUnits - units * 0.5;
+		const Bool last = job.level == kWaterLevels - 1;
+		for (Int y = 0; y < s0; ++y) {
+			for (Int x = 0; x < s0; ++x) {
+				const size_t k = (size_t)y * s0 + x;
+				Real a = job.water[k];
+				if (a > 0.0f) {
+					a *= 1.0f - waterShare(x0 + (x + 0.5) * pixel, y0 + (y + 0.5) * pixel);
+					if (last) {
+						const Real ex = fabsf((Real)x / s0 * 2.0f - 1.0f), ey = fabsf((Real)y / s0 * 2.0f - 1.0f);
+						Real t = (sqrtf(ex * ex + ey * ey) - 0.62f) / 0.36f;
+						t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+						a *= 1.0f - t * t * (3.0f - 2.0f * t);
+					}
+				}
+				m0[k] = (m0[k] & 0x00FFFFFFu) | ((UnsignedInt)(a + 0.5f) << 24);
+			}
+		}
+	}
 	for (Int s = s0 / 2; s >= 1; s /= 2) {
 		const std::vector<UnsignedInt> &up = b->mips.back();
 		const Int su = s * 2;
@@ -369,9 +483,9 @@ SatBuilt *buildSat(const SatJob &job)
 			for (Int x = 0; x < s; ++x) {
 				const UnsignedInt q[4] = { up[(size_t)(2 * y) * su + 2 * x], up[(size_t)(2 * y) * su + 2 * x + 1],
 					up[(size_t)(2 * y + 1) * su + 2 * x], up[(size_t)(2 * y + 1) * su + 2 * x + 1] };
-				UnsignedInt r = 0, g = 0, bl = 0;
-				for (Int i = 0; i < 4; ++i) { r += (q[i] >> 16) & 255; g += (q[i] >> 8) & 255; bl += q[i] & 255; }
-				down[(size_t)y * s + x] = 0xFF000000u | ((r + 2) / 4 << 16) | ((g + 2) / 4 << 8) | ((bl + 2) / 4);
+				UnsignedInt a = 0, r = 0, g = 0, bl = 0;
+				for (Int i = 0; i < 4; ++i) { a += q[i] >> 24; r += (q[i] >> 16) & 255; g += (q[i] >> 8) & 255; bl += q[i] & 255; }
+				down[(size_t)y * s + x] = ((a + 2) / 4 << 24) | ((r + 2) / 4 << 16) | ((g + 2) / 4 << 8) | ((bl + 2) / 4);
 			}
 		}
 		b->mips.push_back(std::move(down));
@@ -659,6 +773,7 @@ void collectSat()
 				t = nullptr;
 				lv.satCcx = b->ccx; lv.satCcy = b->ccy; lv.satStep = b->step; lv.satN = b->n;
 				lv.satAtVertex.swap(b->atVertex);
+				lv.satWater = b->water;
 				if (b->level == 0 && lv.ready) refreshEdgeColour(lv, lv.coverColours);
 			}
 			REF_PTR_RELEASE(t);
@@ -785,6 +900,8 @@ static void orbitReset();
 void reset()
 {
 	++s_serial;
+	GXFarBuildings::reset();
+	GXFarHouses::reset();
 	orbitReset();
 	{
 		std::lock_guard<std::mutex> lock(s_lock);
@@ -809,7 +926,10 @@ void reset()
 	}
 	s_burns.clear();
 	s_edgeColourReady = FALSE;		// the textures stay for the next world
+	s_edgeBandChunks = kEdgeBandChunks;
 }
+
+void setEdgeBand(Real chunks) { s_edgeBandChunks = chunks > 0.0f ? chunks : kEdgeBandChunks; }
 
 void addBurn(double ax, double ay, Real radius, UnsignedInt seed)
 {
@@ -834,6 +954,8 @@ void setWindow(Real chunkUnits, Int cellsPerChunk, Int winCx, Int winCy)
 	s_cellsPerChunk = cellsPerChunk > 0 ? cellsPerChunk : 64;
 	s_winCx = winCx;
 	s_winCy = winCy;
+	GXFarBuildings::setWindow(chunkUnits, winCx, winCy);
+	GXFarHouses::setWindow(chunkUnits, winCx, winCy);
 }
 
 void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, const unsigned char *cover, const Look &look)
@@ -861,7 +983,7 @@ void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, 
 	s_wake.notify_one();
 }
 
-void submitSatellite(Int level, Int ccx, Int ccy, Int step, Int n, Int size, const unsigned char *rgb)
+void submitSatellite(Int level, Int ccx, Int ccy, Int step, Int n, Int size, const unsigned char *rgb, const unsigned char *water)
 {
 	// a power of two (the mip chain halves down to one pixel), 64..4096
 	if (level < 0 || level >= LEVELS || rgb == nullptr || size < 64 || size > 4096 || (size & (size - 1)) != 0) return;
@@ -869,6 +991,10 @@ void submitSatellite(Int level, Int ccx, Int ccy, Int step, Int n, Int size, con
 	job->serial = s_serial;
 	job->level = level; job->ccx = ccx; job->ccy = ccy; job->step = step; job->n = n; job->size = size;
 	job->rgb.assign(rgb, rgb + (size_t)size * size * 3);
+	job->chunkUnits = s_chunkUnits;
+	job->cellUnits = cellUnits();
+	needPatches();
+	if (water != nullptr && level < kWaterLevels) job->water.assign(water, water + (size_t)size * size);
 	{
 		std::lock_guard<std::mutex> lock(s_lock);
 		for (std::deque<SatJob *>::iterator it = s_satJobs.begin(); it != s_satJobs.end();) {
@@ -893,10 +1019,50 @@ Bool has(Int level)
 	return level >= 0 && level < LEVELS && (s_levels[level].ready || s_asked[level]);
 }
 
+// ---- THE WATER
+// the game's water as it looks from some way off, for the far levels and for what the satellite's share takes the place of
+static Real s_waterRgb[3] = { 63.0f, 147.0f, 167.0f };
+
+Bool waterMixed()
+{
+	return s_active && !s_satOff && s_waterMix > 0.0f && !s_patches.empty() && satFits(s_levels[0]) && s_levels[0].n > 2 &&
+		s_levels[0].colours.size() == (size_t)s_levels[0].n * s_levels[0].n;
+}
+
+UnsignedInt waterVertex(Real x, Real y, UnsignedInt diffuse)
+{
+	const Level &lv = s_levels[0];
+	const Real w = waterShare((double)s_winCx * s_chunkUnits + x, (double)s_winCy * s_chunkUnits + y);
+	// the lit satellite there: level 0's vertices, 40 m apart
+	const Real spacing = lv.step * cellUnits();
+	const Int h = (lv.n - 1) / 2;
+	Real fx = (x - (lv.ccx - s_winCx) * s_chunkUnits) / spacing + h, fy = (y - (lv.ccy - s_winCy) * s_chunkUnits) / spacing + h;
+	const Real most = (Real)(lv.n - 1) - 0.001f;
+	fx = fx < 0.0f ? 0.0f : fx > most ? most : fx;
+	fy = fy < 0.0f ? 0.0f : fy > most ? most : fy;
+	const Int i = (Int)fx, j = (Int)fy;
+	const Real a = fx - i, b = fy - j;
+	const UnsignedInt *p = &lv.colours[(size_t)j * lv.n + i], *q = p + lv.n;
+	UnsignedInt out = diffuse & 0xFF000000u;
+	for (Int c = 0; c < 3; ++c) {
+		const Int sh = 16 - 8 * c;
+		const Real sat = ((p[0] >> sh & 255) * (1.0f - a) + (p[1] >> sh & 255) * a) * (1.0f - b) + ((q[0] >> sh & 255) * (1.0f - a) + (q[1] >> sh & 255) * a) * b;
+		// (what is drawn is this colour and, over it, the sun's glints and the sky: the share is taken of the whole)
+		Real v = (Real)(diffuse >> sh & 255) + w * (sat - s_waterRgb[c]) / 0.9f;
+		v = v < 0.0f ? 0.0f : v > 255.0f ? 255.0f : v;
+		out |= (UnsignedInt)(v + 0.5f) << sh;
+	}
+	return out;
+}
+
 /** The clouds' shadows on the far land (THE CLOUDS, below): their texture and its plane map over the window's world
 units (u = x * su + ou, v = y * su + ov), or nullptr when none are due (no clouds, or no far view: the streamed ground
 has none, so the horizon past it has none either). */
 static TextureClass *cloudShadowFor(Real &su, Real &ou, Real &ov);
+static Real smooth01(Real lo, Real hi, Real v);
+static Real s_deckGround = 0.0f;
+static Bool s_deckGroundSet = FALSE;
+static Real s_cloudUpm = 4.0f;		// world units a metre (setClouds)
 static void setPlaneMap(Int stage, const D3DXMATRIX &invView, Real su, Real ou, Real sv, Real ov);
 
 /** overlay > 0 (27/11/2026, the far view's fade): over what the scene drew, this much of it - no depth test (the levels
@@ -998,6 +1164,15 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 		float det = 0.0f;
 		D3DXMatrixInverse(&shInvView, &det, (const D3DXMATRIX *)&view);
 	}
+	// the water's colour from here, and how much of it there is at this height
+	Real coat = 0.0f;
+	{
+		const Real upm = s_cloudUpm > 0.0f ? s_cloudUpm : 4.0f;
+		const Real up = s_deckGroundSet ? eye.Z - s_deckGround : eye.Z;
+		const Real metres = up / upm;
+		coat = 1.0f - smooth01(kWaterFrom, kWaterTo, metres);
+		if (coat > 0.0f && !gxWaterFarColour(up, s_waterRgb)) coat = 0.0f;
+	}
 	// the far level first, then the near one over it
 	for (Int l = LEVELS - 1; l >= 0; --l) {
 		Level &lv = s_levels[l];
@@ -1024,7 +1199,8 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 		DX8Wrapper::Set_Texture(0, sat ? src->sat : nullptr);
 		DX8Wrapper::Set_Texture(1, shadows ? shadowTex : nullptr);
 		DX8Wrapper::Apply_Render_State_Changes();
-		if (sat) {
+		// the picture on its stage, the clouds' shadows on theirs: for the land, and again for its water
+		const auto mapPicture = [&]() {
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_PASSTHRU | 0);
 			if (src != &lv) {
 				// u on src = a * u on this level + b (each spans its own grid's vertices; positions from the window's origin)
@@ -1043,12 +1219,6 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 			} else {
 				DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
 			}
-			static const Bool s_satDebug = getenv("ZHE_SATDEBUG") != nullptr;		// the picture alone (a test aid)
-			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, s_satDebug ? D3DTOP_SELECTARG1 : D3DTOP_MODULATE2X);
-			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE | D3DTA_ALPHAREPLICATE);
-			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
 			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
@@ -1070,6 +1240,17 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 				DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
 				DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 			}
+		};
+		if (sat) {
+			mapPicture();
+			static const Bool s_satDebug = getenv("ZHE_SATDEBUG") != nullptr;		// the picture alone (a test aid)
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, s_satDebug ? D3DTOP_SELECTARG1 : D3DTOP_MODULATE2X);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE | D3DTA_ALPHAREPLICATE);
+			// solid (the picture's alpha is its water)
+			DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, 0xFFFFFFFFu);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+			DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
 		} else {
 			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 			DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
@@ -1108,6 +1289,28 @@ static void drawLevels(CameraClass &camera, const Vector3 &eye, const RenderView
 			if (s_farDbg == 2) DX8Wrapper::Set_DX8_Render_State(D3DRS_ZFUNC, D3DCMP_ALWAYS);
 		}
 		DX8Wrapper::Set_Vertex_Buffer(lv.vb);
+		for (size_t p = 0; p < lv.ib.size(); ++p) {
+			if (lv.ib[p] == nullptr || lv.ibCount[p] < 3) continue;
+			DX8Wrapper::Set_Index_Buffer(lv.ib[p], 0);
+			DX8Wrapper::Draw_Triangles(0, (unsigned short)(lv.ibCount[p] / 3), 0, (unsigned short)(lv.n * lv.n));
+		}
+		// its water: the same land once more in the water's one colour, as much of it as the picture's alpha says (THE WATER)
+		if (!sat || !src->satWater || coat <= 0.004f) continue;
+		ShaderClass wet = textured;
+		wet.Set_Src_Blend_Func(ShaderClass::SRCBLEND_SRC_ALPHA);
+		wet.Set_Dst_Blend_Func(ShaderClass::DSTBLEND_ONE_MINUS_SRC_ALPHA);
+		DX8Wrapper::Set_Shader(wet);
+		DX8Wrapper::Apply_Render_State_Changes();
+		mapPicture();
+		UnsignedInt factor = (UnsignedInt)(coat * (fading ? clamp01(overlay) : 1.0f) * 255.0f + 0.5f) << 24;
+		for (Int c = 0; c < 3; ++c) factor |= (UnsignedInt)(clamp01(s_waterRgb[c] / 255.0f) * 255.0f + 0.5f) << (16 - 8 * c);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, factor);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TFACTOR);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+		DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG2, D3DTA_TFACTOR);
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, fading ? D3DZB_FALSE : D3DZB_TRUE);
 		for (size_t p = 0; p < lv.ib.size(); ++p) {
 			if (lv.ib[p] == nullptr || lv.ibCount[p] < 3) continue;
 			DX8Wrapper::Set_Index_Buffer(lv.ib[p], 0);
@@ -1154,6 +1357,37 @@ void drawAfterScene(CameraClass &camera)
 	Renderer::Set_Viewport(savedVp);
 }
 
+void drawLandDepth(CameraClass &camera, Real drop)
+{
+	if (!s_active) return;
+	camera.Apply();		// (its own viewport, its transforms)
+	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
+	DX8Wrapper::Set_Material(vmat);
+	REF_PTR_RELEASE(vmat);
+	ShaderClass shader = ShaderClass::_PresetOpaqueSolidShader;
+	shader.Set_Color_Mask(ShaderClass::COLOR_WRITE_DISABLE);
+	shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
+	shader.Set_Fog_Func(ShaderClass::FOG_DISABLE);
+	DX8Wrapper::Set_Shader(shader);
+	DX8Wrapper::Set_Texture(0, nullptr);
+	DX8Wrapper::Set_Texture(1, nullptr);
+	for (Int l = 1; l >= 0; --l) {		// (20 km each way: no real building is farther)
+		Level &lv = s_levels[l];
+		if (!lv.ready || lv.vb == nullptr) continue;
+		Matrix3D tm(1);
+		tm.Set_Translation(Vector3((lv.ccx - s_winCx) * s_chunkUnits, (lv.ccy - s_winCy) * s_chunkUnits, -drop));
+		DX8Wrapper::Set_Transform(D3DTS_WORLD, tm);
+		DX8Wrapper::Set_Vertex_Buffer(lv.vb);
+		DX8Wrapper::Apply_Render_State_Changes();
+		DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
+		for (size_t p = 0; p < lv.ib.size(); ++p) {		// (laid by this frame's drawLevels)
+			if (lv.ib[p] == nullptr || lv.ibCount[p] < 3) continue;
+			DX8Wrapper::Set_Index_Buffer(lv.ib[p], 0);
+			DX8Wrapper::Draw_Triangles(0, (unsigned short)(lv.ibCount[p] / 3), 0, (unsigned short)(lv.n * lv.n));
+		}
+	}
+}
+
 static CameraClass *s_armedFarCamera = nullptr;
 static CameraClass *s_cloudsDrawnFor = nullptr;		// the clouds went in with the far land, before the smoke
 static Bool eyeBelowDeck(CameraClass &camera);
@@ -1170,6 +1404,7 @@ void drawArmedFarLand(CameraClass *camera)
 	if (s_armedFarCamera == nullptr || (camera != nullptr && camera != s_armedFarCamera)) return;
 	CameraClass *cam = s_armedFarCamera;
 	s_armedFarCamera = nullptr;
+	GXFarHouses::draw(*cam);		// the window's houses that are no objects: with the scene's depth, so before the land behind
 	drawGroundShadows(*cam);
 	drawAfterScene(*cam);
 	// the cloud deck too, from under it (the owner, 28/11/2026: the clouds over a nuke's smoke): the smoke is nearer then,
@@ -1179,6 +1414,8 @@ void drawArmedFarLand(CameraClass *camera)
 		drawClouds(*cam);
 		s_cloudsDrawnFor = cam;
 	}
+	// the real buildings that are no object now (after the clouds: those fill what no depth was written to, the sky behind a tower)
+	if (s_active) GXFarBuildings::drawNear(*cam);
 }
 
 void drawCloudsAfterScene(CameraClass &camera)
@@ -1198,6 +1435,7 @@ void drawCloudsAfterScene(CameraClass &camera)
 static Real kFarFadeFrom = 6000.0f, kFarViewFull = 10500.0f;
 static Real s_farLast = 0.0f;		// farViewAmount's last answer (the clouds of the passage follow it)
 static Real s_aboveGround = -1.0f;	// farViewAmount's height above the ground (the cloud deck's ground under the eye)
+static Real s_passage = -9.0f;			// where the eye is in the far view's band: 0 its start, 1 where it is whole (the passage's clouds)
 
 Real farViewLast()
 {
@@ -1340,13 +1578,10 @@ static Int s_deckIndices = 0;
 static Real s_deckBuiltRadius = 0.0f, s_deckBuiltEarth = 0.0f, s_deckBuiltTile = 0.0f;
 static Real s_deckEarthR = 2.55e7f, s_deckRadius = 200000.0f;
 static Real s_windU = 34.0f, s_windV = 13.0f;	// world units a second (9 m/s from the west-south-west)
-static Real s_deckGround = 0.0f;
-static Bool s_deckGroundSet = FALSE;
 static Real s_veil = 0.0f, s_veilH = 0.0f;			// drawClouds -> drawCloudPassage: how much of the eye is in a cloud
 static Real s_audioVeil = 0.0f;									// the same, kept for the sound (audioAltitude; drawCloudPassage)
 static Real s_audioUpm = 4.0f;									// world units a metre, clear skies too (setClouds; audioAltitude)
 static UnsignedInt s_veilRgb = 0x00E6EBF0u;
-static Real s_cloudUpm = 4.0f;		// world units a metre (setClouds)
 static Real s_cloudVis = 1.0f;		// the deck and its shadows: less of them from orbit (drawFarView, THE GLOBE)
 static const Bool s_cloudsOff = getenv("ZHE_CLOUDS") != nullptr && getenv("ZHE_CLOUDS")[0] == '0';
 
@@ -1493,7 +1728,8 @@ static CloudSet *makeCloudSet(const CloudParams &p)
 				for (Int j = 0; j < f; ++j) for (Int i = 0; i < f; ++i) t += T[(size_t)(y * f + j) * S + x * f + i];
 				t /= (Real)(f * f);
 				const Real shade = 1.0f - 0.45f * smooth01(0.0f, 0.22f, t);		// a thin cloud shades too
-				img[(size_t)y * s + x] = 0xFF000000u | packRgb(shade, shade, shade * 1.02f);
+				// (the alpha the same: drawGroundShadows blends by it)
+			img[(size_t)y * s + x] = ((UnsignedInt)(shade * 255.0f + 0.5f) << 24) | packRgb(shade, shade, shade * 1.02f);
 			}
 		set->shadow = cloudMips(img, s);
 	}
@@ -1784,13 +2020,17 @@ void drawGroundShadows(CameraClass &camera)
 	VertexMaterialClass *vmat = VertexMaterialClass::Get_Preset(VertexMaterialClass::PRELIT_DIFFUSE);
 	DX8Wrapper::Set_Material(vmat);
 	REF_PTR_RELEASE(vmat);
-	// what is under it times the texel: dst * src (the src: the shade, toward white by how little of it is wanted)
+	// what is under it times the shade, and the haze it takes from it given back (12/12/2026: the land past the window is shaded
+	// first and hazed after - the window's shadow was the darker, a straight edge all along the arena): black in the scene's fog
+	// is the haze alone, so haze * (1 - shade) + ground * shade, the shade in the alpha
 	ShaderClass shader = ShaderClass::_PresetMultiplicativeShader;
+	shader.Set_Src_Blend_Func(ShaderClass::SRCBLEND_ONE_MINUS_SRC_ALPHA);
+	shader.Set_Dst_Blend_Func(ShaderClass::DSTBLEND_SRC_ALPHA);
 	shader.Set_Texturing(ShaderClass::TEXTURING_ENABLE);
 	shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);
 	shader.Set_Depth_Compare(ShaderClass::PASS_LEQUAL);
 	shader.Set_Depth_Mask(ShaderClass::DEPTH_WRITE_DISABLE);
-	shader.Set_Fog_Func(ShaderClass::FOG_DISABLE);
+	shader.Set_Fog_Func(DX8Wrapper::Get_Fog_Enable() ? ShaderClass::FOG_ENABLE : ShaderClass::FOG_DISABLE);
 	DX8Wrapper::Set_Transform(D3DTS_WORLD, Matrix3D(true));
 	DX8Wrapper::Set_Vertex_Buffer(s_gsVb);
 	DX8Wrapper::Set_Index_Buffer(s_gsIb, 0);
@@ -1799,9 +2039,8 @@ void drawGroundShadows(CameraClass &camera)
 	DX8Wrapper::Set_Texture(1, nullptr);
 	DX8Wrapper::Apply_Render_State_Changes();
 	DX8Wrapper::Set_DX8_Render_State(D3DRS_ZENABLE, D3DZB_TRUE);
-	// the factor: alpha = how much, colour = what is left white (1 - how much): shade * a + (1 - a)
-	const UnsignedInt a8 = (UnsignedInt)(clamp01(amount) * 255.0f + 0.5f), rest = 255u - a8;
-	DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, (a8 << 24) | (rest << 16) | (rest << 8) | rest);
+	// the factor: alpha = how much, colour black. The alpha: shade * a + 1 * (1 - a) (the vertices' is 1)
+	DX8Wrapper::Set_DX8_Render_State(D3DRS_TEXTUREFACTOR, (UnsignedInt)(clamp01(amount) * 255.0f + 0.5f) << 24);
 	D3DXMATRIX m;
 	memset(&m, 0, sizeof(m));
 	m._11 = su; m._22 = su; m._31 = ou; m._32 = ov; m._33 = 1.0f; m._44 = 1.0f;		// a 2-element coordinate's translation row
@@ -1813,18 +2052,13 @@ void drawGroundShadows(CameraClass &camera)
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG2, D3DTA_TFACTOR | D3DTA_ALPHAREPLICATE);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_ADD);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLORARG1, D3DTA_CURRENT);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLORARG2, D3DTA_TFACTOR);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAARG1, D3DTA_CURRENT);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
-	DX8Wrapper::Set_DX8_Texture_Stage_State(2, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_COLORARG1, D3DTA_TFACTOR);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAOP, D3DTOP_BLENDFACTORALPHA);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+	DX8Wrapper::Set_DX8_Texture_Stage_State(1, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
 	DX8Wrapper::Draw_Triangles(0, (unsigned short)((G - 1) * (G - 1) * 2), 0, (unsigned short)(G * G));
 	// nothing of it stays for the next pass
 	DX8Wrapper::Set_DX8_Texture_Stage_State(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
@@ -2062,53 +2296,77 @@ static void drawCloudsAt(CameraClass &camera, const CloudParams &p, const Vector
 	}
 }
 
+/** The cloud picture over the screen, its tiles `size` pixels, growing and shrinking about the screen's middle. shift: where the
+sheet lies (parts of a tile). */
+static void drawCloudSheet(Real size, Real alpha, Real shiftX, Real shiftY)
+{
+	const UnsignedInt a = (UnsignedInt)(clamp01(alpha) * 255.0f);
+	if (a == 0 || size < 64.0f) return;
+	const Int W = (Int)TheDisplay->getWidth(), H = (Int)TheDisplay->getHeight();
+	const Real ox = W * 0.5f - (shiftX - floorf(shiftX)) * size, oy = H * 0.5f - (shiftY - floorf(shiftY)) * size;
+	// tile edges on whole pixels, each tile ending where the next begins (an overlap doubled the alpha: a line)
+	const Int i0 = (Int)floorf(-ox / size), i1 = (Int)ceilf((W - ox) / size), j0 = (Int)floorf(-oy / size), j1 = (Int)ceilf((H - oy) / size);
+	for (Int j = j0; j < j1; ++j)
+		for (Int i = i0; i < i1; ++i)
+			TheDisplay->drawImage(s_cloudImage, (Int)floorf(ox + i * size), (Int)floorf(oy + j * size), (Int)floorf(ox + (i + 1) * size),
+				(Int)floorf(oy + (j + 1) * size), (a << 24) | (s_veilRgb & 0x00FFFFFFu));
+}
+
 void drawCloudPassage()
 {
-	// two reasons for it, the more of them: the swap of the window for the far land (27/11/2026, the owner: it hides it -
-	// thickest halfway through the fade, none at its ends; sin^0.6 closes in early and opens late), and the eye in a cloud
-	// of the deck (drawClouds measured it this frame; taken, so a frame without the deck shows none)
+	// two reasons for it: the swap of the window for the far land (27/11/2026, the owner: it hides it - thickest halfway through
+	// the fade, none past its ends), and the eye in a cloud of the deck (drawClouds measured it this frame; taken, so a frame
+	// without the deck shows none)
 	const Real veil = s_veil;
 	s_veil = 0.0f;
 	s_audioVeil = s_cloudsOff ? 0.0f : veil;		// (the sound of height: audioAltitude)
-	const Real fade = s_active ? s_farLast : 0.0f;
-	const Real passage = fade > 0.001f && fade < 0.999f ? powf(sinf(fade * 3.14159265f), 0.6f) : 0.0f;
-	const Bool byPassage = passage >= veil;
-	const Real cover = byPassage ? passage : veil;
-	const Real t = byPassage ? fade : clamp01(s_veilH);
-	if (s_cloudsOff || cover <= 0.004f || TheDisplay == nullptr || TheTacticalView == nullptr) return;
+	// where the eye is in the band (ln of its height: the zoom's pace)
+	const Real u = s_passage, band = logf(kFarViewFull / kFarFadeFrom);
+	const Bool passing = s_active && s_farLast > 0.0f && u > -0.2f && u < 1.4f;
+	if (s_cloudsOff || (!passing && veil <= 0.004f) || TheDisplay == nullptr || TheTacticalView == nullptr) return;
 	if (!makeClouds()) return;
 	const Int W = (Int)TheDisplay->getWidth(), H = (Int)TheDisplay->getHeight();
-	// the white of the cloud's inside, under the layers
-	TheDisplay->drawFillRect(0, 0, W, H, ((UnsignedInt)(cover * (byPassage ? 0.55f : 0.7f) * 255.0f) << 24) | (s_veilRgb & 0x00FFFFFFu));
 	const Coord3D cam = TheTacticalView->getPosition();
-	for (Int layer = 0; layer < 2; ++layer) {
-		// a layer's tile grows as the camera rises (t): the clouds come at the eye and pass it
-		const Real size = (Real)H * (layer == 0 ? 0.9f : 1.6f) * (0.55f + 1.6f * t);
-		const Real par = layer == 0 ? 0.06f : 0.11f;
-		Real ox = fmodf(cam.x * par + (layer == 0 ? 0.0f : size * 0.37f), size);
-		Real oy = fmodf(-cam.y * par + (layer == 0 ? 0.0f : size * 0.61f), size);
-		if (ox < 0.0f) ox += size;
-		if (oy < 0.0f) oy += size;
-		// growing about the screen's middle
-		const Real cx = W * 0.5f, cy = H * 0.5f;
-		const Real startX = cx - ceilf((cx + ox) / size) * size - ox, startY = cy - ceilf((cy + oy) / size) * size - oy;
-		const UnsignedInt alpha = (UnsignedInt)(clamp01(cover * (layer == 0 ? 0.95f : 0.8f)) * 255.0f);
-		// tile edges on whole pixels, each tile ending where the next begins (an overlap doubled the alpha: a line)
-		for (Real y = startY; y < H; y += size)
-			for (Real x = startX; x < W; x += size)
-				TheDisplay->drawImage(s_cloudImage, (Int)floorf(x), (Int)floorf(y), (Int)floorf(x + size), (Int)floorf(y + size),
-					(alpha << 24) | (s_veilRgb & 0x00FFFFFFu));
+	static const std::chrono::steady_clock::time_point s_begin = std::chrono::steady_clock::now();
+	const Real drift = (Real)fmod(std::chrono::duration<double>(std::chrono::steady_clock::now() - s_begin).count() * 0.004, 1.0);
+	if (passing) {
+		// (12/12/2026) three sheets of cloud lie across the way, one over the other, and the eye goes by each: on the way up a sheet
+		// opens round the eye, huge and thin, and falls away under it, smaller the higher - as the land does; on the way down it
+		// comes up and goes by. (It was one that GREW on the way up, against the land.)
+		const Real white = 0.42f * smooth01(0.0f, 0.4f, u) * (1.0f - smooth01(0.6f, 1.1f, u));
+		TheDisplay->drawFillRect(0, 0, W, H, ((UnsignedInt)(white * 255.0f) << 24) | (s_veilRgb & 0x00FFFFFFu));
+		for (Int k = 0; k < 3; ++k) {
+			const Real q = u - (-0.08f + 0.27f * k);			// past the sheet, in bands
+			if (q <= 0.0f) continue;
+			const Real alpha = 0.9f * smooth01(0.0f, 0.26f, q) * (1.0f - smooth01(0.42f, 0.86f, q));
+			const Real size = (Real)H * 0.36f / (expf(q * band) - 1.0f + 0.11f);
+			drawCloudSheet(size, alpha, 0.37f * k + cam.x * 0.00006f + drift, 0.61f * k - cam.y * 0.00006f);
+		}
+	}
+	if (veil > 0.004f) {
+		// the white of a cloud's inside, and its wisps (smaller the higher in it: the eye is on its way out of the top)
+		const Real t = clamp01(s_veilH);
+		TheDisplay->drawFillRect(0, 0, W, H, ((UnsignedInt)(veil * 0.7f * 255.0f) << 24) | (s_veilRgb & 0x00FFFFFFu));
+		for (Int k = 0; k < 2; ++k)
+			drawCloudSheet((Real)H * (k == 0 ? 0.9f : 1.6f) * (2.15f - 1.6f * t), veil * (k == 0 ? 0.95f : 0.8f),
+				0.37f * k + cam.x * 0.00006f + drift, 0.61f * k - cam.y * 0.00006f);
 	}
 }
 
 // ================================================================================================ THE GLOBE
 // (28/11/2026, the owner: "zoom out and see the whole world"; GXHorizon.h)
-static const Real kOrbitStart = 1500.0f;				// world units: the orbit's first notch past the ceiling
-static const Real kOrbitStep = 1.4f;						// a notch of the wheel: this many times higher
 static const Real kOrbitMaxM = 20000000.0f;			// 20,000 km
+// THE ZOOM (12/12/2026, GXHorizon.h)
+static const Real kNotchHigh = 0.336f;					// ln 1.4: a notch of the wheel from kNotchTo up
+static const Real kNotchFrom = 3000.0f, kNotchTo = 60000.0f;		// the camera's height units: the notch grows between them
+static const Real kZoomSpring = 10.0f;					// a second: 90 % of the way in ~0.4 s
+static Real s_over = 0.0f, s_overWant = 0.0f;		// the eye over the camera's ceiling, in the camera's height units: now, wanted
+static Real s_zoomVel = 0.0f;										// the pace, of ln(height) a second
+static Real s_camHeight = -1.0f;								// the camera's height zoomStep gave this frame
+static Bool s_zoomStepped = FALSE;
 static const Int kGlobeLon = 128, kGlobeLat = 64;	// the sphere's quads round and pole to pole
 static const Int kStars = 4000;
-static Real s_orbit = 0.0f, s_orbitWant = 0.0f;
+static Real s_orbit = 0.0f;											// the same in world units: the eye over the game's camera (orbitUpdate)
 static Real s_lastEyeH = 0.0f;									// the far view's eye over the ground (world units; eyeHeightMetres)
 static double s_geoLat = 0.0, s_geoLon = 0.0;
 static Bool s_geoSet = FALSE;
@@ -2123,7 +2381,7 @@ static DX8VertexBufferClass *s_globeVb = nullptr, *s_starVb = nullptr;
 static DX8IndexBufferClass *s_globeIb = nullptr, *s_starIb = nullptr;
 static double s_globeBuiltLat = 1.0e9, s_globeBuiltLon = 1.0e9;
 static Real s_globeBuiltR = 0.0f;
-static CameraClass *s_orbitCam = nullptr;
+static CameraClass *s_orbitCam = nullptr, *s_raisedCam = nullptr;
 
 static inline Vector3 gxCross(const Vector3 &a, const Vector3 &b)
 {
@@ -2317,23 +2575,115 @@ static void makeGlobe(Real R)
 	}
 }
 
-Bool orbitWheel(Real spin, Bool atCeiling)
+static Real eyeShare();
+
+static Bool s_gate = FALSE, s_held = FALSE;
+static Int s_wheelTurns = 0;
+Real gateHeight() { return kFarViewFull * 1.05f; }
+void setGate(Bool shut) { s_gate = shut; if (!shut) s_held = FALSE; }
+Bool gateHeld() { return s_held; }
+Real zoomHeight() { return s_aboveGround; }
+Int wheelTurns() { return s_wheelTurns; }
+void zoomTo(Real total)
 {
-	if (!s_active) return FALSE;
-	const Real maxUnits = kOrbitMaxM * s_cloudUpm;
-	if (spin < 0.0f) {		// out
-		if (s_orbitWant <= 0.0f && !atCeiling) return FALSE;
-		Real w = (s_orbitWant > 0.0f ? s_orbitWant : kOrbitStart / kOrbitStep) * powf(kOrbitStep, -spin);
-		s_orbitWant = w > maxUnits ? maxUnits : w;
+	if (!s_active || TheTacticalView == nullptr) return;
+	const Real ceiling = TheTacticalView->getMaxHeightAboveGround();
+	s_overWant = total > ceiling ? total - ceiling : 0.0f;
+	TheTacticalView->userZoom((total > ceiling ? ceiling : total) - TheTacticalView->getHeightAboveGround());
+}
+
+Bool farToScreen(const Coord3D &at, Int *sx, Int *sy, Bool *in)
+{
+	if (!s_active || s_orbit <= 1.0f || TheDisplay == nullptr) return FALSE;
+	const Bool whole = s_farLast >= 1.0f;
+	const CameraClass *cam = whole ? s_orbitCam : s_raisedCam;
+	if (cam == nullptr) return FALSE;
+	Vector3 p(at.x, at.y, at.z), q;
+	if (whole) {		// the far land bends down from the grid's anchor
+		const Real R = s_deckEarthR > 1.0f ? s_deckEarthR : 6371000.0f * s_cloudUpm;
+		const Real dx = p.X + s_winCx * s_chunkUnits, dy = p.Y + s_winCy * s_chunkUnits;
+		p.Z -= (dx * dx + dy * dy) / (2.0f * R);
+	}
+	*in = cam->Project(q, p) == CameraClass::INSIDE_FRUSTUM;
+	*sx = (Int)((q.X + 1.0f) * 0.5f * TheDisplay->getWidth());
+	*sy = (Int)((1.0f - q.Y) * 0.5f * TheDisplay->getHeight());
+	return TRUE;
+}
+
+Bool zoomWheel(Real spin, Real notch, Real height, Real ceiling, Real *wanted)
+{
+	if (!s_active || ceiling <= 1.0f || height <= 1.0f || wanted == nullptr) return FALSE;
+	const Real low = logf(notch > 1.001f ? notch : 1.001f), high = low > kNotchHigh ? low : kNotchHigh;
+	++s_wheelTurns;
+	// (waiting at the gate, the wheel outwards starts from where the eye is, not from the ground it was wanted at)
+	const Real from = logf(s_held && spin < 0.0f && s_aboveGround > 1.0f ? s_aboveGround : height + s_overWant);
+	// the step of the height halfway: in then out comes back exactly
+	Real to = from;
+	for (Int k = 0; k < 4; ++k)
+		to = from - spin * (low + (high - low) * smooth01(logf(kNotchFrom), logf(kNotchTo), 0.5f * (from + to)));
+	Real v = expf(to);
+	const Real top = kOrbitMaxM * s_cloudUpm / eyeShare();
+	if (v > top) v = top;
+	// without the far land (no server, its first levels on their way) no higher than the camera goes
+	if (v > ceiling && !(s_levels[0].ready && s_levels[1].ready)) v = ceiling;
+	s_overWant = v > ceiling ? v - ceiling : 0.0f;
+	*wanted = v > ceiling ? ceiling : v;
+	return TRUE;
+}
+
+Real scrollScale(Real height, Real viewWidth)
+{
+	// as fast to the eye at every height, up to five times the step: past that the camera only waits at the window's edge for
+	// the next chunks. (The step itself is of the screen's width: the same pace at any resolution.)
+	const Real v = height + s_over, kFrom = 700.0f;
+	if (!s_active || v <= kFrom) return 1.0f;
+	const Real more = (v - kFrom) / 450.0f;
+	// (13/12/2026: over the clouds the window does not hold the camera: the same pace to the eye up to ~10 km of height)
+	const Real most = 4.0f + 86.0f * smooth01(kFarFadeFrom, kFarViewFull * 1.05f, v);
+	return 1.0f + (more < most ? more : most) * (viewWidth < 3840.0f ? viewWidth / 3840.0f : 1.0f);
+}
+
+Bool zoomStep(Real height, Real wanted, Real ceiling, Real dt, Real *to)
+{
+	s_zoomStepped = TRUE;
+	s_camHeight = height;
+	if (wanted < ceiling * 0.99f) s_overWant = 0.0f;		// (a key, a bookmark: the camera is wanted lower)
+	const Real v = height + s_over;
+	Real w = wanted + s_overWant;
+	if (v <= 1.0f || w <= 1.0f) return FALSE;
+	s_held = s_gate && w < gateHeight() && (s_held || v >= gateHeight() * 0.985f);
+	if (s_held) w = gateHeight();
+	const Real x = logf(v / w);
+	if (fabsf(x) < 0.0004f && fabsf(s_zoomVel) < 0.01f) {
+		const Bool there = fabsf(height - wanted) <= wanted * 0.0005f && s_over == s_overWant;
+		s_zoomVel = 0.0f;
+		if (s_held) { *to = height; return TRUE; }
+		s_over = s_overWant;
+		if (there) return FALSE;
+		*to = s_camHeight = wanted;
 		return TRUE;
 	}
-	if (spin > 0.0f) {		// in: the orbit first, the game's camera once it is down
-		if (s_orbitWant <= 0.0f && s_orbit < 1.0f) return FALSE;
-		const Real w = s_orbitWant / powf(kOrbitStep, spin);
-		s_orbitWant = w < kOrbitStart * 0.99f ? 0.0f : w;
-		return TRUE;
+	// a critically damped spring on the logarithm, its exact step: the same way at any frame rate, and the pace carries over
+	// from notch to notch
+	const Real c = s_zoomVel + kZoomSpring * x, e = expf(-kZoomSpring * dt);
+	s_zoomVel = (s_zoomVel - kZoomSpring * c * dt) * e;
+	const Real n = w * expf((x + c * dt) * e);
+	const Real top = ceiling > wanted ? ceiling : wanted;
+	s_over = (s_over > 0.0f || s_overWant > 0.0f) && n > top ? n - top : 0.0f;
+	*to = s_camHeight = n - s_over;
+	return TRUE;
+}
+
+/** World units of the eye's height over the ground to a unit of the camera's height (the camera looks down at a slant). */
+static Real eyeShare()
+{
+	static Real s_share = 0.44f;
+	if (TheTacticalView != nullptr && s_deckGroundSet) {
+		const Real h = s_zoomStepped && s_camHeight > 1.0f ? s_camHeight : TheTacticalView->getCurrentHeightAboveGround();
+		const Real up = TheTacticalView->get3DCameraPosition().z - s_deckGround;
+		if (h > 100.0f && up > 1.0f) s_share = up / h < 0.03f ? 0.03f : up / h > 1.5f ? 1.5f : up / h;
 	}
-	return FALSE;
+	return s_share;
 }
 
 Real orbitHeight() { return s_active ? s_orbit : 0.0f; }
@@ -2364,7 +2714,8 @@ Bool audioAltitude(GXAudioAltitude *out)
 	return TRUE;
 }
 
-/** Eased toward the wanted height in steps of its logarithm (a notch is the same pace at 2 km and at 2,000). */
+/** The orbit in world units, of the height over the camera's ceiling (zoomStep moves it; here only while the view's own zoom
+is held - a script's camera). */
 static void orbitUpdate()
 {
 	static std::chrono::steady_clock::time_point s_last;
@@ -2372,19 +2723,24 @@ static void orbitUpdate()
 	Real dt = s_last.time_since_epoch().count() != 0 ? std::chrono::duration<Real>(now - s_last).count() : 0.0f;
 	s_last = now;
 	dt = dt < 0.0f ? 0.0f : dt > 0.5f ? 0.5f : dt;
-	if (!s_active) { s_orbit = s_orbitWant = 0.0f; return; }
+	if (!s_active || TheTacticalView == nullptr) { s_gate = s_held = FALSE; s_orbit = s_over = s_overWant = s_zoomVel = 0.0f; return; }
 	{
 		// ZHE_ORBITKM=<km>: a test aid - the eye that high once the far land is there (nobody at the wheel)
 		static const char *s_test = getenv("ZHE_ORBITKM");
 		static Bool s_testDone = FALSE;
 		if (s_test != nullptr && !s_testDone && s_levels[0].ready && s_levels[1].ready) {
 			s_testDone = TRUE;
-			s_orbitWant = (Real)atof(s_test) * 1000.0f * s_cloudUpm;
+			s_overWant = (Real)atof(s_test) * 1000.0f * s_cloudUpm / eyeShare();
+			TheTacticalView->userZoom(TheTacticalView->getMaxHeightAboveGround() - TheTacticalView->getHeightAboveGround());
 		}
 	}
-	const Real a = logf(s_orbit + 1000.0f), b = logf(s_orbitWant + 1000.0f);
-	s_orbit = expf(a + (b - a) * (1.0f - expf(-dt * 5.0f))) - 1000.0f;
-	if (fabsf(s_orbit - s_orbitWant) < 1.0f || s_orbit < 0.0f) s_orbit = s_orbit < 0.0f ? 0.0f : s_orbitWant;
+	if (!s_zoomStepped && s_over != s_overWant) {
+		const Real top = TheTacticalView->getMaxHeightAboveGround();
+		Real h = top;
+		if (top > 1.0f) zoomStep(top, top, top, dt, &h);
+		s_zoomStepped = FALSE;
+	}
+	s_orbit = s_over * eyeShare();
 }
 
 /** The eye raised by the orbit: back along the game camera's look (what is in the middle stays there), turning, from
@@ -2620,7 +2976,8 @@ static void drawAtmosphere(CameraClass &camera, const Vector3 &centre, Real R, R
 
 static void orbitReset()
 {
-	s_orbit = s_orbitWant = 0.0f;
+	s_orbit = s_over = s_overWant = s_zoomVel = 0.0f;
+	s_passage = -9.0f;
 	s_cloudVis = 1.0f;
 }
 
@@ -2630,39 +2987,72 @@ void setFarViewHigh(Bool high)
 	kFarViewFull = high ? 18000.0f : 10500.0f;
 }
 
+/** ZHE_ZOOMLOG=<file>: a test aid - every frame's eye as it is drawn (ms, the game camera over the ground, the orbit over it,
+how much of the far view, the orbit the picture has), for the smoothness of the zoom (HANDOFF, tools/zoomcheck.py). */
+static void zoomTrace(Real fade)
+{
+	static const char *s_file = getenv("ZHE_ZOOMLOG");
+	if (s_file == nullptr || s_file[0] == '\0' || !s_active || TheTacticalView == nullptr || !s_deckGroundSet) return;
+	struct Row { double ms; Real cam, orbit, fade, shown; };
+	static std::vector<Row> s_rows;
+	static Bool s_begun = FALSE;
+	static const std::chrono::steady_clock::time_point s_start = std::chrono::steady_clock::now();
+	const Coord3D eye = TheTacticalView->get3DCameraPosition();
+	Row r;
+	r.ms = std::chrono::duration<double>(std::chrono::steady_clock::now() - s_start).count() * 1000.0;
+	r.cam = eye.z - s_deckGround;
+	r.orbit = s_orbit;
+	r.fade = fade;
+	r.shown = r.cam + s_orbit;		// (the scene too is drawn from there: raisedCamera)
+	s_rows.push_back(r);
+	if (s_rows.size() < 400) return;
+	FILE *f = fopen(s_file, s_begun ? "a" : "w");
+	s_begun = TRUE;
+	if (f != nullptr) {
+		for (size_t i = 0; i < s_rows.size(); ++i)
+			fprintf(f, "%.3f,%.2f,%.2f,%.4f,%.2f\n", s_rows[i].ms, s_rows[i].cam, s_rows[i].orbit, s_rows[i].fade, s_rows[i].shown);
+		fclose(f);
+	}
+	s_rows.clear();
+}
+
 Real farViewAmount(Real heightAboveGround)
 {
 	// the orbit over the game's camera counts as height (a wheel past the ceiling fades the far view in, then rises)
 	collectGlobe();
-	orbitUpdate();
 	if (s_active) measureGround();
-	heightAboveGround += s_orbit;
+	if (s_zoomStepped && s_camHeight > 0.0f) heightAboveGround = s_camHeight;		// (the view's own is a frame old)
+	orbitUpdate();
+	s_zoomStepped = FALSE;
+	heightAboveGround += s_over;
 	static const Bool s_off = getenv("ZHE_FARVIEW") != nullptr && getenv("ZHE_FARVIEW")[0] == '0';	// never (to compare)
 	static Int s_state = 0;		// 0 none, 1 fading, 2 full: logged when it changes
 	collect();
 	s_aboveGround = heightAboveGround;
-	Real t = 0.0f;
-	if (!s_off && s_active && s_levels[0].ready && s_levels[1].ready) {
-		t = clamp01((heightAboveGround - kFarFadeFrom) / (kFarViewFull - kFarFadeFrom));
-		t = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);		// smootherstep: no change of pace at either end
-	}
-	// and eased in time (~0.35 s): a quick turn of the wheel through the band does not flash it in or out
+	// (12/12/2026) of the height alone, as the eye goes by it (its logarithm: the zoom's pace): the height itself moves smoothly.
+	// It was of the WANTED height, eased in time - the last 0.3 % of it came a second late, and until then the picture stood.
+	s_passage = s_active && heightAboveGround > 1.0f ? logf(heightAboveGround / kFarFadeFrom) / logf(kFarViewFull / kFarFadeFrom) : -9.0f;
+	Real t = clamp01(s_passage);
+	t = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);		// smootherstep: no change of pace at either end
+	// eased in time only as the far land comes (its first levels read while the eye is already up there)
 	{
+		const Bool ready = !s_off && s_active && s_levels[0].ready && s_levels[1].ready;
 		static std::chrono::steady_clock::time_point s_last;
 		static Real s_eased = 0.0f;
 		const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
 		Real dt = s_last.time_since_epoch().count() != 0 ? std::chrono::duration<Real>(now - s_last).count() : 1.0f;
 		s_last = now;
 		dt = dt < 0.0f ? 0.0f : dt > 1.0f ? 1.0f : dt;
-		s_eased += (t - s_eased) * (1.0f - expf(-dt * 6.0f));
-		if (fabsf(t - s_eased) < 0.003f) s_eased = t;
-		t = s_eased;
+		if (!ready || !s_active) s_eased = 0.0f;
+		else s_eased = s_eased + dt / 0.6f > 1.0f ? 1.0f : s_eased + dt / 0.6f;
+		t *= s_eased * s_eased * (3.0f - 2.0f * s_eased);
 	}
 	{
 		static const char *s_force = getenv("ZHE_FARFADE");		// a test aid: this much of it at any height (0..1)
 		if (s_force != nullptr && s_active) t = clamp01((Real)atof(s_force));
 	}
 	s_farLast = t;
+	zoomTrace(t);
 	const Int state = t <= 0.0f ? 0 : t >= 1.0f ? 2 : 1;
 	if (state != s_state) {
 		s_state = state;
@@ -2699,12 +3089,13 @@ Bool particlesLate() { return s_particlesLate; }
 
 void drawParticles(CameraClass &camera)
 {
-	if (TheParticleSystemManager == nullptr) return;
+	if (TheParticleSystemManager == nullptr) { GXFarBuildings::giveBack(camera); return; }
 	TheDX8MeshRenderer.Flush();
 	TheParticleSystemManager->queueParticleRender();	// (the scene's pass queues them; it was not drawn, or left them out)
 	RenderInfoClass rinfo(camera);
 	TheParticleSystemManager->doParticles(rinfo);
 	SortingRendererClass::Flush();
+	GXFarBuildings::giveBack(camera);		// (drawFarViewOver: the smoke was measured by the same depth)
 }
 
 void drawFarViewOver(CameraClass &camera, Real amount)
@@ -2719,17 +3110,43 @@ void drawFarViewOver(CameraClass &camera, Real amount)
 	const RenderViewport vp = { (unsigned int)saved.X, (unsigned int)saved.Y, (unsigned int)saved.Width, (unsigned int)saved.Height, saved.MinZ, saved.MaxZ };
 	drawLevels(camera, camera.Get_Position(), vp, amount);
 	Renderer::Set_Viewport(vp);
+	GXFarBuildings::drawFar(camera, amount, TRUE);		// over the land the scene's own went under; drawParticles gives the camera back
+}
+
+/** The sphere the far land is on: the window's ground, the Earth's radius, its middle. */
+static Real earthUnder(const CameraClass &gameCamera, Real *earthR, Vector3 *centre)
+{
+	*earthR = s_deckEarthR > 1.0f ? s_deckEarthR : 6371000.0f * s_cloudUpm;
+	// (s_aboveGround holds the height over the ceiling too: the game camera's own is it less that)
+	const Real gameAbove = s_aboveGround - s_over;
+	const Real groundZ = s_deckGroundSet ? s_deckGround : gameCamera.Get_Position().Z - (gameAbove > 0.0f ? gameAbove : 0.0f);
+	*centre = Vector3(-(Real)s_winCx * s_chunkUnits, -(Real)s_winCy * s_chunkUnits, groundZ - *earthR);	// the grid's anchor, down R
+	return groundZ;
+}
+
+CameraClass *raisedCamera(CameraClass &camera)
+{
+	if (!s_active || s_orbit <= 1.0f) return &camera;
+	if (s_raisedCam == nullptr) s_raisedCam = NEW_REF(CameraClass, ());
+	if (s_raisedCam == nullptr) return &camera;
+	Real earthR = 0.0f;
+	Vector3 centre;
+	const Real groundZ = earthUnder(camera, &earthR, &centre);
+	orbitCamera(camera, *s_raisedCam, groundZ, earthR, centre);
+	// the scene's depth: the game camera's own range, farther by as much as the eye went back
+	float zn = 0.0f, zf = 0.0f;
+	camera.Get_Clip_Planes(zn, zf);
+	s_raisedCam->Set_Clip_Planes(zn, zf + (s_raisedCam->Get_Position() - camera.Get_Position()).Length());
+	return s_raisedCam;
 }
 
 void drawFarView(CameraClass &gameCamera)
 {
 	GXDrawCost::Scope gxDrawCost(GXDrawCost::HORIZON);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	// THE GLOBE (28/11/2026): over the ceiling the eye is the orbit's, for this draw alone
-	const Real earthR = s_deckEarthR > 1.0f ? s_deckEarthR : 6371000.0f * s_cloudUpm;
-	// (s_aboveGround holds the orbit too: the game camera's own height is it less the orbit)
-	const Real gameAbove = s_aboveGround - s_orbit;
-	const Real groundZ = s_deckGroundSet ? s_deckGround : gameCamera.Get_Position().Z - (gameAbove > 0.0f ? gameAbove : 0.0f);
-	const Vector3 centre(-(Real)s_winCx * s_chunkUnits, -(Real)s_winCy * s_chunkUnits, groundZ - earthR);	// the grid's anchor, down R
+	Real earthR = 0.0f;
+	Vector3 centre;
+	const Real groundZ = earthUnder(gameCamera, &earthR, &centre);
 	if (s_orbitCam == nullptr) s_orbitCam = NEW_REF(CameraClass, ());
 	const Bool orbiting = s_orbit > 1.0f && s_orbitCam != nullptr;
 	if (orbiting) orbitCamera(gameCamera, *s_orbitCam, groundZ, earthR, centre);
@@ -2793,8 +3210,11 @@ void drawFarView(CameraClass &gameCamera)
 			Renderer::Set_Viewport(vp);
 		}
 	}
+	// the real buildings, over the picture of their city: gone by 35 km up, where a tower is a pixel
+	GXFarBuildings::drawFar(camera, landAmount * (1.0f - smooth01(15000.0f * upm, 35000.0f * upm, eyeH)), FALSE);
 	// the smoke and the mushroom over the land, under the cloud deck (not from space: under a pixel there)
 	if (space < 0.999f) drawParticles(camera);
+	GXFarBuildings::giveBack(camera);
 	if (s_cloudVis > 0.004f) drawClouds(camera);
 	if (s_hazeOn) DX8Wrapper::Set_Fog(false, haze, 0.0f, 1.0f);
 	// the air round the rim, seen from space
@@ -2847,7 +3267,7 @@ Bool edgeFadeBegin(CameraClass &camera, Real x0, Real y0, Real x1, Real y1, Real
 {
 	if (!edgeFadeWanted() || x1 <= x0 || y1 <= y0) return FALSE;
 	const Real w = x1 - x0, h = y1 - y0;
-	band = kEdgeBandChunks * s_chunkUnits;
+	band = s_edgeBandChunks * s_chunkUnits;
 	const Real most = (w < h ? w : h) * 0.25f;
 	if (band > most) band = most;
 	if (band <= 1.0f) return FALSE;

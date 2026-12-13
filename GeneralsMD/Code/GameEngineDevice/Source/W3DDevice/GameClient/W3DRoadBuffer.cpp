@@ -483,6 +483,41 @@ RoadType::~RoadType()
 	REF_PTR_RELEASE(m_roadTexture);
 	REF_PTR_RELEASE(m_vertexRoad);
 	REF_PTR_RELEASE(m_indexRoad);
+	dropParts();
+}
+
+// GeneralsX @feature ZeroHourEarth 12/12/2026 More buffers than one pair (see the class)
+void RoadType::setPart(Int part, Int numVertices, Int numIndices)
+{
+	if (part == 0) {
+		m_numRoadVertices = numVertices;
+		m_numRoadIndices = numIndices;
+	} else {
+		m_more[part-1].numVertices = numVertices;
+		m_more[part-1].numIndices = numIndices;
+	}
+	m_moreUsed = part;
+}
+
+void RoadType::needPart(Int part, Int numVertex, Int numIndex)
+{
+	while ((Int)m_more.size() < part) {
+		Part p;
+		p.vertex = NEW_REF(DX8VertexBufferClass,(DX8_FVF_XYZDUV1,numVertex+4, (s_dynamic?DX8VertexBufferClass::USAGE_DYNAMIC:DX8VertexBufferClass::USAGE_DEFAULT)));
+		p.index = NEW_REF(DX8IndexBufferClass,(numIndex+4, (s_dynamic?DX8IndexBufferClass::USAGE_DYNAMIC:DX8IndexBufferClass::USAGE_DEFAULT)));
+		p.numVertices = p.numIndices = 0;
+		m_more.push_back(p);
+	}
+}
+
+void RoadType::dropParts()
+{
+	for (size_t i = 0; i < m_more.size(); ++i) {
+		REF_PTR_RELEASE(m_more[i].vertex);
+		REF_PTR_RELEASE(m_more[i].index);
+	}
+	m_more.clear();
+	m_moreUsed = 0;
 }
 
 //=============================================================================
@@ -490,11 +525,11 @@ RoadType::~RoadType()
 //=============================================================================
 /** Sets the W3D texture. */
 //=============================================================================
-void RoadType::applyTexture()
+void RoadType::applyTexture(Int part)
 {
  	W3DShaderManager::setTexture(0,m_roadTexture);
-	DX8Wrapper::Set_Index_Buffer(m_indexRoad,0);
-	DX8Wrapper::Set_Vertex_Buffer(m_vertexRoad);
+	DX8Wrapper::Set_Index_Buffer(getPartIB(part),0);
+	DX8Wrapper::Set_Vertex_Buffer(getPartVB(part));
 }
 
 
@@ -539,6 +574,10 @@ void RoadType::sizeBuffers(Int numVertex, Int numIndex)
 	}
 	m_numRoadVertices = 0;
 	m_numRoadIndices = 0;
+	m_moreUsed = 0;
+	if (numVertex == 0) {
+		dropParts();
+	}
 	if (numVertex == m_vertexCapacity && numIndex == m_indexCapacity) {
 		return;
 	}
@@ -1636,6 +1675,10 @@ void W3DRoadBuffer::loadRoadsInVertexAndIndexBuffers()
 		this->m_roadTypes[m_curRoadType].setNumIndices(0);
 		return;
 	}
+	if (!m_streamSegments.empty()) {
+		loadStreamRoadsInParts();
+		return;
+	}
 	m_curVertexCapacity = m_roadTypes[m_curRoadType].getVertexCapacity();
 	m_curIndexCapacity = m_roadTypes[m_curRoadType].getIndexCapacity();
 	DX8IndexBufferClass::WriteLockClass lockIdxBuffer(m_roadTypes[m_curRoadType].getIB(), s_dynamic?D3DLOCK_DISCARD:0);
@@ -1657,6 +1700,57 @@ void W3DRoadBuffer::loadRoadsInVertexAndIndexBuffers()
 	}
 	this->m_roadTypes[m_curRoadType].setNumVertices(m_curNumRoadVertices);
 	this->m_roadTypes[m_curRoadType].setNumIndices(m_curNumRoadIndices);
+}
+
+/** GeneralsX @feature ZeroHourEarth 12/12/2026 The streamed roads of the current type, in as many pairs of buffers as they
+need: a dense city's pavements are 40,000 triangles and more on a 13 x 13 window, one pair addresses 21,800 - the rest of
+the streets was missing. The order is the stock one (segments, curves, ... joins), so is what lies over what. */
+void W3DRoadBuffer::loadStreamRoadsInParts()
+{
+	RoadType &type = m_roadTypes[m_curRoadType];
+	std::vector<Int> order[NUM_JOINS];
+	for (Int i = 0; i < m_numRoads; ++i) {
+		if (m_roads[i].m_uniqueID == m_curUniqueID && m_roads[i].m_visible && m_roads[i].m_type < NUM_JOINS) {
+			order[m_roads[i].m_type].push_back(i);
+		}
+	}
+	Int corner = SEGMENT;
+	size_t next = 0;
+	for (Int part = 0; ; ++part) {
+		if (part > 0) {
+			type.needPart(part, roadVertexCap(), roadIndexCap());
+		}
+		m_curVertexCapacity = part == 0 ? type.getVertexCapacity() : roadVertexCap();
+		m_curIndexCapacity = part == 0 ? type.getIndexCapacity() : roadIndexCap();
+		m_curNumRoadVertices = 0;
+		m_curNumRoadIndices = 0;
+		Bool full = false;
+		{
+			DX8IndexBufferClass::WriteLockClass lockIdxBuffer(type.getPartIB(part), s_dynamic?D3DLOCK_DISCARD:0);
+			DX8VertexBufferClass::WriteLockClass lockVtxBuffer(type.getPartVB(part), s_dynamic?D3DLOCK_DISCARD:0);
+			VertexFormatXYZDUV1 *vb = (VertexFormatXYZDUV1*)lockVtxBuffer.Get_Vertex_Array();
+			UnsignedShort *ib = lockIdxBuffer.Get_Index_Array();
+			while (corner < NUM_JOINS) {
+				if (next >= order[corner].size()) {
+					++corner;
+					next = 0;
+					continue;
+				}
+				RoadSegment *road = &m_roads[order[corner][next]];
+				// (a piece too big for an empty pair: loadRoadSegment leaves it out and counts it)
+				if (m_curNumRoadIndices > 0 && !roadFits(road)) {
+					full = true;
+					break;
+				}
+				loadRoadSegment(ib, vb, road);
+				++next;
+			}
+		}
+		type.setPart(part, m_curNumRoadVertices, m_curNumRoadIndices);
+		if (!full) {
+			break;
+		}
+	}
 }
 
 //=============================================================================
@@ -1751,6 +1845,12 @@ void W3DRoadBuffer::loadLitRoadsInVertexAndIndexBuffers(RefRenderObjListIterator
 //=============================================================================
 /** Loads a road segment into the vertex buffer for drawing. */
 //=============================================================================
+Bool W3DRoadBuffer::roadFits(RoadSegment *pRoad) const
+{
+	const Int vertices = m_curNumRoadVertices + pRoad->GetNumVertex(), indices = m_curNumRoadIndices + pRoad->GetNumIndex();
+	return vertices < roadVertexCap() && vertices <= m_curVertexCapacity && indices < roadIndexCap() && indices <= m_curIndexCapacity;
+}
+
 void W3DRoadBuffer::loadRoadSegment(UnsignedShort *ib, VertexFormatXYZDUV1 *vb, RoadSegment *pRoad)
 {
 	if (pRoad->m_uniqueID != m_curUniqueID) {
@@ -1762,8 +1862,7 @@ void W3DRoadBuffer::loadRoadSegment(UnsignedShort *ib, VertexFormatXYZDUV1 *vb, 
 	Int curVertex = m_curNumRoadVertices;
 	// GeneralsX @feature A segment that does not fit is counted for [GXROADS] (it is not drawn). The buffer
 	// holds at most MaxRoadVertex/Index, fewer when this type's roads need fewer.
-	if (curVertex+pRoad->GetNumVertex() >= roadVertexCap() || curVertex+pRoad->GetNumVertex() > m_curVertexCapacity ||
-		m_curNumRoadIndices+pRoad->GetNumIndex() >= roadIndexCap() || m_curNumRoadIndices+pRoad->GetNumIndex() > m_curIndexCapacity) {
+	if (!roadFits(pRoad)) {
 		m_rebuildDropped++;
 		return;
 	}
@@ -4218,6 +4317,9 @@ void W3DRoadBuffer::sizeRoadTypeBuffers()
 		const Int vertexCap = roadVertexCap(), indexCap = roadIndexCap();	// GeneralsX @feature ZeroHourEarth
 		m_roadTypes[i].sizeBuffers(numVertex[i] < vertexCap ? numVertex[i] : vertexCap,
 			numIndex[i] < indexCap ? numIndex[i] : indexCap);
+		if (numVertex[i] < vertexCap && numIndex[i] < indexCap) {
+			m_roadTypes[i].dropParts();
+		}
 	}
 }
 
@@ -4351,12 +4453,13 @@ void W3DRoadBuffer::drawRoads(CameraClass * camera, TextureClass *cloudTexture, 
 				loadRoadsInVertexAndIndexBuffers();
 				roadTime += std::chrono::steady_clock::now() - loadStart;
 			}
-			if (m_roadTypes[i].getNumIndices() == 0) continue;
+			for (Int part=0; part < m_roadTypes[i].getParts(); part++) {	// GeneralsX @feature ZeroHourEarth: more than one pair of buffers
+			if (m_roadTypes[i].getPartIndices(part) == 0) continue;
 			if (wireframe) {
-				m_roadTypes[i].applyTexture();
+				m_roadTypes[i].applyTexture(part);
 				DX8Wrapper::Set_Texture(0,nullptr);
 			} else {
-				m_roadTypes[i].applyTexture();
+				m_roadTypes[i].applyTexture(part);
 			}
 	#ifdef RTS_DEBUG
 			//DX8Wrapper::Set_Shader(detailShader); // shows clipping.
@@ -4366,14 +4469,15 @@ void W3DRoadBuffer::drawRoads(CameraClass * camera, TextureClass *cloudTexture, 
 				if (!wireframe)
 		 			W3DShaderManager::setShader(st, pass);
 				//Draw all this road type.
-				DX8Wrapper::Draw_Triangles(	0, m_roadTypes[i].getNumIndices()/3, 0,	m_roadTypes[i].getNumVertices());
+				DX8Wrapper::Draw_Triangles(	0, m_roadTypes[i].getPartIndices(part)/3, 0,	m_roadTypes[i].getPartVertices(part));
 #ifdef LOG_STATS
-				polys += m_roadTypes[i].getNumIndices()/3;
+				polys += m_roadTypes[i].getPartIndices(part)/3;
 #endif
 			}
 
 			if (!wireframe)	//shader was applied at least once?
  				W3DShaderManager::resetShader(st);
+			}
 		}
 	}
 #ifdef LOG_STATS

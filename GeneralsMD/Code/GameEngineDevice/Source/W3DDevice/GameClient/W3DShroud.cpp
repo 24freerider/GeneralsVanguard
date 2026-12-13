@@ -39,6 +39,7 @@
 #include "W3DDevice/GameClient/W3DShaderManager.h"
 #include "WW3D2/assetmgr.h"
 #include "W3DDevice/GameClient/W3DShroud.h"
+#include "W3DDevice/GameClient/GXHorizon.h"	// GeneralsX @feature ZeroHourEarth: the fog's edge (gxEdgeLift)
 #include "WW3D2/textureloader.h"
 #include "Common/GlobalData.h"
 #include "Common/OptionPreferences.h"
@@ -81,6 +82,7 @@ W3DShroud::W3DShroud()
 	m_fogPrevTime=0;
 	m_fogClockSet=FALSE;
 	m_fogSnap=FALSE;
+	m_gxEdgeLift=FALSE;
 	m_pSrcTexture=nullptr;
 	m_pDstTexture=nullptr;
 	m_srcTextureData=nullptr;
@@ -325,6 +327,27 @@ W3DShroudLevel W3DShroud::getShroudLevel(Int x, Int y)
 }
 
 //-----------------------------------------------------------------------------
+/** GeneralsX @feature ZeroHourEarth 12/12/2026 (the owner: "as if the map were above the world, the edges nicer"). The fog of
+war darkened World Exploration's window to its last cell, and the far land past it has none: a dark square laid on the world.
+The last 400 m of the window are drawn with less and less of it, none at the edge, so the ground runs on into the far land.
+The drawn texture alone: what a player may see is the partition manager's, and no unit under the fog is drawn for it. */
+W3DShroudLevel W3DShroud::gxEdgeLift(Int x, Int y) const
+{
+	const Real sx = m_numCellsX * m_cellWidth, sy = m_numCellsY * m_cellHeight;
+	Real band = 1600.0f;
+	band = std::min(band, std::min(sx, sy) * 0.2f);
+	if (band <= 0.0f)
+		return 0;
+	const Real px = x * m_cellWidth, py = y * m_cellHeight;	// the cell's outer side: the edge cells wholly clear
+	const Real d = std::min(std::min(px, sx - px - m_cellWidth), std::min(py, sy - py - m_cellHeight));
+	if (d >= band)
+		return 0;
+	Real t = 1.0f - std::max(d, 0.0f) / band;
+	t = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);	// smootherstep, as the ground's own edge band (GXHorizon::edgeFadeBegin)
+	return (W3DShroudLevel)(t * 255.0f + 0.5f);
+}
+
+//-----------------------------------------------------------------------------
 void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureOnly)
 {
 	DEBUG_ASSERTCRASH( m_pSrcTexture != nullptr, ("Writing empty shroud.  Usually means that map failed to load."));
@@ -355,6 +378,10 @@ void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureO
 				level = m_currentFogData[cell] < TheGlobalData->m_shroudAlpha ? (W3DShroudLevel)TheGlobalData->m_shroudAlpha : m_currentFogData[cell];
 			}
 		}
+
+		// GeneralsX @feature ZeroHourEarth: the texel alone; the fade's own levels above stay the logic's
+		if (m_gxEdgeLift && x >= 0 && y >= 0)
+			level = std::max(level, gxEdgeLift(x, y));
 
 #if defined(RTS_DEBUG)
 		if (TheGlobalData && TheGlobalData->m_fogOfWarOn)
@@ -680,6 +707,18 @@ void W3DShroud::render(CameraClass *cam)
 #endif //LOAD_DUMMY_SHROUD
 
 
+	// GeneralsX @feature ZeroHourEarth: the far land came or went: every texel again (the drawn levels snapped, as after init),
+	// and the border the edge cells blend with: clear while it is there
+	if (m_gxEdgeLift != GXHorizon::isActive())
+	{
+		m_gxEdgeLift = GXHorizon::isActive();
+		m_fogSnap = TRUE;
+		if (ThePartitionManager)
+			ThePartitionManager->refreshShroudForLocalPlayer();
+		m_fogSnap = FALSE;
+		m_clearDstTexture = TRUE;
+	}
+
 	WorldHeightMap *hm=TheTerrainRenderObject->getMap();
 	Int visStartX=REAL_TO_INT_FLOOR((Real)(hm->getDrawOrgX()-hm->getBorderSizeInline())*MAP_XY_FACTOR/m_cellWidth);	//start of rendered heightmap rectangle
 	if (visStartX < 0)
@@ -774,7 +813,7 @@ void W3DShroud::render(CameraClass *cam)
 		//color in order to keep map border in the state we want.
 		m_clearDstTexture=FALSE;
 
-		fillBorderShroudData(m_boderShroudLevel, pDestSurface);
+		fillBorderShroudData(m_gxEdgeLift ? (W3DShroudLevel)255 : m_boderShroudLevel, pDestSurface);
 	}
 
 	if (copyNeeded)

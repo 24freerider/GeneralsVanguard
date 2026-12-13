@@ -455,6 +455,7 @@ private:
 	Real				m_maxTurnRate;
 	Real				m_closeEnoughDist;
 	Real				m_gxSpeedScale = 1.0f;	///< GeneralsX @feature ZeroHourEarth 28/11/2026: see setGxSpeedScale (not saved)
+	Real				m_gxRoadScale = 1.0f;		///< GeneralsX @feature ZeroHourEarth 12/12/2026: on the player's road (gxRoadScale; not saved)
 #ifdef CIRCLE_FOR_LANDING
 	Real				m_circleThresh;
 #endif

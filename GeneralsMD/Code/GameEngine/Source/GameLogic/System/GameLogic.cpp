@@ -29,6 +29,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 #include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
+#include "GameLogic/GXLogicCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_LOGICPROF
 
 #ifndef _WIN32
 #include <fenv.h>
@@ -3383,6 +3384,15 @@ void GameLogic::loadMapINI( AsciiString mapName, Bool refusable )
 	// GetMapDataHash reads (GetINIFromMap / GetSoloINIFromMap of the same resolved map path - the same directory as
 	// before, joined with the separator the path uses), so its hash is of the bytes applied here.
 	char fullFledgeFilename[_MAX_PATH];
+
+	// GeneralsX @bugfix ZeroHourEarth 12/12/2026 The string file comes first: a DisplayName in map.ini is looked up while it is
+	// parsed, so a name the map itself brings (the real buildings' of World Exploration) read "MISSING: ..." with it loaded after.
+	snprintf(fullFledgeFilename, ARRAY_SIZE(fullFledgeFilename), "%s\\map.str", filename);
+
+	if (TheFileSystem->doesFileExist(fullFledgeFilename)) {
+		TheGameText->initMapStringFile(fullFledgeFilename);
+	}
+
 	const AsciiString mapIniPath = GetINIFromMap( gxRealMapPath );
 	if (gxSidecarOpens(mapIniPath)) {
 		DEBUG_LOG(("Loading map.ini"));
@@ -3408,13 +3418,6 @@ void GameLogic::loadMapINI( AsciiString mapName, Bool refusable )
 	{
 		fprintf(stderr, "[GLDIAG] loadMapINI past map.ini and solo.ini\n");
 		fflush(stderr);
-	}
-
-	// now look for a string file
-	snprintf(fullFledgeFilename, ARRAY_SIZE(fullFledgeFilename), "%s\\map.str", filename);
-
-	if (TheFileSystem->doesFileExist(fullFledgeFilename)) {
-		TheGameText->initMapStringFile(fullFledgeFilename);
 	}
 
 	// we want to do this before doing the actual map load!
@@ -4566,6 +4569,9 @@ void GameLogic::update()
 #ifdef DO_UNIT_TIMINGS
 	unitTimings();
 #endif
+	// GeneralsX @feature ZeroHourEarth 6/12/2026 ZHE_LOGICPROF: this logic frame's time (GXLogicCost.h); off = one branch
+	const bool gxLogicProf = GXLogicCost::on();
+	const GXLogicCost::Clock::time_point gxLogicT0 = gxLogicProf ? GXLogicCost::Clock::now() : GXLogicCost::Clock::time_point();
 
 	setFPMode();
 
@@ -4617,7 +4623,10 @@ void GameLogic::update()
 	// GeneralsX @feature ZeroHourEarth 13/11/2026 World Exploration: take chunks that arrived, slide the window
 	// when the player left its middle chunk. Before anything else this frame, so the whole tick sees one world.
 	if (TheWorldStream != nullptr)
+	{
+		GXLogicCost::Scope gxCost(GXLogicCost::STREAM);
 		TheWorldStream->logicUpdate();
+	}
 
 	// send the current time to the GameClient
 	UnsignedInt now = getFrame();
@@ -4634,6 +4643,7 @@ void GameLogic::update()
 
 	// update (execute) scripts
 	{
+		GXLogicCost::Scope gxCost(GXLogicCost::SCRIPTS);
 		TheScriptEngine->UPDATE();
 	}
 
@@ -4649,6 +4659,7 @@ void GameLogic::update()
 	// Note - TerrainLogic update needs to happen after ScriptEngine update, but before object updates.  jba.
 	// This way changes in bridges are noted in the script engine before being cleared in TerrainLogic->update
 	{
+		GXLogicCost::Scope gxCost(GXLogicCost::TERRAIN);
 		TheTerrainLogic->UPDATE();
 	}
 
@@ -4901,6 +4912,7 @@ void GameLogic::update()
 #endif
 
 	{
+		GXLogicCost::Scope gxCost(GXLogicCost::MODULES);
 		// GeneralsX: popDue hands out every module due by now in (key, seq) order: the heap's
 		// "peek, stop if the top sleeps past now" is inside it, and it has no null entries to drop.
 		UpdateModulePtr u;
@@ -4935,7 +4947,18 @@ void GameLogic::update()
 				//DEBUG_LOG(("calling update %08lx (%d %d)...",u,u->friend_getNextCallFrame(),u->friend_getNextCallPhase()));
 				m_curUpdateModule = u;
 
-				sleepLen = u->update();
+				if (gxLogicProf)
+				{
+					// GeneralsX @feature ZeroHourEarth ZHE_LOGICPROF: this module's call, by its class and its object's template
+					const Object *gxObj = u->friend_getObject();
+					const void *gxTmpl = gxObj != nullptr ? (const void *)gxObj->getTemplate() : nullptr;
+					const int gxKey = (int)u->getModuleNameKey();
+					const GXLogicCost::Clock::time_point gxT = GXLogicCost::Clock::now();
+					sleepLen = u->update();
+					GXLogicCost::addModuleCost(gxKey, gxTmpl, std::chrono::duration<double, std::milli>(GXLogicCost::Clock::now() - gxT).count());
+				}
+				else
+					sleepLen = u->update();
 				DEBUG_ASSERTCRASH(sleepLen > 0, ("you may not return 0 from update"));
 				if (sleepLen < 1)
 					sleepLen = UPDATE_SLEEP_NONE;
@@ -4965,6 +4988,7 @@ void GameLogic::update()
 
 	// update the Artificial Intelligence system
 	{
+		GXLogicCost::Scope gxCost(GXLogicCost::AI);
 		TheAI->UPDATE();
 	}
 
@@ -4978,6 +5002,7 @@ void GameLogic::update()
 #if defined(GX_TEST_INSTRUMENTS)
 		gxTestEnterQueueBeforePartition();	// GeneralsX: WAYPOINT ENTER touch-unman: after every object update, before collisions
 #endif
+		GXLogicCost::Scope gxCost(GXLogicCost::PARTITION);
 		ThePartitionManager->UPDATE();
 	}
 
@@ -4986,7 +5011,10 @@ void GameLogic::update()
 	//
 
 	// destroy all pending objects
-	processDestroyList();
+	{
+		GXLogicCost::Scope gxCost(GXLogicCost::DESTROY);
+		processDestroyList();
+	}
 
 	// reset the command list, destroying all messages
 	TheCommandList->reset();
@@ -5027,6 +5055,15 @@ void GameLogic::update()
 		// where W3DView stepped it from GameClient::step after this update - on every peer now, -headless and replays included
 		TheScriptedCamera.logicFrame();
 	}
+
+	if (gxLogicProf)
+		GXLogicCost::frameEnd(std::chrono::duration<double, std::milli>(GXLogicCost::Clock::now() - gxLogicT0).count(),
+			[](int key) -> const char * {
+				static AsciiString s_name;	// keyToName gives a copy: kept until the next name, which is after its fprintf
+				s_name = TheNameKeyGenerator != nullptr ? TheNameKeyGenerator->keyToName((NameKeyType)key) : AsciiString("?");
+				return s_name.str();
+			},
+			[](const void *t) -> const char * { return t != nullptr ? static_cast<const ThingTemplate *>(t)->getName().str() : "(none)"; });
 }
 
 // ------------------------------------------------------------------------------------------------

@@ -2561,12 +2561,13 @@ void BaseHeightMapRenderObjClass::updateScorches()
 			for (i=0; i<vertexCountX-1; i++) {
 				Int xNdx = xs[i]+m_map->getBorderSizeInline();
 				Int yNdx = ys[j]+m_map->getBorderSizeInline();
-				Bool flipForBlend = m_map->getFlipState(xNdx, yNdx);
-#if 0
+				// GeneralsX @bugfix ZeroHourEarth 12/12/2026: the diagonal the ground itself is drawn with now (fillVBCells asks
+				// the same). The flip state is worked out at the map's load only: on ground streamed or painted since it was the
+				// other diagonal in a blended cell, and in a crater's bowl the ground came through the mark there - a bright tile.
+				Bool flipForBlend = FALSE;
 				UnsignedByte alpha[4];
 				float UA[4], VA[4];
-				m_map->getAlphaUVData(xNdx, yNdx, UA, VA, alpha, &flipForBlend);
-#endif
+				m_map->getAlphaUVData(xNdx - m_map->getDrawOrgX(), yNdx - m_map->getDrawOrgY(), UA, VA, alpha, &flipForBlend);
 				if (flipForBlend) {
 					*curIb++ = startVertex + j*yOffset + i+1;
  					*curIb++ = startVertex + j*yOffset + i+yOffset;
@@ -3158,6 +3159,22 @@ Bool BaseHeightMapRenderObjClass::streamTerrainRegionChanged(Int x0, Int y0, Int
 	}
 	m_minHeight = m_map->getMinSample() * MAP_HEIGHT_SCALE;
 	m_maxHeight = m_map->getMaxSample() * MAP_HEIGHT_SCALE;
+#ifdef DO_SCORCH
+	// ZeroHourEarth 12/12/2026: the scorch marks lying on the cells that changed are laid on the ground again (a second hit
+	// on the same spot digs deeper but adds no mark of its own - addScorch takes it for a duplicate)
+	if (m_scorchesInBuffer > 0) {
+		const Int b = m_map->getBorderSizeInline();
+		const Real wx0 = (x0 - b) * MAP_XY_FACTOR, wy0 = (y0 - b) * MAP_XY_FACTOR;
+		const Real wx1 = (x1 - b + 1) * MAP_XY_FACTOR, wy1 = (y1 - b + 1) * MAP_XY_FACTOR;
+		for (Int i = 0; i < m_numScorches; i++) {
+			const TScorch &s = m_scorches[i];
+			if (s.location.X + s.radius < wx0 || s.location.X - s.radius > wx1 ||
+				s.location.Y + s.radius < wy0 || s.location.Y - s.radius > wy1) continue;
+			m_scorchesInBuffer = 0;
+			break;
+		}
+	}
+#endif
 	if (m_needFullUpdate) {
 		return TRUE;		// the whole terrain is rebuilt next frame anyway
 	}
@@ -3470,6 +3487,63 @@ Int BaseHeightMapRenderObjClass::streamSetBridges(const W3DStreamBridge *bridges
 	for (Bridge *bridge = TheTerrainLogic->getFirstBridge(); bridge != nullptr; bridge = bridge->getNext()) {
 		++standing;
 	}
+	return standing;
+}
+
+Int BaseHeightMapRenderObjClass::streamSetBridgeModels(const W3DStreamBridge *bridges, Int count)
+{
+	if (m_bridgeBuffer == nullptr) {
+		return 0;
+	}
+	W3DBridgeBuffer &buffer = *m_bridgeBuffer;
+	// those that stand already stay (their models need not be made again as chunks come and go); the places of the gone are
+	// left empty, for the new
+	std::vector<char> stands((size_t)count, 0);
+	std::vector<Int> empty;
+	Int standing = 0;
+	for (Int k = 0; k < buffer.m_numBridges; k++) {
+		W3DBridge &old = buffer.m_bridges[k];
+		if (!old.isModelOnly()) {
+			continue;
+		}
+		Bool stays = false;
+		for (Int i = 0; i < count && !stays && !old.isEmpty(); i++) {
+			const W3DStreamBridge &b = bridges[i];
+			if (!stands[i] && *old.getStart() == Vector3(b.x1, b.y1, b.z1) && *old.getEnd() == Vector3(b.x2, b.y2, b.z2)
+					&& old.getTemplateName().compare(b.name) == 0) {
+				stands[i] = 1;
+				stays = true;
+			}
+		}
+		if (stays) {
+			standing++;
+		} else {
+			old.makeEmpty();
+			empty.push_back(k);
+		}
+	}
+	size_t used = 0;
+	for (Int i = 0; i < count; i++) {
+		if (stands[i]) {
+			continue;
+		}
+		const W3DStreamBridge &b = bridges[i];
+		const Int all = buffer.m_numBridges;
+		const Bool reuse = used < empty.size();
+		const Int slot = reuse ? empty[used] : all;
+		buffer.m_numBridges = slot;		// (addBridge puts it there)
+		buffer.addBridge(Vector3(b.x1, b.y1, b.z1), Vector3(b.x2, b.y2, b.z2), AsciiString(b.name), nullptr, nullptr, b.width);
+		if (buffer.m_numBridges > slot) {
+			standing++;
+			if (reuse) {
+				used++;
+			}
+		}
+		if (reuse) {
+			buffer.m_numBridges = all;
+		}
+	}
+	buffer.m_curNumBridgeIndices = 0;		// the draw buffers are filled again at the next update
 	return standing;
 }
 #endif

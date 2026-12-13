@@ -67,6 +67,7 @@
 #include "GameLogic/Weapon.h"		// NO_MAX_SHOTS_LIMIT, g_gxFireFX
 #include "GameClient/FXList.h"		// g_gxFXScale
 #include "Common/GameEngine.h"
+#include "Common/FramePacer.h"		// Shift + lock on: the slow motion (the logic time scale)
 
 #include <chrono>
 #include <cmath>
@@ -371,6 +372,7 @@ void GXUnitView::setMode(Mode mode, Object *u)
 	if (was != nullptr && m_attackPose && (mode == OFF || u == nullptr || u->getID() != m_unit))
 		was->setStatus(MAKE_OBJECT_STATUS_MASK2(OBJECT_STATUS_IS_ATTACKING, OBJECT_STATUS_IS_AIMING_WEAPON), FALSE);
 	if (mode == OFF || u == nullptr || (was != nullptr && u->getID() != m_unit)) m_attackPose = FALSE;
+	if (mode == OFF || u == nullptr || u->getID() != m_unit) slowMotionRelease();
 	if (mode == OFF || u == nullptr) {
 		if (m_mode != OFF && was != nullptr && was->getAIUpdateInterface() != nullptr) {
 			if (m_moving) was->getAIUpdateInterface()->aiIdle(CMD_FROM_PLAYER);
@@ -448,6 +450,51 @@ Bool GXUnitView::ear(Coord3D *earAt, Coord3D *forward)
 	if (len > 0.01f) { fx /= len; fy /= len; } else { fx = cosf(self->m_yaw); fy = sinf(self->m_yaw); }
 	forward->set(fx, fy, 0.0f);
 	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------ slow motion
+// (6/12/2026, the owner liked the game slowing while a jet locked on - it was the logic not keeping up - and asked for it
+// on purpose: Shift + lock on.) An aircraft's Shift + right button (its lock) slows the game to a third, eased in and out
+// over a quarter second of real time; the mouse, the view and the lock box run in real time, so the aim is easier. The frame
+// pacer's logic time scale, as the sky nuke's slow motion (GXWorldStream::slowMotionStart): single player only (it never
+// applies to a network match). Another's change of the pacer (the nuke's) ends this one's hold without a restore.
+namespace { const Real kSlowFactor = 3.0f; const Real kSlowEase = 0.25f; }
+
+void GXUnitView::slowMotion(Real dt, const Object *u)
+{
+	if (TheFramePacer == nullptr) return;
+	const Bool want = u != nullptr && flies(u) && m_zoom && (held(KEY_LSHIFT) || held(KEY_RSHIFT));
+	if (m_slowOwned && TheFramePacer->getLogicTimeScaleFps() != m_slowSetFps) {
+		m_slowOwned = FALSE;		// the nuke's slow motion (or the player's speed keys) took the pacer: theirs now
+		m_slow = 0.0f;
+		return;
+	}
+	if (!m_slowOwned && want && TheFramePacer->isLogicTimeScaleEnabled() && TheFramePacer->getLogicTimeScaleFps() < (Int)LOGICFRAMES_PER_SECOND)
+		return;						// already slowed by another (the nuke): left alone
+	m_slow += (want ? dt : -dt) / kSlowEase;
+	m_slow = m_slow < 0.0f ? 0.0f : m_slow > 1.0f ? 1.0f : m_slow;
+	if (m_slow <= 0.0f) { slowMotionRelease(); return; }
+	if (!m_slowOwned) {
+		m_slowPrevFps = TheFramePacer->getLogicTimeScaleFps();
+		m_slowPrevEnabled = TheFramePacer->isLogicTimeScaleEnabled();
+		m_slowOwned = TRUE;
+	}
+	const Real full = (Real)(m_slowPrevEnabled && m_slowPrevFps > 0 ? m_slowPrevFps : (Int)LOGICFRAMES_PER_SECOND);
+	Int fps = (Int)(full - (full - full / kSlowFactor) * m_slow + 0.5f);
+	fps = fps < 1 ? 1 : fps;
+	if (fps != TheFramePacer->getLogicTimeScaleFps()) TheFramePacer->setLogicTimeScaleFps(fps);
+	TheFramePacer->enableLogicTimeScale(TRUE);
+	m_slowSetFps = fps;
+}
+
+void GXUnitView::slowMotionRelease()
+{
+	m_slow = 0.0f;
+	if (!m_slowOwned) return;
+	m_slowOwned = FALSE;
+	if (TheFramePacer == nullptr) return;
+	TheFramePacer->setLogicTimeScaleFps(m_slowPrevFps > 0 ? m_slowPrevFps : (Int)LOGICFRAMES_PER_SECOND);
+	TheFramePacer->enableLogicTimeScale(m_slowPrevEnabled);
 }
 
 void GXUnitView::end()
@@ -665,6 +712,7 @@ Bool GXUnitView::eye(Coord3D *eyeAt, Coord3D *dir, Real *fov)
 	s_last = now;
 	dt = dt < 0.0f ? 0.0f : dt > 0.1f ? 0.1f : dt;
 	self->steer(dt);
+	self->slowMotion(dt, u);
 	// where the unit is drawn this frame
 	Matrix3D pose;
 	d->getDrawnBase(pose);
@@ -1115,7 +1163,9 @@ void GXUnitView::update()
 				// (the owner, 28/11/2026)
 				if (target != nullptr) {
 					// (no check of its range: past it fireWeapon gave up - no shot, no flash; 28/11/2026)
+					g_gxBulletShots = TRUE;		// (FXList.h: a gun's shots at a bullet's pace)
 					w->gxFireWeaponNoRange(u, target, &shotID);		// (its answer: whether the clip was reloaded after the shot)
+					g_gxBulletShots = FALSE;
 					u->notifyFiringTrackerShotFired(w, target->getID());
 					onShot(u, target);
 					// locked: the rocket follows it, whatever its own INI says (a MiG's flew to where it was fired at)
@@ -1128,7 +1178,9 @@ void GXUnitView::update()
 					}
 				} else if (dist > 1.0f) {
 					Coord3D shot = aim;
+					g_gxBulletShots = TRUE;
 					w->gxFireWeaponNoRange(u, &shot, &shotID);		// (its answer: whether the clip was reloaded after the shot)
+					g_gxBulletShots = FALSE;
 					u->notifyFiringTrackerShotFired(w, INVALID_ID);
 					onShot(u, nullptr);					if (s_test) fprintf(stderr, "[WORLD] unit view: test fire - fired at %.0f,%.0f,%.0f\n", shot.x, shot.y, shot.z);
 				}
@@ -1644,8 +1696,8 @@ void GXUnitView::drawHud()
 				? L"FIRST PERSON   W / S drive   A / D turn   mouse looks   R: blade LEVEL / RAMP / TRENCH / WALL / UP   left button held: blade works (and builds on)   Q / E: higher / lower   Alt: free cursor   V: back to RTS"
 				: L"THIRD PERSON   W / S drive   A / D turn   mouse looks   R: blade LEVEL / RAMP / TRENCH / WALL / UP   left button held: blade works   Q / E: higher / lower   wheel distance   Alt: free cursor   V: first person")
 			: (m_mode == FIRST
-				? L"FIRST PERSON   WASD move   mouse looks   left button fire   right button zoom   Space / C up / down, Shift + wheel speed, F rockets (aircraft)   Alt: free cursor   V: back to RTS"
-				: L"THIRD PERSON   WASD move   mouse looks   left button fire   right button zoom   wheel distance   Space / C up / down, Shift + wheel speed, F rockets (aircraft)   Alt: free cursor   V: first person");
+				? L"FIRST PERSON   WASD move   mouse looks   left button fire   right button zoom   Space / C up / down, Shift + wheel speed, F rockets, Shift + right button slow motion (aircraft)   Alt: free cursor   V: back to RTS"
+				: L"THIRD PERSON   WASD move   mouse looks   left button fire   right button zoom   wheel distance   Space / C up / down, Shift + wheel speed, F rockets, Shift + right button slow motion (aircraft)   Alt: free cursor   V: first person");
 		if (m_helpDozer != (dozer ? 1 : 0) + (m_mode == FIRST ? 2 : 0) + 4) {		// (set only when it changes)
 			m_helpDozer = (dozer ? 1 : 0) + (m_mode == FIRST ? 2 : 0) + 4;
 			m_help->setText(UnicodeString(help));

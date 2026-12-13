@@ -178,18 +178,31 @@ protected:
 	Int					  m_uniqueID;     ///< ID of the road type in INI.
 	Bool					m_isAutoLoaded;
 	Int						m_stackingOrder; ///< Order in the drawing.  0 drawn first, then 1 and so on.
+	// GeneralsX @feature ZeroHourEarth 12/12/2026 A dense city's streets pass what one pair of buffers can address (16-bit
+	// indices): the rest goes into more pairs, drawn after the first. Streamed roads only; made as they are needed.
+	struct Part { DX8VertexBufferClass *vertex; DX8IndexBufferClass *index; Int numVertices, numIndices; };
+	std::vector<Part> m_more;
+	Int m_moreUsed = 0;
 
 #ifdef LOAD_TEST_ASSETS
 	AsciiString		m_texturePath;
 #endif
 public:
+	Int getParts() {return 1 + m_moreUsed;}
+	Int getPartVertices(Int part) {return part == 0 ? m_numRoadVertices : m_more[part-1].numVertices;}
+	Int getPartIndices(Int part) {return part == 0 ? m_numRoadIndices : m_more[part-1].numIndices;}
+	void setPart(Int part, Int numVertices, Int numIndices);	///< so many of it are used; the parts after it are not
+	DX8VertexBufferClass *getPartVB(Int part) {return part == 0 ? m_vertexRoad : m_more[part-1].vertex;}
+	DX8IndexBufferClass *getPartIB(Int part) {return part == 0 ? m_indexRoad : m_more[part-1].index;}
+	void needPart(Int part, Int numVertex, Int numIndex);			///< the part is there, each of them this big
+	void dropParts();
 	void loadTexture(AsciiString path, Int id);
 	// GeneralsX @feature The buffers are sized per map to this type's own roads (0 = none), not to MaxRoadVertex/Index
 	// for every type in Roads.ini, so a high limit costs memory only on the maps that use it.
 	void sizeBuffers(Int numVertex, Int numIndex);
 	Int getVertexCapacity() {return m_vertexCapacity;}
 	Int getIndexCapacity() {return m_indexCapacity;}
-	void applyTexture();
+	void applyTexture(Int part = 0);
 	Int getStacking() {return m_stackingOrder;}
 	void setStacking(Int order) {m_stackingOrder = order;}
 	Int getUniqueID() {return m_uniqueID;};
@@ -197,7 +210,7 @@ public:
 	DX8VertexBufferClass	*getVB() {return m_vertexRoad;};
 	DX8IndexBufferClass		*getIB() {return m_indexRoad;}
 	Int getNumVertices() {return m_numRoadVertices;}
-	void setNumIndices(Int num) {m_numRoadIndices=num;}
+	void setNumIndices(Int num) {m_numRoadIndices=num; if (num==0) m_moreUsed=0;}
 	void setNumVertices(Int num) {m_numRoadVertices=num;}
 	Int getNumIndices() {return m_numRoadIndices;}
 #ifdef LOAD_TEST_ASSETS
@@ -301,6 +314,8 @@ protected:
 	void addStreamSegments();
 	Int roadVertexCap() const;
 	Int roadIndexCap() const;
+	void loadStreamRoadsInParts();		///< loadRoadsInVertexAndIndexBuffers for them: as many pairs of buffers as they need
+	Bool roadFits(RoadSegment *pRoad) const;	///< the piece still goes into the current pair
 
 	void addMapObjects();
 	void addMapObject(RoadSegment *pRoad, Int slot, Bool updateTheCounts);

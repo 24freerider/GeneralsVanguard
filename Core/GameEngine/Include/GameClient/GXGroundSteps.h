@@ -23,6 +23,10 @@
 
 #pragma once
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>	// TARGET_OS_IPHONE exists only after this (gxGroundStepHeld)
+#endif
+
 // The Options.ini GXGround key's value when the key is absent (TerrainTex.cpp gxgDecideForMap, its only reader). the
 // REMASTERED ground for everyone; the look governor may still drop its steps in a big fight.
 static const bool kGxGroundKeyDefault = true;
@@ -47,6 +51,19 @@ inline bool g_gxGroundEngaged = false;
 // multi-pass fallback (missing terrain .pso files) and a chipset without ps.1.1 never set it, so the governor does not spend a step,
 // and its hold periods, on a ground those paths never draw. Set whatever the governor's own step is.
 inline bool g_gxGroundBasePath = false;
+
+// GeneralsX @feature ZeroHourEarth 12/12/2026: TRUE while the MULT pass carries the satellite's colours (TerrainTex.cpp
+// GXGround_SatEnable). Both lower steps leave that layer out, so every step the governor took changed the colour of the whole
+// land (a match at 4K went down and up a dozen times): held at full then. Not on a phone or tablet, where two textures a pixel count.
+inline bool g_gxGroundSatColours = false;
+inline bool gxGroundStepHeld()
+{
+#if defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE
+	return false;
+#else
+	return g_gxGroundSatColours;
+#endif
+}
 
 inline int gxGroundClampStep( int s )
 {

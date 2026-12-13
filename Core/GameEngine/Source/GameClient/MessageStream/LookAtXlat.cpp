@@ -168,7 +168,7 @@ Bool LookAtTranslator::canScrollAtScreenEdge() const
 //-----------------------------------------------------------------------------
 // GeneralsX: How much a wheel notch zooms: GXWheelZoomPercent in Options.ini (the launcher's Mouse wheel
 // zoom row), a percentage of the camera height per notch, 2 to 30. No key is today's 10% (1.1 per notch).
-static Real gxWheelZoomStep()
+Real gxWheelZoomStep()	// (and the open world's wheel: GXWorldStream.cpp worldOrbitInput)
 {
 	static Real s_step = 0.0f;
 	if( s_step == 0.0f )

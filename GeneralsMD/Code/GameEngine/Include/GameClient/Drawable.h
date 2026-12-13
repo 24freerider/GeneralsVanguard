@@ -241,6 +241,9 @@ enum DrawableStatus CPP_11(: DrawableStatusBits)
 	/// GeneralsX @feature ZeroHourEarth 04/12/2026 A still model with no object (World Exploration's far buildings): it
 	/// is updated on its first frames only (GameClient::update), then only drawn - thousands of them cost no frame time
 	DRAWABLE_STATUS_GX_STILL							= 0x00000020,
+	/// 12/12/2026 a house of World Exploration's that has a simple body too (GXFarHouses.h): from high up that is drawn instead
+	DRAWABLE_STATUS_GX_HOUSE							= 0x00000040,
+	DRAWABLE_STATUS_GX_SOLID							= 0x00000080,		///< ZeroHourEarth: never drawn itself - its body is, near and far (GXFarHouses)
 
 	DRAWABLE_STATUS_DEFAULT = DRAWABLE_STATUS_SHADOWS,
 };

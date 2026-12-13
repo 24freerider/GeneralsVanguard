@@ -324,6 +324,7 @@ private:
 	Region2D m_cameraAreaConstraints; ///< Camera should be constrained to be within this area
 	Bool m_cameraAreaConstraintsValid; ///< If false, recalculates the camera area constraints in the next render update
 	Bool m_recalcCameraConstraintsAfterScrolling; ///< Recalculates the camera area constraints after the user has moved the camera
+	Bool m_gxWheelZoom = false;					///< GeneralsX @feature ZeroHourEarth: a height was asked for and is not reached yet (zoomCameraToDesiredHeight)
 	Bool m_gxFreeCamera = FALSE;					///< GeneralsX @feature ZeroHourEarth: no height settling (setFreeCamera)
 	Bool m_gxNoAreaConstraints = FALSE;		///< GeneralsX @feature ZeroHourEarth: the camera may leave the map
 	Bool m_gxLimitOn = FALSE;							///< GeneralsX @feature ZeroHourEarth: setStreamLimit

@@ -97,10 +97,15 @@ protected:
 	Bool m_gxWarmWaited;				///< GeneralsX A2: this screen already held for the pipeline warm-up (LoadScreen::update)
 	Bool m_gxWarmBegun;				///< GeneralsX: this screen already said what was pending as it began ([GXWARM] load-begin)
 	GameWindow *m_gxWarmText;		///< GeneralsX A2: this screen's own static text that says what the hold is (null: says nothing)
+	GameWindow *m_gxWorldLine;		///< GeneralsX @feature ZeroHourEarth: GXLoadScreenWorldLine's text (null until there is one)
 
 private:
 
 };
+
+/// GeneralsX @feature ZeroHourEarth 11/12/2026: one line under the warm-up's in the load screen's top-left corner, saying
+/// what the streamed world's set-up does (GXWorldStream::onMapLoaded); shown at the screen's next update, empty: hidden.
+void GXLoadScreenWorldLine( const UnicodeString &text );
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // class SinglePlayerLoadScreen is to be used only when we're loading a single player mission

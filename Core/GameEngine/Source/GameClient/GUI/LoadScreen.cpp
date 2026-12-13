@@ -226,7 +226,16 @@ LoadScreen::LoadScreen()
 	m_gxWarmWaited = FALSE;
 	m_gxWarmBegun = FALSE;
 	m_gxWarmText = nullptr;
+	m_gxWorldLine = nullptr;
 }
+
+// GeneralsX @feature ZeroHourEarth 11/12/2026: GXLoadScreenWorldLine's text, drawn by the next LoadScreen::update
+static UnicodeString s_gxWorldLineText;
+void GXLoadScreenWorldLine( const UnicodeString &text )
+{
+	s_gxWorldLineText = text;
+}
+static GameWindow *gxWarmTextTopLeft( GameWindow *screen, Int row = 0 );
 
 LoadScreen::~LoadScreen()
 {
@@ -255,6 +264,18 @@ void LoadScreen::update( Int percent )
 		m_gxWarmBegun = TRUE;
 		fprintf(stderr, "[GXWARM] load-begin pending=%u shell=%d skip=%d epoch_ms=%lld\n", gxPending, gxWarmInShell() ? 1 : 0,
 			gxWarmSkipsHold() ? 1 : 0, gxEpochMs());
+	}
+
+	// GeneralsX @feature ZeroHourEarth: the streamed world's line (GXLoadScreenWorldLine), a row under the warm-up's
+	if( m_loadScreen != nullptr && ( m_gxWorldLine != nullptr || !s_gxWorldLineText.isEmpty() ) )
+	{
+		if( m_gxWorldLine == nullptr )
+			m_gxWorldLine = gxWarmTextTopLeft( m_loadScreen, 1 );
+		if( m_gxWorldLine != nullptr )
+		{
+			GadgetStaticTextSetText( m_gxWorldLine, s_gxWorldLineText );
+			m_gxWorldLine->winHide( s_gxWorldLineText.isEmpty() );
+		}
 	}
 
 	TheWindowManager->update();
@@ -299,7 +320,7 @@ static void gxWarmShot( LoadScreen *screen, Bool message )
 // readout. Not a .wnd text's font: the multiplayer screens' features font is so large the line ran into the general's
 // name under it. Nothing drawn behind it (defaultVisual FALSE, as MainMenu.cpp's credit label).
 // Hidden until a hold shows it; a child of the screen, so it goes with it.
-static GameWindow *gxWarmTextTopLeft( GameWindow *screen )
+static GameWindow *gxWarmTextTopLeft( GameWindow *screen, Int row )
 {
 	// Not on a -headless peer: its window manager is the dummy, whose static text has no TextData for the gadget's own
 	// destroy to free. Nothing is drawn there anyway.
@@ -322,7 +343,7 @@ static GameWindow *gxWarmTextTopLeft( GameWindow *screen )
 	memset(&textData, 0, sizeof(textData));
 	instData.m_style = GWS_STATIC_TEXT;
 	GameWindow *text = TheWindowManager->gogoGadgetStaticText(screen, WIN_STATUS_ENABLED | WIN_STATUS_HIDDEN,
-		lineH / 2, lineH * 2, screenW / 2, lineH * 3 / 2, &instData, &textData, font, FALSE);
+		lineH / 2, lineH * 2 + row * lineH * 3 / 2, row > 0 ? screenW * 3 / 4 : screenW / 2, lineH * 3 / 2, &instData, &textData, font, FALSE);
 	if (text != nullptr)
 		text->winSetEnabledTextColors(GameMakeColor(255, 255, 255, 255), GameMakeColor(0, 0, 0, 255));
 	return text;

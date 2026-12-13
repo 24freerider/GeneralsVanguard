@@ -149,6 +149,10 @@ public:
 	// Do old .w3d mesh files get fog turned on or off?
 	static bool						Legacy_Meshes_Fogged;
 
+	// GeneralsX @feature ZeroHourEarth 12/12/2026: meshes (not skins) wholly below this height are not drawn; -FLT_MAX: off.
+	// RTS3DScene::Render sets it for World Exploration's scene alone (the bones old animations park underground).
+	static float					GxFloorZ;
+
 	void								Replace_Texture(TextureClass* texture,TextureClass* new_texture);
 	void								Replace_VertexMaterial(VertexMaterialClass* vmat,VertexMaterialClass* new_vmat);
 

@@ -212,8 +212,9 @@ public:
 
 	/** GeneralsX @feature ZeroHourEarth: zoom > 1 shows the map image that much larger, centred on the point the
 		* camera looks at (kept inside the map) and clipped to the radar window, so the minimap scrolls with the camera
-		* instead of jumping a chunk when the streamed window shifts. 1 = the stock radar. */
-	void setStreamView( Real zoom ) { m_gxStreamZoom = zoom; }
+		* instead of jumping a chunk when the streamed window shifts. 1 = the stock radar. margin: the part of the map's
+		* side, 0..0.5, out of play along each edge: never shown (the land round an Earth skirmish's arena). */
+	void setStreamView( Real zoom, Real margin = 0.0f ) { m_gxStreamZoom = zoom; m_gxStreamMargin = margin; }
 	Bool isStreamView() const { return m_gxStreamZoom > 1.0f; }
 
 	/// refresh the radar when the state of world objects changes drastically
@@ -304,6 +305,7 @@ protected:
 
 	Region3D m_mapExtent;									///< extents of the current map
 	Real m_gxStreamZoom = 1.0f;						///< GeneralsX @feature ZeroHourEarth: setStreamView
+	Real m_gxStreamMargin = 0.0f;
 
 	UnsignedInt m_queueTerrainRefreshFrame;  ///< frame we requested the last terrain refresh on
 

@@ -72,6 +72,7 @@
 #include "GameNetwork/GameSpyOverlay.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION
+#include "GameClient/GXEarthSkirmish.h"	// GeneralsX @feature ZeroHourEarth 12/12/2026 EARTH SKIRMISH
 #include "GameClient/ChallengeGenerals.h"
 
 #include "GameNetwork/GameSpy/PeerDefs.h"
@@ -490,6 +491,14 @@ static void doGameStart()
 	if (TheGameLogic->isInGame())
 		TheGameLogic->clearGameData();
 
+	// GeneralsX @feature ZeroHourEarth 12/12/2026 World Exploration's skirmish: a skirmish game, not a mission
+	extern Bool GXWorldExploreStartSkirmish();
+	if (GXWorldExploreStartSkirmish())
+	{
+		isShuttingDown = TRUE;
+		return;
+	}
+
 	// send a message to the logic for a new game
 	GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
 	msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
@@ -769,6 +778,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 
 	// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION: one more button in the main column
 	GXWorldExploreMenuInit( parentMainMenu, buttonSinglePlayer );
+	GXEarthSkirmish::mainMenuInit( parentMainMenu );	// GeneralsX @feature ZeroHourEarth 12/12/2026
 
 	showSelectiveButtons(SHOW_NONE);
 	// Set up the version number
@@ -894,6 +904,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 void MainMenuShutdown( WindowLayout *layout, void *userData )
 {
 	GXWorldExploreMenuShutdown();	// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION
+	GXEarthSkirmish::mainMenuShutdown();	// GeneralsX @feature ZeroHourEarth 12/12/2026
 	if (!startGame)
 		isShuttingDown = TRUE;
 	if (fallbackCreditLabel)
@@ -1057,6 +1068,7 @@ void DownloadMenuUpdate( WindowLayout *layout, void *userData );
 void MainMenuUpdate( WindowLayout *layout, void *userData )
 {
 	GXWorldExploreMenuUpdate();	// GeneralsX @feature ZeroHourEarth 13/11/2026 WORLD EXPLORATION
+	GXEarthSkirmish::mainMenuUpdate();	// GeneralsX @feature ZeroHourEarth 12/12/2026
 
 	// GeneralsX: Drain the deferred sign-in refusal here, one frame after
 	// the Yes/No box asked for it, so that box is gone before this one is created. See
@@ -1765,10 +1777,11 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				TheTransitionHandler->reverse("MainMenuLoadReplayMenuBackTransition");
 				TheShell->push("Menus/ReplayMenu.wnd");
 			}
-			else if( controlID == skirmishID )
+			else if( controlID == skirmishID || GXEarthSkirmish::isMenuButton( control ) )	// GeneralsX @feature ZeroHourEarth 12/12/2026 EARTH SKIRMISH: the same screen
 			{
 				if(campaignSelected || dontAllowTransitions)
 					break;
+				GXEarthSkirmish::choose( controlID != skirmishID );
 				buttonPushed = TRUE;
 				campaignSelected = TRUE;
 				dropDownWindows[DROPDOWN_SINGLE]->winHide(FALSE);

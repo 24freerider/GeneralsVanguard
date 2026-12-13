@@ -6818,6 +6818,10 @@ Bool Pathfinder::gxUpdateTerrainRegion(const IRegion2D &cells)
 	}
 	if (changed.lo.x <= changed.hi.x) {
 		// as a building placed: the zones are mended from the neighbours now, and worked out again soon
+		// (12/12/2026: and from those just before it - it looks one cell past the far side only, and ground levelled next to
+		// where a dozer stands stayed "no way there" until the zones were worked out again, up to 10 s)
+		if (changed.lo.x > m_extent.lo.x) changed.lo.x--;
+		if (changed.lo.y > m_extent.lo.y) changed.lo.y--;
 		m_zoneManager.markZonesDirty();
 		m_zoneManager.updateZonesForModify(m_map, m_layers, changed, m_extent);
 	}

@@ -146,6 +146,17 @@ void W3DBridge::renderBridge(Bool wireframe)
 	}
 }
 
+// GeneralsX @feature ZeroHourEarth 12/12/2026: none of it on the screen (a ball round it, with room for its arches and piers)
+Bool W3DBridge::isOutOfView(CameraClass *camera) const
+{
+	if (camera == nullptr) {
+		return false;
+	}
+	const Vector3 along = m_end - m_start;
+	const SphereClass ball((m_start + m_end) * 0.5f, along.Length() * 0.5f + 250.0f);
+	return camera->Cull_Sphere(ball);
+}
+
 //=============================================================================
 // W3DBridge::clearBridge
 //=============================================================================
@@ -560,7 +571,7 @@ Int W3DBridge::getModelVerticesFixed(VertexFormatXYZNDUV1 *destination_vb, Int c
 //=============================================================================
 /** Gets the index values and vertex values for a bridge.  */
 //=============================================================================
-void W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatXYZNDUV1 *destination_vb,
+Bool W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatXYZNDUV1 *destination_vb,
 																		Int *curIndexP, Int *curVertexP, RefRenderObjListIterator *pLightsIterator)
 {
 	Int numI;
@@ -577,26 +588,41 @@ void W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatX
 	// index OVERFLOW - a false DEBUG_ASSERTCRASH per artless bridge per buffer rebuild in a debug
 	// build. Zero polygons is already what renderBridge skips.
 	if (m_leftMesh == nullptr) {
-		return;
+		return true;
 	}
+	// GeneralsX @feature ZeroHourEarth 12/12/2026: is there room for all of it? (else the next pair of buffers takes it)
+	Int needVertex = 0, needPoly = 0;
+	auto count = [&](MeshClass *mesh, Int times) {
+		if (mesh != nullptr) {
+			needVertex += times * mesh->Peek_Model()->Get_Vertex_Count();
+			needPoly += times * mesh->Peek_Model()->Get_Polygon_Count();
+		}
+	};
+	auto fits = [&]() {
+		return *curVertexP + needVertex + 2 < W3DBridgeBuffer::MAX_BRIDGE_VERTEX && *curIndexP + 3*needPoly + 6 < W3DBridgeBuffer::MAX_BRIDGE_INDEX;
+	};
+	count(m_leftMesh, 1);
 	if (m_sectionMesh == nullptr) {
+		if (!fits()) {
+			return false;
+		}
 		numV = getModelVerticesFixed(destination_vb, *curVertexP, m_leftMtx, m_leftMesh, pLightsIterator);
 		if (!numV)
 		{	//not enough room for vertices
 			DEBUG_ASSERTCRASH( numV, ("W3DBridge::GetIndicesNVertices(). Vertex overflow.") );
-			return;
+			return true;
 		}
 		numI = getModelIndices( destination_ib, *curIndexP, *curVertexP, m_leftMesh);
 		if (!numI)
 		{	//not enough room for indices
 			DEBUG_ASSERTCRASH( numI, ("W3DBridge::GetIndicesNVertices(). Index overflow.") );
-			return;
+			return true;
 		}
 		*curIndexP += numI;
 		*curVertexP += numV;
 		m_numVertex += numV;
 		m_numPolygons += numI/3;
-		return;
+		return true;
 	}
 
 	Vector3 vec = m_end - m_start;
@@ -623,6 +649,11 @@ void W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatX
 		numSpans = REAL_TO_INT_FLOOR( (spannable + spanLength/2)/spanLength);
 		if (numSpans<0) numSpans = 0;
 	}
+	count(m_sectionMesh, numSpans);
+	count(m_rightMesh, 1);
+	if (!fits()) {
+		return false;
+	}
 
 	Real bridgeLength = m_length + (numSpans-1)*spanLength;
 	Real xOffset = -m_leftMinX;
@@ -634,13 +665,13 @@ void W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatX
 	if (!numV)
 	{	//not enough room for vertices
 		DEBUG_ASSERTCRASH( numV, ("W3DBridge::GetIndicesNVertices(). Vertex overflow.") );
-		return;
+		return true;
 	}
 	numI = getModelIndices( destination_ib, *curIndexP, *curVertexP, m_leftMesh);
 	if (!numI)
 	{	//not enough room for indices
 		DEBUG_ASSERTCRASH( numI, ("W3DBridge::GetIndicesNVertices(). Index overflow.") );
-		return;
+		return true;
 	}
 	*curIndexP += numI;
 	*curVertexP += numV;
@@ -655,13 +686,13 @@ void W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatX
 		if (!numV)
 		{	//not enough room for vertices
 			DEBUG_ASSERTCRASH( numV, ("W3DBridge::GetIndicesNVertices(). Vertex overflow.") );
-			return;
+			return true;
 		}
 		numI = getModelIndices( destination_ib, *curIndexP, *curVertexP, m_sectionMesh);
 		if (!numI)
 		{	//not enough room for indices
 			DEBUG_ASSERTCRASH( numI, ("W3DBridge::GetIndicesNVertices(). Index overflow.") );
-			return;
+			return true;
 		}
 		*curIndexP += numI;
 		*curVertexP += numV;
@@ -675,18 +706,19 @@ void W3DBridge::getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatX
 	if (!numV)
 	{	//not enough room for vertices
 		DEBUG_ASSERTCRASH( numV, ("W3DBridge::GetIndicesNVertices(). Vertex overflow.") );
-		return;
+		return true;
 	}
 	numI = getModelIndices( destination_ib, *curIndexP, *curVertexP, m_rightMesh);
 	if (!numI)
 	{	//not enough room for indices
 		DEBUG_ASSERTCRASH( numI, ("W3DBridge::GetIndicesNVertices(). Index overflow.") );
-		return;
+		return true;
 	}
 	*curIndexP += numI;
 	*curVertexP += numV;
 	m_numVertex += numV;
 	m_numPolygons += numI/3;
+	return true;
 }
 
 //=============================================================================
@@ -751,23 +783,73 @@ void W3DBridgeBuffer::loadBridgesInVertexAndIndexBuffers(RefRenderObjListIterato
 	}
 	m_curNumBridgeVertices = 0;
 	m_curNumBridgeIndices = 0;
-	VertexFormatXYZNDUV1 *vb;
-	UnsignedShort *ib;
-	// Lock the buffers.
-	DX8IndexBufferClass::WriteLockClass lockIdxBuffer(m_indexBridge, D3DLOCK_DISCARD);
-	DX8VertexBufferClass::WriteLockClass lockVtxBuffer(m_vertexBridge, D3DLOCK_DISCARD);
-	vb=(VertexFormatXYZNDUV1*)lockVtxBuffer.Get_Vertex_Array();
-	ib = lockIdxBuffer.Get_Index_Array();
+	// GeneralsX @feature ZeroHourEarth 12/12/2026: as many pairs of buffers as the bridges need (one, on a stock map)
+	Int curBridge = 0;
+	Int part = 0;
+	for (; curBridge < m_numBridges && needPart(part); part++) {
+		// Lock the buffers.
+		DX8IndexBufferClass::WriteLockClass lockIdxBuffer(part ? m_indexMore[part-1] : m_indexBridge, D3DLOCK_DISCARD);
+		DX8VertexBufferClass::WriteLockClass lockVtxBuffer(part ? m_vertexMore[part-1] : m_vertexBridge, D3DLOCK_DISCARD);
+		VertexFormatXYZNDUV1 *vb=(VertexFormatXYZNDUV1*)lockVtxBuffer.Get_Vertex_Array();
+		UnsignedShort *ib = lockIdxBuffer.Get_Index_Array();
+		Int numVertices = 0;
+		Int numIndices = 0;
+		for (; curBridge<m_numBridges; curBridge++) {
+			m_bridges[curBridge].setPart(part);
+			if (!m_bridges[curBridge].getIndicesNVertices(ib, vb, &numIndices, &numVertices, pLightsIterator) && numVertices > 0) {
+				break;		// the next pair's (one too long for an empty pair is not drawn)
+			}
+		}
+		m_curNumBridgeVertices += numVertices;
+		m_curNumBridgeIndices += numIndices;
+	}
+	for (; curBridge<m_numBridges; curBridge++) {
+		m_bridges[curBridge].setPart(0);		// no room left: draws nothing
+	}
+	// a city's hundred bridges: how many buffers they took, and whether any is missing
+	static Int s_gxSaid = 0, s_gxLast = 0;
+	if (m_numBridges > 12 && m_numBridges != s_gxLast && s_gxSaid < 20) {
+		Int left = 0;
+		for (curBridge=0; curBridge<m_numBridges; curBridge++) {
+			if (!m_bridges[curBridge].isEmpty() && !m_bridges[curBridge].isDrawnWhole()) {
+				left++;
+			}
+		}
+		s_gxLast = m_numBridges;
+		s_gxSaid++;
+		fprintf(stderr, "[GXBRIDGES] %d bridges in %d buffers: %d vertices, %d indices, %d not drawn (no model or no room)\n", m_numBridges,
+			part, m_curNumBridgeVertices, m_curNumBridgeIndices, left);
+	}
+}
 
-//	UnsignedShort *curIb = ib;
+// GeneralsX @feature ZeroHourEarth 12/12/2026
+Bool W3DBridgeBuffer::needPart(Int part)
+{
+	if (part >= MAX_BRIDGE_PARTS) {
+		return false;
+	}
+	if (part > 0 && m_vertexMore[part-1] == nullptr) {
+		m_vertexMore[part-1]=NEW_REF(DX8VertexBufferClass,(DX8_FVF_XYZNDUV1,MAX_BRIDGE_VERTEX+4,DX8VertexBufferClass::USAGE_DYNAMIC));
+		m_indexMore[part-1]=NEW_REF(DX8IndexBufferClass,(MAX_BRIDGE_INDEX+4, DX8IndexBufferClass::USAGE_DYNAMIC));
+	}
+	return true;
+}
 
-//	VertexFormatXYZNDUV1 *curVb = vb;
-
-	Int curBridge;
-
-	for (curBridge=0; curBridge<m_numBridges; curBridge++) {
-		m_bridges[curBridge].getIndicesNVertices(ib, vb, &m_curNumBridgeIndices,
-			&m_curNumBridgeVertices, pLightsIterator);
+// GeneralsX @feature ZeroHourEarth 12/12/2026
+void W3DBridgeBuffer::renderBridges(CameraClass *camera, Bool wireframe)
+{
+	Int part = 0;
+	for (Int curBridge=0; curBridge<m_numBridges; curBridge++) {
+		W3DBridge &bridge = m_bridges[curBridge];
+		if (!bridge.isEnabled() || !bridge.isVisible() || !bridge.isDrawnWhole() || bridge.isOutOfView(camera)) {
+			continue;
+		}
+		if (bridge.getPart() != part) {
+			part = bridge.getPart();
+			DX8Wrapper::Set_Index_Buffer(part ? m_indexMore[part-1] : m_indexBridge,0);
+			DX8Wrapper::Set_Vertex_Buffer(part ? m_vertexMore[part-1] : m_vertexBridge);
+		}
+		bridge.renderBridge(wireframe);
 	}
 }
 
@@ -817,6 +899,10 @@ void W3DBridgeBuffer::freeBridgeBuffers()
 {
 	REF_PTR_RELEASE(m_vertexBridge);
 	REF_PTR_RELEASE(m_indexBridge);
+	for (Int part=0; part<MAX_BRIDGE_PARTS-1; part++) {		// GeneralsX @feature ZeroHourEarth
+		REF_PTR_RELEASE(m_vertexMore[part]);
+		REF_PTR_RELEASE(m_indexMore[part]);
+	}
 	REF_PTR_RELEASE(m_vertexMaterial);
 }
 
@@ -1205,6 +1291,7 @@ void W3DBridgeBuffer::addBridge(Vector3 fromLoc, Vector3 toLoc, AsciiString name
 	}
 
 	W3DBridge *pBridge = m_bridges+m_numBridges;
+	pBridge->setModelOnly(pTerrainLogic == nullptr);		// GeneralsX @feature ZeroHourEarth
 	if (width > 0.0f) {
 		pBridge->setWidth(width);		// before the logic reads its footprint
 	}
@@ -1243,7 +1330,7 @@ void W3DBridgeBuffer::drawBridges(CameraClass * camera, Bool wireframe, TextureC
 	Int curBridge;
 	if (TheTerrainLogic) {
 		for (curBridge=0; curBridge<m_numBridges; curBridge++) {
-			m_bridges[curBridge].setEnabled(false);
+			m_bridges[curBridge].setEnabled(m_bridges[curBridge].isModelOnly());	// GeneralsX @feature ZeroHourEarth: its model is all there is of it
 		}
 		/* Check for any changed damage states. */
 		Bool changed = false;
@@ -1298,11 +1385,7 @@ void W3DBridgeBuffer::drawBridges(CameraClass * camera, Bool wireframe, TextureC
 		W3DShaderManager::setShader(W3DShaderManager::ST_CLOUD_TEXTURE,1);
 	}
 
-	for (curBridge=0; curBridge<m_numBridges; curBridge++) {
-		if (m_bridges[curBridge].isEnabled() && m_bridges[curBridge].isVisible()) {
-			m_bridges[curBridge].renderBridge(wireframe);
-		}
-	}
+	renderBridges(camera, wireframe);
 
 	if (!wireframe && cloudTexture)
 		//Force a cloud texture projection into stage 1
@@ -1321,12 +1404,8 @@ void W3DBridgeBuffer::drawBridges(CameraClass * camera, Bool wireframe, TextureC
 		//Apply custom shroud projection shader.
 		W3DShaderManager::setTexture(0,TheTerrainRenderObject->getShroud()->getShroudTexture());
 		W3DShaderManager::setShader(W3DShaderManager::ST_SHROUD_TEXTURE, 0);
-		for (curBridge=0; curBridge<m_numBridges; curBridge++) {
-			if (m_bridges[curBridge].isEnabled() && m_bridges[curBridge].isVisible()) {
-				//Pretend we're in wireframe so function doesn't reset the shroud texture.
-				m_bridges[curBridge].renderBridge(TRUE);
-			}
-		}
+		//Pretend we're in wireframe so function doesn't reset the shroud texture.
+		renderBridges(camera, TRUE);
 		W3DShaderManager::resetShader(W3DShaderManager::ST_SHROUD_TEXTURE);
 	}
 }

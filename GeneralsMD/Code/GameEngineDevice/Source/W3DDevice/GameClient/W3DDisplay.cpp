@@ -2921,7 +2921,7 @@ static void gxGovPublish(const int step[ GXK_N ], bool active)
 		g_gxGovEff.step[ k ] = step[ k ];
 	g_gxGovEff.active = active;
 	// The REMASTERED ground reads its own variable (GameClient/GXGroundSteps.h): full quality whenever the governor is not active.
-	g_gxGroundGovStep = active ? step[ GXK_GROUND ] : GXGROUND_STEP_FULL;
+	g_gxGroundGovStep = active && !gxGroundStepHeld() ? step[ GXK_GROUND ] : GXGROUND_STEP_FULL;
 }
 
 // After a drawn frame committed (its [GXGFX] spans are this frame's).
@@ -2998,7 +2998,7 @@ static void gxGovFrame()
 	s_gxGov.setAvailable(GXK_HEAT, TheGlobalData->m_useHeatEffects);
 	s_gxGov.setAvailable(GXK_CLOUD, TheGlobalData->m_useCloudMap);
 	s_gxGov.setAvailable(GXK_FXLIGHT, gxFxLightOn());
-	s_gxGov.setAvailable(GXK_GROUND, g_gxGroundEngaged && g_gxGroundBasePath);	// built AND on a pass it replaces (GXGroundSteps.h)
+	s_gxGov.setAvailable(GXK_GROUND, g_gxGroundEngaged && g_gxGroundBasePath && !gxGroundStepHeld());	// built AND on a pass it replaces (GXGroundSteps.h)
 	g_gxGroundBasePath = false;	// the next drawn frame's terrain pass reports again
 	GxGovSample s;
 	s.intervalNs = now - s_gxGovLastCommitNs;

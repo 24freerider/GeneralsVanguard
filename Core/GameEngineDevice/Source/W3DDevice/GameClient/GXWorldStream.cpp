@@ -57,13 +57,19 @@
 #include "GameClient/GXWorldStream.h"
 
 #include "W3DDevice/GameClient/GXWorldStreamNet.h"
+#include "W3DDevice/GameClient/GXArenaPack.h"
 #include "W3DDevice/GameClient/GXHorizon.h"
+#include "W3DDevice/GameClient/GXFarBuildings.h"
+#include "W3DDevice/GameClient/GXFarHouses.h"
+#include "W3DDevice/GameClient/TerrainTex.h"				// GXGround_Sat* (satellite fields)
+#include "GameClient/GXGroundSteps.h"
 #if defined(__APPLE__)
 #include <TargetConditionals.h>		// TARGET_OS_IPHONE: the iPad's smaller satellite pictures
 #endif
 #include "W3DDevice/GameClient/GXConquest.h"
 #include "W3DDevice/GameClient/GXFrontLine.h"
 #include "W3DDevice/GameClient/GXMapEvents.h"
+#include "W3DDevice/GameClient/GXSkirmish.h"
 #include "W3DDevice/GameClient/GXTerrainWork.h"
 #include "W3DDevice/GameClient/GXUnitLevels.h"
 #include "W3DDevice/GameClient/GXUnitView.h"
@@ -89,7 +95,12 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
 #include "Common/MessageStream.h"
+#include "GameClient/Keyboard.h"
 #include "GameClient/GameFont.h"
+#include "GameClient/GXEarthSkirmish.h"	// matchSettings: a match played from its file
+#include "GameClient/MapUtil.h"
+#include "GameNetwork/GameInfo.h"
+#include "GameClient/Image.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/TerrainRoads.h"
 #include "GameClient/TerrainVisual.h"
@@ -106,6 +117,7 @@
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/ContainModule.h"	// a parked building's garrison, a transport's load
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/NeutronMissileSlowDeathUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"	// g_gxSpecialPowerGate: the zombie run's nuke price
@@ -125,6 +137,7 @@
 #include "Common/GameEngine.h"
 #include "Common/GameAudio.h"		// gxAudioAltitude, gxAudioDistantBlast (the sound of height)
 #include "Common/AudioEventRTS.h"
+#include "Common/Recorder.h"
 #include "W3DDevice/GameClient/W3DWorldSeam.h"	// the sound wave's ripple
 #include "GameClient/KeyDefs.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
@@ -182,18 +195,24 @@ namespace
 enum
 {
 	M_SATELLITE = 15, R_SATELLITE = 113,		// protocol 10: the horizon's satellite picture (worldserver/satellite.py)
+	M_SIGHTS = 23, R_SIGHTS = 120,					// protocol 19: the sights' names (worldserver/sights.py)
+	M_BUILDINGS = 22, R_BUILDINGS = 119,		// protocol 17: the real buildings as they are seen from afar (worldserver/farmodels.py)
 	M_GLOBE = 16, R_GLOBE = 114,						// protocol 11: the whole Earth's picture, for the globe (satellite.py)
+	M_ARENA = 18, R_ARENA = 116, M_STARTS = 19, R_STARTS = 117,	// protocol 14: the skirmish's menu (worldserver/skirmish.py)
+	M_PACK = 20, R_PACK = 118, M_LOOK = 21,	// protocol 15: an arena as one file (arenapack.py); the place whose horizon is asked for
+	M_WARM = 17, R_STATUS = 115,						// protocol 12: the preparation - the horizon made ahead, what the server does
 	M_HELLO = 1, M_SEARCH = 2, M_OPEN = 3, M_CHUNKS = 4, M_POSITION = 5, M_DESTROYED = 6, M_CLOSE = 7, M_FARTERRAIN = 9, M_TOWN = 10, M_REGION = 11,
 	R_HELLO_OK = 101, R_PLACES = 102, R_OPENED = 103, R_CHUNK = 104, R_DONE = 105, R_FARTERRAIN = 107, R_TOWN = 108, R_REGION = 109,
 	R_REGIONMAP = 110, R_PREBAKE = 111, R_SITES = 112, R_ERROR = 199
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 11;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail; 9: SITES; 10: SATELLITE; 11: GLOBE (worldserver/server.py)
+const unsigned int kProtocol = 19;				// 3: the zombie layer flag, POPULATION; 4: FARTERRAIN, the horizon; 5: TOWN; 6: REGION, conquest; 7: REGIONMAP, the district map; 8: its detail; 9: SITES; 10: SATELLITE; 11: GLOBE; 12: WARM, STATUS; 17: BUILDINGS (worldserver/server.py)
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 // 27/11/2026: level 0 every 16 cells (40 m) on 255 samples (the most a 16-bit index reaches), was 32 on 129
 // (27/11/2026, the owner: "to infinity": levels 3 and 4 - past ~650 km the Earth's curve hides all of it)
+const double kBuildingsRetry = 60.0;			// s: the real buildings from afar are asked for again this long after no answer
 const Int kHorizonStep[GXHorizon::LEVELS] = { 16, 128, 512, 2048, 8192 };		// 40 m, 320 m, 1.28 km, 5.1 km, 20.5 km
 const Int kHorizonSamples[GXHorizon::LEVELS] = { 255, 129, 65, 65, 65 };		// ~5, ~20, ~41, ~164, ~655 km each way
 // the satellite picture of each level (protocol 10), px a side: ~5 m, ~20 m, ~80 m, ~320 m, ~1.3 km a pixel (32 + 32 +
@@ -203,6 +222,8 @@ const Int kSatelliteSize[GXHorizon::LEVELS] = { 1024, 1024, 512, 512, 512 };
 #else
 const Int kSatelliteSize[GXHorizon::LEVELS] = { 2048, 2048, 1024, 1024, 1024 };
 #endif
+// protocol 18: bit 15 of a picture's size - what of it is water too (GXHorizon, THE WATER), for the levels that show it
+const Int kSatelliteWater = 0x8000, kSatelliteWaterLevels = 3;
 const Int kHorizonRecentre[GXHorizon::LEVELS] = { 8, 24, 64, 256, 1024 };
 const double kHorizonRetry = 30.0;			// s: an incomplete grid (land cover still coming) or one never answered is asked again
 const char *const kVehicle = "AmericaVehicleHumvee";
@@ -223,6 +244,7 @@ const Real kWorldMaxCameraHeight = 5400.0f;	// the camera's ceiling in the world
 const Real kWorldMaxCameraHeightHigh = 18000.0f;
 static Real worldCeiling(const GXWorldSettings &s) { return s.farViewHigh && !s.conquest() ? kWorldMaxCameraHeightHigh : kWorldMaxCameraHeight; }
 const Int kMaxBridges = 12;							// the pathfinder has 13 bridge layers (LAYER_GROUND+1 .. LAYER_WALL-1)
+const Int kMostBridgeModels = 198;				// with those, the bridges drawn (W3DBridgeBuffer::MAX_BRIDGES = 200)
 const Real kBridgeNearChunks = 5.0f;			// a bridge left out this near the camera (Manhattan, chunks) takes a place in the set
 // the traffic (TRAFFIC below)
 const Int kTrafficCars = 40;
@@ -239,6 +261,16 @@ const Int kKeepRing = 3;								// chunks farther than this from the window are 
 const size_t kParkedMax = 600;					// parked chunks kept for a way back (~30-60 KB each); the oldest go first
 const double kRequestTimeout = 8.0;			// s: a chunk asked for and not come by then is asked for again
 const double kIncompleteRetry = 20.0;		// s: a chunk that came incomplete is asked for again this often
+// (12/12/2026) ... and half as often after each time it came no fuller, to once in ten minutes: in Paris hundreds waited for
+// one answer, and the server made every one of them anew three times a minute (43,000 in one game)
+const Int kIncompleteDoublings = 5;
+const Int kIncompleteAtOnce = 6;				// asked for again in one logic frame at most
+// THE PREPARATION (11/12/2026, the owner: "not just download the area but prepare it before I go in, and say what it does"):
+// the session is ready once the whole window has come complete and the horizon is made (protocol 12: WARM); START NOW goes
+// in as soon as the middle (kStartRing) is in; it also goes in kPrepMaxWait after that, or kPrepStall with nothing new
+const double kPrepMaxWait = 180.0;
+const double kPrepStall = 45.0;
+const double kPrepIncompleteRetry = 8.0;	// s: while it prepares, a chunk that came incomplete is asked for again this often
 const Real kEdgeSlack = 0.5f;						// of a chunk: how far past the shift point the camera may go while the strip is missing
 // THE BIG WINDOW (kBigWindow chunks a side and more, 25 = 4 km): the camera roams the window freely; the world shifts
 // only when it comes within kEdgeMargin chunks of an edge, then by as many chunks as bring it back to the middle. The
@@ -260,10 +292,19 @@ const double kFarBudgetMs = 1.5;
 // kFarSinkChunks: there the ground runs into the horizon (GXHorizon's edge band), and buildings at full height out to the
 // very edge drew a hard line across the land. Gone wholly a little before the edge; a model has no logic, so this is free
 const Real kFarSinkChunks = 2.5f;
+// kHousesAloft: from this high up (metres) every house is its simple body (GXFarHouses), the objects' own models left out: a
+// house is some 15 points wide there. The passage through the clouds showed the whole window's at once (48,000 draws a frame)
+const Real kHousesAloft = 1500.0f;
 const Int kRoadRing = 7;
 // ZeroHourEarth 4/12/2026: the roads are laid again round the camera once it went this many chunks from where they were
 // last laid round it, not at every chunk it enters (a city's roads: 85-165 ms each time); 4 of the ring's 7 stay ahead
 const Int kRoadMoveChunks = 3;
+// LOCK (12/12/2026, the owner: "so it does not stutter while I am in one area"): the button in the top right corner (or
+// Ctrl+L). The window, the town, the roads and the trees stay laid round the place it was pressed at - nothing is taken
+// away, made or shifted while it is on - and the camera stays inside. The town is filled once as far as the roads reach.
+const Int kLockRing = 7;							///< the town's objects stand this far round the middle of the area (= kRoadRing)
+const Real kLockReach = 4.5f;					///< the camera: this many chunks each way (1.4 km across)
+const double kLockShownSeconds = 5.0;	///< its border drawn on the ground after it is locked
 const Int kStartRing = 4;
 const Int kLatePerFrame = 6;
 const Int kTerrainSlice = 192;						// cells across a slice of a shift's strip of drawn ground (terrainChanged)
@@ -308,7 +349,7 @@ enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
 enum { ROAD_FLAG_BRIDGE = 1 };
 enum { WATER_FLAG_RIVER = 1, WATER_FLAG_FORD = 2 };
-enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4, LAYER_ZOMBIES = 8, LAYER_CONQUEST = 16 };	// 8: the zombie base map (protocol 3); 16: the conquest one, its army in bits 5-6 (protocol 6)
+enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4, LAYER_ZOMBIES = 8, LAYER_CONQUEST = 16, LAYER_SKIRMISH = 128 };	// 8: the zombie base map (protocol 3); 16: the conquest one, its army in bits 5-6 (protocol 6)
 
 void wsLog(const char *format, ...)
 {
@@ -432,8 +473,13 @@ struct Chunk
 	double askedAt;											///< when it came, or was last asked for again
 	size_t cratersGroundDone = 0;				///< (of them, those in its ground: a nuke's dirt waits for its black mark, craterGroundDue)
 	size_t cratersDone = 0;							///< the nuke craters (m_craters) already dug into its heights and ground
+	Bool satDone = FALSE;								///< its fields' satellite colours are in the colour map (updateSatFields)
 	Bool earthDone = FALSE;							///< the earthworks' saved ground (m_earthEdits) put back into it
 	Bool farModels = FALSE;							///< its buildings' models (far past the objects' ring) are queued or stand
+	std::shared_ptr<const GXFarHouses::Houses> houses;		///< its houses' simple bodies (an older server's chunk has none)
+	std::vector<unsigned long long> housesFell;	///< those of them that stand no more (updateFarHouses)
+	Int housesSerial = 0;								///< one up whenever that changes; 0: not looked at yet
+	Int retries = 0;										///< how often it came again still incomplete (retryIncomplete)
 	Chunk() :cx(0), cy(0), n(0), applied(FALSE), populated(FALSE), parkedAt(0), incomplete(FALSE), askedAt(0.0) {}
 };
 
@@ -535,6 +581,7 @@ Chunk *parseChunk(const std::string &payload)
 		}
 		if (w.x1 - w.x0 >= 1.0f && w.y1 - w.y0 >= 1.0f) c->water.push_back(w);
 	}
+	if (r.ok) c->houses = GXFarHouses::read(r.p, (size_t)(r.end - r.p));
 	return c;
 }
 
@@ -717,7 +764,7 @@ void buildRoadSegments(const RoadJob &job, std::vector<W3DRoadStreamSegment> &se
 		// km long, straight through the air from one end's ground to the other's. A line's pieces are within a chunk or
 		// two; a longer one joins two points that are not neighbours: not drawn, and said)
 		if (len2 > 1500.0f * 1500.0f) {
-			static Int s_said = 0;
+			static std::atomic<int> s_said(0);		// (chunks are prepared on several threads: enterPacked)
 			if (s_said++ < 12)
 				fprintf(stderr, "[WORLD] roads: a piece %.0f long left out: %.0f,%.0f -> %.0f,%.0f (%s)\n", sqrtf(len2), x1, y1, x2, y2,
 					type != nullptr ? type->getName().str() : "?");
@@ -798,6 +845,27 @@ public:
 	virtual void open(Int placeIndex) override;
 	virtual void cancel() override;
 	virtual Real getOpenProgress() const override;
+	virtual Bool canStartNow() const override;
+	virtual void startNow() override { if (canStartNow()) m_startNow = TRUE; }
+	virtual Bool arenaKnown() const override { return m_serverProtocol >= 14; }
+	virtual void askArena(const GXWorldPlace &place, Int window, Int want, ArenaMove move, Bool here, Int cx0, Int cy0) override;
+	virtual Bool arenaBusy() const override { return m_arenaBusy; }
+	virtual const GXArena &getArena() const override { return m_arena; }
+	virtual Bool arenaAtServer() const override { return m_arena.valid && m_arenaAtServer; }
+	virtual UnicodeString getArenaStatus() const override;
+	virtual Image *getArenaImage(Bool zones) override { return m_arena.valid ? m_arenaImage[zones ? 1 : 0] : nullptr; }
+	virtual void checkStarts(const std::vector<GXArenaPoint> &starts) override;
+	virtual const GXArenaCheck &getCheck() const override { return m_check; }
+	virtual void openMatch(const GXWorldPlace &place, Int window, Int cx0, Int cy0, const std::vector<GXArenaPoint> &starts, Int mine) override;
+	virtual void leaveArena() override;
+	virtual Bool packKnown() const override { return m_serverProtocol >= 15; }
+	virtual void packMatch(const GXWorldPlace &place, Int window, Int cx0, Int cy0, const std::vector<GXArenaPoint> &starts) override;
+	virtual PackState getPackState() const override { return m_packState; }
+	virtual UnicodeString getPackStatus() const override;
+	virtual AsciiString getPackedMap() const override { return m_packedMap; }
+	virtual Bool readPackedArena(const AsciiString &mapPath, GXPackedArena *arena) const override;
+	virtual AsciiString findPackedMap(const AsciiString &name) const override;
+	virtual Bool checkPackedArena(const AsciiString &mapPath, UnicodeString *why) const override;
 	virtual AsciiString getBaseMapPath() const override;
 	virtual void setSettings(const GXWorldSettings &settings) override;
 	virtual const GXWorldSettings &getSettings() const override { return m_settings; }
@@ -817,14 +885,36 @@ private:
 	void handle(const Message &m);
 	void setStatus(const wchar_t *text) { m_status = UnicodeString(text); }
 
+	std::string openBody(const std::string &name, Int window) const;	///< OPEN's: the place, the window, the layers, a match's starts
+	void beginOpen();																	///< OPEN goes out, the preparation starts again
+	void arenaReply(const std::string &body);					///< R_ARENA
+	void arenaPictures(const unsigned char *rgb, Int px);	///< its two pictures: plain, and with the bases' ground in green
+
 	// ---- session and window
+	Bool takeSession(const std::string &body);		///< OPENED's body, the server's or an arena file's; FALSE: not one this game knows
+	void packReply(const std::string &body);
+	Bool enterPacked();														///< the map about to be played has its world beside it: in with it
+	void lookRound();															///< the server answers for the packed arena's place (its horizon)
+	void logWorldSum(WorldHeightMap *map);
 	void requestBlock(Int cx0, Int cy0, Int nx, Int ny);
 	void requestAround(Int ring);
 	Bool inWindow(Int cx, Int cy) const { return cx >= m_winCx && cx < m_winCx + m_window && cy >= m_winCy && cy < m_winCy + m_window; }
 	Int windowChunksPresent() const;
 	void dropChunks();
 	Bool haveChunk(const ChunkKey &key);			///< in memory (a parked chunk is taken back)
-	void retryIncomplete();										///< ask again for the chunks that came incomplete
+	void retryIncomplete(double every = kIncompleteRetry);	///< ask again for the chunks that came incomplete `every` s
+	// ---- THE PREPARATION (protocol 12, 11/12/2026): prepUpdate
+	void prepUpdate();											///< STATE_OPENING, each menu frame: ask again, warm the horizon, ready?
+	void sendWarm();												///< the horizon's grids and pictures the game will ask for, made ahead
+	void horizonCentre(Int level, Int *cx, Int *cy) const;	///< the middle of a level's grid for the window as it is
+	Bool m_fullPrep = TRUE;										///< ZHE_FULLPREP=0: the middle only, as before
+	Bool m_startNow = FALSE;									///< the player pressed START NOW
+	Bool m_warmSent = FALSE;
+	Bool m_srvWarmDone = FALSE;								///< the horizon is made (or there is none to wait for)
+	double m_prepBegan = 0.0, m_prepCoreAt = 0.0, m_prepMovedAt = 0.0;
+	Int m_prepSeen = -1;											///< what was in at the last change: a stall's clock
+	Int m_srvWarmDoneN = 0, m_srvWarmTotal = 0, m_srvChunksWaiting = 0, m_srvChunksMaking = 0;
+	std::wstring m_srvDoing;										///< the server's STATUS: what it does now
 	void replaceChunk(Chunk *old, Chunk *fresh);	///< the full version of a chunk takes its place
 	double m_lastRetry = 0.0;
 	Bool wanted(const ChunkKey &key, double now);	///< neither here nor parked nor asked for recently
@@ -835,7 +925,16 @@ private:
 	void flattenMissing();										///< after a jump: the window's chunks not come yet, flat at the middle's height
 	void updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Bool readyS);
 	// ---- the big window (kBigWindow)
-	Bool bigWindow() const { return m_window >= kBigWindow; }
+	Bool bigWindow() const { return arenaWindow() >= kBigWindow; }
+	/// (12/12/2026) a skirmish's arena, chunks a side: the window without the real world round it (m_frontMargin). Else the window
+	Int arenaWindow() const { return m_settings.skirmish() ? m_window - 2 * m_frontMargin : m_window; }
+	/// a chunk of that world: its ground, roads and trees as everywhere, its buildings models alone - nothing gets there
+	Bool pastArena(const Chunk *c) const
+	{
+		if (!m_settings.skirmish() || m_frontMargin <= 0) return FALSE;
+		const Int i = c->cx - m_winCx, j = c->cy - m_winCy, hi = m_window - m_frontMargin;
+		return i < m_frontMargin || j < m_frontMargin || i >= hi || j >= hi;
+	}
 	/// the town's objects only round the camera (the big window that moves); the FrontLine's fixed window has all of them
 	Bool objectsNearOnly() const { return bigWindow() && !m_settings.lockedWindow(); }
 	Bool focusChunk(Int *fx, Int *fy);					///< the window chunk (0..window-1) of the centre of attention
@@ -851,6 +950,77 @@ private:
 	/// ZeroHourEarth 28/11/2026: the unit that is the centre - the one played as (GXUnitView), else the followed test
 	/// vehicle; nullptr: the camera is. It cannot be held at the window's edge as the camera is.
 	Object *followedUnit();
+	// ---- LOCK (kLockRing)
+	Bool lockOffered() const { return m_active && !m_settings.lockedWindow() && !m_settings.conquest(); }
+	void lockToggle();
+	void lockNow();
+	void lockOff(const wchar_t *why);
+	void lockRegion(Region2D *r) const;		///< where the camera may go (the window's units)
+	void drawLock();
+	Int objectRing() const { return m_lockOn ? kLockRing : kObjectRing; }
+	Bool m_lockOn = FALSE;
+	Bool m_lockAsked = FALSE;							///< pressed near the window's edge: the window brought here first
+	Int m_lockCx = 0, m_lockCy = 0;				///< its middle, a chunk of the window (the window stands while it is on)
+	double m_lockSince = 0.0;
+	DisplayString *m_lockText = nullptr;
+	Int m_lockTextSet = -1;
+	Bool m_keyLock = FALSE;
+	// ---- TRAVEL (12/12/2026): the button under LOCK; pressed twice, this world ends and the place menu opens by itself
+	void drawTravel();
+	DisplayString *m_travelText = nullptr;
+	Int m_travelTextSet = -1;
+	Int m_travelX = 0, m_travelY = 0, m_travelW = 0, m_travelH = 0;
+	Bool m_travelHover = FALSE, m_travelPressed = FALSE, m_travelGo = FALSE;
+	double m_travelSince = -100.0;				///< the first press: the second within kTravelSure seconds
+	// ---- THE SIGHTS and THE FLIGHT (13/12/2026, the owner: names in the view from above, a click and the camera is there; the
+	// zoom waits over the clouds, LOADING, till the place under it is in)
+	struct Sight
+	{
+		double x = 0.0, y = 0.0;					///< world units from the grid's anchor
+		Real z = 0.0f, high = 0.0f;
+		Int rank = 0;
+		DisplayString *text = nullptr, *away = nullptr;		///< its name; its distance in the list
+		Int tenths = -1;									///< the distance `away` says (100 m)
+		Int x0 = 0, y0 = 0, x1 = 0, y1 = 0;	///< its label on the screen (x1 = 0: none this frame)
+		Int rx0 = 0, ry0 = 0, rx1 = 0, ry1 = 0;	///< its row of the list
+	};
+	std::vector<Sight> m_sights;
+	UnsignedInt m_sightsRid = 0;
+	Bool m_sightsHave = FALSE, m_sightsOpen = FALSE, m_sightsHover = FALSE;
+	double m_sightsAskedAt = -100.0;
+	Int m_sightHover = -1, m_sightPressed = -1;		///< -2: the button
+	DisplayString *m_sightsText = nullptr, *m_loadingText = nullptr;
+	Int m_sightsX = 0, m_sightsY = 0, m_sightsW = 0, m_sightsH = 0;
+	Int m_loadingShown = -1;
+	Bool m_aloft = FALSE;									///< over the clouds: the window stands still, the camera goes on
+	Bool m_jumpWanted = FALSE;						///< ... until it rests somewhere out of it: the window moves there
+	Bool m_fly = FALSE, m_flyFar = FALSE;
+	double m_flyFrom[2] = { 0.0, 0.0 }, m_flyTo[2] = { 0.0, 0.0 }, m_flyPut[2] = { 0.0, 0.0 };
+	double m_flySince = 0.0, m_flyAsked = 0.0;
+	Real m_flyTime = 1.0f, m_flyHeight = 0.0f;
+	Int m_flyWheel = 0;
+	double m_restAt[2] = { 0.0, 0.0 }, m_restSince = 0.0;
+	double m_heldSince = 0.0;							///< the zoom waits at the gate since (wsNow), 0: it does not
+	Bool m_heldLongEnough = FALSE;
+	unsigned long long m_heldBytes = 0;
+	std::atomic<unsigned long long> m_bytesIn{0};
+	Bool flightOn() const;
+	Bool wellInside(double ax, double ay) const;
+	Int loadedAround(Int *of, Bool *applied);
+	void sightsReply(Reader &r);
+	void clearSights();
+	void flyTo(const Sight &s);
+	void flightFrame();
+	void drawSights();
+	void drawLoading();
+	Bool sightsInput(GameMessage::Type type, const ICoord2D &at);
+public:
+	static Bool lockInput(const GameMessage *msg);
+	static Bool lockButtonAt(Int x, Int y);
+	static Int travelButtonAt(Int x, Int y);	///< TRAVEL's (below)
+private:
+	Int m_lockX = 0, m_lockY = 0, m_lockW = 0, m_lockH = 0;		///< the button as drawn (no width: not shown)
+	Bool m_lockHover = FALSE, m_lockPressed = FALSE;
 	void checkVehicleSelection();							///< the screen and the simulation agree whether the test vehicle is selected
 	void driveWithKeys();											///< the arrows drive the followed Humvee (car-game style)
 	Bool m_keyDriving = FALSE;
@@ -938,6 +1108,8 @@ private:
 	static Bool noSquishBy(const Object *crusher);	///< g_gxNoSquishBy: a traffic car squishes nobody
 	static void onDamaged(Object *victim, Object *damager);	///< g_gxOnDamaged: to the FrontLine
 	static Bool radarWheel(Int notches);		///< gxRadarWheel: the minimap's zoom
+	Real radarMost() const { return m_settings.skirmish() && m_frontMargin > 0 ? (Real)arenaWindow() : (Real)m_window - 1.4f; }	///< the widest
+	Real radarMargin() const { return m_settings.skirmish() ? (Real)m_frontMargin / (Real)m_window : 0.0f; }	///< the part of the window past the arena
 	Real m_radarShown = 12.0f;		///< the minimap's width in chunks (radarWheel)
 
 	// ---- the conquest mode (GXConquest.cpp): this window is its host
@@ -973,20 +1145,34 @@ private:
 	// ---- the FrontLine (GXFrontLine.cpp): this window is its host too
 	GXFrontLine m_frontLine;
 	GXMapEvents m_mapEvents;		///< the events on the map (GXMapEvents.cpp)
+	GXSkirmish m_skirmish;			///< the skirmish's reports (GXSkirmish.cpp)
 	// ---- the earthworks (GXTerrainWork.cpp): the dozers' levelling and ramps; this window is their host
 	GXTerrainWork m_terrainWork;
 	const Chunk *terrainChunk(Int cx, Int cy) const;
 	virtual void terrainOrigin(Int *i, Int *j) const override { *i = m_winCx * m_n; *j = m_winCy * m_n; }
 	virtual Bool terrainRead(Int i0, Int j0, Int w, Int h, Real *out) const override;
 	virtual Bool terrainWrite(Int i0, Int j0, Int w, Int h, const Real *z, Bool paths) override;
-	virtual void terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned char *mask, Bool roads) override;
+	virtual void terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned char *mask, Bool roads, Bool cut) override;
+	virtual void terrainPaint(Int i0, Int j0, Int w, Int h, const unsigned char *mask) override { paintDirt(i0, j0, w, h, mask, FALSE); }
+	void paintDirt(Int i0, Int j0, Int w, Int h, const unsigned char *mask, Bool ragged);
+	void finishRoads(Bool roads);
 	virtual void terrainTreeFelled(Real x, Real y) override;
+	virtual void terrainRoadSet(Int id, const std::vector<Real> &xy, Int surface, Bool fresh) override;
+	virtual Real terrainRoadWidth(Int surface) const override;
+	virtual Bool terrainRoadSnap(Real *x, Real *y, Real radius) const override;
+	virtual Int roadSurfaceAt(Real x, Real y) const override;
 	// (6/12/2026, the owner: "do everything needed") what the earthworks changed stays for the session: a chunk dropped
 	// and streamed in again gets its worked heights and dirt back (applyTerrain), its pushed-over trees stay gone
 	struct EarthEdit { std::vector<Real> heights; std::vector<UnsignedByte> ground; size_t craters, cratersGround; };
 	std::map<ChunkKey, EarthEdit> m_earthEdits;
 	std::map<std::pair<Int, Int>, std::vector<std::pair<double, double> > > m_earthFelled;	///< by 20-unit cell, absolute
 	std::set<std::pair<Int, Int> > m_earthCut;		///< the cells they worked, absolute: the roads over them are gone (rebuildRoads)
+	// (12/12/2026) THE PLAYER'S ROADS (GXTerrainWork's ROAD): their pieces, absolute units - drawn with the world's
+	// (rebuildRoads); the cells under them for the units' speed (roadSurfaceAt, Locomotor). This game's only.
+	struct PlayerRoad { std::vector<Real> xy; Int surface; };
+	std::map<Int, PlayerRoad> m_playerRoads;
+	std::unordered_map<long long, UnsignedByte> m_roadCells;	///< absolute cell (cutKey) -> its surface
+	void playerRoadCells();
 	void earthSave(const Chunk *c);
 	void earthRestore(Chunk *c);
 	Bool earthFelledTree(double ax, double ay) const;
@@ -1090,6 +1276,7 @@ private:
 	void shiftWorld(Int dcx, Int dcy);
 	Object *findVehicle();
 	Object *spawnUnit(const char *templateName, Real heading);
+	void startAsPerson(Bool first);					///< a skirmish's START AS: a light vehicle of the player's army, played from the start
 	Bool focusPoint(Coord3D *pos, Real *heading);
 	void rebuildRoads(Bool now = FALSE);		///< now: built here and loaded at once (the world's start), else on the worker
 	void collectRoads();								///< the worker's pieces into the road buffer, if they are still the window's
@@ -1120,6 +1307,23 @@ private:
 	unsigned int m_globeRid = 0;
 	Bool m_globeHave = FALSE;
 	double m_globeAskedAt = -1.0e9;
+	// the real buildings from afar (GXFarBuildings, protocol 17): once a game; which are no objects now, and which fell
+	unsigned int m_buildingsRid = 0;
+	Bool m_buildingsHave = FALSE;
+	double m_buildingsAskedAt = -1.0e9;
+	UnsignedInt m_buildingsTick = 0;
+	std::vector<size_t> m_buildingsAt;					///< where in its chunk's objects each was the last time
+	std::set<unsigned long long> m_buildingsFell;	///< the ruins, by their object's id
+	void submitBuildings(const std::string &raw);
+	void updateFarBuildings();
+	// the ordinary houses' simple bodies (12/12/2026, GXFarHouses): past the objects' ring, and everywhere from high up
+	Bool farHousesOn() const { return farModelsOn() && !m_settings.skirmish() && horizonWanted(); }
+	void updateFarHouses();
+	void lookForFallen(Chunk *c);						///< its houses whose objects all fell
+	GXFarBuildings::Light worldLight() const;		///< what the game's own buildings stand in
+	Real worldUpm() const { return MAP_XY_FACTOR / (m_mpc > 0.0f ? m_mpc : 2.5f); }	///< world units a metre
+	Bool m_housesAloft = FALSE;
+	UnsignedInt m_housesTick = 0;
 	Bool m_farAsked[GXHorizon::LEVELS] = {};
 	Bool m_farComplete[GXHorizon::LEVELS] = {};
 	Int m_farCx[GXHorizon::LEVELS] = {}, m_farCy[GXHorizon::LEVELS] = {};
@@ -1142,6 +1346,7 @@ private:
 	double m_logicMsSinceDraw = 0.0;		///< all of World Exploration's logic since the last drawn frame
 	Int m_logicFramesSinceDraw = 0;
 	Bool rebuildBridges(Bool force);
+	Bool overWater(Real x, Real y) const;		///< real water there (no ford), by the chunks' own areas; window units
 	void refreshRadar();
 	// ---- THE MINIMAP (28/11/2026, the owner: "the minimap is shit" - satellite plus roads): the radar's picture made here,
 	// kMiniSize a side for the window: the satellite (protocol 10, one picture round the window's middle), the hills'
@@ -1158,6 +1363,25 @@ private:
 	std::map<std::string, Real> m_miniBuildingRadius;		///< a building template's footprint (its geometry's radius)
 	void askMinimapSatellite();
 	void composeMinimap();
+	// ---- SATELLITE FIELDS (11/12/2026, the owner: "the satellite picture on the fields, close up the texture; a DEV toggle"):
+	// the ground's MULT pass multiplies the fields by the satellite's colour over the field texture's mean (TerrainTex.cpp
+	// GXGround_Sat*): a colour map wrapping every m_satMap texels (m_satCpt cells each), written a chunk at a time
+	std::vector<unsigned char> m_nearSat;		///< horizon level 0's satellite picture (complete ones only), rows south to north
+	Int m_nearSatSize = 0;
+	double m_nearSatX0 = 0.0, m_nearSatY0 = 0.0, m_nearSatSpan = 0.0;	///< its box, absolute world units
+	Bool m_satFieldsOn = FALSE;
+	Int m_satRefused = 0;						///< a window too big for the colour map
+	Int m_satFieldsWindow = 0;					///< the window it was set up for (the cells a texel covers depend on it)
+	Int m_satCpt = 1;
+	Int m_satMap = 1024;						///< the colour map's side in texels (updateSatFields)
+	/// How a ground class takes the satellite's colour: its texture's mean (what the colour is divided by), how much of the
+	/// picture (0: none, the macro variation), and how far it may pull the texture (a field: all of it, as far as it likes).
+	struct SatClass { Real mean[3] = { 0.5f, 0.5f, 0.5f }; Real weight = 0.0f; Real lo = 0.0f, hi = 2.0f; };
+	std::vector<SatClass> m_satClass;			///< by ground class; empty: none of them has it
+	std::vector<ChunkKey> m_satQueue;			///< chunks to write (a few a frame)
+	void updateSatFields();
+	void satFieldChunk(Chunk *c);
+	Bool nearSatAt(double gx, double gy, Real out[3]) const;
 	void setFreeCamera(Bool on);
 	void handleKeys();
 	void latLonAt(Real x, Real y, double *lat, double *lon) const;
@@ -1179,6 +1403,25 @@ private:
 	unsigned int m_searchRid, m_openRid;
 	GXWorldSettings m_settings;
 
+	// a skirmish's arena, as the menu shows it (protocol 14)
+	GXArena m_arena;
+	GXArenaCheck m_check;
+	unsigned int m_arenaRid = 0, m_startsRid = 0;
+	Bool m_arenaBusy = FALSE, m_arenaAtServer = FALSE;
+	GXWorldPlace m_arenaPlace;								///< the one asked for
+	UnicodeString m_arenaError;
+	Image *m_arenaImage[2] = { nullptr, nullptr };		///< kept for good: the menus' windows hold them (only their texture changes)
+	TextureClass *m_arenaTexture[2] = { nullptr, nullptr };
+	// an arena as one file (protocol 15, GXArenaPack.h)
+	PackState m_packState = PACK_NONE;
+	unsigned int m_packRid = 0;
+	UnicodeString m_packError;
+	AsciiString m_packedMap;
+	Bool m_packed = FALSE;										///< the world played came from its file: the server is asked for the horizon alone
+	std::vector<GXArenaPoint> m_matchStarts;	///< the open match's starts (none: the server finds two bases)
+	Int m_matchMine = -1;
+	Int m_matchCx0 = 0, m_matchCy0 = 0;
+
 	// session
 	Bool m_hasSession;
 	double m_anchorLat, m_anchorLon, m_spawnX, m_spawnY;
@@ -1198,7 +1441,8 @@ private:
 	Bool m_edgeBlocked = FALSE;								///< the camera is held at an edge whose chunks have not come yet
 	Bool m_limitSet = FALSE;
 	/// THE FRONTLINE (4/12/2026, the owner): chunks of the real world round the battlefield on each side - drawn, out of
-	/// bounds (the camera held inside, the ground impassable: Pathfinder::gxSetPlayArea); 0: the battlefield is the window
+	/// bounds (the camera held inside, the ground impassable: Pathfinder::gxSetPlayArea); 0: the battlefield is the window.
+	/// (12/12/2026) A skirmish's arena: as many as the world server says (OPENED; skirmish.py, MARGIN)
 	Int m_frontMargin = 0;
 	// water: one polygon trigger (a water area) per rectangle, and per window chunk the rectangles over it
 	struct WaterRect { PolygonTrigger *trigger; Int x0, y0, x1, y1, z; Bool ford; Real qx[4], qy[4]; };
@@ -1228,6 +1472,13 @@ private:
 		Bool hasGoal;					///< it was on its way: (gx, gy), absolute - sent there again when it comes back
 		double gx, gy;
 		Real speed;						///< its locomotor's top speed when it was parked, world units a second (0: unknown)
+		// (11/12/2026, the dozer's STRUCTURES) a building not finished: how far (per cent; -1 finished) - it comes back a
+		// scaffold a dozer goes on with, not a whole one at 1 hp
+		Real construction = -1.0f;
+		// (11/12/2026) who was inside it - a tower's garrison, a transport's load: inside again when it comes back (they
+		// went with it: a container that is destroyed destroys what is in it)
+		struct Rider { std::string tmpl; Real health; Int veterancy; };
+		std::vector<Rider> riders;
 	};
 	std::vector<ParkedUnit> m_parkedUnits;
 	// THE POCKET (the conquest): the player's buildings the window leaves are not parked (destroyed and made again) but
@@ -1371,6 +1622,8 @@ private:
 	double m_roadDue = 0.0;								///< a rebuild of the roads is wanted at this time (after a shift: soon, not now)
 	std::string m_bridgeSignature;				///< the bridges standing now, so an unchanged set is not rebuilt
 	std::vector<std::string> m_bridgeKeys;	///< each of them (position and name), to keep the set while it serves
+	std::string m_bridgeModelSignature;		///< the bridges past the pathfinder's layers, drawn as models alone
+	Int m_bridgeModels = 0;
 	double m_applyMs[4] = {};								///< applyTerrain's parts since the last shift log: heights, ground, blend, cliffs
 	Int m_bridges = 0, m_bridgeCandidates = 0;
 	Coord3D m_firstBridge;								///< the middle of the bridge nearest the window centre (ZHE_LOOKBRIDGE)
@@ -1401,17 +1654,25 @@ GXWorldStreamInterface *TheWorldStream = nullptr;
 extern UnsignedInt g_gxHorizonHaze;
 extern UnsignedInt g_gxHorizonGround;
 
-// ZeroHourEarth 28/11/2026 THE GLOBE: the wheel past the camera's ceiling takes the eye up to space (GXHorizon::orbitWheel)
+// ZeroHourEarth 28/11/2026 THE GLOBE: the wheel past the camera's ceiling takes the eye up to space (GXHorizon::zoomWheel)
 extern Bool (*gxWorldOrbitInput)(const GameMessage *msg);	// GameClient.cpp
+extern Real gxWheelZoomStep();	// LookAtXlat.cpp: how much a notch zooms (GXWheelZoomPercent)
 static Bool worldOrbitInput(const GameMessage *msg)
 {
+	if (GXWorldStream::lockInput(msg)) return TRUE;		// (the LOCK button)
 	if (msg == nullptr || msg->getType() != GameMessage::MSG_RAW_MOUSE_WHEEL || msg->getArgumentCount() < 2) return FALSE;
 	// not in the conquest: its district map is what the wheel opens up there
 	if (TheWorldStream == nullptr || !TheWorldStream->isActive() || TheWorldStream->getSettings().conquest() || TheTacticalView == nullptr)
 		return FALSE;
-	const Real maxH = TheTacticalView->getMaxHeightAboveGround();
-	const Bool atCeiling = maxH > 1.0f && TheTacticalView->getHeightAboveGround() >= maxH * 0.97f;
-	return GXHorizon::orbitWheel(msg->getArgument(1)->real, atCeiling);
+	// (12/12/2026) the wheel at every height, not only past the ceiling: one zoom from the ground to space (GXHorizon::zoomWheel).
+	// Alt + wheel tilts (LookAtXlat), as ever.
+	if (TheKeyboard != nullptr && TheKeyboard->isAlt()) return FALSE;
+	if (TheTacticalView->isUserControlLocked()) return FALSE;
+	const Real height = TheTacticalView->getHeightAboveGround();
+	Real wanted = height;
+	if (!GXHorizon::zoomWheel(msg->getArgument(1)->real, gxWheelZoomStep(), height, TheTacticalView->getMaxHeightAboveGround(), &wanted)) return FALSE;
+	TheTacticalView->userZoom(wanted - height);
+	return TRUE;
 }
 
 void GXWorldStreamInstall()
@@ -1457,6 +1718,17 @@ void GXWorldStream::dropChunks()
 		delete it->second;
 	}
 	m_parked.clear();
+	// (11/12/2026, the owner's Tatras: towers of another town's ground on the mountains) the worked ground is this
+	// game's: kept by chunk number, a new game somewhere else had it put back onto its own chunks of those numbers
+	m_earthEdits.clear();
+	// (12/12/2026) nor the cells it worked or the trees it pushed over (kept from one game to the next, the next place's
+	// roads were cut and its trees gone where the last one's earthworks had been), nor the player's roads
+	m_earthCut.clear();
+	m_earthFelled.clear();
+	m_playerRoads.clear();
+	m_roadCells.clear();
+	m_nearSat.clear();		// (the satellite fields' picture was the old place's)
+	m_nearSatSize = 0;
 	m_requested.clear();
 	m_createQueue.clear();
 	m_parkedUnits.clear();
@@ -1585,15 +1857,35 @@ point and stops kEdgeSlack further (W3DView::setStreamLimit). Not for a camera f
 void GXWorldStream::updateCameraLimit(Bool readyE, Bool readyW, Bool readyN, Bool readyS)
 {
 	if (TheTacticalView == nullptr) return;
+	if (m_aloft || m_fly) {
+		// over the clouds the window does not hold it; only short of where the pocket is (kPocketGuard)
+		const Real span = m_window * m_n * MAP_XY_FACTOR, reach = std::min(80000.0f, 98000.0f - span);
+		Region2D wide;
+		wide.lo.x = wide.lo.y = -reach;
+		wide.hi.x = wide.hi.y = span + reach;
+		TheTacticalView->setStreamLimit(m_fly ? nullptr : &wide);
+		m_limitSet = TRUE;
+		return;
+	}
 	Object *vehicle = findVehicle();
 	(void)vehicle;
+	// LOCK: the camera inside the area (a unit played or followed goes where it likes: past the border the lock is let go)
+	if (m_lockOn && followedUnit() == nullptr) {
+		Region2D area;
+		lockRegion(&area);
+		TheTacticalView->setStreamLimit(&area);
+		m_limitSet = TRUE;
+		return;
+	}
 	// THE FRONTLINE's fixed battlefield: the camera always a chunk and a half inside its edge
 	if (m_settings.lockedWindow()) {
 		const Real chunkUnits = m_n * MAP_XY_FACTOR;
 		Region2D r;
-		// (the battlefield's edge, not the window's: the real world round it is seen, not reached; 4/12/2026)
-		r.lo.x = r.lo.y = (m_frontMargin + 1.5f) * chunkUnits;
-		r.hi.x = r.hi.y = (m_window - m_frontMargin - 1.5f) * chunkUnits;
+		// (the battlefield's edge, not the window's: the real world round it is seen, not reached; 4/12/2026. A skirmish's
+		// camera goes up to it: a base may stand at the edge, and there is land past it)
+		const Real inset = m_settings.skirmish() && m_frontMargin > 0 ? (Real)m_frontMargin : m_frontMargin + 1.5f;
+		r.lo.x = r.lo.y = inset * chunkUnits;
+		r.hi.x = r.hi.y = (m_window - inset) * chunkUnits;
 		TheTacticalView->setStreamLimit(&r);
 		m_limitSet = TRUE;
 		return;
@@ -1632,13 +1924,21 @@ void GXWorldStream::setSettings(const GXWorldSettings &settings)
 		m_settings.traffic = FALSE;
 		if (m_settings.window < 25) m_settings.window = 25;
 	}
+	// THE SKIRMISH (12/12/2026): the RTS camera, nobody else's units and no civilian traffic in the arena; the sizes the world
+	// server knows (skirmish.py, TARGET_M)
+	if (m_settings.skirmish()) {
+		m_settings.spawnMode = GXWorldSettings::SPAWN_FREE_CAMERA;
+		m_settings.zombieMode = m_settings.conquestMode = m_settings.frontLineMode = FALSE;
+		m_settings.traffic = FALSE;
+		if (m_settings.window < 7 || m_settings.window > 31) m_settings.window = 11;
+	}
 	if (m_settings.window < 3) m_settings.window = 3;
 	if (m_settings.window > kMaxWindow) m_settings.window = kMaxWindow;
 	if (!(m_settings.window & 1)) ++m_settings.window;
 	// THE FRONTLINE's fixed battlefield (4/12/2026, the owner): kFrontMargin chunks of the real world round it on each side,
 	// so its edge is the game's world, not the far view's satellite picture (fewer where the window would pass kMaxWindow)
 	m_frontMargin = 0;
-	if (m_settings.lockedWindow()) {
+	if (m_settings.frontLine() && m_settings.lockedWindow()) {
 		const Int room = (kMaxWindow - m_settings.window) / 2;
 		m_frontMargin = room < kFrontMargin ? room : kFrontMargin;
 		m_settings.window += 2 * m_frontMargin;
@@ -1648,10 +1948,13 @@ void GXWorldStream::setSettings(const GXWorldSettings &settings)
 AsciiString GXWorldStream::getBaseMapPath() const
 {
 	// worldserver/worldmap.py: the 7 x 7 window keeps its old name, every other size has its own map
-	const Int window = m_hasSession ? m_window : m_settings.window;
+	const Int window = m_hasSession ? arenaWindow() : m_settings.window;
 	// the zombie run: its own variant ("Z": the Zombies side and the map.ini of the shop and the zombie types)
 	AsciiString path;
-	if (m_settings.enemyMap()) {
+	if (m_settings.skirmish()) {
+		// the match's own map, written by the server when the place was opened (the real ground, the starts, the AI's paths)
+		path.format("Maps\\WorldExploration%dS\\WorldExploration%dS.map", window, window);
+	} else if (m_settings.enemyMap()) {
 		// the conquest mode: one per army ("C<A|C|G>": the player of that faction and the Enemy side); the FrontLine: USA
 		const char army = "ACG"[m_settings.enemyMapArmy()];
 		path.format("Maps\\WorldExploration%dC%c\\WorldExploration%dC%c.map", window, army, window, army);
@@ -1669,6 +1972,7 @@ AsciiString GXWorldStream::getBaseMapPath() const
 /** OPEN's conquest bits: 16, and the army in bits 5-6 (server.py, protocol 6). */
 static unsigned char openLayersConquest(const GXWorldSettings &s)
 {
+	if (s.skirmish()) return (unsigned char)LAYER_SKIRMISH;
 	if (!s.enemyMap()) return 0;
 	return (unsigned char)(LAYER_CONQUEST | (s.enemyMapArmy() << 5));
 }
@@ -1701,6 +2005,7 @@ void GXWorldStream::threadMain()
 			if (!m_socket.recvAll(&length, 4) || length < 6 || length > (64u << 20)) break;
 			std::string frame(length, '\0');
 			if (!m_socket.recvAll(&frame[0], length)) break;
+			m_bytesIn += length;
 			Message m;
 			memcpy(&m.type, frame.data(), 2);
 			memcpy(&m.rid, frame.data() + 2, 4);
@@ -1730,6 +2035,13 @@ void GXWorldStream::threadMain()
 				m.body.assign(frame.data() + 6, 5);
 				m.body.resize(5 + (size_t)rawSize);
 				if (!GXWorldInflate((const unsigned char *)frame.data() + 6 + 9, length - 6 - 9, (unsigned char *)&m.body[5], rawSize)) break;
+			} else if (m.type == R_BUILDINGS && length >= 6 + 4) {
+				// the real buildings from afar, inflated here (GXFarBuildings reads them on a thread of its own)
+				unsigned int rawSize = 0;
+				memcpy(&rawSize, frame.data() + 6, 4);
+				if (rawSize == 0 || rawSize > (64u << 20)) break;
+				m.body.resize(rawSize);
+				if (!GXWorldInflate((const unsigned char *)frame.data() + 10, length - 10, (unsigned char *)&m.body[0], rawSize)) break;
 			} else if (m.type == R_FARTERRAIN && length >= 6 + 17) {
 				// the horizon's grid, inflated here too: body = its 13-byte head + f32 heights + u8 cover
 				unsigned int rawSize = 0;
@@ -1762,6 +2074,7 @@ unsigned int GXWorldStream::sendMessage(unsigned short type, const std::string &
 	if (!m_connected) {
 		return rid;
 	}
+	if (m_packed && (type == M_DESTROYED || type == M_POSITION)) return rid;		// (a world from its file: nothing of it is the server's)
 	Writer w;
 	w.put<unsigned int>((unsigned int)(6 + body.size()));
 	w.put<unsigned short>(type);
@@ -1782,6 +2095,7 @@ void GXWorldStream::pump()
 	for (size_t i = 0; i < batch.size(); ++i) {
 		handle(batch[i]);
 	}
+	if (m_state == STATE_OPENING && m_hasSession && !m_active) prepUpdate();
 	if (!m_connected && !m_active && m_state != STATE_OFFLINE) {
 		m_state = STATE_OFFLINE;
 		setStatus(L"The world server is not running.");
@@ -1794,6 +2108,9 @@ void GXWorldStream::handle(const Message &m)
 	switch (m.type) {
 	case 0:	// connection lost
 		m_requested.clear();
+		m_arenaAtServer = FALSE;
+		if (m_arenaBusy) { m_arenaBusy = FALSE; m_arenaError = UnicodeString(L"The world server is not running."); }
+		if (m_packState == PACK_BUSY) { m_packState = PACK_FAILED; m_packError = UnicodeString(L"The world server stopped."); }
 		if (!m_active) {
 			m_state = STATE_OFFLINE;
 			m_hasSession = FALSE;
@@ -1808,13 +2125,11 @@ void GXWorldStream::handle(const Message &m)
 		wsLog("connected to the world server (protocol %u)", m_serverProtocol);
 		for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farRid[l] = 0; m_satRid[l] = 0; m_satHave[l] = FALSE; m_satAskedAt[l] = 0.0; }		// a new server: nothing of the horizon is on its way
 		m_globeRid = 0; m_globeHave = FALSE; m_globeAskedAt = -1.0e9;
+		m_buildingsRid = 0; m_buildingsAskedAt = -1.0e9;
 		if (m_active && m_hasSession) {
 			// the server restarted under a running game: open the same place again, the grid is the same
-			Writer w;
-			w.put<double>(m_openPlace.lat); w.put<double>(m_openPlace.lon); w.str(m_placeName);
-			w.put<unsigned short>((unsigned short)m_window);
-			w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0) | (m_settings.zombies() ? LAYER_ZOMBIES : 0) | openLayersConquest(m_settings)));
-			m_openRid = sendMessage(M_OPEN, w.b);
+			if (m_packed) lookRound();
+			else m_openRid = sendMessage(M_OPEN, openBody(m_placeName, arenaWindow()));
 		} else if (m_state == STATE_OFFLINE) {
 			m_state = STATE_READY;
 			setStatus(L"Type a place and press Search.");
@@ -1842,18 +2157,7 @@ void GXWorldStream::handle(const Message &m)
 
 	case R_OPENED: {
 		if (m.rid != m_openRid) break;
-		m_anchorLat = r.get<double>(); m_anchorLon = r.get<double>();
-		m_mpc = r.get<float>();
-		const Int n = r.get<unsigned short>();
-		const Int window = r.get<unsigned short>();
-		const Int spawnCx = r.get<int>(), spawnCy = r.get<int>();
-		m_spawnX = r.get<double>(); m_spawnY = r.get<double>();
-		m_spawnZ = r.get<float>(); m_spawnHeading = r.get<float>(); m_zBase = r.get<float>();
-		const unsigned short classes = r.get<unsigned short>();
-		std::vector<std::string> names;
-		for (unsigned short i = 0; i < classes && r.ok; ++i) names.push_back(r.str());
-		const std::string place = r.str();
-		if (!r.ok || n < 8 || window < 3 || !(window & 1)) {
+		if (!takeSession(m.body)) {
 			setStatus(L"The world server sent a session this game does not understand.");
 			m_state = STATE_READY;
 			break;
@@ -1863,28 +2167,7 @@ void GXWorldStream::handle(const Message &m)
 			m_requested.clear();
 			break;
 		}
-		dropChunks();
-		m_n = n; m_window = window;
-		m_groundClasses = names;
-		m_placeName = place;
-		m_winCx = spawnCx - window / 2;
-		m_winCy = spawnCy - window / 2;
-		m_hasSession = TRUE;
-		wsLog("session at %.4f,%.4f: chunk %d cells, window %d, spawn chunk %d,%d", m_anchorLat, m_anchorLon, n, window, spawnCx, spawnCy);
-		// THE FRONTLINE's battlefield inside the window (4/12/2026): the ground past it impassable
-		if (m_frontMargin > 0 && 2 * m_frontMargin + 3 > m_window) m_frontMargin = 0;
-		if (m_frontMargin > 0) {
-			const Real chunkUnits = (Real)m_n * MAP_XY_FACTOR;
-			Region2D play;
-			play.lo.x = play.lo.y = m_frontMargin * chunkUnits;
-			play.hi.x = play.hi.y = (m_window - m_frontMargin) * chunkUnits;
-			Pathfinder::gxSetPlayArea(&play);
-			wsLog("frontline: the battlefield %d x %d chunks, %d of the real world round it", m_window - 2 * m_frontMargin,
-				m_window - 2 * m_frontMargin, m_frontMargin);
-		} else {
-			Pathfinder::gxSetPlayArea(nullptr);
-		}
-		for (Int cy = m_winCy; cy < m_winCy + window; ++cy) requestBlock(m_winCx, cy, window, 1);	// rows: a request holds at most 400
+		for (Int cy = m_winCy; cy < m_winCy + m_window; ++cy) requestBlock(m_winCx, cy, m_window, 1);	// rows: a request holds at most 400
 		setStatus(L"Downloading the world around the spawn point...");
 		break;
 	}
@@ -1902,11 +2185,7 @@ void GXWorldStream::handle(const Message &m)
 			break;
 		}
 		if (have != m_chunks.end() || m_parked.find(key) != m_parked.end()) { delete c; break; }	// already have it
-		m_chunks[key] = c;
-		if (m_state == STATE_OPENING && coreReady()) {
-			m_state = STATE_SESSION_READY;
-			setStatus(L"Ready.");
-		}
+		m_chunks[key] = c;		// (ready or not: prepUpdate, after this batch)
 		break;
 	}
 
@@ -1966,7 +2245,23 @@ void GXWorldStream::handle(const Message &m)
 		if (level < 0 || !r.ok || rgb == nullptr || !m_active) break;
 		m_satRid[level] = 0;
 		m_satHave[level] = complete && ccx == m_satCx[level] && ccy == m_satCy[level];
-		GXHorizon::submitSatellite(level, ccx, ccy, step, n, size, rgb);
+		const unsigned char *water = (size_t)(r.end - r.p) >= (size_t)size * size ? r.raw((size_t)size * size) : nullptr;
+		GXHorizon::submitSatellite(level, ccx, ccy, step, n, size, rgb, water);
+		if (level == 0 && complete) {
+			// (satellite fields) kept with its box, like the minimap's; the chunks still without their fields' colours get them
+			const double cell = MAP_XY_FACTOR, cu = (double)m_n * MAP_XY_FACTOR;
+			const Int h = (n - 1) / 2;
+			m_nearSat.assign(rgb, rgb + (size_t)size * size * 3);
+			m_nearSatSize = size;
+			m_nearSatSpan = 2.0 * h * step * cell;
+			m_nearSatX0 = ccx * cu - h * step * cell;
+			m_nearSatY0 = ccy * cu - h * step * cell;
+			if (m_satFieldsOn) {
+				for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+					if (it->second->applied && !it->second->satDone) m_satQueue.push_back(it->first);
+				}
+			}
+		}
 		wsLog("horizon level %d: satellite %dx%d round chunk %d,%d%s", level, size, size, ccx, ccy,
 			complete ? "" : " (tiles missing: asked again later)");
 		break;
@@ -1983,6 +2278,21 @@ void GXWorldStream::handle(const Message &m)
 		wsLog("the globe's picture %dx%d%s", w, h, complete ? "" : " (tiles missing: asked again later)");
 		break;
 	}
+
+	case R_BUILDINGS:
+		if (m.rid != m_buildingsRid || !m_active) break;
+		m_buildingsRid = 0;
+		m_buildingsHave = TRUE;
+		submitBuildings(m.body);
+		wsLog("the real buildings from afar came: %.1f MB", m.body.size() / 1048576.0);
+		break;
+
+	case R_SIGHTS:
+		if (m.rid != m_sightsRid || !m_active) break;
+		m_sightsRid = 0;
+		m_sightsHave = TRUE;
+		sightsReply(r);
+		break;
 
 	case R_TOWN:
 		if (m_zActive) zombieTownsReply(r);
@@ -2003,9 +2313,63 @@ void GXWorldStream::handle(const Message &m)
 		m_conquest.sitesReply(m.rid, m.body);
 		break;
 
+	case R_ARENA:
+		if (m.rid != m_arenaRid || !m_arenaBusy) break;		// an older one
+		m_arenaBusy = FALSE;
+		m_srvDoing.clear();
+		arenaReply(m.body);
+		break;
+	case R_PACK:
+		if (m.rid == m_packRid && m_packState == PACK_BUSY) packReply(m.body);
+		break;
+	case R_STARTS: {
+		if (m.rid != m_startsRid) break;
+		const Bool ok = r.get<unsigned char>() != 0;
+		const Int bad = r.get<unsigned char>();
+		const std::wstring why = GXWorldUtf8ToWide(r.str());
+		const Int n = r.get<unsigned char>();
+		std::vector<GXArenaPoint> docks;
+		for (Int i = 0; i < n && r.ok; ++i) {
+			GXArenaPoint p;
+			p.x = r.get<float>(); p.y = r.get<float>();
+			docks.push_back(p);
+		}
+		++m_check.serial;
+		m_check.ok = ok && r.ok;
+		m_check.bad = bad == 255 ? -1 : bad;
+		m_check.why = UnicodeString(why.c_str());
+		m_check.docks.swap(docks);
+		break;
+	}
+	case R_STATUS: {
+		// protocol 12: what the server does while the game prepares (every half second)
+		const unsigned char flags = r.get<unsigned char>();
+		const Int done = r.get<unsigned short>(), total = r.get<unsigned short>();
+		const Int waiting = r.get<unsigned short>(), making = r.get<unsigned short>();
+		const std::wstring doing = GXWorldUtf8ToWide(r.str());
+		if (!r.ok || m_active) break;
+		if (flags & 1) m_srvWarmDone = TRUE;
+		m_srvWarmDoneN = done; m_srvWarmTotal = total;
+		m_srvChunksWaiting = waiting; m_srvChunksMaking = making;
+		m_srvDoing = doing;
+		break;
+	}
+
 	case R_ERROR: {
 		const std::wstring text = GXWorldUtf8ToWide(r.str());
 		wsLog("server error: %ls", text.c_str());
+		if (m_packState == PACK_BUSY && m.rid == m_packRid) {
+			m_packState = PACK_FAILED;
+			m_srvDoing.clear();
+			m_packError = UnicodeString(text.c_str());
+			break;
+		}
+		if (m_arenaBusy && m.rid == m_arenaRid) {
+			m_arenaBusy = FALSE;
+			m_srvDoing.clear();
+			m_arenaError = UnicodeString(text.c_str());
+			break;
+		}
 		if (!m_active) {
 			m_status = UnicodeString(text.c_str());
 			if (m_state == STATE_SEARCHING || m_state == STATE_OPENING) m_state = STATE_READY;
@@ -2035,23 +2399,519 @@ void GXWorldStream::open(Int placeIndex)
 	pump();
 	const GXWorldPlace *p = getPlace(placeIndex);
 	if (p == nullptr || (m_state != STATE_READY && m_state != STATE_SESSION_READY)) return;
+	if (m_settings.skirmish() && m_serverProtocol < 13) {
+		setStatus(L"The world server is too old for a skirmish.");
+		return;
+	}
 	m_openPlace = *p;
+	m_matchStarts.clear();
+	beginOpen();
+}
+
+/** OPEN's body. Protocol 2: the window the player chose and the layers to generate (the server writes the base map to
+match); protocol 14: a skirmish's arena and its starts, numbered in their order. */
+std::string GXWorldStream::openBody(const std::string &name, Int window) const
+{
 	Writer w;
-	w.put<double>(p->lat); w.put<double>(p->lon);
-	w.str(GXWorldWideToUtf8(std::wstring(p->name.str())));
-	// protocol 2: the window the player chose and the layers to generate (the server writes the base map to match)
-	w.put<unsigned short>((unsigned short)m_settings.window);
+	w.put<double>(m_openPlace.lat); w.put<double>(m_openPlace.lon);
+	w.str(name);
+	w.put<unsigned short>((unsigned short)window);
 	w.put<unsigned char>((unsigned char)((m_settings.buildings ? LAYER_BUILDINGS : 0) | (m_settings.roads ? LAYER_ROADS : 0) | (m_settings.trees ? LAYER_TREES : 0) | (m_settings.zombies() ? LAYER_ZOMBIES : 0) | openLayersConquest(m_settings)));
+	if (m_settings.skirmish() && !m_matchStarts.empty()) {
+		w.put<int>(m_matchCx0); w.put<int>(m_matchCy0);
+		w.put<unsigned char>((unsigned char)(m_matchMine >= 0 ? m_matchMine : 255));
+		w.put<unsigned char>((unsigned char)m_matchStarts.size());
+		for (size_t i = 0; i < m_matchStarts.size(); ++i) { w.put<float>(m_matchStarts[i].x); w.put<float>(m_matchStarts[i].y); }
+	}
+	return w.b;
+}
+
+void GXWorldStream::beginOpen()
+{
 	m_hasSession = FALSE;
-	m_openRid = sendMessage(M_OPEN, w.b);
+	m_arenaBusy = m_arenaAtServer = FALSE;		// (the server hands the menu's place over to the match)
+	m_openRid = sendMessage(M_OPEN, openBody(GXWorldWideToUtf8(std::wstring(m_openPlace.name.str())), m_settings.window));
 	m_state = STATE_OPENING;
 	setStatus(L"Opening the place...");
+	// the preparation starts again
+	static const Bool s_prepOff = getenv("ZHE_FULLPREP") != nullptr && getenv("ZHE_FULLPREP")[0] == '0';
+	m_fullPrep = !s_prepOff;
+	m_startNow = m_warmSent = m_srvWarmDone = FALSE;
+	m_prepBegan = m_prepCoreAt = m_prepMovedAt = 0.0;
+	m_prepSeen = -1;
+	m_srvWarmDoneN = m_srvWarmTotal = m_srvChunksWaiting = m_srvChunksMaking = 0;
+	m_srvDoing.clear();
+}
+
+// ---- A SKIRMISH'S MENU (protocol 14, GXEarthSkirmish.cpp): the arena drawn before it is opened, its starts clicked on it
+void GXWorldStream::askArena(const GXWorldPlace &place, Int window, Int want, ArenaMove move, Bool here, Int cx0, Int cy0)
+{
+	pump();
+	if (!m_connected || m_active || !arenaKnown()) {
+		m_arenaError = UnicodeString(m_connected ? L"The world server is too old for this menu." : L"The world server is not running.");
+		return;
+	}
+	Writer w;
+	w.put<double>(place.lat); w.put<double>(place.lon);
+	w.put<unsigned short>((unsigned short)window);
+	w.put<unsigned char>((unsigned char)want);
+	w.put<unsigned char>((unsigned char)move);
+	w.put<unsigned char>((unsigned char)(here ? 1 : 0));
+	w.put<int>(cx0); w.put<int>(cy0);
+	m_arenaPlace = place;
+	m_arenaError.clear();
+	m_srvDoing.clear();
+	m_arenaRid = sendMessage(M_ARENA, w.b);
+	m_arenaBusy = TRUE;
+}
+
+UnicodeString GXWorldStream::getArenaStatus() const
+{
+	if (m_arenaBusy) {
+		UnicodeString text;
+		std::wstring doing = m_srvDoing.empty() ? L"asking the world server" : m_srvDoing;
+		if (doing[0] >= L'a' && doing[0] <= L'z') doing[0] = (wchar_t)(doing[0] - L'a' + L'A');
+		text.format(L"%ls...", doing.c_str());
+		return text;
+	}
+	return m_arenaError;
+}
+
+void GXWorldStream::arenaReply(const std::string &body)
+{
+	Reader r(body);
+	GXArena a;
+	a.cx0 = r.get<int>(); a.cy0 = r.get<int>();
+	a.window = r.get<unsigned short>();
+	r.get<double>(); r.get<double>();					// its corner in the world
+	a.side = r.get<float>(); a.base = r.get<float>(); a.apart = r.get<float>(); a.movedMetres = r.get<float>();
+	a.incomplete = r.get<unsigned short>();
+	const Int n = r.get<unsigned char>();
+	for (Int i = 0; i < n && r.ok; ++i) {
+		GXArenaPoint p;
+		p.x = r.get<float>(); p.y = r.get<float>();
+		a.suggested.push_back(p);
+	}
+	a.maskSide = r.get<unsigned short>();
+	const Int px = r.get<unsigned short>();
+	const unsigned int rawSize = r.get<unsigned int>();
+	const size_t maskBytes = (size_t)a.maskSide * a.maskSide;
+	if (!r.ok || a.maskSide < 1 || px < 16 || px > 4096 || a.side <= 0.0f || rawSize != maskBytes + (size_t)px * px * 3 || r.p >= r.end) {
+		m_arenaError = UnicodeString(L"The world server sent an arena this game does not understand.");
+		return;
+	}
+	std::vector<unsigned char> raw(rawSize);
+	if (!GXWorldInflate(r.p, (size_t)(r.end - r.p), raw.data(), rawSize)) {
+		m_arenaError = UnicodeString(L"The arena's picture could not be read.");
+		return;
+	}
+	a.mask.assign(raw.begin(), raw.begin() + maskBytes);
+	a.valid = TRUE;
+	a.place = m_arenaPlace;
+	a.serial = m_arena.serial + 1;
+	m_arena = a;
+	m_arenaAtServer = TRUE;
+	arenaPictures(raw.data() + maskBytes, px);
+	wsLog("arena: window %d at chunk %d,%d, %d starts suggested, moved %.0f m, %d chunks incomplete", a.window, a.cx0, a.cy0,
+		(Int)a.suggested.size(), a.movedMetres, a.incomplete);
+}
+
+/** The arena from above (north up), plain and with the ground a base may cover in green. The images are made once and
+only their texture changes: the windows of the menus and of the load screen hold on to them. */
+void GXWorldStream::arenaPictures(const unsigned char *rgb, Int px)
+{
+	// the mask says where a base's MIDDLE may be: half a base wider is the ground it may cover
+	const Int m = m_arena.maskSide;
+	const Int half = (Int)(m_arena.base * 0.5f / m_arena.cell() + 0.5f);
+	std::vector<Int> sum((size_t)(m + 1) * (m + 1), 0);
+	for (Int j = 0; j < m; ++j)
+		for (Int i = 0; i < m; ++i)
+			sum[(size_t)(j + 1) * (m + 1) + i + 1] = (m_arena.mask[(size_t)j * m + i] ? 1 : 0) + sum[(size_t)j * (m + 1) + i + 1] +
+				sum[(size_t)(j + 1) * (m + 1) + i] - sum[(size_t)j * (m + 1) + i];
+	std::vector<unsigned char> free((size_t)m * m);
+	for (Int j = 0; j < m; ++j)
+		for (Int i = 0; i < m; ++i) {
+			const Int i0 = i - half < 0 ? 0 : i - half, j0 = j - half < 0 ? 0 : j - half;
+			const Int i1 = i + half + 1 > m ? m : i + half + 1, j1 = j + half + 1 > m ? m : j + half + 1;
+			free[(size_t)j * m + i] = sum[(size_t)j1 * (m + 1) + i1] - sum[(size_t)j0 * (m + 1) + i1] - sum[(size_t)j1 * (m + 1) + i0] +
+				sum[(size_t)j0 * (m + 1) + i0] > 0;
+		}
+	auto freeAt = [&](Int x, Int y) -> Bool {		// of a pixel (y from the north)
+		if (x < 0 || y < 0 || x >= px || y >= px) return FALSE;
+		return free[(size_t)((Int)((long long)(px - 1 - y) * m / px)) * m + (Int)((long long)x * m / px)] != 0;
+	};
+	for (Int k = 0; k < 2; ++k) {
+		TextureClass *tex = MSGNEW("TextureClass") TextureClass(px, px, WW3D_FORMAT_X8R8G8B8, MIP_LEVELS_1);
+		SurfaceClass *surface = tex != nullptr ? tex->Get_Surface_Level() : nullptr;
+		if (surface == nullptr) {
+			if (tex != nullptr) REF_PTR_RELEASE(tex);
+			return;
+		}
+		SurfaceClass::SurfaceDescription desc;
+		surface->Get_Description(desc);
+		int pitch = 0;
+		void *bits = surface->Lock(&pitch);
+		const unsigned int bpp = Get_Bytes_Per_Pixel(desc.Format);
+		if (bits != nullptr) {
+			for (Int y = 0; y < px; ++y) {
+				const unsigned char *row = rgb + (size_t)y * px * 3;
+				for (Int x = 0; x < px; ++x) {
+					Int c[3] = { row[3 * x], row[3 * x + 1], row[3 * x + 2] };
+					if (k == 1 && freeAt(x, y)) {
+						const Bool edge = !freeAt(x - 2, y) || !freeAt(x + 2, y) || !freeAt(x, y - 2) || !freeAt(x, y + 2);
+						static const Int green[3] = { 70, 220, 90 };
+						for (Int q = 0; q < 3; ++q) c[q] = (c[q] * (edge ? 20 : 68) + green[q] * (edge ? 80 : 32)) / 100;
+					} else if (k == 1) {
+						for (Int q = 0; q < 3; ++q) c[q] = c[q] * 78 / 100;		// the rest a little darker
+					}
+					const Color col = GameMakeColor(c[0], c[1], c[2], 255);
+					surface->Draw_Pixel(x, y, ARGB_Color_To_WW3D_Color(desc.Format, col), bpp, bits, pitch);
+				}
+			}
+			surface->Unlock();
+		}
+		REF_PTR_RELEASE(surface);
+		if (m_arenaImage[k] == nullptr) {
+			m_arenaImage[k] = newInstance(Image);
+			Region2D uv;
+			uv.lo.x = 0.0f; uv.lo.y = 0.0f;
+			uv.hi.x = 1.0f; uv.hi.y = 1.0f;
+			m_arenaImage[k]->setStatus(IMAGE_STATUS_RAW_TEXTURE);
+			m_arenaImage[k]->setUV(&uv);
+		}
+		m_arenaImage[k]->setRawTextureData(tex);
+		m_arenaImage[k]->setTextureWidth(px);
+		m_arenaImage[k]->setTextureHeight(px);
+		ICoord2D size;
+		size.x = size.y = px;
+		m_arenaImage[k]->setImageSize(&size);
+		if (m_arenaTexture[k] != nullptr) REF_PTR_RELEASE(m_arenaTexture[k]);
+		m_arenaTexture[k] = tex;
+	}
+}
+
+void GXWorldStream::checkStarts(const std::vector<GXArenaPoint> &starts)
+{
+	pump();
+	Writer w;
+	w.put<int>(m_arena.cx0); w.put<int>(m_arena.cy0);
+	w.put<unsigned short>((unsigned short)m_arena.window);
+	w.put<unsigned char>((unsigned char)starts.size());
+	for (size_t i = 0; i < starts.size(); ++i) { w.put<float>(starts[i].x); w.put<float>(starts[i].y); }
+	m_startsRid = sendMessage(M_STARTS, w.b);
+}
+
+/** The arena need not have been asked for first: a saved match goes straight in. */
+void GXWorldStream::openMatch(const GXWorldPlace &place, Int window, Int cx0, Int cy0, const std::vector<GXArenaPoint> &starts, Int mine)
+{
+	pump();
+	if (!arenaKnown() || starts.size() < 2 || (m_state != STATE_READY && m_state != STATE_SESSION_READY)) return;
+	m_openPlace = place;
+	m_settings.window = window;
+	m_matchStarts = starts;
+	m_matchMine = mine;
+	m_matchCx0 = cx0; m_matchCy0 = cy0;
+	beginOpen();
+}
+
+void GXWorldStream::leaveArena()
+{
+	if (m_active) return;
+	if (m_connected && (m_arenaAtServer || m_arenaBusy || m_packState == PACK_BUSY)) sendMessage(M_CLOSE, std::string());
+	m_arenaBusy = m_arenaAtServer = FALSE;
+	m_packState = PACK_NONE;
+}
+
+// ---- AN ARENA AS ONE FILE (12/12/2026, protocol 15, GXArenaPack.h, HANDOFF/MULTIPLAYER.md): the world server makes the match of
+// these starts as for play and sends all of it - its world, its map, its picture. It is written among the player's own maps,
+// and from then on it is played from there: no server, any system, the same bytes for everybody in a game.
+void GXWorldStream::packMatch(const GXWorldPlace &place, Int window, Int cx0, Int cy0, const std::vector<GXArenaPoint> &starts)
+{
+	pump();
+	m_packedMap.clear();
+	m_packError.clear();
+	m_packState = PACK_FAILED;
+	if (!m_connected) { m_packError = UnicodeString(L"The world server is not running."); return; }
+	if (!packKnown()) { m_packError = UnicodeString(L"The world server is an older one. Close it and start the game again with \"Play OpenWorld.cmd\"."); return; }
+	if (m_active || starts.size() < 2) { m_packError = UnicodeString(L"Pick a place and its starts first."); return; }
+	Writer w;
+	w.put<double>(place.lat); w.put<double>(place.lon);
+	w.str(GXWorldWideToUtf8(std::wstring(place.name.str())));
+	w.put<unsigned short>((unsigned short)window);
+	w.put<unsigned char>((unsigned char)(LAYER_BUILDINGS | LAYER_ROADS | LAYER_TREES | LAYER_SKIRMISH));
+	w.put<int>(cx0); w.put<int>(cy0);
+	w.put<unsigned char>(255);
+	w.put<unsigned char>((unsigned char)starts.size());
+	for (size_t i = 0; i < starts.size(); ++i) { w.put<float>(starts[i].x); w.put<float>(starts[i].y); }
+	m_srvDoing.clear();
+	m_arenaBusy = FALSE;			// (the server lets go of a picture still being made)
+	m_packRid = sendMessage(M_PACK, w.b);
+	m_packState = PACK_BUSY;
+}
+
+UnicodeString GXWorldStream::getPackStatus() const
+{
+	if (m_packState != PACK_BUSY) return m_packError;
+	UnicodeString text;
+	std::wstring doing = m_srvDoing.empty() ? L"asking the world server" : m_srvDoing;
+	if (doing[0] >= L'a' && doing[0] <= L'z') doing[0] = (wchar_t)(doing[0] - L'a' + L'A');
+	text.format(L"%ls...", doing.c_str());
+	return text;
+}
+
+void GXWorldStream::packReply(const std::string &body)
+{
+	const double t0 = wsNow();
+	Reader r(body);
+	r.str();						// its name: the file says it too
+	m_srvDoing.clear();
+	GXArenaPack pack;
+	AsciiString path;
+	if (!r.ok || !pack.store(r.p, (size_t)(r.end - r.p), &path)) {
+		m_packState = PACK_FAILED;
+		m_packError = pack.why();
+		wsLog("arena: not saved (%ls)", m_packError.str());
+		return;
+	}
+	if (TheMapCache != nullptr) TheMapCache->updateCache();
+	path = findPackedMap(pack.head().name);
+	if (path.isEmpty()) {
+		m_packState = PACK_FAILED;
+		m_packError = UnicodeString(L"The arena was saved, but the game could not read its map.");
+		return;
+	}
+	m_packedMap = path;
+	m_packState = PACK_DONE;
+	wsLog("arena saved as \"%s\": %.1f MB, in %.0f ms", pack.head().name.str(), (r.end - r.p) / 1048576.0, (wsNow() - t0) * 1000.0);
+}
+
+/// A map's arena: the cache's names are all in small letters, a file's on the disk may not be
+static AsciiString arenaFileOf(const AsciiString &mapPath)
+{
+	const AsciiString path = GXArenaPack::besideMap(TheMapCache != nullptr ? TheMapCache->getPathOnDisk(mapPath) : mapPath);
+	return !path.isEmpty() && TheFileSystem->doesFileExist(path.str()) ? path : AsciiString::TheEmptyString;
+}
+
+/// (by its last part: how the rest of the path is written differs between the systems)
+AsciiString GXWorldStream::findPackedMap(const AsciiString &name) const
+{
+	if (TheMapCache == nullptr || name.isEmpty()) return AsciiString::TheEmptyString;
+	AsciiString leaf = name;
+	leaf.toLower();
+	leaf.concat(".map");
+	for (MapCache::const_iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it) {
+		const Int at = it->first.getLength() - leaf.getLength();
+		if (it->second.m_isOfficial || at < 1 || !it->first.endsWithNoCase(leaf)) continue;
+		const char before = it->first.getCharAt(at - 1);
+		if (before == '\\' || before == '/') return it->first;
+	}
+	return AsciiString::TheEmptyString;
+}
+
+Bool GXWorldStream::readPackedArena(const AsciiString &mapPath, GXPackedArena *arena) const
+{
+	const AsciiString path = arenaFileOf(mapPath);
+	GXArenaHead head;
+	if (path.isEmpty() || !GXArenaPack::readHead(path, &head)) return FALSE;
+	arena->name = head.name;
+	arena->place.lat = head.lat; arena->place.lon = head.lon;
+	arena->place.name = head.place;
+	arena->window = head.window;
+	arena->cx0 = head.cx0; arena->cy0 = head.cy0;
+	arena->starts = head.starts;
+	arena->docks = head.docks;
+	return TRUE;
+}
+
+Bool GXWorldStream::checkPackedArena(const AsciiString &mapPath, UnicodeString *why) const
+{
+	const AsciiString path = arenaFileOf(mapPath);
+	GXArenaPack pack;
+	if (!path.isEmpty() && pack.readFile(path)) return TRUE;
+	*why = path.isEmpty() ? UnicodeString(L"The arena's file is not among your maps any more.") : pack.why();
+	return FALSE;
+}
+
+/** OPENED's body - the world server's, or the one an arena's file carries: the session's grid, its window, the spawn. During play
+(a reconnect) the window and what is in it stay as they are. */
+Bool GXWorldStream::takeSession(const std::string &body)
+{
+	Reader r(body);
+	m_anchorLat = r.get<double>(); m_anchorLon = r.get<double>();
+	m_mpc = r.get<float>();
+	const Int n = r.get<unsigned short>();
+	const Int window = r.get<unsigned short>();
+	const Int spawnCx = r.get<int>(), spawnCy = r.get<int>();
+	m_spawnX = r.get<double>(); m_spawnY = r.get<double>();
+	m_spawnZ = r.get<float>(); m_spawnHeading = r.get<float>(); m_zBase = r.get<float>();
+	const unsigned short classes = r.get<unsigned short>();
+	std::vector<std::string> names;
+	for (unsigned short i = 0; i < classes && r.ok; ++i) names.push_back(r.str());
+	const std::string place = r.str();
+	const Int margin = r.ok && r.p < r.end ? r.get<unsigned char>() : 0;		// (protocol 16: the land round an arena, part of the window)
+	if (!r.ok || n < 8 || window < 3 || !(window & 1)) return FALSE;
+	if (m_active) return TRUE;
+	if (m_settings.skirmish()) m_frontMargin = margin;
+	dropChunks();
+	m_n = n; m_window = window;
+	m_groundClasses = names;
+	m_placeName = place;
+	m_winCx = spawnCx - window / 2;
+	m_winCy = spawnCy - window / 2;
+	m_hasSession = TRUE;
+	wsLog("session at %.4f,%.4f: chunk %d cells, window %d, spawn chunk %d,%d", m_anchorLat, m_anchorLon, n, window, spawnCx, spawnCy);
+	// THE FRONTLINE's battlefield inside the window (4/12/2026): the ground past it impassable
+	if (m_frontMargin > 0 && 2 * m_frontMargin + 3 > m_window) m_frontMargin = 0;
+	if (m_frontMargin > 0) {
+		const Real chunkUnits = (Real)m_n * MAP_XY_FACTOR;
+		Region2D play;
+		play.lo.x = play.lo.y = m_frontMargin * chunkUnits;
+		play.hi.x = play.hi.y = (m_window - m_frontMargin) * chunkUnits;
+		Pathfinder::gxSetPlayArea(&play);
+		wsLog("%s %d x %d chunks, %d of the real world round it", m_settings.skirmish() ? "the arena" : "frontline: the battlefield",
+			m_window - 2 * m_frontMargin, m_window - 2 * m_frontMargin, m_frontMargin);
+	} else {
+		Pathfinder::gxSetPlayArea(nullptr);
+	}
+	return TRUE;
+}
+
+/** The map being loaded has its arena beside it: the session and all of its chunks come from there, as they would from the server.
+The menus that led here (EARTH SKIRMISH, or the stock skirmish with one of the player's own maps) do not matter. */
+Bool GXWorldStream::enterPacked()
+{
+	const AsciiString path = arenaFileOf(TheGlobalData->m_mapName);
+	if (path.isEmpty()) return FALSE;
+	// (HANDOFF/MULTIPLAYER.md, step 2: not before both sides of a network game compute the same world; until then its map alone)
+	if (TheGameLogic->isInMultiplayerGame()) {
+		wsLog("arena: not in a multiplayer game yet - the map is played without its world");
+		return FALSE;
+	}
+	const double t0 = wsNow();
+	GXArenaPack pack;
+	if (!pack.readFile(path)) {
+		wsLog("arena: %s: %ls", path.str(), pack.why().str());
+		return FALSE;
+	}
+	const GXArenaHead &head = pack.head();
+	m_hasSession = FALSE;
+	setSettings(GXEarthSkirmish::matchSettings(head.window));
+	if (!takeSession(head.opened) || m_window != head.side() || m_frontMargin != head.margin || m_winCx != head.cx0 - head.margin ||
+			m_winCy != head.cy0 - head.margin) {
+		m_hasSession = FALSE;
+		wsLog("arena: %s: its session is not one this game knows", path.str());
+		return FALSE;
+	}
+	const double tRead = wsNow();
+	std::vector<Chunk *> made((size_t)pack.chunkCount(), nullptr);
+	auto make = [&](int begin, int end) {		// (each writes its own slot alone)
+		for (int i = begin; i < end; ++i) made[(size_t)i] = parseChunk(pack.chunk(i));
+	};
+	gxParallelForEach((int)made.size(), 1, make);
+	Bool whole = TRUE;
+	for (size_t i = 0; i < made.size(); ++i) {
+		Chunk *c = made[i];
+		const ChunkKey key = { m_winCx + (Int)i % m_window, m_winCy + (Int)i / m_window };
+		if (c != nullptr && c->cx == key.cx && c->cy == key.cy && c->n == m_n && !c->incomplete) {
+			c->askedAt = t0;
+			m_chunks[key] = c;
+		} else {
+			delete c;
+			whole = FALSE;
+		}
+	}
+	if (!whole) {
+		dropChunks();
+		m_hasSession = FALSE;
+		wsLog("arena: %s: a part of it is damaged", path.str());
+		return FALSE;
+	}
+	m_packed = TRUE;
+	m_openRid = 0;						// (an OPENED still on its way is not this world's)
+	m_openPlace.lat = head.lat; m_openPlace.lon = head.lon;
+	m_openPlace.name = head.place;
+	m_matchStarts.clear();
+	// the player's start, looking at the nearest other one (the file's session has the first one's)
+	Int mine = 0;
+	const GameInfo *game = TheGameInfo != nullptr ? TheGameInfo : TheSkirmishGameInfo;
+	if (game != nullptr && game->getLocalSlotNum() >= 0) {
+		const GameSlot *slot = game->getConstSlot(game->getLocalSlotNum());
+		if (slot != nullptr && slot->getStartPos() >= 0 && slot->getStartPos() < (Int)head.starts.size()) mine = slot->getStartPos();
+	}
+	const double cu = (double)m_n * MAP_XY_FACTOR;
+	m_spawnX = head.cx0 * cu + head.starts[(size_t)mine].x;
+	m_spawnY = head.cy0 * cu + head.starts[(size_t)mine].y;
+	Real nearest = 1.0e30f;
+	for (size_t i = 0; i < head.starts.size(); ++i) {
+		const Real dx = head.starts[i].x - head.starts[(size_t)mine].x, dy = head.starts[i].y - head.starts[(size_t)mine].y;
+		if ((Int)i == mine || dx * dx + dy * dy >= nearest) continue;
+		nearest = dx * dx + dy * dy;
+		m_spawnHeading = atan2f(dy, dx);
+	}
+	lookRound();
+	wsLog("arena \"%s\" from its file: %d chunks, read in %.0f ms, made in %.0f ms, start %d%s", head.name.str(), (Int)made.size(),
+		(tRead - t0) * 1000.0, (wsNow() - tRead) * 1000.0, mine + 1, m_connected ? "" : "; no world server: no land beyond it");
+	return TRUE;
+}
+
+void GXWorldStream::lookRound()
+{
+	if (!m_connected || m_serverProtocol < 15) return;
+	Writer w;
+	w.put<double>(m_openPlace.lat); w.put<double>(m_openPlace.lon);
+	sendMessage(M_LOOK, w.b);
+}
+
+/** One number for each part of an arena as it stands before the first logic frame: what the server sent or the file gave, the ground
+the game made of it, its bridges and its things. Two games of one match must say the same (HANDOFF/MULTIPLAYER.md). */
+void GXWorldStream::logWorldSum(WorldHeightMap *map)
+{
+	const double t0 = wsNow();
+	unsigned int land = 0, roads = 0, water = 0, things = 0, standing = 0;
+	Int numThings = 0, numStanding = 0;
+	auto add = [](unsigned int &sum, const auto &v) { sum = GXWorldCrc32(&v, sizeof(v), sum); };
+	for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		const Chunk *c = it->second;
+		if (!inWindow(c->cx, c->cy)) continue;
+		add(land, c->cx); add(land, c->cy);
+		land = GXWorldCrc32(c->heights.data(), c->heights.size() * sizeof(Real), land);
+		land = GXWorldCrc32(c->ground.data(), c->ground.size(), land);
+		for (size_t i = 0; i < c->lines.size(); ++i) {
+			const ChunkLine &l = c->lines[i];
+			roads = GXWorldCrc32(c->strings[l.tmpl].data(), c->strings[l.tmpl].size(), roads);
+			add(roads, l.flags); add(roads, l.width);
+			roads = GXWorldCrc32(l.xyz.data(), l.xyz.size() * sizeof(Real), roads);
+		}
+		for (size_t i = 0; i < c->water.size(); ++i) {
+			const ChunkWater &w = c->water[i];
+			add(water, w.x0); add(water, w.y0); add(water, w.x1); add(water, w.y1); add(water, w.z); add(water, w.flags);
+		}
+		for (size_t i = 0; i < c->objects.size(); ++i) {
+			const ChunkObject &o = c->objects[i];
+			things = GXWorldCrc32(c->strings[o.tmpl].data(), c->strings[o.tmpl].size(), things);
+			add(things, o.kind); add(things, o.flags); add(things, o.x); add(things, o.y); add(things, o.z); add(things, o.angle);
+			add(things, o.scale); add(things, o.id);
+			++numThings;
+			const Object *obj = o.created != INVALID_ID ? TheGameLogic->findObjectByID(o.created) : nullptr;
+			if (obj == nullptr) continue;
+			const Coord3D at = *obj->getPosition();
+			const Real angle = obj->getOrientation();
+			standing = GXWorldCrc32(obj->getTemplate()->getName().str(), obj->getTemplate()->getName().getLength(), standing);
+			add(standing, at.x); add(standing, at.y); add(standing, at.z); add(standing, angle);
+			++numStanding;
+		}
+	}
+	const unsigned int ground = map != nullptr ? GXWorldCrc32(map->getDataPtr(), (size_t)map->getDataSize() * sizeof(*map->getDataPtr())) : 0;
+	const unsigned int bridges = GXWorldCrc32(m_bridgeSignature.data(), m_bridgeSignature.size());
+	wsLog("the world's sum: land %08X, roads %08X, water %08X, things %08X (%d); in the game: ground %08X, bridges %08X (%d), objects %08X (%d) - %.0f ms",
+		land, roads, water, things, numThings, ground, bridges, m_bridges, standing, numStanding, (wsNow() - t0) * 1000.0);
 }
 
 void GXWorldStream::cancel()
 {
 	if (m_active) return;
 	if (m_hasSession) sendMessage(M_CLOSE, std::string());
+	if (m_hasSession) m_arenaBusy = m_arenaAtServer = FALSE;
 	m_hasSession = FALSE;
 	dropChunks();
 	if (m_state == STATE_OPENING || m_state == STATE_SESSION_READY || m_state == STATE_SEARCHING) {
@@ -2072,7 +2932,7 @@ Int GXWorldStream::windowChunksPresent() const
 comes while the game runs (logicUpdate: late chunks). */
 Bool GXWorldStream::coreReady() const
 {
-	if (!bigWindow()) return windowChunksPresent() == m_window * m_window;
+	if (!bigWindow() || m_settings.skirmish()) return windowChunksPresent() == m_window * m_window;		// (an arena: whole)
 	const Int mid = m_window / 2;
 	Int present = 0;
 	for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
@@ -2082,10 +2942,106 @@ Bool GXWorldStream::coreReady() const
 	return present == (2 * kStartRing + 1) * (2 * kStartRing + 1);
 }
 
+/** THE PREPARATION (protocol 12, 11/12/2026). While the menu waits (STATE_OPENING), each frame: the chunks that came
+incomplete are asked for again (every kPrepIncompleteRetry s), the horizon's grids and pictures are asked for ahead
+(sendWarm: the server makes them now and hands them over once the game asks), and the status line says what is in and
+what the server does. Ready once the whole window is in, complete, and the horizon is made; START NOW (canStartNow) goes
+in once the middle is; the time limits go in regardless (a server that cannot get some map data: Overpass down). */
+void GXWorldStream::prepUpdate()
+{
+	const double now = wsNow();
+	if (m_prepBegan <= 0.0) m_prepBegan = m_prepMovedAt = now;
+	if (!m_warmSent && m_connected) {
+		m_warmSent = TRUE;
+		if (m_fullPrep && m_serverProtocol >= 12 && horizonWanted()) sendWarm();
+		else m_srvWarmDone = TRUE;		// nothing to wait for
+	}
+	Int present = 0, incomplete = 0;
+	for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		if (!inWindow(it->first.cx, it->first.cy)) continue;
+		++present;
+		if (it->second->incomplete) ++incomplete;
+	}
+	const Int total = m_window * m_window;
+	const Int seen = (present - incomplete) * 4096 + present + m_srvWarmDoneN * 4096 * 4096;
+	if (seen != m_prepSeen) { m_prepSeen = seen; m_prepMovedAt = now; }
+	const Bool core = coreReady();
+	if (core && m_prepCoreAt <= 0.0) {
+		m_prepCoreAt = now;
+		wsLog("prepare: the middle is in after %.1f s (%d of %d chunks)", now - m_prepBegan, present, total);
+	}
+	if (m_fullPrep && core) retryIncomplete(kPrepIncompleteRetry);
+	const char *why = nullptr;
+	if (core) {
+		if (!m_fullPrep) why = "the middle is in";
+		else if (present == total && incomplete == 0 && m_srvWarmDone) why = "all of it is in";
+		else if (m_startNow) why = "START NOW";
+		else if (now - m_prepCoreAt >= kPrepMaxWait) why = "the time is up";
+		else if (now - m_prepMovedAt >= kPrepStall) why = "nothing new came for a while";
+	}
+	if (why != nullptr) {
+		wsLog("prepare: ready (%s) after %.1f s: %d of %d chunks (%d incomplete), horizon %d of %d%s", why, now - m_prepBegan,
+			present, total, incomplete, m_srvWarmDoneN, m_srvWarmTotal, m_srvWarmDone ? " (made)" : "");
+		m_state = STATE_SESSION_READY;
+		setStatus(L"Ready.");
+		return;
+	}
+	// the line the menu shows: what is in, what the server does
+	UnicodeString line, part;
+	line.format(L"Preparing the world: %d of %d chunks", present - incomplete, total);
+	if (incomplete > 0) { part.format(L" (%d wait for map data)", incomplete); line.concat(part); }
+	if (m_srvWarmTotal > 0) { part.format(L", horizon %d of %d", m_srvWarmDoneN, m_srvWarmTotal); line.concat(part); }
+	if (!m_srvDoing.empty()) { part.format(L". Now: %ls", m_srvDoing.c_str()); line.concat(part); }
+	if (core && m_fullPrep) {
+		Real left = (Real)(kPrepMaxWait - (now - m_prepCoreAt));
+		const Real stall = (Real)(kPrepStall - (now - m_prepMovedAt));
+		if (stall < left) left = stall;
+		if (left < 30.0f) { part.format(L". Going in by itself in %d s", (Int)left + 1); line.concat(part); }
+	}
+	m_status = line;
+}
+
+/** START NOW: the middle is in (what a start needs), the rest still coming. */
+Bool GXWorldStream::canStartNow() const
+{
+	return m_state == STATE_OPENING && m_hasSession && m_fullPrep && !m_active && coreReady();
+}
+
+/** The middle of a level's grid on its own lattice (a chunk corner a whole number of steps from the grid's origin), so
+the samples of two grids of a level fall on the same places. */
+void GXWorldStream::horizonCentre(Int level, Int *cx, Int *cy) const
+{
+	const Int midCx = m_winCx + m_window / 2, midCy = m_winCy + m_window / 2;
+	const Int step = kHorizonStep[level];
+	const Int lattice = step > m_n ? step / m_n : 1;
+	*cx = (Int)floorf((Real)midCx / lattice) * lattice;
+	*cy = (Int)floorf((Real)midCy / lattice) * lattice;
+}
+
+/** WARM (protocol 12): each level's grid and satellite picture, exactly as updateHorizon and askSatellite will ask for
+them once the game runs - the nearest first. */
+void GXWorldStream::sendWarm()
+{
+	static const Bool s_satOff = getenv("ZHE_SATELLITE") != nullptr && getenv("ZHE_SATELLITE")[0] == '0';
+	static const Bool s_skip0 = getenv("ZHE_SATSKIP0") != nullptr;
+	Writer w;
+	w.put<unsigned short>((unsigned short)GXHorizon::LEVELS);
+	for (Int l = 0; l < GXHorizon::LEVELS; ++l) {
+		Int cx, cy;
+		horizonCentre(l, &cx, &cy);
+		w.put<int>(cx); w.put<int>(cy);
+		w.put<unsigned short>((unsigned short)kHorizonStep[l]); w.put<unsigned short>((unsigned short)kHorizonSamples[l]);
+		const Bool sat = !s_satOff && !(s_skip0 && l == 0) && m_serverProtocol >= 10;
+		w.put<unsigned short>((unsigned short)(sat ? kSatelliteSize[l] | (m_serverProtocol >= 18 && l < kSatelliteWaterLevels ? kSatelliteWater : 0) : 0));
+	}
+	sendMessage(M_WARM, w.b);
+	wsLog("prepare: the horizon asked for ahead (%d levels)", (Int)GXHorizon::LEVELS);
+}
+
 Real GXWorldStream::getOpenProgress() const
 {
 	if (!m_hasSession) return 0.0f;
-	if (bigWindow()) {
+	if (bigWindow() && !m_settings.skirmish()) {
 		const Int mid = m_window / 2;
 		Int present = 0;
 		for (std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
@@ -2104,6 +3060,11 @@ Bool GXWorldStream::focusChunk(Int *fx, Int *fy)
 	if (!m_active || !focusPoint(&focus, &heading)) {
 		*fx = *fy = m_window / 2;
 		return FALSE;
+	}
+	if (m_lockOn) {		// (everything stays laid round the locked area's middle)
+		*fx = m_lockCx;
+		*fy = m_lockCy;
+		return TRUE;
 	}
 	const Real chunkUnits = m_n * MAP_XY_FACTOR;
 	Int x = REAL_TO_INT_FLOOR(focus.x / chunkUnits), y = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
@@ -2127,7 +3088,7 @@ void GXWorldStream::objectRingCentre(Int *rx, Int *ry, Int *lead)
 {
 	focusChunk(rx, ry);
 	*lead = 0;
-	if (m_focusSpeed < kObjectLeadSpeed) return;
+	if (m_focusSpeed < kObjectLeadSpeed || m_lockOn) return;
 	Int n = (Int)(m_focusSpeed * kObjectLeadSeconds + 0.5f);
 	n = n > kObjectLeadMax ? kObjectLeadMax : n;
 	if (n <= 0) return;
@@ -2158,13 +3119,13 @@ void GXWorldStream::updateObjectRing()
 	m_ringCx = rx;
 	m_ringCy = ry;
 	// on the move: kept a chunk longer, so a turn does not take away and make again what is beside the way
-	const Int keep = kObjectKeep + (lead > 0 ? 1 : 0);
+	const Int keep = m_lockOn ? kLockRing + 1 : kObjectKeep + (lead > 0 ? 1 : 0);
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		if (!c->applied || !inWindow(c->cx, c->cy)) continue;
 		const Int dx = abs(c->cx - m_winCx - rx), dy = abs(c->cy - m_winCy - ry);
 		const Int d = dx > dy ? dx : dy;
-		if (!objectsNearOnly() || d <= kObjectRing) {
+		if (!objectsNearOnly() || d <= objectRing()) {
 			if (!c->populated) populate(c);
 		} else if (d > keep && c->populated) {
 			depopulate(c);
@@ -2175,6 +3136,7 @@ void GXWorldStream::updateObjectRing()
 
 void GXWorldStream::requestBlock(Int cx0, Int cy0, Int nx, Int ny)
 {
+	if (m_packed) return;		// (all of it is here)
 	Bool any = FALSE;
 	const double now = wsNow();
 	for (Int j = 0; j < ny; ++j) {
@@ -2196,16 +3158,18 @@ void GXWorldStream::requestBlock(Int cx0, Int cy0, Int nx, Int ny)
 /** INCOMPLETE CHUNKS. The server marks a chunk it made without all of its map data (a tile that did not come, the
 football pitches Overpass has not answered yet) and does not keep it. Such a chunk is asked for again every
 kIncompleteRetry seconds while it is in memory; the full one replaces it (replaceChunk). */
-void GXWorldStream::retryIncomplete()
+void GXWorldStream::retryIncomplete(double every)
 {
 	if (!m_connected) return;
 	// ZeroHourEarth 27/11/2026: not while a jump waits for its new window - the old one's full versions would take the
 	// server's workers from it (they are made again from scratch once Overpass has answered)
 	if (m_jumpAskedAt > 0.0) return;
 	const double now = wsNow();
-	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+	Int left = kIncompleteAtOnce;
+	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end() && left > 0; ++it) {
 		Chunk *c = it->second;
-		if (!c->incomplete || now - c->askedAt < kIncompleteRetry) continue;
+		if (!c->incomplete || now - c->askedAt < every * (double)(1 << (c->retries < kIncompleteDoublings ? c->retries : kIncompleteDoublings))) continue;
+		--left;
 		c->askedAt = now;
 		m_requested[it->first] = now;
 		++m_rerequested;
@@ -2221,10 +3185,11 @@ that came late (logicUpdate: ground, objects, roads, trees, radar). */
 void GXWorldStream::replaceChunk(Chunk *old, Chunk *fresh)
 {
 	const ChunkKey key = { old->cx, old->cy };
-	wsLog("chunk %d,%d came again %s", key.cx, key.cy, fresh->incomplete ? "(still incomplete)" : "complete");
-	if (fresh->incomplete) {			// nothing new yet: keep the one in the game, ask again later
+	if (!fresh->incomplete || old->retries == 0) wsLog("chunk %d,%d came again %s", key.cx, key.cy, fresh->incomplete ? "(still incomplete)" : "complete");
+	if (fresh->incomplete) {			// nothing new yet: keep the one in the game, ask again later (and later still the next time)
 		delete fresh;
 		old->askedAt = wsNow();
+		++old->retries;
 		return;
 	}
 	if (old->populated) depopulate(old);
@@ -2241,7 +3206,7 @@ void GXWorldStream::replaceChunk(Chunk *old, Chunk *fresh)
 (one request per run of missing chunks), so the strip a shift brings in is already in memory when it happens. */
 void GXWorldStream::requestAround(Int ring)
 {
-	if (!m_connected) return;
+	if (!m_connected || m_packed) return;
 	const double now = wsNow();
 	for (Int cy = m_winCy - ring; cy < m_winCy + m_window + ring; ++cy) {
 		Int runStart = 0, runLen = 0;
@@ -2292,6 +3257,8 @@ void GXWorldStream::applyTerrain(Chunk *c, WorldHeightMap *map)
 	m_waterDirty = TRUE;
 	ChunkKey key = { c->cx, c->cy };
 	m_waterNew.push_back(key);
+	c->satDone = FALSE;
+	if (m_satFieldsOn) m_satQueue.push_back(key);		// its fields' satellite colours (updateSatFields)
 	m_tRoadsDirty = TRUE;		// its roads, for the traffic
 	m_railsDirty = TRUE;
 }
@@ -2442,9 +3409,12 @@ void GXWorldStream::digCrater(const BattleCrater &k)
 				if (cz - bowl * kCraterRedig < target) target = cz - bowl * kCraterRedig;
 				if (target < orig - kCraterBelow) target = orig - kCraterBelow;
 				if (target < cz - 0.05f) { cz = target; any = TRUE; }
-				if (r < 0.75f && scale > 0.5f) {
-					dirtCells.push_back(std::make_pair(i0 + i, j0 + j));
-					if (big && r < 0.8f) m_earthCut.insert(std::make_pair(i0 + i, j0 + j));		// (the road over it: gone)
+				if (big && scale > 0.5f) {
+					// (12/12/2026, the owner: "already one shot looks broken") its soil under a big one only, a round patch: one
+					// or two cells of it under a shell's hole showed as grey squares. A cell by its middle.
+					const Real mx = dx + 0.5f * MAP_XY_FACTOR, my = dy + 0.5f * MAP_XY_FACTOR;
+					if (mx * mx + my * my < (0.72f * R) * (0.72f * R)) dirtCells.push_back(std::make_pair(i0 + i, j0 + j));
+					if (r < 0.75f) m_earthCut.insert(std::make_pair(i0 + i, j0 + j));		// (the road over it: gone)
 				}
 			} else {
 				if (r >= kBattleRim) continue;
@@ -2479,16 +3449,31 @@ void GXWorldStream::digCrater(const BattleCrater &k)
 	if (dirt < 0) dirt = groundClassOf("DirtMediumType2");
 	if (map != nullptr && dirt >= 0 && !dirtCells.empty() && !m_classToTexture.empty()) {
 		const UnsignedByte cls = (UnsignedByte)dirt;
+		// (12/12/2026) bare ground keeps its own look - a field's soil, sand, rock: grey rubble on it was a patch, not a hole
+		static const char *const kBare[] = { "DirtMediumType1", "DirtMediumType2", "SandMediumType1", "SandType1", "RocksMediumType1",
+			"CliffMediumType1", "RocksType2", "CliffMediumType9" };
+		Int bare[sizeof(kBare) / sizeof(kBare[0])];
+		for (size_t b = 0; b < sizeof(kBare) / sizeof(kBare[0]); ++b) bare[b] = groundClassOf(kBare[b]);
+		Chunk *saved[4] = { nullptr, nullptr, nullptr, nullptr };	// (a crater is under a chunk: 4 at most)
 		for (size_t d = 0; d < dirtCells.size(); ++d) {
 			const Int ai = dirtCells[d].first, aj = dirtCells[d].second;
-			const UnsignedInt hh = (UnsignedInt)(ai * 73856093) ^ (UnsignedInt)(aj * 19349663);
-			if ((hh % 7) == 0) continue;		// (its edge ragged: now and then a cell left)
 			const Int cx = floorDiv(ai, m_n), cy = floorDiv(aj, m_n);
 			Chunk *c = const_cast<Chunk *>(terrainChunk(cx, cy));
 			if (c == nullptr || c->ground.size() < (size_t)m_n * m_n) continue;
-			c->ground[(size_t)(aj - cy * m_n) * m_n + (ai - cx * m_n)] = cls;
+			UnsignedByte &at = c->ground[(size_t)(aj - cy * m_n) * m_n + (ai - cx * m_n)];
+			Bool skip = FALSE;
+			for (size_t b = 0; b < sizeof(bare) / sizeof(bare[0]) && !skip; ++b) skip = bare[b] >= 0 && (Int)at == bare[b];
+			if (skip) continue;
+			at = cls;
 			map->streamWriteGround(ai - oi, aj - oj, 1, 1, &cls, m_classToTexture.data(), (Int)m_classToTexture.size());
+			for (Int s = 0; s < 4; ++s) {
+				if (saved[s] == c) break;
+				if (saved[s] == nullptr) { saved[s] = c; break; }
+			}
 		}
+		// (6/12/2026) the dirt kept with the chunk's worked ground (terrainWrite saved its heights before it): a chunk the
+		// shifting world parks and streams in again comes back with its craters' soil, not only their bowls
+		for (Int s = 0; s < 4 && saved[s] != nullptr; ++s) earthSave(saved[s]);
 		if (!m_texturePriority.empty())
 			map->streamBlendGround(i0 - oi, j0 - oj, i1 - oi, j1 - oj, m_texturePriority.data(), (Int)m_texturePriority.size());
 	}
@@ -2590,7 +3575,7 @@ always). A falling aircraft's hulk is left to the game. */
 Bool GXWorldStream::keepHulk(Object *hulk)
 {
 	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
-	if (self == nullptr || !self->m_active || hulk == nullptr || !self->m_settings.lockedWindow()) return FALSE;
+	if (self == nullptr || !self->m_active || hulk == nullptr || !self->m_settings.frontLine() || !self->m_settings.lockedWindow()) return FALSE;
 	if (hulk->isKindOf(KINDOF_AIRCRAFT) || hulk->isAirborneTarget() || hulk->isSignificantlyAboveTerrain()) return FALSE;
 	std::deque<ObjectID> &kept = self->m_keptHulks;
 	// (a hulk has no body of its own: its InactiveBody marks it effectively dead from its birth - that is no sign of it
@@ -3374,6 +4359,7 @@ void GXWorldStream::addCrater(const Coord3D &pos, Real blastRadius)
 	// (5/12/2026, the owner) its dirt painted out with its shock wave (craterGroundStep), its bowl dug now
 	if (k.markStart != 0) k.groundPainted = 0.0f;
 	m_craters.push_back(k);
+	if (!m_playerRoads.empty()) playerRoadCells();		// (12/12/2026: the player's road through it is gone there)
 	// the chunks of the window under it are written again (applyTerrain digs it in first), out to its scorched grass
 	const double reach = k.radius * kCraterGroundReach;
 	Int written = 0;
@@ -3774,6 +4760,9 @@ void GXWorldStream::terrainChanged(Bool rebuildPaths)
 	m_lastPathMs = (wsNow() - t1) * 1000.0;
 }
 
+/// (12/12/2026) the player's roads' Roads.ini roads: gravel, asphalt
+static const char *const kPlayerRoadType[3] = { "GravelRoad", "GravelRoad", "TwoLane" };
+
 /** Every road of the chunks in the window, into the terrain's road buffer (see ROADS at the top). The lines were
 prepared when their chunks arrived; here they are copied out with their road types (the game thread's part), and the
 welding and the crater cuts (buildRoadSegments) run on the road worker - collectRoads loads its result a frame or two
@@ -3788,7 +4777,7 @@ void GXWorldStream::rebuildRoads(Bool now)
 	RoadJob *job = new RoadJob;
 	job->serial = ++m_roadSerial;
 	job->epoch = m_roadEpoch;
-	if (m_settings.roads) {
+	if (m_settings.roads || !m_playerRoads.empty()) {		// (the player's: even with the world's off)
 		const Real chunkUnits = m_n * MAP_XY_FACTOR;
 		// the nuke craters, in the window's units: a road is cut where it enters one and goes on past it
 		for (size_t k = 0; k < m_craters.size(); ++k) {
@@ -3802,7 +4791,7 @@ void GXWorldStream::rebuildRoads(Bool now)
 			if (i < 0 || j < 0 || i >= m_window * m_n || j >= m_window * m_n) continue;
 			job->cut.insert(cutKey(i, j));
 		}
-		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); m_settings.roads && it != m_chunks.end(); ++it) {
 			Chunk *c = it->second;
 			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
 			// the big window: the roads near the camera (a road type's draw buffer holds 65,535 vertices)
@@ -3860,6 +4849,27 @@ void GXWorldStream::rebuildRoads(Bool now)
 					}
 				}
 				if (open && l.xyz.size() >= 6) job->lines.push_back(l);
+			}
+		}
+		// (12/12/2026) the player's roads, whole (a few), in the window: a piece over its edge left out there
+		const Real wox = (Real)(m_winCx * (double)chunkUnits), woy = (Real)(m_winCy * (double)chunkUnits);
+		const Real lo = MAP_XY_FACTOR, hi = m_window * chunkUnits - MAP_XY_FACTOR;
+		for (std::map<Int, PlayerRoad>::const_iterator it = m_playerRoads.begin(); it != m_playerRoads.end(); ++it) {
+			TerrainRoadType *type = TheTerrainRoads->findRoad(AsciiString(kPlayerRoadType[it->second.surface == 2 ? 2 : 1]));
+			if (type == nullptr) continue;
+			const std::vector<Real> &xy = it->second.xy;
+			RoadJob::Line l;
+			l.type = type;
+			l.ox = 0.0f;
+			l.oy = 0.0f;
+			for (size_t k = 0; k + 1 < xy.size(); k += 2) {
+				const Real x = xy[k] - wox, y = xy[k + 1] - woy;
+				const Bool in = x >= lo && x <= hi && y >= lo && y <= hi;
+				if (in) { l.xyz.push_back(x); l.xyz.push_back(y); l.xyz.push_back(0.0f); }
+				if (!in || k + 3 >= xy.size()) {
+					if (l.xyz.size() >= 6) job->lines.push_back(l);
+					l.xyz.clear();
+				}
 			}
 		}
 	}
@@ -3991,9 +5001,26 @@ void GXWorldStream::collectRoads()
 	delete result;
 }
 
+Bool GXWorldStream::overWater(Real x, Real y) const
+{
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	const Int i = REAL_TO_INT_FLOOR(x / chunkUnits), j = REAL_TO_INT_FLOOR(y / chunkUnits);
+	const ChunkKey key = { m_winCx + i, m_winCy + j };
+	std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.find(key);
+	if (it == m_chunks.end()) return FALSE;
+	const Real lx = x - i * chunkUnits, ly = y - j * chunkUnits;
+	for (size_t k = 0; k < it->second->water.size(); ++k) {
+		const ChunkWater &w = it->second->water[k];
+		if (!(w.flags & WATER_FLAG_FORD) && lx >= w.x0 && lx <= w.x1 && ly >= w.y0 && ly <= w.y1) return TRUE;
+	}
+	return FALSE;
+}
+
 /** The window's bridges as real game bridges (model, GenericBridge object, pathfinder layer). The pieces a chunk edge
 cut apart are joined again, each run is cut into straight spans (a bridge model is straight), and the spans nearest the
-middle of the window are built - the pathfinder has a layer for at most kMaxBridges of them. Returns TRUE when the set
+middle of the window are built - the pathfinder has a layer for at most kMaxBridges of them. (12/12/2026, the owner: the
+bridge over the Danube was missing - the twelve were footbridges and overpasses in the middle of Bratislava) In an arena the
+ones over water go first, the longest before, each whole; everywhere the rest stand as models alone. Returns TRUE when the set
 of bridges changed (the pathfinder must then classify its layers again). Unchanged and `force` FALSE: nothing is done. */
 Bool GXWorldStream::rebuildBridges(Bool force)
 {
@@ -4037,6 +5064,9 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 	for (size_t i = 0; i < pieces.size(); ++i) { ends[pieces[i].ids.front()]++; ends[pieces[i].ids.back()]++; }
 	std::vector<W3DStreamBridge> spans;
 	std::vector<std::string> names;
+	struct Whole { Real length, water, width; };		// a bridge, all of its spans
+	std::vector<Whole> wholes;
+	std::vector<size_t> wholeOf;									// a span's
 	for (size_t i = 0; i < pieces.size(); ++i) {
 		if (pieces[i].used) continue;
 		pieces[i].used = TRUE;
@@ -4081,11 +5111,19 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 				a = k;
 			}
 		}
+		Whole whole = { 0.0f, 0.0f, width };
 		Int prev = 0;
 		for (Int k = 1; k < (Int)chain.size(); ++k) {
 			if (!keep[k]) continue;
 			const Int a = chain[prev], b = chain[k];
 			const Real dx = welder.x[b] - welder.x[a], dy = welder.y[b] - welder.y[a];
+			const Real spanLength = sqrtf(dx * dx + dy * dy);
+			const Int steps = (Int)(spanLength / 20.0f) + 1;
+			for (Int q = 0; q < steps; ++q) {
+				const Real t = ((Real)q + 0.5f) / (Real)steps;
+				if (overWater(welder.x[a] + dx * t, welder.y[a] + dy * t)) whole.water += spanLength / (Real)steps;
+			}
+			whole.length += spanLength;
 			if (dx * dx + dy * dy >= 24.0f * 24.0f) {		// a footbridge over a brook is 6 m
 				W3DStreamBridge s;
 				s.x1 = welder.x[a]; s.y1 = welder.y[a]; s.z1 = z[a];
@@ -4094,21 +5132,29 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 				s.width = width;
 				spans.push_back(s);
 				names.push_back(pieces[i].name);
+				wholeOf.push_back(wholes.size());
 			}
 			prev = k;
 		}
+		wholes.push_back(whole);
 	}
+	// an arena's are chosen once and for all (the middle of the window, never the camera: the same on every side of a match)
+	const Bool arena = m_settings.skirmish();
 	// the nearest to the camera first (the middle of the window before the game runs)
 	Real midX = 0.5f * m_window * chunkUnits, midY = midX;
 	{
 		Coord3D focus;
 		Real heading = 0.0f;
-		if (m_active && focusPoint(&focus, &heading)) { midX = focus.x; midY = focus.y; }
+		if (m_active && !arena && focusPoint(&focus, &heading)) { midX = focus.x; midY = focus.y; }
 	}
 	std::vector<Real> dist(spans.size());
 	std::vector<std::string> keys(spans.size());
 	for (size_t i = 0; i < spans.size(); ++i) {
-		dist[i] = fabsf(0.5f * (spans[i].x1 + spans[i].x2) - midX) + fabsf(0.5f * (spans[i].y1 + spans[i].y2) - midY);
+		// (12/12/2026: from its nearest point, not its middle - a river's bridge is half a kilometre long)
+		const Real sx = spans[i].x2 - spans[i].x1, sy = spans[i].y2 - spans[i].y1, s2 = sx * sx + sy * sy;
+		Real along = s2 > 1.0f ? ((midX - spans[i].x1) * sx + (midY - spans[i].y1) * sy) / s2 : 0.0f;
+		along = along < 0.0f ? 0.0f : along > 1.0f ? 1.0f : along;
+		dist[i] = fabsf(spans[i].x1 + sx * along - midX) + fabsf(spans[i].y1 + sy * along - midY);
 		char key[96];
 		snprintf(key, sizeof(key), "%.0f,%.0f,%.0f,%.0f;", spans[i].x1, spans[i].y1, spans[i].x2, spans[i].y2);
 		keys[i] = key + names[i];
@@ -4116,6 +5162,26 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 	std::vector<size_t> order(spans.size());
 	for (size_t i = 0; i < order.size(); ++i) order[i] = i;
 	std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return dist[a] < dist[b]; });
+	// 12/12/2026: the rest of them, models alone - the deck is there to see, what it spans stays as it was for the units. As
+	// many as the bridge buffer holds (W3DBridgeBuffer::MAX_BRIDGES, 200), the nearest first
+	const std::vector<size_t> nearest(order);
+	auto modelsOfTheRest = [&]() {
+		const std::set<std::string> current(m_bridgeKeys.begin(), m_bridgeKeys.end());
+		std::vector<W3DStreamBridge> rest;
+		std::vector<std::string> restKeys;
+		for (size_t i = 0; i < nearest.size() && rest.size() + m_bridgeKeys.size() < (size_t)kMostBridgeModels; ++i) {
+			if (current.count(keys[nearest[i]])) continue;
+			rest.push_back(spans[nearest[i]]);
+			rest.back().name = names[nearest[i]].c_str();
+			restKeys.push_back(keys[nearest[i]]);
+		}
+		std::sort(restKeys.begin(), restKeys.end());
+		std::string sign;
+		for (size_t i = 0; i < restKeys.size(); ++i) sign += restKeys[i];
+		if (sign == m_bridgeModelSignature) return;
+		m_bridgeModelSignature = sign;
+		m_bridgeModels = TheTerrainRenderObject->streamSetBridgeModels(rest.empty() ? nullptr : rest.data(), (Int)rest.size());
+	};
 	// GeneralsX @feature ZeroHourEarth 20/11/2026 the set kept while it still serves: each new set rebuilds the whole
 	// pathfinder (60-90 ms in the 4 km window), and as the camera roams the nearest twelve change all the time. A new set
 	// only when a bridge of the set is gone (its chunk went, a crater) or one left out lies near the camera (kBridgeNear)
@@ -4124,6 +5190,10 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 		std::set<std::string> present(keys.begin(), keys.end());
 		Bool gone = FALSE;
 		for (size_t i = 0; i < m_bridgeKeys.size() && !gone; ++i) gone = present.count(m_bridgeKeys[i]) == 0;
+		if (!gone && arena) {
+			modelsOfTheRest();
+			return FALSE;
+		}
 		if (!gone) {
 			const std::set<std::string> current(m_bridgeKeys.begin(), m_bridgeKeys.end());
 			const Real nearUnits = kBridgeNearChunks * chunkUnits;
@@ -4134,7 +5204,41 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 			}
 			const Bool room = m_bridgeKeys.size() < (size_t)kMaxBridges;
 			const Bool wanted = nearestOut < nearUnits && (room || nearestOut + chunkUnits < farthestIn);
-			if (!wanted) return FALSE;
+			if (!wanted) {
+				modelsOfTheRest();
+				return FALSE;
+			}
+		}
+	}
+	if (arena) {
+		// each bridge whole or not at all; one past the arena's edge never (nobody gets there). Over water first, the longest
+		// before; then those wide enough for a vehicle; footbridges last. A bridge of many bends takes a layer for each of its
+		// spans, so it counts as that much farther (Bratislava: nine bridges to cross instead of four)
+		const Real lo = m_frontMargin * chunkUnits, hi = (m_window - m_frontMargin) * chunkUnits;
+		auto inPlay = [&](Real x, Real y) { return x >= lo && y >= lo && x <= hi && y <= hi; };
+		std::vector<std::vector<size_t> > of(wholes.size());
+		for (size_t i = 0; i < order.size(); ++i) of[wholeOf[order[i]]].push_back(order[i]);
+		struct Wanted { Int rank; Real by; size_t whole; };
+		std::vector<Wanted> wanted;
+		for (size_t w = 0; w < wholes.size(); ++w) {
+			if (of[w].empty()) continue;
+			Bool reached = FALSE;
+			for (size_t k = 0; k < of[w].size() && !reached; ++k) {
+				const W3DStreamBridge &s = spans[of[w][k]];
+				reached = inPlay(s.x1, s.y1) || inPlay(s.x2, s.y2);
+			}
+			if (!reached) continue;
+			const Bool water = wholes[w].water >= 60.0f, wide = wholes[w].width >= 12.0f;		// 15 m of water; 3 m: a vehicle's
+			const Int rank = water && wide ? 0 : wide ? 1 : water ? 2 : 3;
+			Wanted one = { rank, rank == 0 ? -wholes[w].water : dist[of[w][0]] * (Real)of[w].size(), w };
+			wanted.push_back(one);
+		}
+		std::sort(wanted.begin(), wanted.end(), [](const Wanted &a, const Wanted &b) {
+			return a.rank != b.rank ? a.rank < b.rank : a.by != b.by ? a.by < b.by : a.whole < b.whole; });
+		order.clear();
+		for (size_t w = 0; w < wanted.size(); ++w) {
+			const std::vector<size_t> &its = of[wanted[w].whole];
+			if (order.size() + its.size() <= (size_t)kMaxBridges) order.insert(order.end(), its.begin(), its.end());
 		}
 	}
 	if (order.size() > (size_t)kMaxBridges) order.resize(kMaxBridges);
@@ -4152,11 +5256,16 @@ Bool GXWorldStream::rebuildBridges(Bool force)
 	std::string signature;
 	for (size_t i = 0; i < sortedKeys.size(); ++i) signature += sortedKeys[i];
 	m_bridgeKeys = chosenKeys;
-	if (!force && signature == m_bridgeSignature) return FALSE;
+	if (!force && signature == m_bridgeSignature) {
+		modelsOfTheRest();
+		return FALSE;
+	}
 	m_bridgeSignature = signature;
 	for (size_t i = 0; i < chosen.size(); ++i) chosen[i].name = chosenNames[i].c_str();
 	m_bridges = TheTerrainRenderObject->streamSetBridges(chosen.empty() ? nullptr : chosen.data(), (Int)chosen.size());
 	m_bridgeCandidates = (Int)spans.size();
+	m_bridgeModelSignature = "-";		// (the models went with the old set)
+	modelsOfTheRest();
 	m_firstBridge.zero();
 	if (!chosen.empty()) {
 		m_firstBridge.x = 0.5f * (chosen[0].x1 + chosen[0].x2);
@@ -4195,13 +5304,15 @@ void GXWorldStream::makeHorizonLook(WorldHeightMap *map)
 			}
 		}
 	};
-	Real grass[3], woods[3], soil[3], crop[3], concrete[3], dirt[3];
+	Real grass[3], woods[3], soil[3], crop[3], concrete[3], dirt[3], sand[3];
 	texture("GrassMediumType1", 0.40f, 0.48f, 0.26f, grass);
 	texture("GrassMediumType11", 0.33f, 0.42f, 0.22f, woods);
 	texture("SandType1", 0.62f, 0.53f, 0.38f, soil);
 	texture("GrassMediumType38a", 0.47f, 0.55f, 0.30f, crop);
 	texture("ConcreteType1", 0.55f, 0.54f, 0.52f, concrete);
 	texture("DirtMediumType1", 0.50f, 0.42f, 0.32f, dirt);
+	texture("SandMediumType1", 0.72f, 0.64f, 0.46f, sand);
+	const Bool desert = fabs(m_anchorLat) < 36.0;		// (12/12/2026: the near ground is sand there, chunkgen._desert)
 	const Real water[3] = { 0.20f, 0.30f, 0.38f }, roofs[3] = { 0.56f, 0.36f, 0.30f }, snow[3] = { 0.92f, 0.93f, 0.95f };
 	auto pack = [](Real r, Real g, Real b) {
 		auto c = [](Real v) { const Int i = REAL_TO_INT(v * 255.0f); return (UnsignedInt)(i < 0 ? 0 : i > 255 ? 255 : i); };
@@ -4215,7 +5326,7 @@ void GXWorldStream::makeHorizonLook(WorldHeightMap *map)
 	k.palette[30] = pack(grass[0], grass[1], grass[2]);					// grass
 	k.palette[40] = mix(soil, 0.55f, crop, 0.45f);							// crops: soil and growth
 	k.palette[50] = mix(concrete, 0.6f, roofs, 0.4f);					// built up: streets and roofs
-	k.palette[60] = pack(dirt[0], dirt[1], dirt[2]);						// bare
+	k.palette[60] = desert ? pack(sand[0], sand[1], sand[2]) : pack(dirt[0], dirt[1], dirt[2]);		// bare
 	k.palette[70] = pack(snow[0], snow[1], snow[2]);
 	k.palette[80] = pack(water[0], water[1], water[2]);
 	k.palette[90] = mix(grass, 0.5f, water, 0.4f);							// wetland
@@ -4280,11 +5391,141 @@ void GXWorldStream::askSatellite(Int level, Int ccx, Int ccy)
 	Writer w;
 	w.put<int>(ccx); w.put<int>(ccy);
 	w.put<unsigned short>((unsigned short)kHorizonStep[level]); w.put<unsigned short>((unsigned short)kHorizonSamples[level]);
-	w.put<unsigned short>((unsigned short)kSatelliteSize[level]);
+	w.put<unsigned short>((unsigned short)(kSatelliteSize[level] | (m_serverProtocol >= 18 && level < kSatelliteWaterLevels ? kSatelliteWater : 0)));
 	m_satRid[level] = sendMessage(M_SATELLITE, w.b);
 	m_satCx[level] = ccx; m_satCy[level] = ccy;
 	m_satHave[level] = FALSE;
 	m_satAskedAt[level] = now;
+}
+
+/** The server's message of the place's real buildings, in the light the game's own stand in (W3DDisplay::setTimeOfDay). */
+void GXWorldStream::submitBuildings(const std::string &raw)
+{
+	GXFarBuildings::submit((const unsigned char *)raw.data(), raw.size(), worldLight());
+	m_buildingsAt.clear();
+}
+
+GXFarBuildings::Light GXWorldStream::worldLight() const
+{
+	GXFarBuildings::Light light = {};
+	const TimeOfDay tod = TheGlobalData->m_timeOfDay;
+	light.lights = TheGlobalData->m_numGlobalLights < 3 ? TheGlobalData->m_numGlobalLights : 3;
+	for (Int l = 0; l < light.lights; ++l) {
+		const GlobalData::TerrainLighting &o = TheGlobalData->m_terrainObjectsLighting[tod][l];
+		Real len = sqrtf(o.lightPos.x * o.lightPos.x + o.lightPos.y * o.lightPos.y + o.lightPos.z * o.lightPos.z);
+		if (len < 1.0e-6f) len = 1.0f;
+		light.toSun[l][0] = -o.lightPos.x / len; light.toSun[l][1] = -o.lightPos.y / len; light.toSun[l][2] = -o.lightPos.z / len;
+		light.diffuse[l][0] = o.diffuse.red; light.diffuse[l][1] = o.diffuse.green; light.diffuse[l][2] = o.diffuse.blue;
+	}
+	const GlobalData::TerrainLighting &o = TheGlobalData->m_terrainObjectsLighting[tod][0];
+	light.ambient[0] = o.ambient.red; light.ambient[1] = o.ambient.green; light.ambient[2] = o.ambient.blue;
+	return light;
+}
+
+/** Which of a chunk's houses stand no more: every piece of them (the objects of one footprint: id >> 8) fell. */
+void GXWorldStream::lookForFallen(Chunk *c)
+{
+	std::vector<unsigned long long> fell;
+	std::set<unsigned long long> gone;				// the solid ones of which a part fell: the whole house goes
+	std::map<unsigned long long, Bool> stands;		// (only those with a fallen piece matter, but few chunks have any at all)
+	Bool any = FALSE;
+	for (size_t i = 0; i < c->objects.size(); ++i) {
+		const ChunkObject &o = c->objects[i];
+		if (o.kind != KIND_BUILDING) continue;
+		Bool down = (o.flags & OBJECT_FLAG_DESTROYED) != 0;
+		if (!down && o.created != INVALID_ID) {
+			const Object *obj = TheGameLogic->findObjectByID(o.created);
+			down = obj == nullptr || obj->isEffectivelyDead();
+		}
+		Bool &s = stands.insert(std::make_pair(o.id >> 8, FALSE)).first->second;
+		if (!down) s = TRUE;
+		else if (c->houses != nullptr && c->houses->anySolid) {
+			const GXFarHouses::House *house = c->houses->find(o.id >> 8);
+			if (house != nullptr && house->solid) gone.insert(o.id >> 8);
+		}
+		any = any || down;
+	}
+	for (size_t i = 0; i < c->objects.size() && !gone.empty(); ++i) {
+		const ChunkObject &o = c->objects[i];
+		if (o.kind != KIND_BUILDING || gone.find(o.id >> 8) == gone.end()) continue;
+		stands[o.id >> 8] = FALSE;
+		Object *obj = o.created != INVALID_ID && !(o.flags & OBJECT_FLAG_DESTROYED) ? TheGameLogic->findObjectByID(o.created) : nullptr;
+		if (obj != nullptr && !obj->isEffectivelyDead()) obj->kill();
+	}
+	if (any) for (std::map<unsigned long long, Bool>::const_iterator it = stands.begin(); it != stands.end(); ++it) if (!it->second) fell.push_back(it->first);
+	if (c->housesSerial != 0 && fell == c->housesFell) return;
+	c->housesFell.swap(fell);
+	++c->housesSerial;
+}
+
+/** THE HOUSES FROM AFAR (GXFarHouses.h): told which chunks' there are and which are drawn - those that hold no objects, or
+whose objects are still on their way, and from kHousesAloft up all of them. Every logic frame: some 600 looks at a map. */
+void GXWorldStream::updateFarHouses()
+{
+	const Bool on = m_active && farHousesOn() && TheTacticalView != nullptr;
+	const Real metres = on ? (TheTacticalView->getHeightAboveGround() + GXHorizon::orbitHeight()) / worldUpm() : 0.0f;
+	const Bool was = m_housesAloft;
+	m_housesAloft = on && metres > (was ? kHousesAloft * 0.9f : kHousesAloft);
+	GXFarHouses::setAloft(m_housesAloft);
+	GXFarHouses::begin();
+	if (m_active) {		// (the houses in one piece are drawn whatever the settings; the others only `on`)
+		GXFarHouses::setLight(worldLight());
+		std::set<ChunkKey> coming;
+		for (size_t k = 0; k < m_createQueue.size(); ++k) coming.insert(m_createQueue[k].key);
+		++m_housesTick;
+		UnsignedInt n = 0;
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			Chunk *c = it->second;
+			if (c->houses == nullptr || !c->applied || !inWindow(c->cx, c->cy)) continue;
+			// (a chunk of objects is looked at again as the camera comes up here, and every second or two while it stays)
+			if (!on && !c->houses->anySolid) continue;
+			if (c->housesSerial == 0 || (c->houses->anySolid && c->populated && ((++n + m_housesTick) & 15) == 0) || (m_housesAloft && c->populated && (!was || ((++n + m_housesTick) & 63) == 0))) lookForFallen(c);
+			const Bool objects = c->populated && coming.find(it->first) == coming.end();
+			GXFarHouses::put(c->cx, c->cy, c->houses, c->housesFell, c->housesSerial, on && (m_housesAloft || !objects));
+		}
+	}
+	GXFarHouses::end();
+}
+
+/** Which of the real buildings are no objects (or far models) now, which burnt and which fell: GXFarBuildings draws the first
+from afar, and all of them in the far view. Every few frames: a look at some 300 of the chunks' objects. */
+void GXWorldStream::updateFarBuildings()
+{
+	if ((++m_buildingsTick & 3) != 0 || !m_active) return;
+	const Int n = GXFarBuildings::count();
+	if (n == 0) return;
+	if ((Int)m_buildingsAt.size() != n) m_buildingsAt.assign((size_t)n, 0);
+	const double cu = (double)(m_n * MAP_XY_FACTOR);
+	for (Int i = 0; i < n; ++i) {
+		unsigned long long id = 0;
+		double x = 0.0, y = 0.0;
+		GXFarBuildings::where(i, &id, &x, &y);
+		const ChunkKey key = { (Int)floor(x / cu), (Int)floor(y / cu) };
+		const Bool in = inWindow(key.cx, key.cy);
+		GXFarBuildings::Near nearView = in ? GXFarBuildings::NEAR_MISSING : GXFarBuildings::NEAR_OUTSIDE;
+		GXFarBuildings::Damage damage = GXFarBuildings::damageOf(i);
+		std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.find(key);
+		if (it != m_chunks.end()) {
+			const std::vector<ChunkObject> &objects = it->second->objects;
+			size_t &at = m_buildingsAt[i];
+			if (at >= objects.size() || objects[at].id != id) {
+				for (at = 0; at < objects.size() && objects[at].id != id; ++at) {}
+			}
+			if (at < objects.size()) {
+				const ChunkObject &o = objects[at];
+				if (in && (o.created != INVALID_ID || o.model != INVALID_DRAWABLE_ID)) nearView = GXFarBuildings::NEAR_OBJECT;
+				if (o.flags & OBJECT_FLAG_DESTROYED) m_buildingsFell.insert(id);
+				else if (o.created != INVALID_ID) {
+					const Object *obj = TheGameLogic->findObjectByID(o.created);
+					if (obj == nullptr || obj->isEffectivelyDead()) m_buildingsFell.insert(id);
+					else if (obj->getBodyModule() != nullptr)
+						damage = obj->getBodyModule()->getDamageState() >= BODY_REALLYDAMAGED ? GXFarBuildings::BURNT : GXFarBuildings::WHOLE;
+				}
+			}
+		}
+		if (m_buildingsFell.find(id) != m_buildingsFell.end()) damage = GXFarBuildings::RUIN;
+		GXFarBuildings::set(i, nearView, damage);
+	}
 }
 
 void GXWorldStream::updateHorizon()
@@ -4295,21 +5536,30 @@ void GXWorldStream::updateHorizon()
 	const double now = wsNow();
 	// THE GLOBE (28/11/2026): where the grid sits on the Earth, and the whole Earth's picture once (protocol 11)
 	GXHorizon::setGeo(m_anchorLat, m_anchorLon);
+	if (m_serverProtocol >= 17 && m_settings.buildings && !m_buildingsHave && now - m_buildingsAskedAt >= kBuildingsRetry) {
+		Writer w;
+		w.put<unsigned short>((unsigned short)kHorizonStep[0]);		// (they stand on the ground as level 0 draws it)
+		m_buildingsRid = sendMessage(M_BUILDINGS, w.b);
+		m_buildingsAskedAt = now;
+	}
+	if (m_serverProtocol >= 19 && !m_sightsHave && lockOffered() && now - m_sightsAskedAt >= kBuildingsRetry) {
+		Writer w;
+		w.put<unsigned short>((unsigned short)kHorizonStep[0]);
+		m_sightsRid = sendMessage(M_SIGHTS, w.b);
+		m_sightsAskedAt = now;
+	}
 	if (m_serverProtocol >= 11 && !m_globeHave && (m_globeRid == 0 ? now - m_globeAskedAt >= kHorizonRetry : now - m_globeAskedAt >= 4.0 * kHorizonRetry)) {
 		Writer w;
 		w.put<unsigned short>((unsigned short)GXHorizon::globeWidthWanted());
 		m_globeRid = sendMessage(M_GLOBE, w.b);
 		m_globeAskedAt = now;
 	}
-	const Int midCx = m_winCx + m_window / 2, midCy = m_winCy + m_window / 2;
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) {
 		const Int step = kHorizonStep[l];
 		// its satellite picture: a grid that came and has none yet (or an incomplete one, again after a while)
 		if (m_farAsked[l] && m_farRid[l] == 0) askSatellite(l, m_farCx[l], m_farCy[l]);
-		// the grid's middle on its own lattice (a chunk corner that is a whole number of steps from the grid's origin),
-		// so the samples of two grids of a level fall on the same places
-		const Int lattice = step > m_n ? step / m_n : 1;
-		const Int cx = (Int)floorf((Real)midCx / lattice) * lattice, cy = (Int)floorf((Real)midCy / lattice) * lattice;
+		Int cx, cy;
+		horizonCentre(l, &cx, &cy);
 		const Int dx = cx - m_farCx[l], dy = cy - m_farCy[l];
 		// (not `far`: a Windows macro)
 		const Bool moved = !m_farAsked[l] || (dx < 0 ? -dx : dx) > kHorizonRecentre[l] || (dy < 0 ? -dy : dy) > kHorizonRecentre[l];
@@ -4329,6 +5579,139 @@ void GXWorldStream::updateHorizon()
 
 /** The minimap's satellite picture round the window's middle (protocol 10, as the horizon's): asked again when the window
 moved, or after kHorizonRetry when it came incomplete. ZHE_SATELLITE=0 or ZHE_MINIMAP=0: never asked. */
+// ------------------------------------------------------------------------------------------------ satellite fields
+static const Int kSatMap = 1024;						///< the colour map's side in texels (4 MB, its mips 1.3 more)
+static const Int kSatMapBig = 2048;				///< ... of the 31-chunk window, EARTH SKIRMISH's 5 km (16 MB, its mips 5 more)
+static const Int kSatChunksPerFrame = 24;			///< chunks written into it a frame (a 25-chunk window's whole: ~26 frames)
+
+/** The satellite's colour (0..1) at an absolute world position, from horizon level 0's picture, else the minimap's (the horizon
+off). FALSE: neither reaches it. */
+Bool GXWorldStream::nearSatAt(double gx, double gy, Real out[3]) const
+{
+	const std::vector<unsigned char> *pics[2] = { &m_nearSat, &m_miniSat };
+	const Int sizes[2] = { m_nearSatSize, m_miniSatHave ? m_miniSatSize : 0 };
+	const double x0s[2] = { m_nearSatX0, m_miniSatX0 }, y0s[2] = { m_nearSatY0, m_miniSatY0 };
+	const double spans[2] = { m_nearSatSpan, m_miniSatSpan };
+	for (Int k = 0; k < 2; ++k) {
+		const Int size = sizes[k];
+		if (size <= 1 || spans[k] <= 0.0 || pics[k]->size() < (size_t)size * size * 3) continue;
+		const double fx = (gx - x0s[k]) / spans[k] * size - 0.5, fy = (gy - y0s[k]) / spans[k] * size - 0.5;
+		if (fx < 0.0 || fy < 0.0 || fx >= size - 1 || fy >= size - 1) continue;
+		const Int ix = (Int)fx, iy = (Int)fy;
+		const Real wx = (Real)(fx - ix), wy = (Real)(fy - iy);
+		const unsigned char *p00 = &(*pics[k])[((size_t)iy * size + ix) * 3];
+		const unsigned char *p10 = p00 + 3, *p01 = p00 + (size_t)size * 3, *p11 = p01 + 3;
+		for (Int c = 0; c < 3; ++c) {
+			out[c] = ((p00[c] * (1 - wx) + p10[c] * wx) * (1 - wy) + (p01[c] * (1 - wx) + p11[c] * wx) * wy) / 255.0f;
+		}
+		return TRUE;
+	}
+	return FALSE;
+}
+
+/** A chunk's texels of the colour map: macro' = the satellite's colour / (2 x the ground texture's mean), as much of it as the
+cell's class takes (SatClass; a texel of 2 x 2 cells: their mean), the macro variation for the rest. satDone stays FALSE while
+it has no picture yet (written again when level 0's comes).
+(12/12/2026, the owner: "near the edges the textures are interesting, not so monotonous, when the real world's lies over them")
+Every natural ground, not the fields alone: no new pass or texture, the same colour map. */
+void GXWorldStream::satFieldChunk(Chunk *c)
+{
+	UnsignedInt *pix = GXGround_SatPixels();
+	if (pix == nullptr || c == nullptr || (Int)c->ground.size() < m_n * m_n) return;
+	const Int cpt = m_satCpt, side = m_n / cpt;
+	const double cell = MAP_XY_FACTOR;
+	const Int gi0 = c->cx * m_n, gj0 = c->cy * m_n;		// the chunk's first cell on the global grid
+	const Int map = m_satMap;
+	const Int tx0 = ((gi0 / cpt) % map + map) % map, ty0 = ((gj0 / cpt) % map + map) % map;
+	Bool missing = FALSE;
+	auto u8 = [](Real v) -> UnsignedInt { v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); return (UnsignedInt)(v * 255.0f + 0.5f); };
+	for (Int tj = 0; tj < side; ++tj) {
+		for (Int ti = 0; ti < side; ++ti) {
+			const SatClass *cls[4] = { nullptr, nullptr, nullptr, nullptr };	// (cpt is 1 or 2: updateSatFields)
+			Int taking = 0;
+			for (Int v = 0; v < cpt; ++v) {
+				for (Int u = 0; u < cpt; ++u) {
+					const size_t g = c->ground[(size_t)(tj * cpt + v) * m_n + ti * cpt + u];
+					if (g < m_satClass.size() && m_satClass[g].weight > 0.0f && taking < 4) cls[taking++] = &m_satClass[g];
+				}
+			}
+			// the texel's middle, absolute world units
+			const double gx = (gi0 + (ti + 0.5) * cpt) * cell, gy = (gj0 + (tj + 0.5) * cpt) * cell;
+			Real m[3] = { 0.5f, 0.5f, 0.5f };
+			GXGround_MacroAt(gx, gy, m);
+			if (taking > 0) {
+				Real sat[3];
+				if (nearSatAt(gx, gy, sat)) {
+					const Real share = 1.0f / (Real)(cpt * cpt);
+					const Real macro[3] = { m[0], m[1], m[2] };
+					for (Int q = 0; q < taking; ++q) {
+						const SatClass &s = *cls[q];
+						for (Int k = 0; k < 3; ++k) {
+							Real f = sat[k] / s.mean[k];
+							f = f < s.lo ? s.lo : (f > s.hi ? s.hi : f);
+							m[k] += (f * 0.5f - macro[k]) * share * s.weight;
+						}
+					}
+				} else {
+					missing = TRUE;
+				}
+			}
+			// (tx0 + side never passes the map's edge: the map is a whole number of chunks of texels)
+			pix[(size_t)(ty0 + tj) * map + tx0 + ti] = 0xff000000u | (u8(m[0]) << 16) | (u8(m[1]) << 8) | u8(m[2]);
+		}
+	}
+	GXGround_SatTouched(tx0, ty0, side, side);
+	c->satDone = !missing;
+}
+
+/** Each frame: on / off as the DEV page says (the remastered ground's MULT pass draws it: nothing to do while that is off), the
+map moved with the window, and a few chunks written. */
+void GXWorldStream::updateSatFields()
+{
+	const Bool want = m_settings.satFields && m_active && g_gxGroundEngaged && !m_satClass.empty() && m_n > 0 && m_satRefused != m_window;
+	if (want && (!m_satFieldsOn || m_satFieldsWindow != m_window)) {
+		// a texel of 1 cell while the window and a chunk round it fit in the map, else of 2 (the 25-chunk window: 5 m); the bigger map
+		// for the 31-chunk one (12/12/2026, the owner: "why is there only the texture?" - it did not fit, and it was off)
+		m_satCpt = (m_window + 2) * m_n <= kSatMap ? 1 : 2;
+		m_satMap = (m_window + 2) * m_n <= kSatMap * m_satCpt ? kSatMap : kSatMapBig;
+		if ((m_window + 2) * m_n > m_satMap * m_satCpt || m_n % m_satCpt != 0 || (m_satMap * m_satCpt) % m_n != 0) {
+			wsLog("satellite fields: a %d-chunk window does not fit the %d-texel colour map: off", m_window, m_satMap);
+			m_satRefused = m_window;		// (for this window only: the player's setting stays as it is)
+			return;
+		}
+		GXGround_SatSetup(m_satMap, (Real)(m_satMap * m_satCpt * MAP_XY_FACTOR));
+		m_satQueue.clear();
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			it->second->satDone = FALSE;
+			if (it->second->applied) m_satQueue.push_back(it->first);
+		}
+		m_satFieldsOn = TRUE;
+		m_satFieldsWindow = m_window;
+		GXGround_SatEnable(TRUE);
+		Int classes = 0;
+		for (size_t i = 0; i < m_satClass.size(); ++i) if (m_satClass[i].weight > 0.0f) ++classes;
+		wsLog("satellite colours on the ground: on (%dx%d colour map, %d cell(s) a texel, %d ground classes)", m_satMap, m_satMap, m_satCpt,
+			classes);
+	} else if (!want && m_satFieldsOn) {
+		GXGround_SatEnable(FALSE);
+		GXGround_SatSetup(0, 0.0f);
+		m_satQueue.clear();
+		m_satFieldsOn = FALSE;
+		wsLog("satellite fields: off");
+	}
+	if (!m_satFieldsOn) return;
+	GXGround_SatOrigin((double)m_winCx * m_n * MAP_XY_FACTOR, (double)m_winCy * m_n * MAP_XY_FACTOR);
+	Int done = 0;
+	while (!m_satQueue.empty() && done < kSatChunksPerFrame) {
+		const ChunkKey key = m_satQueue.back();
+		m_satQueue.pop_back();
+		std::map<ChunkKey, Chunk *>::iterator it = m_chunks.find(key);
+		if (it == m_chunks.end() || !it->second->applied || !inWindow(key.cx, key.cy)) continue;
+		satFieldChunk(it->second);
+		++done;
+	}
+}
+
 void GXWorldStream::askMinimapSatellite()
 {
 	static const Bool s_off = (getenv("ZHE_SATELLITE") != nullptr && getenv("ZHE_SATELLITE")[0] == '0') ||
@@ -4620,6 +6003,7 @@ void GXWorldStream::refreshRadar()
 void GXWorldStream::populate(Chunk *c)
 {
 	if (c->populated) return;
+	if (pastArena(c) && farModelsOn()) return;		// (its buildings are models alone: updateFarModels)
 	c->populated = TRUE;
 	if (!m_settings.buildings) return;
 	const ChunkKey key = { c->cx, c->cy };
@@ -4654,6 +6038,7 @@ void GXWorldStream::depopulate(Chunk *c)
 		o.created = INVALID_ID;
 	}
 	c->populated = FALSE;
+	if (c->housesSerial != 0) lookForFallen(c);
 	c->farModels = FALSE;		// its models come back (updateFarModels); any still standing stay
 }
 
@@ -4661,14 +6046,20 @@ void GXWorldStream::depopulate(Chunk *c)
 terrain's tree buffer - the same instanced drawing a map's trees get - with no game object behind them, so tens of
 thousands cost little; they sway, but do not block or burn. After a shift (they all moved) or when chunks came, the
 buffer is filled again from the window's chunks, nearest the camera first:
-	TREES_OPTIMIZED - every tree within two chunks of the window's middle, one in three farther out, no bushes there,
-	                  at most kOptimizedTrees;
+	TREES_OPTIMIZED - every tree within two chunks of the window's middle, one in three farther out (or fewer: evenly, as
+	                  many as it takes to stay within kOptimizedTrees - 11/12/2026, it cut the far chunks off before),
+	                  no bushes there;
 	TREES_UNLIMITED - every tree and bush near; when the window holds more than the buffer (64,000; the iPad 32,000), the
 	                  chunks past kTreesFullRing thinned evenly - just as much as it takes - so the forest reaches the
-	                  window's edge (6/12/2026, the owner: they vanished far off) */
+	                  window's edge (6/12/2026, the owner: they vanished far off).
+(11/12/2026) a thinned tree stands a little bigger (kThinGrow a step of thinning, at most kThinGrowMax): the far forest's
+canopy stays about as closed as it is, with fewer trees. */
 static const Int kOptimizedTrees = 12000;
 static const Int kUnlimitedTrees = GX_TREE_MAX_TREES;
 static const Int kTreesFullRing = 3;			///< UNLIMITED: chunks this near the middle never thinned
+static const Int kOptimizedRing = 2;			///< OPTIMIZED: likewise
+static const Real kThinGrow = 0.12f;
+static const Real kThinGrowMax = 1.4f;
 
 const W3DTreeDrawModuleData *GXWorldStream::treeDataOf(const std::string &name)
 {
@@ -4714,15 +6105,16 @@ void GXWorldStream::rebuildTrees()
 	}
 	std::stable_sort(order.begin(), order.end(),
 		[](const std::pair<Int, Chunk *> &a, const std::pair<Int, Chunk *> &b) { return a.first < b.first; });
-	// UNLIMITED: the far chunks' stride - 1 while all of them fit, else the least that does (bushes go first)
-	Int farStride = 1;
-	if (!optimized) {
+	// the far chunks' stride - 1 while all of them fit (OPTIMIZED: 3 at least), else the least that does (bushes go first)
+	const Int fullRing = optimized ? kOptimizedRing : kTreesFullRing;
+	Int farStride = optimized ? 3 : 1;
+	{
 		Int nearTrees = 0, farTrees = 0;
 		for (size_t k = 0; k < order.size(); ++k) {
 			const Chunk *c = order[k].second;
 			Int n = 0;
 			for (size_t i = 0; i < c->objects.size(); ++i) if (c->objects[i].kind == KIND_TREE) ++n;
-			(order[k].first > kTreesFullRing ? farTrees : nearTrees) += n;
+			(order[k].first > fullRing ? farTrees : nearTrees) += n;
 		}
 		while (farStride < 8 && nearTrees + farTrees / farStride > cap) ++farStride;
 		static Int s_said = -1;
@@ -4731,10 +6123,12 @@ void GXWorldStream::rebuildTrees()
 			wsLog("trees: %d near, %d far - the far ones every %d%s", nearTrees, farTrees, farStride, farStride > 1 ? " (no bushes)" : "");
 		}
 	}
+	Real farGrow = 1.0f + kThinGrow * (Real)(farStride - 1);
+	if (farGrow > kThinGrowMax) farGrow = kThinGrowMax;
 	for (size_t k = 0; k < order.size(); ++k) {
 		Chunk *c = order[k].second;
-		const Bool thin = optimized && order[k].first > 2;
-		const Int stride = !optimized && order[k].first > kTreesFullRing ? farStride : 1;
+		const Int stride = order[k].first > fullRing ? farStride : 1;
+		const Real grow = stride > 1 ? farGrow : 1.0f;
 		const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
 		std::vector<const W3DTreeDrawModuleData *> data(c->strings.size(), nullptr);
 		std::vector<char> looked(c->strings.size(), 0), bush(c->strings.size(), 0);
@@ -4759,14 +6153,13 @@ void GXWorldStream::rebuildTrees()
 			}
 			if (data[o.tmpl] == nullptr) continue;
 			if (felled && (bush[o.tmpl] || stumpData() == nullptr)) continue;	// (a bush burns away)
-			if (thin && (bush[o.tmpl] || (o.id % 3) != 0)) continue;		// thinned evenly: by the tree's own id
-			if (stride > 1 && (bush[o.tmpl] || (o.id % stride) != 0)) continue;
+			if (stride > 1 && (bush[o.tmpl] || (o.id % stride) != 0)) continue;		// thinned evenly: by the tree's own id
 			if (m_treesDrawn >= cap) break;
 			Coord3D at;
 			at.x = ox + o.x;
 			at.y = oy + o.y;
 			at.z = o.z;
-			TheTerrainRenderObject->addTree(INVALID_DRAWABLE_ID, at, o.scale, o.angle, 0.0f, felled ? stumpData() : data[o.tmpl]);
+			TheTerrainRenderObject->addTree(INVALID_DRAWABLE_ID, at, felled ? o.scale : o.scale * grow, o.angle, 0.0f, felled ? stumpData() : data[o.tmpl]);
 			++m_treesDrawn;
 		}
 	}
@@ -4801,6 +6194,23 @@ void GXWorldStream::createQueued(Int budget, double budgetMs)
 		Object *obj = TheThingFactory->newObject(tmpl, team);
 		if (obj == nullptr) continue;
 		dropFarModel(o);		// the real one takes the model's place, in the same frame
+		const GXFarHouses::House *house = o.kind == KIND_BUILDING && c->houses != nullptr ? c->houses->find(o.id >> 8) : nullptr;
+		const Bool solid = house != nullptr && house->solid && (o.id & 255) < house->boxCount;
+		if (house != nullptr && obj->getDrawable() != nullptr) obj->getDrawable()->setDrawableStatus(DRAWABLE_STATUS_GX_HOUSE);
+		if (solid) {
+			// (13/12/2026) a house in one piece: the object is its box, unseen; the body is GXFarHouses'
+			const Real *box = &c->houses->box[house->firstBox + (size_t)(o.id & 255) * 2];
+			if (obj->getDrawable() != nullptr) {
+				obj->getDrawable()->setShadowsEnabled(FALSE);
+				obj->getDrawable()->setDrawableStatus(DRAWABLE_STATUS_GX_SOLID);
+			}
+			const Real before = obj->getGeometryInfo().getMajorRadius() * obj->getGeometryInfo().getMinorRadius();
+			obj->setGeometryInfo(GeometryInfo(GEOMETRY_BOX, FALSE, house->high, box[0] * 0.5f, box[1] * 0.5f));
+			// as strong as the models it is in place of, up to four of them
+			const Real more = before > 1.0f ? box[0] * box[1] * 0.25f / before : 1.0f;
+			if (more > 1.0f && obj->getBodyModule() != nullptr)
+				obj->getBodyModule()->setMaxHealth(obj->getBodyModule()->getMaxHealth() * (more < 4.0f ? more : 4.0f), FULLY_HEAL);
+		}
 		Coord3D pos;
 		pos.x = (c->cx - m_winCx) * chunkUnits + o.x;
 		pos.y = (c->cy - m_winCy) * chunkUnits + o.y;
@@ -4825,9 +6235,12 @@ void GXWorldStream::createQueued(Int budget, double budgetMs)
 }
 
 /** FAR MODELS (kFarModelsMax): only in the big window that moves, with BUILDINGS_FAR, and not in the black world (a model
-would show what was never seen). */
+would show what was never seen). (12/12/2026) And past a skirmish's arena: nothing gets there, so its houses need no object -
+the same on every side of a match, by the fog its rules set. */
 Bool GXWorldStream::farModelsOn() const
 {
+	if (m_settings.skirmish())
+		return m_frontMargin > 0 && m_settings.worldView != GXWorldSettings::VIEW_BLACK && TheThingFactory != nullptr && TheGameClient != nullptr;
 	return m_settings.buildingMode == GXWorldSettings::BUILDINGS_FAR && objectsNearOnly() &&
 		m_settings.worldView != GXWorldSettings::VIEW_BLACK && TheThingFactory != nullptr && TheGameClient != nullptr;
 }
@@ -4841,6 +6254,7 @@ void GXWorldStream::updateFarModels()
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		if (c->farModels || c->populated || !c->applied || !inWindow(c->cx, c->cy)) continue;
+		if (c->houses != nullptr && farHousesOn()) continue;		// (12/12/2026: their simple bodies, GXFarHouses)
 		order.push_back(std::make_pair(objectRingDistance(c), c));
 	}
 	if (order.empty()) return;
@@ -4974,7 +6388,8 @@ void GXWorldStream::placeFarModel(Drawable *draw, Real x, Real y)
 	Real d = x < side - x ? x : side - x;
 	if (y < d) d = y;
 	if (side - y < d) d = side - y;
-	Real t = 1.0f - d / (kFarSinkChunks * m_n * MAP_XY_FACTOR);
+	const Real sink = m_settings.skirmish() ? (Real)(m_frontMargin - 1) : kFarSinkChunks;		// (as far as the edge band goes)
+	Real t = sink > 0.0f ? 1.0f - d / (sink * m_n * MAP_XY_FACTOR) : 0.0f;
 	if (t > 0.0f) {
 		if (t > 1.0f) t = 1.0f;
 		t = t * t * (3.0f - 2.0f * t);
@@ -5083,6 +6498,52 @@ void GXWorldStream::selectVehicle(Object *vehicle)
 	sel->appendObjectIDArgument(vehicle->getID());
 }
 
+/** A skirmish's START AS (12/12/2026): a light vehicle of the player's army beside his command centre, played from its
+first moment (GXUnitView, as V does). An army without one of these (a mod's) begins in a unit it starts with. */
+void GXWorldStream::startAsPerson(Bool first)
+{
+	Player *me = ThePlayerList != nullptr ? ThePlayerList->getLocalPlayer() : nullptr;
+	if (me == nullptr || me->isPlayerObserver() || me->getDefaultTeam() == nullptr) return;
+	Object *base = nullptr, *own = nullptr;
+	for (Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject()) {
+		if (o->getControllingPlayer() != me) continue;
+		if (o->isKindOf(KINDOF_COMMANDCENTER)) base = o;
+		else if (own == nullptr && !o->isKindOf(KINDOF_STRUCTURE) && o->getAIUpdateInterface() != nullptr) own = o;
+	}
+	static const char *const lightOf[] = { "AmericaVehicleHumvee", "ChinaTankGattling", "GLAVehicleTechnical" };
+	static const char *const armyOf[] = { "", "AirF_", "SupW_", "Lazr_", "Tank_", "Infa_", "Nuke_", "Chem_", "Demo_", "Slth_" };
+	const ThingTemplate *light = nullptr;
+	for (size_t i = 0; i < ARRAY_SIZE(armyOf) && light == nullptr; ++i)
+		for (size_t k = 0; k < ARRAY_SIZE(lightOf) && light == nullptr; ++k) {
+			const std::string name = std::string(armyOf[i]) + lightOf[k];
+			const ThingTemplate *t = TheThingFactory->findTemplate(AsciiString(name.c_str()), FALSE);
+			if (t != nullptr && t->getDefaultOwningSide() == me->getSide()) light = t;
+		}
+	Object *unit = own;
+	if (light != nullptr && (base != nullptr || own != nullptr)) {
+		const Object *beside = base != nullptr ? base : own;
+		const Real r = beside->getGeometryInfo().getBoundingSphereRadius();
+		FindPositionOptions options;
+		options.minRadius = r * 0.9f;
+		options.maxRadius = r * 2.0f + 60.0f;
+		Coord3D at = *beside->getPosition();
+		ThePartitionManager->update();
+		if (ThePartitionManager->findPositionAround(beside->getPosition(), &options, &at)) {
+			Object *made = TheThingFactory->newObject(light, me->getDefaultTeam());
+			if (made != nullptr) {
+				at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
+				made->setOrientation(beside->getOrientation());
+				made->setPosition(&at);
+				me->onUnitCreated(nullptr, made);
+				unit = made;
+			}
+		}
+	}
+	if (unit == nullptr) { wsLog("start as: no unit to play"); return; }
+	wsLog("start as: %s person in %s", first ? "first" : "third", unit->getTemplate()->getName().str());
+	m_unitView.play(first, unit);
+}
+
 /** A unit of the local player at the spawn point (on the nearest road), selected. */
 Object *GXWorldStream::spawnUnit(const char *templateName, Real heading)
 {
@@ -5132,6 +6593,8 @@ void GXWorldStream::parkUnitsOutside()
 		if (obj->isDestroyed() || obj->isContained() || obj->isEffectivelyDead() || world.find(obj->getID()) != world.end()) continue;
 		if (obj->isKindOf(KINDOF_PROJECTILE) || obj->isKindOf(KINDOF_INERT) || obj->isKindOf(KINDOF_BRIDGE) ||
 				obj->isKindOf(KINDOF_BRIDGE_TOWER)) continue;
+		// (11/12/2026) one being sold is left to finish it (3 s, off the map): its money is paid at the end
+		if (obj->testStatus(OBJECT_STATUS_SOLD)) continue;
 		if (inPocket(obj->getPosition())) continue;		// the pocket's (its buildings; what they make goes out by pocketUpdate)
 		if (pocketWanted(obj)) { pocketObject(obj); continue; }		// a building of the player's: alive, in the pocket
 		out.push_back(obj);
@@ -5211,6 +6674,20 @@ void GXWorldStream::parkObjects(const std::vector<Object *> &out)
 				u.gy = (double)m_winCy * chunkUnits + g->y;
 			}
 		}
+		if (obj->testStatus(OBJECT_STATUS_UNDER_CONSTRUCTION)) u.construction = obj->getConstructionPercent();
+		ContainModuleInterface *contain = obj->getContain();
+		const ContainedItemsList *inside = contain != nullptr ? contain->getContainedItemsList() : nullptr;
+		if (inside != nullptr) {
+			for (ContainedItemsList::const_iterator r = inside->begin(); r != inside->end(); ++r) {
+				const Object *rider = *r;
+				if (rider == nullptr || rider->isEffectivelyDead()) continue;
+				ParkedUnit::Rider rd;
+				rd.tmpl = rider->getTemplate()->getName().str();
+				rd.health = rider->getBodyModule() != nullptr ? rider->getBodyModule()->getHealth() : 0.0f;
+				rd.veterancy = rider->getExperienceTracker() != nullptr ? (Int)rider->getExperienceTracker()->getVeterancyLevel() : 0;
+				u.riders.push_back(rd);
+			}
+		}
 		std::map<ObjectID, Int>::iterator z = m_zByObject.find(obj->getID());
 		if (z != m_zByObject.end()) {		// a zombie: parked, still alive (it counts), not a kill
 			u.zombie = z->second;
@@ -5221,8 +6698,9 @@ void GXWorldStream::parkObjects(const std::vector<Object *> &out)
 		}
 		m_parkedUnits.push_back(u);
 		++m_unitsParked;
-		wsLog("unit parked: %s of player %d at %.0f,%.0f, health %.0f, speed %.0f", u.tmpl.c_str(), u.player, u.ax, u.ay,
-			u.health, u.speed);
+		if (!GXTerrainWork::isWire(obj))		// (a long fence: a line each would be a hitch)
+			wsLog("unit parked: %s of player %d at %.0f,%.0f, health %.0f, speed %.0f%s, %d inside", u.tmpl.c_str(), u.player, u.ax,
+			u.ay, u.health, u.speed, u.construction >= 0.0f ? " (not finished)" : "", (Int)u.riders.size());
 		TheGameLogic->destroyObject(obj);
 	}
 }
@@ -5233,7 +6711,8 @@ Bool GXWorldStream::pocketWanted(const Object *obj) const
 	if (!m_conquest.active() || obj == nullptr || ThePlayerList == nullptr) return FALSE;
 	if (obj->getControllingPlayer() == nullptr || obj->getControllingPlayer() != ThePlayerList->getLocalPlayer()) return FALSE;
 	if (!obj->isKindOf(KINDOF_STRUCTURE)) return FALSE;
-	// a mine or a trap stays a thing of its place (parked, as before)
+	// a mine or a trap stays a thing of its place (parked, as before); barbed wire on a wall too (12/12/2026)
+	if (GXTerrainWork::isWire(obj)) return FALSE;
 	return !obj->isKindOf(KINDOF_MINE) && !obj->isKindOf(KINDOF_BOOBY_TRAP) && !obj->isKindOf(KINDOF_DEMOTRAP);
 }
 
@@ -5435,15 +6914,42 @@ void GXWorldStream::restoreParkedUnits()
 		if (pos.x < inset || pos.y < inset || pos.x > extent - inset || pos.y > extent - inset) { ++i; continue; }
 		const ThingTemplate *tmpl = TheThingFactory->findTemplate(AsciiString(u.tmpl.c_str()), FALSE);
 		Player *player = u.player >= 0 ? ThePlayerList->getNthPlayer(u.player) : nullptr;
-		Object *obj = tmpl != nullptr && player != nullptr ? TheThingFactory->newObject(tmpl, player->getDefaultTeam()) : nullptr;
+		// (a building not finished: a scaffold again, as DozerAIUpdate::construct makes one - no builder: any dozer resumes it)
+		const Bool unfinished = u.construction >= 0.0f;
+		ObjectStatusMaskType status;
+		if (unfinished) status.set(MAKE_OBJECT_STATUS_MASK(OBJECT_STATUS_UNDER_CONSTRUCTION));
+		Object *obj = tmpl != nullptr && player != nullptr ? TheThingFactory->newObject(tmpl, player->getDefaultTeam(), status) : nullptr;
 		if (obj != nullptr) {
 			pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
 			obj->setOrientation(u.angle);
 			obj->setPosition(&pos);
-			if (obj->isKindOf(KINDOF_STRUCTURE) && TheAI != nullptr && TheAI->pathfinder() != nullptr)
-				TheAI->pathfinder()->addObjectToPathfindMap(obj);		// a building of the player's blocks the way again
+			if (GXTerrainWork::isWire(obj)) GXTerrainWork::settleWire(obj);		// (12/12/2026: barbed wire lies along the slope)
+			if ((obj->isKindOf(KINDOF_STRUCTURE) || obj->isKindOf(KINDOF_IMMOBILE)) && TheAI != nullptr && TheAI->pathfinder() != nullptr)
+				TheAI->pathfinder()->addObjectToPathfindMap(obj);		// a building of the player's, a fence, blocks the way again
+			if (unfinished) {
+				obj->setConstructionPercent(u.construction);
+				obj->clearAndSetModelConditionFlags(
+					MAKE_MODELCONDITION_MASK2(MODELCONDITION_AWAITING_CONSTRUCTION, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED),
+					MAKE_MODELCONDITION_MASK(MODELCONDITION_PARTIALLY_CONSTRUCTED));
+			}
 			BodyModuleInterface *body = obj->getBodyModule();
 			if (body != nullptr && u.health > 0.0f && u.health < body->getHealth()) body->internalChangeHealth(u.health - body->getHealth());
+			// who was inside: inside again (a garrison's places, a transport's seats - as an OCL puts one in)
+			ContainModuleInterface *contain = obj->getContain();
+			for (size_t r = 0; r < u.riders.size(); ++r) {
+				const ThingTemplate *rt = TheThingFactory->findTemplate(AsciiString(u.riders[r].tmpl.c_str()), FALSE);
+				if (rt == nullptr || contain == nullptr) continue;
+				Object *rider = TheThingFactory->newObject(rt, player->getDefaultTeam());
+				if (rider == nullptr) continue;
+				rider->setPosition(&pos);
+				BodyModuleInterface *rb = rider->getBodyModule();
+				if (rb != nullptr && u.riders[r].health > 0.0f && u.riders[r].health < rb->getHealth())
+					rb->internalChangeHealth(u.riders[r].health - rb->getHealth());
+				if (rider->getExperienceTracker() != nullptr && u.riders[r].veterancy > 0)
+					rider->getExperienceTracker()->setVeterancyLevel((VeterancyLevel)u.riders[r].veterancy, FALSE);
+				if (contain->isValidContainerFor(rider, TRUE)) contain->addToContain(rider);
+				// (no room after all - another put in it meanwhile: it stands by the door)
+			}
 			if (obj->getExperienceTracker() != nullptr && u.veterancy > 0) {
 				obj->getExperienceTracker()->setVeterancyLevel((VeterancyLevel)u.veterancy, FALSE);
 			}
@@ -5477,7 +6983,7 @@ void GXWorldStream::restoreParkedUnits()
 					m_farGoals.push_back(fg);
 				}
 			}
-			wsLog("unit restored: %s of player %d at %.0f,%.0f, health %.0f%s", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health,
+			if (!GXTerrainWork::isWire(obj)) wsLog("unit restored: %s of player %d at %.0f,%.0f, health %.0f%s", u.tmpl.c_str(), u.player, u.ax, u.ay, u.health,
 				u.vehicle ? " (the test vehicle)" : "");
 		}
 		m_parkedUnits[i] = m_parkedUnits.back();
@@ -5775,6 +7281,20 @@ void GXWorldStream::handleKeys()
 	}
 	m_keyFreeCam = f9;
 	m_keyOverlay = f10;
+	const Bool lock = ctrl && gxWorldKeyHeld(KEY_L);
+	if (lock && !m_keyLock && lockOffered()) lockToggle();
+	m_keyLock = lock;
+	if (m_travelGo) {
+		// GeneralsX @feature ZeroHourEarth 12/12/2026 TRAVEL: out of this world as the quit menu's EXIT does it (GameLogic::quit
+		// opens that menu when it is called from the game), and into the place menu (GXWorldExploreMenu.cpp)
+		m_travelGo = FALSE;
+		GXWorldExploreReopen();
+		if (TheRecorder != nullptr && TheRecorder->getMode() == RECORDERMODETYPE_RECORD) TheRecorder->stopRecording();
+		TheGameLogic->setGamePaused(FALSE);
+		TheGameLogic->exitGame();
+		if (TheInGameUI != nullptr) TheInGameUI->setClientQuiet(TRUE);
+		return;
+	}
 	if (m_freeCamera && TheTacticalView != nullptr && !ctrl) {
 		const Real step = 1.5f * 3.14159265f / 180.0f;
 		if (GXWorldKeyDown(GXKEY_PAGE_UP)) TheTacticalView->setPitch(TheTacticalView->getPitch() + step);
@@ -5782,17 +7302,41 @@ void GXWorldStream::handleKeys()
 	}
 }
 
+void GXLoadScreenWorldLine(const UnicodeString &text);		// LoadScreen.cpp
+
+/** (11/12/2026, the owner: "and say what it does") the load screen's line and its bar while the world is put into the
+map: what is done now, `done` of `total` (the bar 93..99: the last stretch of GameLogic's load before LOAD_PROGRESS_END).
+At most every 0.15 s unless `force`: each update draws the screen once. */
+static void gxLoadStep(const wchar_t *what, Int done, Int total, Bool force)
+{
+	static double s_last = 0.0;
+	const double now = wsNow();
+	if (!force && now - s_last < 0.15) return;
+	s_last = now;
+	UnicodeString line;
+	if (total > 0) line.format(L"%ls: %d of %d", what, done, total);
+	else line = UnicodeString(what);
+	GXLoadScreenWorldLine(line);
+	if (TheGameLogic != nullptr) TheGameLogic->updateLoadProgress(93 + (total > 0 ? 6 * done / total : 0));
+}
+
 void GXWorldStream::onMapLoaded()
 {
 	pump();
 	m_active = FALSE;
-	if (m_state != STATE_SESSION_READY || !m_hasSession) return;
+	m_packed = FALSE;
 	if (strstr(TheGlobalData->m_mapName.str(), "WorldExploration") == nullptr &&
-			strstr(TheGlobalData->m_mapName.str(), "worldexploration") == nullptr) return;
+			strstr(TheGlobalData->m_mapName.str(), "worldexploration") == nullptr) {
+		if (!enterPacked()) return;		// (12/12/2026) one of the player's own maps with its world beside it (GXArenaPack.h)
+	} else if (m_state != STATE_SESSION_READY || !m_hasSession) return;
 	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
 	if (map == nullptr || map->getXExtent() != m_window * m_n || map->getYExtent() != m_window * m_n) {
 		wsLog("the base map is %dx%d, the session needs %dx%d (run worldserver/worldmap.py --window %d)",
 			map != nullptr ? map->getXExtent() : 0, map != nullptr ? map->getYExtent() : 0, m_window * m_n, m_window * m_n, m_window);
+		if (m_packed) {
+			m_packed = m_hasSession = FALSE;
+			dropChunks();
+		}
 		return;
 	}
 	const double t0 = wsNow();
@@ -5816,6 +7360,11 @@ void GXWorldStream::onMapLoaded()
 			{ "CliffMediumType1", 10 }, { "RocksMediumType1", 20 }, { "AsphaltType1", 30 }, { "ConcreteType1", 32 },
 			{ "CobblestoneType1", 34 }, { "Cobble01", 36 }, { "WoodType1", 38 }, { "SandMediumType1", 40 },
 			{ "DirtMediumType1", 50 }, { "GrassMediumType38a", 60 }, { "GrassMediumType1", 70 }, { "GrassMediumType11", 80 },
+			// (11/12/2026) the satellites' snow (chunkgen G_SNOW..): its cliff and rock under it like the bare ones, the snow
+			// softening over everything but the living cover's edge
+			{ "CliffMediumType15snow", 12 }, { "RocksMediumType1Snow", 22 }, { "SnowType5", 65 },
+			// (11/12/2026) the high mountains' grey wall and scree (chunkgen G_MCLIFF, G_MROCK): like the tan ones
+			{ "CliffMediumType9", 11 }, { "RocksType2", 21 },
 		};
 		Int priority = 100 + (Int)i;
 		for (size_t k = 0; k < sizeof(kOrder) / sizeof(kOrder[0]); ++k) {
@@ -5824,11 +7373,35 @@ void GXWorldStream::onMapLoaded()
 		if ((Int)m_texturePriority.size() <= tex) m_texturePriority.resize((size_t)tex + 1, -1);
 		m_texturePriority[(size_t)tex] = priority;
 	}
+	// (satellite fields) which ground takes the satellite's colour, how much, and its texture's mean colour: what the satellite's
+	// is divided by. Paving and snow do not: the picture is of a summer, and 20 m a pixel knows no square.
+	static const struct { const char *name; Real weight, lo, hi; } kSat[] = {
+		{ "SandType1", 1.0f, 0.0f, 2.0f },		// the fields
+		{ "GrassMediumType1", 0.7f, 0.6f, 1.6f }, { "GrassMediumType11", 0.7f, 0.6f, 1.6f }, { "GrassMediumType38a", 0.7f, 0.6f, 1.6f },
+		{ "SandMediumType1", 0.6f, 0.6f, 1.5f }, { "DirtMediumType1", 0.4f, 0.7f, 1.4f },
+		{ "RocksMediumType1", 0.4f, 0.7f, 1.4f }, { "RocksType2", 0.4f, 0.7f, 1.4f },
+	};
+	m_satClass.clear();
+	for (size_t i = 0; i < m_groundClasses.size() && i < m_classToTexture.size(); ++i) {
+		for (size_t k = 0; k < sizeof(kSat) / sizeof(kSat[0]); ++k) {
+			Real c[3];
+			if (m_groundClasses[i] != kSat[k].name || !map->streamTextureClassColor(m_classToTexture[i], c) || c[0] <= 0.05f || c[1] <= 0.05f ||
+					c[2] <= 0.05f) continue;
+			if (m_satClass.size() < m_groundClasses.size()) m_satClass.resize(m_groundClasses.size());
+			SatClass &s = m_satClass[i];
+			s.mean[0] = c[0]; s.mean[1] = c[1]; s.mean[2] = c[2];
+			s.weight = kSat[k].weight; s.lo = kSat[k].lo; s.hi = kSat[k].hi;
+		}
+	}
+	m_satFieldsWindow = 0;		// (set up again for this window: updateSatFields)
 	m_createQueue.clear();
 	m_farQueue.clear();
 	m_farDoomed.clear();		// (a new game: its drawables went with the old one, and their ids may be used again)
 	m_farModels = 0;
+	if (m_serverProtocol >= 12) sendMessage(M_WARM, std::string(2, '\0'));		// the game is in: no more STATUS
 	Int applied = 0;
+	const Int toApply = windowChunksPresent();
+	gxLoadStep(L"Laying the ground", 0, toApply, TRUE);
 	for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 		Chunk *c = it->second;
 		c->applied = FALSE;
@@ -5838,23 +7411,32 @@ void GXWorldStream::onMapLoaded()
 		if (inWindow(c->cx, c->cy)) {
 			applyTerrain(c, map);
 			++applied;
+			gxLoadStep(L"Laying the ground", applied, toApply, FALSE);
 		}
 	}
+	const double tApplied = wsNow();
+	gxLoadStep(L"Bridges and the paths of the units", 0, 0, TRUE);
 	map->recomputeSampleRange();
 	if (TheAI != nullptr && TheAI->pathfinder() != nullptr) TheAI->pathfinder()->invalidateTerrainCache(nullptr);
 	m_bridgeSignature.clear();
 	m_bridgeKeys.clear();
 	rebuildBridges(TRUE);		// before the pathfinder: each bridge is a layer of it
+	const double tBridged = wsNow();
+	gxLoadStep(L"Building the drawn terrain", 0, 0, TRUE);
 	m_terrainAll = TRUE;
 	terrainChanged(TRUE);
+	const double tChanged = wsNow();
+	gxLoadStep(L"Colours, light and haze of the world", 0, 0, TRUE);
 	applyWorldLook();
+	const double tLook = wsNow();
 	// a sandbox has no radar building: the minimap is on regardless
 	if (TheRadar != nullptr && ThePlayerList->getLocalPlayer() != nullptr) {
 		TheRadar->forceOn(ThePlayerList->getLocalPlayer()->getPlayerIndex(), TRUE);
 		// the minimap follows the camera (a window a chunk and a half smaller than the streamed one: always inside it)
 		// (the big window: about 12 chunks, ~2 km, around the camera - the whole of it would be too small to read)
-		m_radarShown = bigWindow() ? 12.0f : (Real)m_window - 1.4f;
-		TheRadar->setStreamView((Real)m_window / m_radarShown);
+		// (a skirmish: the arena, all of it, and nothing past it)
+		m_radarShown = m_settings.skirmish() ? radarMost() : bigWindow() ? 12.0f : (Real)m_window - 1.4f;
+		TheRadar->setStreamView((Real)m_window / m_radarShown, radarMargin());
 	}
 	gxRadarWheel = &GXWorldStream::radarWheel;		// the wheel over the minimap zooms it
 	m_active = TRUE;
@@ -5866,6 +7448,7 @@ void GXWorldStream::onMapLoaded()
 	m_haveLastFocus = FALSE;
 	m_focusHeading = m_spawnHeading;
 	const double tTerrain = wsNow();
+	gxLoadStep(L"Roads", 0, 0, TRUE);
 	rebuildRoads(TRUE);		// the load screen is still up: here, at once
 	const double tRoads = wsNow();
 	refreshRadar();
@@ -5873,8 +7456,13 @@ void GXWorldStream::onMapLoaded()
 	// the horizon: its colours from this map (after the radar: the haze is the sky's at the horizon), then its grids
 	GXHorizon::reset();
 	GXHorizon::setWindow(m_n * MAP_XY_FACTOR, m_n, m_winCx, m_winCy);
+	// (an arena: the ground stays whole a chunk past where it is played; the far land's picture only beyond that)
+	GXHorizon::setEdgeBand(m_settings.skirmish() && m_frontMargin > 1 ? (Real)(m_frontMargin - 1) : 0.0f);
+	gxLoadStep(L"The horizon", 0, 0, TRUE);
 	makeHorizonLook(map);
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; m_satRid[l] = 0; m_satHave[l] = FALSE; m_satAskedAt[l] = 0.0; }
+	m_buildingsRid = 0; m_buildingsHave = FALSE; m_buildingsAskedAt = -1.0e9;
+	m_buildingsFell.clear();
 	updateHorizon();
 	applyHaze();
 
@@ -5908,7 +7496,8 @@ void GXWorldStream::onMapLoaded()
 			scout = m_settings.conquestArmy == GXWorldSettings::ARMY_CHINA ? "ChinaVehicleDozer" :
 				m_settings.conquestArmy == GXWorldSettings::ARMY_GLA ? "GLAInfantryWorker" : kScout;
 		// (the FrontLine: none here - the objective is between the lines; its dozer is made at the player's HQ)
-		if (!m_settings.frontLine()) unit = spawnUnit(scout, m_spawnHeading);
+		// (nor in a skirmish: the game gave every player a command centre and a builder)
+		if (!m_settings.frontLine() && !m_settings.skirmish()) unit = spawnUnit(scout, m_spawnHeading);
 	}
 	if (TheTacticalView != nullptr && unit != nullptr) {
 		TheTacticalView->lookAt(unit->getPosition());
@@ -5936,6 +7525,8 @@ void GXWorldStream::onMapLoaded()
 	gxRadarStreamAreas = nullptr;		// (the zombie run's areas are gone: its towns are not framed)
 	m_conquest.start(this, m_settings);	// the conquest mode, if it is on (its towns framed on the radar)
 	m_mapEvents.start(this, m_settings);	// the events on the map, if they are on
+	m_skirmish.start(m_settings, arenaWindow(), (Real)(m_spawnX - m_winCx * (double)(m_n * MAP_XY_FACTOR)),
+		(Real)(m_spawnY - m_winCy * (double)(m_n * MAP_XY_FACTOR)));
 	{
 		static const Bool s_earthOff = getenv("ZHE_EARTHWORKS") != nullptr && getenv("ZHE_EARTHWORKS")[0] == '0';
 		m_terrainWork.start(this, !s_earthOff);	// the dozers' earthworks (ZHE_EARTHWORKS=0: off)
@@ -5950,7 +7541,9 @@ void GXWorldStream::onMapLoaded()
 	// the town: nearest chunks first, all of it (the big window: all of it near the camera) before the load screen lifts
 	const Int mid = m_window / 2;
 	const Int townRing = objectsNearOnly() ? kObjectRing : mid;
+	const double tTown = wsNow();
 	for (Int ring = 0; ring <= townRing; ++ring) {
+		gxLoadStep(L"Buildings, rings round the middle", ring, townRing + 1, FALSE);
 		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
 			Chunk *c = it->second;
 			const Int dx = c->cx - (m_winCx + mid), dy = c->cy - (m_winCy + mid);
@@ -5963,15 +7556,24 @@ void GXWorldStream::onMapLoaded()
 	m_focusSpeed = 0.0f;
 	m_pathsDirty = FALSE;
 	const Int queued = (Int)m_createQueue.size();
+	gxLoadStep(L"Buildings and objects", 0, 0, TRUE);
 	createQueued(1 << 30);
+	if (m_settings.skirmish()) createFarQueued(1 << 30, 1.0e9);		// (the houses past the arena: all of them now)
+	const double tObjects = wsNow();
+	gxLoadStep(L"Trees", 0, 0, TRUE);
 	rebuildTrees();
 	requestAround(kPrefetchRing);
-	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %d/%d bridges, %d water areas (%.1f ms), "
-		"%d of %d trees (%.1f ms), %s mode, %.0f ms (terrain %.0f, roads %.0f, radar %.0f)",
-		applied, queued, m_roadPieces, m_roadSegments, m_bridges, m_bridgeCandidates, (Int)m_waterTriggers.size(), m_lastWaterMs,
+	if (m_settings.skirmish()) logWorldSum(map);
+	GXLoadScreenWorldLine(UnicodeString::TheEmptyString);
+	wsLog("world applied: %d chunks, %d objects, %d road pieces (%d in the buffer), %d/%d bridges (%d more as models), %d water areas (%.1f ms), "
+		"%d of %d trees (%.1f ms), %s mode, %.0f ms (terrain %.0f: chunks %.0f, bridges and paths %.0f, drawn terrain %.0f, "
+		"look %.0f; roads %.0f, radar %.0f, town %.0f)",
+		applied, queued, m_roadPieces, m_roadSegments, m_bridges, m_bridgeCandidates, m_bridgeModels, (Int)m_waterTriggers.size(), m_lastWaterMs,
 		m_treesDrawn, m_treesInWindow, m_lastTreeMs,
 		m_settings.spawnMode == GXWorldSettings::SPAWN_VEHICLE ? "vehicle" : "free camera",
-		(wsNow() - t0) * 1000.0, (tTerrain - t0) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0);
+		(wsNow() - t0) * 1000.0, (tTerrain - t0) * 1000.0, (tApplied - t0) * 1000.0, (tBridged - tApplied) * 1000.0,
+		(tChanged - tBridged) * 1000.0, (tLook - tChanged) * 1000.0, (tRoads - tTerrain) * 1000.0, (tRadar - tRoads) * 1000.0,
+		(tObjects - tTown) * 1000.0);
 }
 
 /** DARKNESS. The scene's lights (terrain and objects, the map's time of day) are scaled down, from as they are at 0
@@ -6764,11 +8366,12 @@ Bool GXWorldStream::terrainWrite(Int i0, Int j0, Int w, Int h, const Real *z, Bo
 	return all;
 }
 
-void GXWorldStream::terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned char *mask, Bool roads)
+void GXWorldStream::terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned char *mask, Bool roads, Bool cut)
 {
-	// (6/12/2026, the owner: "let it destroy the roads and paths") a road over worked ground is taken up there
+	// (6/12/2026, the owner: "let it destroy the roads and paths") a road over worked ground is taken up there - not
+	// under a road's own bed (12/12/2026, `cut` FALSE)
 	Bool newCut = FALSE;
-	for (Int j = 0; j < h; ++j) {
+	for (Int j = 0; j < h && cut; ++j) {
 		for (Int i = 0; i < w; ++i) {
 			if (mask[(size_t)j * w + i] && m_earthCut.insert(std::make_pair(i0 + i, j0 + j)).second) newCut = TRUE;
 		}
@@ -6777,7 +8380,18 @@ void GXWorldStream::terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned c
 		roads = TRUE;
 		static Int s_said = 0;
 		if (s_said++ < 6) wsLog("earthworks: %d cells worked in all - the roads over them taken up", (Int)m_earthCut.size());
+		if (!m_playerRoads.empty()) playerRoadCells();		// (12/12/2026: the player's too - nor faster there)
 	}
+	// (12/12/2026, the owner: "the roads are not nice") a road's bed is not painted: its own strip is, straight-edged,
+	// when the road is laid on it (terrainPaint) - the slopes keep the land's look
+	if (cut) paintDirt(i0, j0, w, h, mask, TRUE);
+	finishRoads(roads);
+}
+
+/** The cells (mask != 0) bare dirt (DirtMediumType1); `ragged`: the edge into the land round it left uneven (a dug
+place), else straight (a road's strip). */
+void GXWorldStream::paintDirt(Int i0, Int j0, Int w, Int h, const unsigned char *mask, Bool ragged)
+{
 	WorldHeightMap *map = TheTerrainVisual != nullptr ? TheTerrainVisual->getLogicHeightMap() : nullptr;
 	Int dirt = groundClassOf("DirtMediumType1");
 	if (map != nullptr && dirt >= 0 && m_n > 0) {
@@ -6795,7 +8409,7 @@ void GXWorldStream::terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned c
 						const Bool edge = i == i0 || j == j0 || i == i0 + w - 1 || j == j0 + h - 1 ||
 							!mask[(size_t)(j - j0) * w + (i - i0 - 1)] || !mask[(size_t)(j - j0) * w + (i - i0 + 1)] ||
 							!mask[(size_t)(j - j0 - 1) * w + (i - i0)] || !mask[(size_t)(j - j0 + 1) * w + (i - i0)];
-						if (edge && (hh % 3) == 0) continue;
+						if (ragged && edge && (hh % 3) == 0) continue;
 						c->ground[(size_t)(j - bj) * m_n + (i - bi)] = (UnsignedByte)dirt;
 						touched = TRUE;
 					}
@@ -6805,9 +8419,144 @@ void GXWorldStream::terrainFinish(Int i0, Int j0, Int w, Int h, const unsigned c
 		}
 		m_terrainDirty = TRUE;
 	}
+}
+
+void GXWorldStream::finishRoads(Bool roads)
+{
 	if (!roads) return;
 	if (!m_roadsDirty) m_roadDue = wsNow();
 	m_roadsDirty = TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------ the player's roads
+/** (12/12/2026) A piece of the player's road laid, paved or taken up (GXTerrainWork's ROAD): drawn from the next road
+rebuild on, faster from now. `fresh`: just built - the earthworks' marks under it go (an older pad or a road's own bed
+beside another does not cut it; the world's road under it comes back there too). */
+void GXWorldStream::terrainRoadSet(Int id, const std::vector<Real> &xy, Int surface, Bool fresh)
+{
+	if (xy.size() < 4) {
+		m_playerRoads.erase(id);
+	} else {
+		PlayerRoad &r = m_playerRoads[id];
+		r.xy = xy;
+		r.surface = surface == 2 ? 2 : 1;
+		if (fresh && !m_earthCut.empty()) {
+			const Real half = 0.5f * terrainRoadWidth(r.surface) + MAP_XY_FACTOR;
+			for (size_t k = 0; k + 3 < xy.size(); k += 2) {
+				const Real ax = xy[k], ay = xy[k + 1], bx = xy[k + 2], by = xy[k + 3];
+				const Real dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+				const Int i0 = (Int)floorf(((ax < bx ? ax : bx) - half) / MAP_XY_FACTOR), i1 = (Int)ceilf(((ax < bx ? bx : ax) + half) / MAP_XY_FACTOR);
+				const Int j0 = (Int)floorf(((ay < by ? ay : by) - half) / MAP_XY_FACTOR), j1 = (Int)ceilf(((ay < by ? by : ay) + half) / MAP_XY_FACTOR);
+				for (Int j = j0; j <= j1; ++j) {
+					for (Int i = i0; i <= i1; ++i) {
+						const Real px = (Real)i * MAP_XY_FACTOR, py = (Real)j * MAP_XY_FACTOR;
+						Real t = len2 > 0.0f ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0.0f;
+						t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+						const Real ex = px - (ax + dx * t), ey = py - (ay + dy * t);
+						if (ex * ex + ey * ey <= half * half) m_earthCut.erase(std::make_pair(i, j));
+					}
+				}
+			}
+		}
+	}
+	playerRoadCells();
+	if (!m_roadsDirty) m_roadDue = wsNow();
+	m_roadsDirty = TRUE;
+	static Int s_said = 0;
+	if (s_said++ < 16)
+		wsLog("roads: the player's piece %d %s (%s, %d points) - %d pieces, %d cells faster", id, xy.size() < 4 ? "taken up" : "laid",
+			surface == 2 ? "asphalt" : "gravel", (Int)(xy.size() / 2), (Int)m_playerRoads.size(), (Int)m_roadCells.size());
+}
+
+Real GXWorldStream::terrainRoadWidth(Int surface) const
+{
+	TerrainRoadType *type = TheTerrainRoads != nullptr ? TheTerrainRoads->findRoad(AsciiString(kPlayerRoadType[surface == 2 ? 2 : 1])) : nullptr;
+	const Real w = type != nullptr ? type->getRoadWidth() : 0.0f;
+	return w > 8.0f ? w : 40.0f;
+}
+
+/** The world's road nearest window (x, y) within `radius` (not a railway, not a bridge): (x, y) onto its centre line. */
+Bool GXWorldStream::terrainRoadSnap(Real *x, Real *y, Real radius) const
+{
+	if (m_n <= 0) return FALSE;
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	Real best = radius * radius, bx = 0.0f, by = 0.0f;
+	Bool found = FALSE;
+	const Int cx0 = m_winCx + REAL_TO_INT_FLOOR((*x - radius) / chunkUnits), cx1 = m_winCx + REAL_TO_INT_FLOOR((*x + radius) / chunkUnits);
+	const Int cy0 = m_winCy + REAL_TO_INT_FLOOR((*y - radius) / chunkUnits), cy1 = m_winCy + REAL_TO_INT_FLOOR((*y + radius) / chunkUnits);
+	for (Int cy = cy0; cy <= cy1; ++cy) {
+		for (Int cx = cx0; cx <= cx1; ++cx) {
+			ChunkKey key;
+			key.cx = cx;
+			key.cy = cy;
+			std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.find(key);
+			if (it == m_chunks.end() || !it->second->applied) continue;
+			const Chunk *c = it->second;
+			const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
+			for (size_t k = 0; k < c->lines.size(); ++k) {
+				const ChunkLine &line = c->lines[k];
+				if ((line.flags & ROAD_FLAG_BRIDGE) || line.tmpl >= c->strings.size() ||
+					c->strings[line.tmpl].find("Train") != std::string::npos) continue;
+				for (Int p = 0; p + 1 < line.points(); ++p) {
+					const Real ax = ox + line.xyz[(size_t)p * 3], ay = oy + line.xyz[(size_t)p * 3 + 1];
+					const Real dx = ox + line.xyz[(size_t)(p + 1) * 3] - ax, dy = oy + line.xyz[(size_t)(p + 1) * 3 + 1] - ay;
+					const Real len2 = dx * dx + dy * dy;
+					Real t = len2 > 0.0f ? ((*x - ax) * dx + (*y - ay) * dy) / len2 : 0.0f;
+					t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+					const Real px = ax + dx * t, py = ay + dy * t;
+					const Real d2 = (px - *x) * (px - *x) + (py - *y) * (py - *y);
+					if (d2 < best) { best = d2; bx = px; by = py; found = TRUE; }
+				}
+			}
+		}
+	}
+	if (found) { *x = bx; *y = by; }
+	return found;
+}
+
+Int GXWorldStream::roadSurfaceAt(Real x, Real y) const
+{
+	if (m_roadCells.empty() || !m_active) return 0;
+	const Int i = m_winCx * m_n + (Int)floorf(x / MAP_XY_FACTOR + 0.5f), j = m_winCy * m_n + (Int)floorf(y / MAP_XY_FACTOR + 0.5f);
+	std::unordered_map<long long, UnsignedByte>::const_iterator it = m_roadCells.find(cutKey(i, j));
+	return it != m_roadCells.end() ? (Int)it->second : 0;
+}
+
+/** The cells the units go faster on: each piece's paved width (four fifths of its drawn texture), less what the
+earthworks worked since and the craters' bowls. Made again whole when a piece is laid or paved or the ground under one is
+worked: a few thousand cells, well under a millisecond. */
+void GXWorldStream::playerRoadCells()
+{
+	m_roadCells.clear();
+	for (std::map<Int, PlayerRoad>::const_iterator it = m_playerRoads.begin(); it != m_playerRoads.end(); ++it) {
+		const std::vector<Real> &xy = it->second.xy;
+		const UnsignedByte surface = (UnsignedByte)it->second.surface;
+		const Real half = 0.4f * terrainRoadWidth(surface);
+		for (size_t k = 0; k + 3 < xy.size(); k += 2) {
+			const Real ax = xy[k], ay = xy[k + 1], bx = xy[k + 2], by = xy[k + 3];
+			const Real dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+			const Int i0 = (Int)floorf(((ax < bx ? ax : bx) - half) / MAP_XY_FACTOR), i1 = (Int)ceilf(((ax < bx ? bx : ax) + half) / MAP_XY_FACTOR);
+			const Int j0 = (Int)floorf(((ay < by ? ay : by) - half) / MAP_XY_FACTOR), j1 = (Int)ceilf(((ay < by ? by : ay) + half) / MAP_XY_FACTOR);
+			for (Int j = j0; j <= j1; ++j) {
+				for (Int i = i0; i <= i1; ++i) {
+					const Real px = (Real)i * MAP_XY_FACTOR, py = (Real)j * MAP_XY_FACTOR;
+					Real t = len2 > 0.0f ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0.0f;
+					t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+					const Real ex = px - (ax + dx * t), ey = py - (ay + dy * t);
+					if (ex * ex + ey * ey > half * half) continue;
+					if (!m_earthCut.empty() && m_earthCut.count(std::make_pair(i, j)) != 0) continue;
+					Bool crater = FALSE;
+					for (size_t q = 0; q < m_craters.size() && !crater; ++q) {
+						const double cx = (double)px - m_craters[q].ax, cy = (double)py - m_craters[q].ay, r = m_craters[q].radius * kCraterClear;
+						crater = cx * cx + cy * cy < r * r;
+					}
+					if (crater) continue;
+					UnsignedByte &v = m_roadCells[cutKey(i, j)];
+					if (v < surface) v = surface;
+				}
+			}
+		}
+	}
 }
 
 // (6/12/2026) A worked chunk's heights and ground are copied whole (m_n * m_n: 20 kB at 64) each time they change; the
@@ -6892,7 +8641,7 @@ Int GXWorldStream::conquestParkedNear(double ax, double ay, Real radius, Int pla
 		const ParkedUnit &u = m_parkedUnits[i];
 		const double dx = u.ax - ax, dy = u.ay - ay;
 		if (u.player != playerIndex || dx * dx + dy * dy > r2) { ++i; continue; }
-		++n;
+		if (!GXTerrainWork::isWireName(u.tmpl.c_str())) ++n;		// (barbed wire defends nothing by itself)
 		if (!remove) { ++i; continue; }
 		wsLog("conquest: parked %s lost with its town", u.tmpl.c_str());
 		m_parkedUnits[i] = m_parkedUnits.back();
@@ -6921,7 +8670,7 @@ void GXWorldStream::conquestParked(Int playerIndex, std::vector<GXParkedView> &o
 	out.clear();
 	for (size_t i = 0; i < m_parkedUnits.size(); ++i) {
 		const ParkedUnit &u = m_parkedUnits[i];
-		if (u.player != playerIndex) continue;
+		if (u.player != playerIndex || GXTerrainWork::isWireName(u.tmpl.c_str())) continue;		// (barbed wire is no unit on the map)
 		const ThingTemplate *tmpl = TheThingFactory != nullptr ? TheThingFactory->findTemplate(AsciiString(u.tmpl.c_str()), FALSE) : nullptr;
 		GXParkedView v;
 		v.index = (Int)i;
@@ -8225,7 +9974,7 @@ Bool GXWorldStream::radarWheel(Int notches)
 {
 	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
 	if (self == nullptr || !self->m_active || TheRadar == nullptr || !TheRadar->isStreamView() || notches == 0) return FALSE;
-	const Real most = (Real)self->m_window - 1.4f;
+	const Real most = self->radarMost();
 	static const Real kShown[] = { 24.0f, 18.0f, 12.0f, 8.0f, 5.0f };
 	std::vector<Real> levels;
 	levels.push_back(most);
@@ -8236,7 +9985,7 @@ Bool GXWorldStream::radarWheel(Int notches)
 	at += notches > 0 ? 1 : -1;		// up: closer (fewer chunks)
 	at = at < 0 ? 0 : at >= (Int)levels.size() ? (Int)levels.size() - 1 : at;
 	self->m_radarShown = levels[(size_t)at];
-	TheRadar->setStreamView((Real)self->m_window / self->m_radarShown);
+	TheRadar->setStreamView((Real)self->m_window / self->m_radarShown, self->radarMargin());
 	if (TheInGameUI != nullptr) {
 		UnicodeString text;
 		text.format(L"Minimap %.1f km", self->m_radarShown * (Real)self->m_n * MAP_XY_FACTOR / 4000.0f);
@@ -8263,7 +10012,7 @@ Int GXWorldStream::radarDots(Coord3D *pos, Bool *always, Int max)
 	Int n = 0;
 	for (size_t i = 0; i < self->m_parkedUnits.size() && n < max; ++i) {
 		const ParkedUnit &u = self->m_parkedUnits[i];
-		if (u.player != me || u.zombie >= 0) continue;
+		if (u.player != me || u.zombie >= 0 || GXTerrainWork::isWireName(u.tmpl.c_str())) continue;
 		pos[n].x = (Real)(u.ax - self->m_winCx * chunkUnits);
 		pos[n].y = (Real)(u.ay - self->m_winCy * chunkUnits);
 		pos[n].z = 0.0f;
@@ -8510,6 +10259,7 @@ void GXWorldStream::onGameEnded()
 	m_conquest.end();
 	m_frontLine.end();
 	m_mapEvents.end();
+	m_skirmish.end();
 	m_terrainWork.end();
 	Pathfinder::gxSetPlayArea(nullptr);
 	trafficClear(FALSE);
@@ -8561,6 +10311,7 @@ void GXWorldStream::onGameEnded()
 	GXHorizon::setActive(FALSE);
 	GXHorizon::reset();
 	GXHorizon::setHaze(FALSE, 0, 1.0f);		// the next game (a skirmish too) draws without fog, as it always did
+	m_buildingsRid = 0; m_buildingsHave = FALSE;
 	for (Int l = 0; l < GXHorizon::LEVELS; ++l) { m_farAsked[l] = FALSE; m_farRid[l] = 0; m_satRid[l] = 0; m_satHave[l] = FALSE; m_satAskedAt[l] = 0.0; }
 	if (TheTerrainRenderObject != nullptr) {
 		TheTerrainRenderObject->streamSetRoads(nullptr, -1);	// the next map draws its own roads
@@ -8569,10 +10320,20 @@ void GXWorldStream::onGameEnded()
 		if (TheDisplayStringManager != nullptr) TheDisplayStringManager->freeDisplayString(m_overlayLines[i]);
 	}
 	m_overlayLines.clear();
+	m_lockOn = m_lockAsked = m_lockPressed = m_lockHover = FALSE;
+	m_lockW = 0;
+	m_travelPressed = m_travelHover = m_travelGo = FALSE;
+	m_travelW = 0;
+	m_travelSince = -100.0;
+	clearSights();
+	m_sightsRid = 0; m_sightsHave = m_sightsOpen = FALSE; m_sightsAskedAt = -100.0;
+	m_aloft = m_jumpWanted = m_fly = m_heldLongEnough = FALSE;
+	m_heldSince = 0.0;
+	GXHorizon::setGate(FALSE);
 	m_active = FALSE;
 	m_vehicleID = INVALID_ID;
 	sendMessage(M_CLOSE, std::string());
-	m_hasSession = FALSE;
+	m_hasSession = m_packed = FALSE;
 	dropChunks();
 	m_state = m_connected ? STATE_READY : STATE_OFFLINE;
 	setStatus(m_connected ? L"Type a place and press Search." : L"The world server is not running.");
@@ -8598,6 +10359,13 @@ void GXWorldStream::shiftWorld(Int dcx, Int dcy)
 	static const Bool s_traceScroll = getenv("ZHE_TRACE") != nullptr;
 	if (s_traceScroll) wsLog("shift scroll: heights %.1f, path cache %.1f, drawn %.1f ms", (tHeights - t0) * 1000.0,
 		(tCache - tHeights) * 1000.0, (wsNow() - tCache) * 1000.0);
+	// (6/12/2026, the owner: "craters everywhere") the battle's craters still queued, and the deep ones' cells the pathfinder
+	// has not heard of yet: the same ground at its new place (a shifting world has them now, not the FrontLine's alone)
+	for (size_t k = 0; k < m_battleQueue.size(); ++k) { m_battleQueue[k].at.x -= dx; m_battleQueue[k].at.y -= dy; }
+	for (size_t k = 0; k < m_battlePaths.size(); ++k) {
+		IRegion2D &r = m_battlePaths[k];
+		r.lo.x -= dcx * m_n; r.hi.x -= dcx * m_n; r.lo.y -= dcy * m_n; r.hi.y -= dcy * m_n;
+	}
 	const size_t cellsBefore = m_terrainCells.size();
 	for (size_t k = 0; k < cellsBefore; ++k) {		// still waiting: the same ground at its new cells
 		IRegion2D &r = m_terrainCells[k];
@@ -8847,6 +10615,7 @@ void GXWorldStream::logicUpdateBody()
 			if (m_minimapDirty && wsNow() - m_minimapAt > 0.5) composeMinimap();
 		}
 	}
+	updateSatFields();
 
 	// chunks that arrived after their place came into the window (the big window: nearest the camera first - it fills
 	// in while the game runs), written in until kApplyBudgetMs of this frame is spent
@@ -8869,7 +10638,7 @@ void GXWorldStream::logicUpdateBody()
 			if (k > 0 && (wsNow() - c1) * 1000.0 >= kApplyBudgetMs) break;
 			Chunk *c = due[k].second;
 			applyTerrain(c, map);
-			if (!objectsNearOnly() || objectRingDistance(c) <= kObjectRing) populate(c);
+			if (!objectsNearOnly() || objectRingDistance(c) <= objectRing()) populate(c);
 			placed.push_back(c);
 			late = TRUE;
 		}
@@ -9030,6 +10799,8 @@ void GXWorldStream::logicUpdateBody()
 			const Real maxH = TheTacticalView->getMaxHeightAboveGround();
 			if (maxH > 1.0f) TheTacticalView->setZoom(450.0f / maxH);
 		}
+		if (m_settings.skirmish() && m_settings.startView != GXWorldSettings::START_COMMANDER)
+			startAsPerson(m_settings.startView == GXWorldSettings::START_FIRST);
 	}
 
 	// ZHE_HOLDHEIGHT=<units>: a test aid - the camera held this high over the ground once the start's camera is set (the
@@ -9046,6 +10817,71 @@ void GXWorldStream::logicUpdateBody()
 				const Real maxH = TheTacticalView->getMaxHeightAboveGround();
 				static Int s_said = 0;
 				if (s_said++ < 3) fprintf(stderr, "[WORLD] hold height %.0f: now %.0f (max %.0f)\n", want, TheTacticalView->getHeightAboveGround(), maxH);
+			}
+		}
+	}
+
+	// ZHE_AUTOZOOM=<notches a second>,<top km>,<lowest units>,<times>: a test aid - the wheel turned out to the top and back in
+	// (its own messages, as the mouse sends them), from 15 s after the start on; with ZHE_ZOOMLOG every frame's eye is written
+	{
+		static const char *s_zoom = getenv("ZHE_AUTOZOOM");
+		if (s_zoom != nullptr && s_zoom[0] != '\0' && TheTacticalView != nullptr && TheMessageStream != nullptr && m_cameraFrames == 0) {
+			static Real s_rate = 8.0f, s_topKm = 30.0f, s_low = 300.0f;
+			static Int s_times = 2, s_phase = 0;		// 0 wait, 1 out, 2 at the top, 3 in, 4 at the bottom, 5 done
+			static double s_until = 0.0, s_nextNotch = 0.0;
+			const Real height = TheTacticalView->getHeightAboveGround() + GXHorizon::orbitHeight();
+			Real spin = 0.0f;
+			if (s_until == 0.0) {
+				float a = 8.0f, b = 30.0f, c = 300.0f; int d = 2;
+				sscanf(s_zoom, "%f,%f,%f,%d", &a, &b, &c, &d);
+				s_rate = a > 0.5f ? a : 0.5f; s_topKm = b; s_low = c; s_times = d;
+				s_until = now + 15.0;
+			}
+			if (s_phase == 0 && now >= s_until) { s_phase = 1; wsLog("autozoom: out"); }
+			else if (s_phase == 1) { if (height >= s_topKm * 4000.0f) { s_phase = 2; s_until = now + 1.5; } else spin = -1.0f; }
+			else if (s_phase == 2 && now >= s_until) { s_phase = 3; wsLog("autozoom: in"); }
+			else if (s_phase == 3) { if (height <= s_low) { s_phase = 4; s_until = now + 1.5; } else spin = 1.0f; }
+			else if (s_phase == 4 && now >= s_until) { s_phase = --s_times > 0 ? 1 : 5; wsLog("autozoom: %s", s_phase == 5 ? "done" : "out"); }
+			if (spin != 0.0f && now >= s_nextNotch) {
+				s_nextNotch = (now - s_nextNotch < 0.5 ? s_nextNotch : now) + 1.0 / s_rate;
+				ICoord2D at = { (Int)TheTacticalView->getWidth() / 2, (Int)TheTacticalView->getHeight() / 2 };
+				GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_RAW_MOUSE_WHEEL);
+				msg->appendPixelArgument(at);
+				msg->appendRealArgument(spin);
+				msg->appendIntegerArgument(0);
+			}
+		}
+	}
+
+	// ZHE_TOUR=<x>,<y>,<height>,<pitch, degrees>,<angle, degrees>,<seconds>;...: a test aid - the camera stands at these places
+	// (world units from the anchor) one after the other, from 10 s after the start on; after the last it is the player's
+	{
+		static const char *s_tour = getenv("ZHE_TOUR");
+		static Int s_set = 0, s_stop = 0;
+		if (s_tour != nullptr && (s_tour[0] != '\0' || s_set > 0) && TheTacticalView != nullptr && m_cameraFrames == 0 && !followingVehicle()) {
+			static double s_next = now + 10.0;
+			static float s_at[6];
+			if (now >= s_next && s_tour[0] != '\0') {
+				if (sscanf(s_tour, "%f,%f,%f,%f,%f,%f", &s_at[0], &s_at[1], &s_at[2], &s_at[3], &s_at[4], &s_at[5]) == 6) {
+					s_next = now + s_at[5];
+					s_set = 12;
+					wsLog("tour: stop %d", ++s_stop);
+					const char *more = strchr(s_tour, ';');
+					s_tour = more != nullptr ? more + 1 : "";
+				} else s_tour = "";
+			}
+			if (s_set > 0) {		// (a few frames: the window moves under the camera)
+				--s_set;
+				Coord3D at;
+				at.x = s_at[0] - m_winCx * m_n * MAP_XY_FACTOR;
+				at.y = s_at[1] - m_winCy * m_n * MAP_XY_FACTOR;
+				at.z = TheTerrainLogic->getGroundHeight(at.x, at.y);
+				TheTacticalView->lookAt(&at);
+				TheTacticalView->setAngle(s_at[4] * 3.14159265f / 180.0f);
+				if (s_at[3] > 0.0f) TheTacticalView->setPitch(s_at[3] * 3.14159265f / 180.0f);
+				const Real ref = TheTacticalView->getZoomReferenceHeight();		// (as ZHE_HOLDHEIGHT)
+				if (ref > 1.0f) TheTacticalView->setZoom(s_at[2] / ref);
+				TheTacticalView->setHeightAboveGround(s_at[2]);
 			}
 		}
 	}
@@ -9103,9 +10939,17 @@ void GXWorldStream::logicUpdateBody()
 		const Int jfx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), jfy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
 		const Int jx = jfx - mid, jy = jfy - mid;
 		// THE FRONTLINE's fixed battlefield (28/11/2026): the window never moves; the camera is held inside it
-		const Bool locked = m_settings.lockedWindow();
-		const Bool jumping = !locked && (abs(jx) > m_window || abs(jy) > m_window);
-		if (locked) {
+		if (m_lockOn) {
+			// a unit played or followed drove out of the area: let go, the world goes on with it
+			Region2D area;
+			lockRegion(&area);
+			if (followedUnit() != nullptr && (focus.x < area.lo.x - chunkUnits || focus.x > area.hi.x + chunkUnits ||
+					focus.y < area.lo.y - chunkUnits || focus.y > area.hi.y + chunkUnits)) lockOff(L"you left the area");
+		}
+		const Bool locked = m_settings.lockedWindow() || m_lockOn;
+		const Bool aloft = !locked && (m_aloft || m_fly);		// (13/12/2026: the window moves once the camera rests: m_jumpWanted)
+		const Bool jumping = !locked && (aloft ? m_jumpWanted && (jx != 0 || jy != 0) : abs(jx) > m_window || abs(jy) > m_window);
+		if (locked || (aloft && !jumping)) {
 			// (nothing moves: updateCameraLimit below keeps the camera in)
 		} else if (jumping) {
 			// ZeroHourEarth 27/11/2026: the move waits for the new window's MIDDLE only (kJumpRing, 9 x 9 chunks), not
@@ -9117,6 +10961,7 @@ void GXWorldStream::logicUpdateBody()
 				wsLog("jump: the window moves %d,%d chunks at once (%s, %.1f s after it was asked for)", jx, jy,
 					all ? "all of it in" : "its middle in", wsNow() - m_jumpAskedAt);
 				m_jumpAskedAt = 0.0;
+				m_jumpWanted = FALSE;
 				shiftWorld(jx, jy);
 				if (!all) flattenMissing();
 				focusPoint(&focus, &heading);
@@ -9127,8 +10972,10 @@ void GXWorldStream::logicUpdateBody()
 			// the big window: nothing moves while the camera is more than kEdgeMargin chunks from every edge; past that,
 			// the shift brings its chunk back to the middle - once every chunk that shift brings in is in memory
 			const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
-			dcx = (fx >= m_window - kEdgeMargin || fx < kEdgeMargin) ? fx - mid : 0;
-			dcy = (fy >= m_window - kEdgeMargin || fy < kEdgeMargin) ? fy - mid : 0;
+			// (LOCK asked for: the window brought here first where its area would reach past the edge)
+			const Int margin = !m_lockAsked ? kEdgeMargin : kLockRing < mid ? kLockRing : mid - 1;
+			dcx = (fx >= m_window - margin || fx < margin) ? fx - mid : 0;
+			dcy = (fy >= m_window - margin || fy < margin) ? fy - mid : 0;
 			if (m_zActive && (dcx != 0 || dcy != 0)) {
 				// the zombie run: a shorter step (more of the horde stays in the window), and none in a fight - while
 				// zombies are close the shift waits, unless the camera is right at the edge
@@ -9156,6 +11003,7 @@ void GXWorldStream::logicUpdateBody()
 			dcy = focus.y > hi ? 1 : focus.y < lo ? -1 : 0;
 		}
 		const Bool wantedShift = dcx != 0 || dcy != 0;
+		if (m_lockAsked && !wantedShift && !jumping) lockNow();
 		if ((dcx > 0 && !readyE) || (dcx < 0 && !readyW)) dcx = 0;
 		if ((dcy > 0 && !readyN) || (dcy < 0 && !readyS)) dcy = 0;
 		if (dcx != 0 && dcy != 0 && !stripReady(dcx, dcy) && !forcedShift) dcy = 0;		// the corner chunk: x now, y when it comes
@@ -9189,7 +11037,10 @@ void GXWorldStream::logicUpdateBody()
 			// ZeroHourEarth 28/11/2026: and as far before it as the centre goes in kStripLeadSeconds (a strip is a few
 			// hundred chunks: the server takes ~10 s for it where nothing was made ahead) - a jet's next strip is asked
 			// for soon after the last shift, not 3 chunks before the edge
-			if (locked) {
+			if (m_fly && m_flyFar) {
+				// the land the flight ends at
+				stripReady((Int)floor(m_flyTo[0] / chunkUnits) - mid - m_winCx, (Int)floor(m_flyTo[1] / chunkUnits) - mid - m_winCy);
+			} else if (locked || aloft) {
 				// (no strips: the window stays)
 			} else if (bigWindow()) {
 				const Int fx = REAL_TO_INT_FLOOR(focus.x / chunkUnits), fy = REAL_TO_INT_FLOOR(focus.y / chunkUnits);
@@ -9228,11 +11079,11 @@ void GXWorldStream::logicUpdateBody()
 			m_lastFocus = focus;
 			m_haveLastFocus = TRUE;
 			Writer w;
-			w.put<double>((double)m_winCx * chunkUnits + focus.x);
-			w.put<double>((double)m_winCy * chunkUnits + focus.y);
+			w.put<double>(m_fly ? m_flyTo[0] : (double)m_winCx * chunkUnits + focus.x);
+			w.put<double>(m_fly ? m_flyTo[1] : (double)m_winCy * chunkUnits + focus.y);
 			w.put<float>(heading);
 			sendMessage(M_POSITION, w.b);
-			requestAround(kPrefetchRing);
+			if (!m_fly && !m_jumpWanted) requestAround(kPrefetchRing);
 			updateHorizon();
 			checkVehicleSelection();
 			edgePark();						// the conquest's armies at the edge on their way past it
@@ -9303,8 +11154,10 @@ void GXWorldStream::logicUpdateBody()
 		}
 	}
 	const double cq = wsNow();
-	createQueued(24, kCreateBudgetMs);
+	createQueued(GXHorizon::gateHeld() ? 200 : 24, GXHorizon::gateHeld() ? 12.0 : kCreateBudgetMs);		// (nothing of it is in view yet)
 	createFarQueued(kFarPerFrame, kFarBudgetMs);
+	updateFarBuildings();
+	updateFarHouses();
 	m_cost.create = (wsNow() - cq) * 1000.0;
 	m_cost.total += m_cost.create;
 	skyNukeUpdate();
@@ -9313,6 +11166,7 @@ void GXWorldStream::logicUpdateBody()
 	m_conquest.update();
 	m_frontLine.update();
 	m_mapEvents.update();
+	m_skirmish.update();
 	battleCratersUpdate();		// the battle's craters (a world that does not shift)
 	m_terrainWork.update();
 	if (TheGameLogic->getFrame() % 5 == 0) pocketUpdate();		// what the pocketed buildings made, out onto the map
@@ -9321,11 +11175,620 @@ void GXWorldStream::logicUpdateBody()
 	ambienceUpdate();
 }
 
+// ------------------------------------------------------------------------------------------------ LOCK (12/12/2026)
+/** The button, or Ctrl+L: the area round the camera (or the unit played) held, or let go. */
+void GXWorldStream::lockToggle()
+{
+	if (m_lockOn) {
+		lockOff(nullptr);
+	} else if (m_lockAsked) {
+		m_lockAsked = FALSE;		// (still waiting for the window: called off)
+	} else {
+		m_lockAsked = TRUE;			// (update: at once, or once the window has been brought here)
+	}
+}
+
+void GXWorldStream::lockNow()
+{
+	Int cx, cy;
+	m_lockAsked = FALSE;
+	if (!focusChunk(&cx, &cy)) return;
+	m_lockCx = cx;
+	m_lockCy = cy;
+	m_lockOn = TRUE;
+	m_lockSince = wsNow();
+	if (bigWindow()) {
+		// the town out to the roads' end: queued, made a few objects a frame (createQueued); then nothing more to make
+		updateObjectRing();
+		if (m_roadFocusCx != cx || m_roadFocusCy != cy) {
+			if (!m_roadsDirty) m_roadDue = m_lockSince;
+			m_roadsDirty = TRUE;
+		}
+	}
+	Region2D r;
+	lockRegion(&r);
+	wsLog("lock: on, round chunk %d,%d of the window (%.1f x %.1f km for the camera, %d objects to make)", cx, cy,
+		(r.hi.x - r.lo.x) / 4000.0f, (r.hi.y - r.lo.y) / 4000.0f, (Int)m_createQueue.size());
+	if (TheInGameUI != nullptr) {
+		UnicodeString text;
+		text.format(L"Area locked: %.1f x %.1f km. The world stays as it is and the camera stays inside.",
+			(r.hi.x - r.lo.x) / 4000.0f, (r.hi.y - r.lo.y) / 4000.0f);
+		TheInGameUI->message(text);
+	}
+}
+
+/** Let go: the window, the town and the roads follow the camera again (the next chunk it enters lays them round it). */
+void GXWorldStream::lockOff(const wchar_t *why)
+{
+	m_lockAsked = FALSE;
+	if (!m_lockOn) return;
+	m_lockOn = FALSE;
+	if (m_limitSet && TheTacticalView != nullptr) TheTacticalView->setStreamLimit(nullptr);
+	m_limitSet = FALSE;
+	m_ringCx = m_ringCy = -1;		// (the town's ring laid anew even where the camera is still in the middle chunk)
+	wsLog("lock: off%s%ls", why != nullptr ? " - " : "", why != nullptr ? why : L"");
+	if (TheInGameUI != nullptr) {
+		UnicodeString text;
+		if (why != nullptr) text.format(L"Area unlocked: %ls.", why);
+		else text = UnicodeString(L"Area unlocked: the world follows you again.");
+		TheInGameUI->message(text);
+	}
+}
+
+void GXWorldStream::lockRegion(Region2D *r) const
+{
+	const Real chunkUnits = m_n * MAP_XY_FACTOR;
+	const Real edge = (bigWindow() ? 2.0f : 1.5f) * chunkUnits, end = m_window * chunkUnits - edge;
+	const Real x = ((Real)m_lockCx + 0.5f) * chunkUnits, y = ((Real)m_lockCy + 0.5f) * chunkUnits, reach = kLockReach * chunkUnits;
+	r->lo.x = x - reach > edge ? x - reach : edge;
+	r->lo.y = y - reach > edge ? y - reach : edge;
+	r->hi.x = x + reach < end ? x + reach : end;
+	r->hi.y = y + reach < end ? y + reach : end;
+}
+
+Bool GXWorldStream::lockButtonAt(Int x, Int y)
+{
+	const GXWorldStream *self = static_cast<const GXWorldStream *>(TheWorldStream);
+	return self != nullptr && self->m_active && self->m_lockW > 0 && x >= self->m_lockX && x < self->m_lockX + self->m_lockW &&
+		y >= self->m_lockY && y < self->m_lockY + self->m_lockH;
+}
+
+static const double kTravelSure = 4.0;
+
+Int GXWorldStream::travelButtonAt(Int x, Int y)
+{
+	const GXWorldStream *self = static_cast<const GXWorldStream *>(TheWorldStream);
+	return self != nullptr && self->m_active && self->m_travelW > 0 && x >= self->m_travelX && x < self->m_travelX + self->m_travelW &&
+		y >= self->m_travelY && y < self->m_travelY + self->m_travelH;
+}
+
+/** TRAVEL under the LOCK button, as wide as it: to another place on Earth. The world played in is not kept, so it asks. */
+void GXWorldStream::drawTravel()
+{
+	m_travelW = 0;
+	if (m_lockW <= 0) return;		// (offered where LOCK is)
+	const Bool big = TheDisplay->getHeight() >= 1000;
+	const Bool sure = wsNow() - m_travelSince < kTravelSure;
+	if (m_travelText == nullptr) {
+		m_travelText = TheDisplayStringManager->newDisplayString();
+		if (m_travelText == nullptr) return;
+		m_travelText->setFont(TheFontLibrary->getFont(AsciiString("Arial"), big ? 14 : 12, TRUE));
+	}
+	if (m_travelTextSet != (Int)sure) {
+		m_travelTextSet = (Int)sure;
+		m_travelText->setText(UnicodeString(sure ? L"LEAVE? CLICK AGAIN" : L"TRAVEL"));
+	}
+	Int tw = 0, th = 0;
+	m_travelText->getSize(&tw, &th);
+	const Int icon = m_lockH - 14, need = tw + icon + 30;
+	m_travelW = need > m_lockW ? need : m_lockW;
+	m_travelH = m_lockH;
+	m_travelX = (Int)TheDisplay->getWidth() - m_travelW - 10;
+	m_travelY = m_lockY + m_lockH + 6;
+	const UnsignedInt line = sure ? 0xFFFFC040 : 0xFF6E8A58;
+	TheDisplay->drawFillRect(m_travelX, m_travelY, m_travelW, m_travelH, sure ? 0xD0503810 : m_travelHover ? 0xD0344A24 : 0xB0101810);
+	TheDisplay->drawOpenRect(m_travelX, m_travelY, m_travelW, m_travelH, 1.0f, line);
+	// the globe: its outline in eight strokes, the equator and a meridian
+	const Real r = (Real)icon * 0.5f, cx = (Real)(m_travelX + 10) + r, cy = (Real)m_travelY + (Real)m_travelH * 0.5f;
+	for (Int k = 0; k < 8; ++k) {
+		const Real a = (Real)k * 0.7853982f, b = a + 0.7853982f;
+		TheDisplay->drawLine((Int)(cx + r * cosf(a)), (Int)(cy + r * sinf(a)), (Int)(cx + r * cosf(b)), (Int)(cy + r * sinf(b)), 2.0f, line);
+	}
+	TheDisplay->drawLine((Int)(cx - r), (Int)cy, (Int)(cx + r), (Int)cy, 1.0f, line);
+	TheDisplay->drawLine((Int)cx, (Int)(cy - r), (Int)cx, (Int)(cy + r), 1.0f, line);
+	m_travelText->draw(m_travelX + icon + 18, m_travelY + (m_travelH - th) / 2, 0xFFFFFFFF, 0xFF000000);
+}
+
+// ---- THE SIGHTS AND THE FLIGHT ------------------------------------------------------------------------------------------
+static const Real kSightsFrom = 2500.0f;			///< the names show from this height up (the camera's units)
+static const Int kSightsAtOnce = 14, kSightRows = 12;
+static const Real kFlyFar = 4800.0f;					///< a flight longer than this (1.2 km) goes over the clouds
+static const double kRestSeconds = 1.5;				///< over the clouds, out of the window: it moves there once the camera rested this long
+
+static UnicodeString wideOf(const std::string &utf8)
+{
+	UnicodeString out;
+	for (size_t k = 0; k < utf8.size();) {
+		const unsigned char c = (unsigned char)utf8[k];
+		const Int more = c < 0x80 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
+		UnsignedInt v = more == 0 ? c : c & (0x3F >> more);
+		for (Int m = 0; m < more && k + 1 < utf8.size(); ++m) v = (v << 6) | ((unsigned char)utf8[++k] & 0x3F);
+		++k;
+		out.concat((WideChar)(v < 0x10000 ? v : L'?'));
+	}
+	return out;
+}
+
+/** The camera may leave the window over the clouds: the big window that moves, nobody followed, nothing locked. */
+Bool GXWorldStream::flightOn() const
+{
+	return m_active && bigWindow() && lockOffered() && horizonWanted() && !m_lockOn && !m_lockAsked && !m_zActive && m_cameraFrames == 0 &&
+		TheTacticalView != nullptr && GXHorizon::has(0) && GXHorizon::has(1) && const_cast<GXWorldStream *>(this)->followedUnit() == nullptr;
+}
+
+/** The window need not move for a camera there. */
+Bool GXWorldStream::wellInside(double ax, double ay) const
+{
+	const double cu = m_n * MAP_XY_FACTOR;
+	const Int fx = (Int)floor(ax / cu) - m_winCx, fy = (Int)floor(ay / cu) - m_winCy;
+	return fx >= kEdgeMargin && fy >= kEdgeMargin && fx < m_window - kEdgeMargin && fy < m_window - kEdgeMargin;
+}
+
+/** How many of the chunks round the camera are in memory, of how many; applied: they all stand in the game. */
+Int GXWorldStream::loadedAround(Int *of, Bool *applied)
+{
+	const Coord3D at = TheTacticalView->getPosition();
+	const Real cu = m_n * MAP_XY_FACTOR;
+	const Int fx = REAL_TO_INT_FLOOR(at.x / cu) + m_winCx, fy = REAL_TO_INT_FLOOR(at.y / cu) + m_winCy;
+	Int have = 0;
+	*of = 0;
+	*applied = TRUE;
+	for (Int y = fy - kJumpRing; y <= fy + kJumpRing; ++y) {
+		for (Int x = fx - kJumpRing; x <= fx + kJumpRing; ++x) {
+			const ChunkKey key = { x, y };
+			++*of;
+			std::map<ChunkKey, Chunk *>::const_iterator it = m_chunks.find(key);
+			if (it != m_chunks.end() || haveChunk(key)) ++have;
+			if (inWindow(x, y) && (it == m_chunks.end() || !it->second->applied)) *applied = FALSE;
+		}
+	}
+	return have;
+}
+
+void GXWorldStream::clearSights()
+{
+	for (size_t k = 0; k < m_sights.size() && TheDisplayStringManager != nullptr; ++k) {
+		if (m_sights[k].text != nullptr) TheDisplayStringManager->freeDisplayString(m_sights[k].text);
+		if (m_sights[k].away != nullptr) TheDisplayStringManager->freeDisplayString(m_sights[k].away);
+	}
+	m_sights.clear();
+	m_sightHover = m_sightPressed = -1;
+	m_sightsW = 0;
+}
+
+void GXWorldStream::sightsReply(Reader &r)
+{
+	clearSights();
+	if (TheDisplayStringManager == nullptr || TheFontLibrary == nullptr || TheDisplay == nullptr) return;
+	const Int n = r.get<unsigned short>();
+	const Bool big = TheDisplay->getHeight() >= 1000;
+	for (Int k = 0; k < n && k < 200; ++k) {
+		Sight s;
+		s.x = r.get<double>(); s.y = r.get<double>();
+		s.z = r.get<float>(); s.high = r.get<float>();
+		s.rank = r.get<unsigned char>();
+		const std::string name = r.str();
+		if (!r.ok) break;
+		s.text = TheDisplayStringManager->newDisplayString();
+		s.away = TheDisplayStringManager->newDisplayString();
+		if (s.text != nullptr) {
+			s.text->setFont(TheFontLibrary->getFont(AsciiString("Arial"), big ? 14 : 11, TRUE));
+			s.text->setText(wideOf(name));
+		}
+		if (s.away != nullptr) s.away->setFont(TheFontLibrary->getFont(AsciiString("Arial"), big ? 12 : 10, FALSE));
+		m_sights.push_back(s);
+	}
+	wsLog("%d sight(s) with names", (Int)m_sights.size());
+}
+
+void GXWorldStream::flyTo(const Sight &s)
+{
+	if (!flightOn()) return;
+	const double cu = m_n * MAP_XY_FACTOR;
+	const Coord3D at = TheTacticalView->getPosition();
+	m_flyFrom[0] = m_flyPut[0] = m_winCx * cu + at.x;
+	m_flyFrom[1] = m_flyPut[1] = m_winCy * cu + at.y;
+	m_flyTo[0] = s.x;
+	m_flyTo[1] = s.y;
+	const double dx = s.x - m_flyFrom[0], dy = s.y - m_flyFrom[1], d = sqrt(dx * dx + dy * dy);
+	m_flyFar = d > kFlyFar || !wellInside(s.x, s.y);
+	m_flyHeight = 2.2f * s.high;
+	m_flyHeight = m_flyHeight < 900.0f ? 900.0f : m_flyHeight > 3500.0f ? 3500.0f : m_flyHeight;
+	m_flyTime = m_flyFar ? std::min(6.0f, 1.8f + (Real)d / 16000.0f) : 1.4f;
+	m_flySince = 0.0;
+	m_flyAsked = wsNow();
+	m_flyWheel = GXHorizon::wheelTurns();
+	m_fly = TRUE;
+	m_jumpWanted = m_heldLongEnough = FALSE;
+	TheTacticalView->setStreamLimit(nullptr);
+	const Real gate = GXHorizon::gateHeight() * 1.03f;
+	GXHorizon::zoomTo(!m_flyFar ? m_flyHeight : std::max(GXHorizon::zoomHeight(), gate));
+	wsLog("flight: %.1f km%s", d / worldUpm() / 1000.0, m_flyFar ? ", over the clouds" : "");
+}
+
+/** Every drawn frame: the flight, where the camera is let go, the gate over the clouds. */
+void GXWorldStream::flightFrame()
+{
+	if (!flightOn()) {
+		if (m_aloft || m_fly || m_heldSince > 0.0) {
+			GXHorizon::setGate(FALSE);
+			if (m_jumpWanted) m_jumpAskedAt = 0.0;
+			m_aloft = m_fly = m_jumpWanted = m_heldLongEnough = FALSE;
+			m_heldSince = 0.0;
+		}
+		return;
+	}
+	const double now = wsNow(), cu = m_n * MAP_XY_FACTOR;
+	const Real h = GXHorizon::zoomHeight(), gate = GXHorizon::gateHeight();
+	m_aloft = GXHorizon::farViewLast() >= 1.0f && h > gate * (m_aloft ? 0.97f : 0.985f);
+	const Coord3D at = TheTacticalView->getPosition();
+	double ax = m_winCx * cu + at.x, ay = m_winCy * cu + at.y;
+	if (m_fly) {
+		// the player's own hand on the camera ends it
+		const double ox = ax - m_flyPut[0], oy = ay - m_flyPut[1];
+		const Bool taken = m_flyWheel != GXHorizon::wheelTurns() || sqrt(ox * ox + oy * oy) > 30.0 + h * 0.02;
+		if (taken || now - m_flyAsked > 70.0) {
+			m_fly = m_jumpWanted = FALSE;
+			m_jumpAskedAt = 0.0;
+			wsLog("flight: ended %s", taken ? "by the player" : "- the place did not come");
+		} else {
+			if (m_flySince <= 0.0 && (!m_flyFar || h > gate * 0.5f)) m_flySince = now;
+			Real u = m_flySince > 0.0 ? (Real)(now - m_flySince) / m_flyTime : 0.0f;
+			u = u > 1.0f ? 1.0f : u;
+			// (the last step only over the clouds: the window is left there alone)
+			const Real e = u * u * u * (u * (u * 6.0f - 15.0f) + 10.0f);
+			ax = m_flyPut[0] = m_flyFrom[0] + (m_flyTo[0] - m_flyFrom[0]) * e;
+			ay = m_flyPut[1] = m_flyFrom[1] + (m_flyTo[1] - m_flyFrom[1]) * e;
+			Coord2D to;
+			to.x = (Real)(ax - m_winCx * cu);
+			to.y = (Real)(ay - m_winCy * cu);
+			TheTacticalView->setPosition2D(to);
+			TheTacticalView->forceRedraw();		// (the camera laid anew from it)
+			if (u >= 1.0f && (!m_flyFar || m_aloft)) {
+				if (m_flyFar && !wellInside(ax, ay)) {
+					m_jumpWanted = TRUE;		// the window comes (logicUpdateBody); then down
+				} else {
+					m_fly = m_jumpWanted = FALSE;
+					if (m_flyFar) { GXHorizon::setGate(TRUE); GXHorizon::zoomTo(m_flyHeight); }
+				}
+			}
+		}
+	}
+	if (!m_fly && !m_aloft) m_jumpWanted = FALSE;
+	const Bool inside = wellInside(ax, ay);
+	const Bool held = GXHorizon::gateHeld();
+	if (m_aloft && !m_fly) {
+		const double mx = ax - m_restAt[0], my = ay - m_restAt[1];
+		if (mx * mx + my * my > (double)h * h * 0.0001) {
+			m_restAt[0] = ax;
+			m_restAt[1] = ay;
+			m_restSince = now;
+			if (m_jumpWanted) m_jumpAskedAt = 0.0;
+			m_jumpWanted = FALSE;
+		}
+		if (!inside && now - m_restSince > (held ? 0.2 : kRestSeconds)) m_jumpWanted = TRUE;
+		if (inside) m_jumpWanted = FALSE;
+	}
+	const Bool waiting = held || (m_fly && m_jumpWanted);
+	if (!waiting) m_heldSince = 0.0;
+	else if (m_heldSince <= 0.0) { m_heldSince = now; m_heldBytes = m_bytesIn; m_loadingShown = -1; }
+	if (!m_aloft) m_heldLongEnough = FALSE;
+	else if (held && now - m_heldSince > 25.0 && inside) m_heldLongEnough = TRUE;		// (down to what there is)
+	else if (held && now - m_heldSince > 60.0) {
+		// no answer for the place out there: back over the window
+		Coord2D mid;
+		mid.x = mid.y = 0.5f * (Real)(m_window * cu);
+		TheTacticalView->setPosition2D(mid);
+		TheTacticalView->forceRedraw();
+		m_jumpWanted = FALSE;
+		m_jumpAskedAt = 0.0;
+		wsLog("the zoom waited a minute for a place that did not come: back over the window");
+	}
+	Bool shut = FALSE;
+	if (m_aloft && !m_heldLongEnough) {
+		Int of = 0;
+		Bool applied = FALSE;
+		loadedAround(&of, &applied);
+		shut = !inside || !applied || m_createQueue.size() > 60;
+	}
+	GXHorizon::setGate(shut);
+}
+
+/** The names over the sights, and the list under TRAVEL. */
+void GXWorldStream::drawSights()
+{
+	for (size_t k = 0; k < m_sights.size(); ++k) m_sights[k].x1 = m_sights[k].rx1 = 0;
+	m_sightsW = 0;
+	if (m_sights.empty() || TheDisplay == nullptr || m_travelW <= 0 || !flightOn()) return;
+	const Int sw = (Int)TheDisplay->getWidth(), sh = (Int)TheDisplay->getHeight();
+	const double cu = m_n * MAP_XY_FACTOR;
+	const Real h = GXHorizon::zoomHeight();
+	const Coord3D cam = TheTacticalView->getPosition();
+	// the button
+	if (m_sightsText == nullptr) {
+		m_sightsText = TheDisplayStringManager->newDisplayString();
+		if (m_sightsText == nullptr) return;
+		m_sightsText->setFont(TheFontLibrary->getFont(AsciiString("Arial"), sh >= 1000 ? 14 : 12, TRUE));
+		m_sightsText->setText(UnicodeString(L"SIGHTS"));
+	}
+	Int tw = 0, th = 0;
+	m_sightsText->getSize(&tw, &th);
+	m_sightsX = m_travelX;
+	m_sightsY = m_travelY + m_travelH + 6;
+	m_sightsW = m_travelW;
+	m_sightsH = m_travelH;
+	TheDisplay->drawFillRect(m_sightsX, m_sightsY, m_sightsW, m_sightsH, m_sightsHover || m_sightsOpen ? 0xD0344A24 : 0xB0101810);
+	TheDisplay->drawOpenRect(m_sightsX, m_sightsY, m_sightsW, m_sightsH, 1.0f, 0xFF6E8A58);
+	m_sightsText->draw(m_sightsX + (m_sightsW - tw) / 2, m_sightsY + (m_sightsH - th) / 2, 0xFFFFFFFF, 0xFF000000);
+	Int listX0 = sw, listY1 = 0;
+	if (m_sightsOpen) {
+		std::vector<std::pair<double, Int> > order;
+		for (size_t k = 0; k < m_sights.size(); ++k) {
+			const double dx = m_sights[k].x - m_winCx * cu - cam.x, dy = m_sights[k].y - m_winCy * cu - cam.y;
+			order.push_back(std::make_pair(sqrt(dx * dx + dy * dy), (Int)k));
+		}
+		std::sort(order.begin(), order.end());
+		const Int rows = std::min((Int)order.size(), kSightRows), rowH = th + 10, arrow = rowH;
+		Int wide = 0;
+		for (Int i = 0; i < rows; ++i) {
+			Sight &s = m_sights[order[i].second];
+			const Int tenths = (Int)(order[i].first / worldUpm() / 100.0);
+			if (s.away != nullptr && tenths != s.tenths) {
+				s.tenths = tenths;
+				UnicodeString t;
+				t.format(L"%d.%d km", tenths / 10, tenths % 10);
+				s.away->setText(t);
+			}
+			const Int w = (s.text != nullptr ? s.text->getWidth() : 0) + (s.away != nullptr ? s.away->getWidth() : 0);
+			wide = std::max(wide, w);
+		}
+		const Int w = wide + arrow + 44, x = sw - 10 - w;
+		const Real a = TheTacticalView->getAngle();
+		listX0 = x;
+		for (Int i = 0; i < rows; ++i) {
+			Sight &s = m_sights[order[i].second];
+			s.rx0 = x; s.rx1 = x + w;
+			s.ry0 = m_sightsY + m_sightsH + 4 + i * rowH; s.ry1 = s.ry0 + rowH;
+			listY1 = s.ry1;
+			TheDisplay->drawFillRect(x, s.ry0, w, rowH - 1, m_sightHover == order[i].second ? 0xE0344A24 : 0xB0101810);
+			// which way it is on the screen
+			const Real dx = (Real)(s.x - m_winCx * cu) - cam.x, dy = (Real)(s.y - m_winCy * cu) - cam.y, d = sqrtf(dx * dx + dy * dy) + 1.0f;
+			const Real ux = (dx * cosf(a) + dy * sinf(a)) / d, uy = -(-dx * sinf(a) + dy * cosf(a)) / d;
+			const Real cx = x + 8 + arrow * 0.5f, cy = s.ry0 + rowH * 0.5f, r = arrow * 0.30f;
+			const Int tipX = (Int)(cx + ux * r), tipY = (Int)(cy + uy * r);
+			TheDisplay->drawLine((Int)(cx - ux * r), (Int)(cy - uy * r), tipX, tipY, 2.0f, 0xFFFFD060);
+			TheDisplay->drawLine(tipX, tipY, (Int)(cx + (-uy * 0.7f) * r), (Int)(cy + (ux * 0.7f) * r), 2.0f, 0xFFFFD060);
+			TheDisplay->drawLine(tipX, tipY, (Int)(cx + (uy * 0.7f) * r), (Int)(cy - (ux * 0.7f) * r), 2.0f, 0xFFFFD060);
+			if (s.text != nullptr) s.text->draw(x + arrow + 14, s.ry0 + 5, 0xFFFFFFFF, 0xFF000000);
+			if (s.away != nullptr) s.away->draw(x + w - 10 - s.away->getWidth(), s.ry0 + 6, 0xFFC8D8B8, 0xFF000000);
+		}
+	}
+	// the names, the best known first, none over another
+	if (h < kSightsFrom || GXHorizon::eyeHeightMetres() > 45000.0f) return;
+	const Real in = (h - kSightsFrom) / 1200.0f;
+	const UnsignedInt alpha = (UnsignedInt)(255.0f * (in < 1.0f ? in : 1.0f));
+	Int shown = 0;
+	for (size_t k = 0; k < m_sights.size() && shown < kSightsAtOnce; ++k) {
+		Sight &s = m_sights[k];
+		if (s.text == nullptr) continue;
+		Coord3D p;
+		p.x = (Real)(s.x - m_winCx * cu);
+		p.y = (Real)(s.y - m_winCy * cu);
+		p.z = s.z + s.high;
+		Int px = 0, py = 0;
+		Bool seen = FALSE;
+		if (!GXHorizon::farToScreen(p, &px, &py, &seen)) {
+			ICoord2D q;
+			seen = TheTacticalView->worldToScreen(&p, &q);
+			px = q.x;
+			py = q.y;
+		}
+		if (!seen) continue;
+		Int w = 0, hh = 0;
+		s.text->getSize(&w, &hh);
+		const Int x0 = px - w / 2 - 8, x1 = x0 + w + 16, y1 = py - 24, y0 = y1 - hh - 8;
+		if (x0 < 4 || x1 > sw - 4 || y0 < 50 || py > sh * 4 / 5) continue;		// (the command bar is at the bottom)
+		if (x1 > listX0 && y0 < listY1) continue;
+		if (x1 > m_sightsX - 6 && y0 < m_sightsY + m_sightsH + 6) continue;
+		Bool free = TRUE;
+		for (size_t j = 0; j < k && free; ++j) {
+			const Sight &o = m_sights[j];
+			if (o.x1 > 0 && x0 < o.x1 + 6 && x1 > o.x0 - 6 && y0 < o.y1 + 6 && y1 > o.y0 - 6) free = FALSE;
+		}
+		if (!free) continue;
+		s.x0 = x0; s.x1 = x1; s.y0 = y0; s.y1 = y1;
+		++shown;
+		const Bool hover = m_sightHover == (Int)k;
+		TheDisplay->drawLine(px, y1, px, py, 2.0f, (alpha << 24) | (hover ? 0xFFD060 : 0xE8E8E0));
+		TheDisplay->drawFillRect(px - 3, py - 3, 6, 6, (alpha << 24) | 0xFFD060);
+		TheDisplay->drawFillRect(x0, y0, x1 - x0, y1 - y0, ((alpha * (hover ? 13 : 9) / 16) << 24) | (hover ? 0x344A24 : 0x101810));
+		s.text->draw(x0 + 8, y0 + 4, (alpha << 24) | 0xFFFFFF, alpha << 24);
+	}
+}
+
+/** While the zoom waits over the clouds: how much of the place is in. */
+void GXWorldStream::drawLoading()
+{
+	if (m_heldSince <= 0.0 || wsNow() - m_heldSince < 0.35 || TheDisplay == nullptr || TheDisplayStringManager == nullptr || TheTacticalView == nullptr) return;
+	const Bool big = TheDisplay->getHeight() >= 1000;
+	if (m_loadingText == nullptr) {
+		m_loadingText = TheDisplayStringManager->newDisplayString();
+		if (m_loadingText == nullptr) return;
+		m_loadingText->setFont(TheFontLibrary->getFont(AsciiString("Arial"), big ? 14 : 12, TRUE));
+	}
+	Int of = 1;
+	Bool applied = FALSE;
+	const Int have = loadedAround(&of, &applied), percent = std::min(99, have * 90 / of + (applied ? 9 : 0));
+	const Int tenths = (Int)((m_bytesIn - m_heldBytes) / 104858ull);
+	if (percent * 100000 + tenths != m_loadingShown) {
+		m_loadingShown = percent * 100000 + tenths;
+		UnicodeString t;
+		t.format(L"LOADING  %d %%   %d.%d MB", percent, tenths / 10, tenths % 10);
+		m_loadingText->setText(t);
+	}
+	Int w = 0, h = 0;
+	m_loadingText->getSize(&w, &h);
+	const Int sw = (Int)TheDisplay->getWidth(), y = (Int)TheDisplay->getHeight() * 2 / 3, line = big ? 280 : 200;
+	m_loadingText->draw((sw - w) / 2, y, 0xE0FFFFFF, 0xA0000000);
+	TheDisplay->drawFillRect((sw - line) / 2, y + h + 6, line, 3, 0x60000000);
+	TheDisplay->drawFillRect((sw - line) / 2, y + h + 6, line * percent / 100, 3, 0xE0FFD060);
+}
+
+Bool GXWorldStream::sightsInput(GameMessage::Type type, const ICoord2D &at)
+{
+	const Bool button = m_sightsW > 0 && at.x >= m_sightsX && at.x < m_sightsX + m_sightsW && at.y >= m_sightsY && at.y < m_sightsY + m_sightsH;
+	Int on = -1;
+	for (size_t k = 0; k < m_sights.size() && on < 0 && m_sightsW > 0; ++k) {
+		const Sight &s = m_sights[k];
+		if ((s.x1 > 0 && at.x >= s.x0 && at.x < s.x1 && at.y >= s.y0 && at.y < s.y1) ||
+				(s.rx1 > 0 && at.x >= s.rx0 && at.x < s.rx1 && at.y >= s.ry0 && at.y < s.ry1)) on = (Int)k;
+	}
+	m_sightsHover = button;
+	m_sightHover = on;
+	if (type == GameMessage::MSG_RAW_MOUSE_POSITION) return FALSE;
+	if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN) {
+		m_sightPressed = button ? -2 : on;
+		if (button) m_sightsOpen = !m_sightsOpen;
+		else if (on >= 0) flyTo(m_sights[on]);
+		return m_sightPressed != -1;
+	}
+	if (m_sightPressed == -1) return FALSE;
+	// (the press was taken: its drag, release and click too)
+	if (type != GameMessage::MSG_RAW_MOUSE_LEFT_DRAG && type != GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP) m_sightPressed = -1;
+	return TRUE;
+}
+
+/** The mouse (or a finger) on the button: taken, so nothing under it is selected or ordered. */
+Bool GXWorldStream::lockInput(const GameMessage *msg)
+{
+	GXWorldStream *self = static_cast<GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || !self->m_active || msg == nullptr) return FALSE;
+	const GameMessage::Type type = msg->getType();
+	switch (type) {
+		case GameMessage::MSG_RAW_MOUSE_POSITION:
+		case GameMessage::MSG_RAW_MOUSE_LEFT_DRAG:
+		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN:
+		case GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP:
+		case GameMessage::MSG_RAW_MOUSE_LEFT_CLICK:
+		case GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK:
+			break;
+		default:
+			return FALSE;
+	}
+	const ICoord2D at = msg->getArgument(0)->pixel;
+	if (self->sightsInput(type, at)) return TRUE;
+	if (self->m_lockW <= 0) return FALSE;
+	const Bool on = lockButtonAt(at.x, at.y), travel = travelButtonAt(at.x, at.y) != 0;
+	self->m_lockHover = on;
+	self->m_travelHover = travel;
+	if (type == GameMessage::MSG_RAW_MOUSE_POSITION) return FALSE;
+	if (travel || self->m_travelPressed) {		// (TRAVEL: taken from the press to the click, as LOCK's)
+		if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN) {
+			self->m_travelPressed = travel;
+			if (travel) {
+				if (wsNow() - self->m_travelSince < kTravelSure) self->m_travelGo = TRUE;
+				else self->m_travelSince = wsNow();
+				return TRUE;
+			}
+		} else {
+			if (type != GameMessage::MSG_RAW_MOUSE_LEFT_DRAG && type != GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP) self->m_travelPressed = FALSE;
+			return TRUE;
+		}
+	}
+	if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN) {
+		self->m_lockPressed = on;
+		if (on) self->lockToggle();
+		return on;
+	}
+	if (type == GameMessage::MSG_RAW_MOUSE_LEFT_DRAG) return self->m_lockPressed;
+	const Bool taken = self->m_lockPressed || on;		// (the press was the button's: its release and click too)
+	if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP) return self->m_lockPressed;
+	self->m_lockPressed = FALSE;
+	return taken;
+}
+
+/** The button under the superweapons' timers in the top right corner, a padlock on it; the area's border on the ground for
+a moment after it is locked. */
+void GXWorldStream::drawLock()
+{
+	m_lockW = m_travelW = 0;
+	if (!lockOffered() || TheDisplay == nullptr || TheDisplayStringManager == nullptr || TheFontLibrary == nullptr || m_cameraFrames > 0) return;
+	const Int sw = (Int)TheDisplay->getWidth();
+	const Bool big = TheDisplay->getHeight() >= 1000;
+	if (m_lockText == nullptr) {
+		m_lockText = TheDisplayStringManager->newDisplayString();
+		if (m_lockText == nullptr) return;
+		m_lockText->setFont(TheFontLibrary->getFont(AsciiString("Arial"), big ? 14 : 12, TRUE));
+	}
+	const Int state = m_lockOn ? 2 : m_lockAsked ? 1 : 0;
+	if (state != m_lockTextSet) {
+		m_lockTextSet = state;
+		m_lockText->setText(UnicodeString(state == 2 ? L"AREA LOCKED" : state == 1 ? L"LOCKING..." : L"LOCK AREA"));
+	}
+	Int tw = 0, th = 0;
+	m_lockText->getSize(&tw, &th);
+	const Int h = big ? 34 : 28, icon = h - 14;
+	m_lockW = tw + icon + 30;
+	m_lockH = h;
+	m_lockX = sw - m_lockW - 10;
+	m_lockY = 92;		// (clear of the superweapons' timers and the pictures' attribution over it)
+	const UnsignedInt line = state == 2 ? 0xFFFFC040 : state == 1 ? 0xFFB0B0B0 : 0xFF6E8A58;
+	TheDisplay->drawFillRect(m_lockX, m_lockY, m_lockW, h, state == 2 ? 0xD0503810 : m_lockHover ? 0xD0344A24 : 0xB0101810);
+	TheDisplay->drawOpenRect(m_lockX, m_lockY, m_lockW, h, 1.0f, line);
+	// the padlock: its body, its bow (raised to one side while it is open)
+	const Int ix = m_lockX + 10, body = icon * 6 / 10, by = m_lockY + 7 + icon - body, bw = icon - 2;
+	TheDisplay->drawFillRect(ix, by, bw, body, line);
+	const Int bow = bw - 6, up = state == 2 ? 0 : 3, side = state == 2 ? 0 : bow / 2 + 1, bt = by - (icon - body) - up + 1;
+	TheDisplay->drawFillRect(ix + 3 + side, bt, bow, 2, line);
+	TheDisplay->drawFillRect(ix + 3 + side, bt, 2, by - bt, line);
+	TheDisplay->drawFillRect(ix + 3 + side + bow - 2, bt, 2, state == 2 ? by - bt : (by - bt) / 2 + 1, line);
+	m_lockText->draw(m_lockX + icon + 18, m_lockY + (h - th) / 2, 0xFFFFFFFF, 0xFF000000);
+	drawTravel();
+	// the border, fading
+	const double shown = wsNow() - m_lockSince;
+	if (!m_lockOn || shown > kLockShownSeconds || TheTacticalView == nullptr || TheTerrainLogic == nullptr) return;
+	const Real fade = shown > kLockShownSeconds - 1.0 ? (Real)(kLockShownSeconds - shown) : 1.0f;
+	const UnsignedInt color = ((UnsignedInt)(fade * 224.0f) << 24) | 0x00FFC040;
+	Region2D r;
+	lockRegion(&r);
+	const Real cx[5] = { r.lo.x, r.hi.x, r.hi.x, r.lo.x, r.lo.x }, cy[5] = { r.lo.y, r.lo.y, r.hi.y, r.hi.y, r.lo.y };
+	for (Int s = 0; s < 4; ++s) {
+		const Real dx = cx[s + 1] - cx[s], dy = cy[s + 1] - cy[s];
+		const Int n = (Int)(sqrtf(dx * dx + dy * dy) / 60.0f) + 1;
+		ICoord2D last;
+		Bool hasLast = FALSE;
+		for (Int k = 0; k <= n; ++k) {
+			Coord3D w;
+			w.x = cx[s] + dx * (Real)k / (Real)n;
+			w.y = cy[s] + dy * (Real)k / (Real)n;
+			w.z = TheTerrainLogic->getGroundHeight(w.x, w.y) + 3.0f;
+			ICoord2D at;
+			const Bool seen = TheTacticalView->worldToScreenTriReturn(&w, &at) == View::WTS_INSIDE_FRUSTUM;
+			if (seen && hasLast) TheDisplay->drawLine(last.x, last.y, at.x, at.y, 3.0f, color);
+			last = at;
+			hasLast = seen;
+		}
+	}
+}
+
+Bool GXWorldLockButtonAt(Int x, Int y) { return GXWorldStream::lockButtonAt(x, y) || GXWorldStream::travelButtonAt(x, y) != 0; }		// (GXTerrainWork::input)
+
 // ------------------------------------------------------------------------------------------------ overlay
 /** Ctrl+F10 (or the menu's Debug overlay): the chunk borders on the ground - the middle chunk yellow - and a few
 lines of text: where the camera looks (GPS), the window, and what is loaded. */
 void GXWorldStream::drawOverlay()
 {
+	m_skirmish.frameDrawn();
 	slowMotionUpdate();		// the sky nuke's slow motion, in real time (the logic itself is slowed)
 	// ZHE_FPSLOG=1: one line a second with the frame times of the drawn frames (this is called once per frame), so
 	// two builds can be compared at the same place: frames, mean, 95th percentile, worst, and hitches over 25 / 50 ms
@@ -9382,13 +11845,17 @@ void GXWorldStream::drawOverlay()
 		const UnsignedInt alpha = (UnsignedInt)(d * 178 / 100);
 		TheDisplay->drawFillRect(0, 0, TheDisplay->getWidth(), TheDisplay->getHeight(), (alpha << 24) | 0x00060A1C);
 	}
+	flightFrame();
 	if (m_active) GXHorizon::drawCloudPassage();		// (under the HUD's text: drawn first)
+	if (m_active) drawSights();
+	if (m_active) drawLoading();
 	if (m_active) drawZombieHud();
 	if (m_active) m_conquest.drawHud(m_settings.debugOverlay);
 	if (m_active) m_frontLine.drawHud(m_settings.debugOverlay);
 	if (m_active) m_mapEvents.drawHud();
 	if (m_active) m_terrainWork.drawHud();
 	if (m_active) m_unitView.drawHud();
+	drawLock();
 	// the satellite pictures' licence (CC BY-NC-SA 4.0) asks for their attribution where they are shown
 	if (m_active && GXHorizon::satelliteShown() && TheDisplay != nullptr && TheDisplayStringManager != nullptr && TheFontLibrary != nullptr) {
 		if (m_satCredit == nullptr) {

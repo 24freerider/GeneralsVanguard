@@ -176,6 +176,10 @@ protected:
 	Int findClosestFreeGarrisonPointIndex( Int conditionIndex,
 																				 const Coord3D *targetPos );  ///< find closest free garrison point to the target location
 
+	// GeneralsX @feature ZeroHourEarth 6/12/2026: World Exploration's empty houses sleep (GarrisonContain.cpp)
+	virtual void gxWakeForActivity() override;
+	Bool gxCanSleepEmpty() const;
+
 	void healObjects();	///< heal all the objects within me
 	void healSingleObject( Object *obj, Real frames );	///< heal just one of the objects within me
 	void moveObjectsWithMe();				///< translates all the garrisoned object to this->getObject()->getPosition()

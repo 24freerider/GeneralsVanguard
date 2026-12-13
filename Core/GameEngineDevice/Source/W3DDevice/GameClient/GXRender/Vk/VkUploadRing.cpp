@@ -128,9 +128,23 @@ bool VkUploadRing::grow()
 	const VmaAllocation allocation = m_allocation;
 	VmaAllocationInfo info = {};
 	vmaGetAllocationInfo(allocator, allocation, &info);
-	if (!createBuffer(*m_ctx, m_capacity * 2, 1u << info.memoryType)) {   // the same memory: alloc() sized this request for its atom
-		m_growFailedTag = m_maxTag;
-		return false;
+	// the same memory first: alloc() sized this request for its atom. ZeroHourEarth 12/12/2026: without Resizable BAR the ring lives
+	// in the card's 256 MiB window, where a ring twice the size has no room (the dynamic buffers and the staging are in it too) - the
+	// growth failed every time, and from ~50k draws a frame on every draw took a buffer of its own again: 1 to 4 seconds a frame.
+	// Then any other host-coherent memory (the computer's own): its atom is 1, whatever this request was sized for
+	if (!createBuffer(*m_ctx, m_capacity * 2, 1u << info.memoryType)) {
+		const VkPhysicalDeviceMemoryProperties* mem = nullptr;
+		vmaGetMemoryProperties(allocator, &mem);
+		const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+		const VkMemoryPropertyFlags avoid = VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD | VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD;
+		uint32_t others = 0;
+		for (uint32_t i = 0; mem != nullptr && i < mem->memoryTypeCount; ++i)
+			if (i != info.memoryType && (mem->memoryTypes[i].propertyFlags & want) == want && !(mem->memoryTypes[i].propertyFlags & avoid))
+				others |= 1u << i;
+		if (others == 0 || !createBuffer(*m_ctx, m_capacity * 2, others)) {
+			m_growFailedTag = m_maxTag;
+			return false;
+		}
 	}
 	m_ctx->retire(m_consumer, g_testMutants.uploadGrowRetireNow ? 0 : m_maxTag,
 		[allocator, buffer, allocation]() { vmaDestroyBuffer(allocator, buffer, allocation); });

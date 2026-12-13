@@ -610,6 +610,28 @@ Bool W3DView::zoomCameraToDesiredHeight()
 	// stop up to 50 units short with the Debug menu's 50000: past the player's 1000 the tolerance shrinks with the setting.
 	const Real effectiveMax = getEffectiveMaxCameraHeight();
 	const Real settleTolerance = (effectiveMax > (Real)CameraMaxHeightHi) ? 0.001f * (Real)CameraMaxHeightHi / effectiveMax : 0.001f;
+
+	// GeneralsX @feature ZeroHourEarth 12/12/2026 (the owner: "zooming out is not smooth"): a notch of the wheel is a share of the
+	// height (LookAtXlat), and the easing below jumps to full pace at each one and dies away before the next: a zoom of 130 times
+	// the height came in jerks. World Exploration's camera goes there by a critically damped spring on the height's logarithm:
+	// its pace carries over from notch to notch, and is the same to the eye at 50 m and at 3 km. (The exact step, so any frame
+	// rate draws the same path.)
+	const Real gxOffsetZ = getCameraOffsetZ();
+	const Real gxHeight = gxOffsetZ * m_zoom - m_pos.z, gxWanted = gxOffsetZ * desiredZoom - m_pos.z;
+	if (this == TheTacticalView && GXHorizon::isActive() && !gxShotCaptureOn() && gxOffsetZ > 0.0f && gxHeight > 1.0f && gxWanted > 1.0f)
+	{
+		// (12/12/2026) the spring is GXHorizon's: the camera up to its ceiling and the orbit over it are one height
+		Real gxTo = gxHeight;
+		if (!GXHorizon::zoomStep(gxHeight, gxWanted, m_maxHeightAboveGround, m_drawFpsRatio / (Real)BaseFps, &gxTo))
+		{
+			m_gxWheelZoom = false;
+			return false;
+		}
+		m_zoom = (gxTo + m_pos.z) / gxOffsetZ;
+		return true;
+	}
+	m_gxWheelZoom = false;
+
 	if (fabs(adjustZoom) >= settleTolerance)
 	{
 		// GeneralsX: Steps by the time since the last draw, not the last iteration (update()).
@@ -2283,7 +2305,18 @@ void W3DView::update()
 		// if not scrolling, settle toward desired height above ground
 		const Bool adjustZoomWhenNotScrolling = !isScrolling && !didScriptedMovement;
 
-		if ((adjustZoomWhenScrolling || adjustZoomWhenNotScrolling) && !m_gxFreeCamera)	// GeneralsX: a free camera stays put
+		// GeneralsX @feature ZeroHourEarth 12/12/2026: in the open world a zoom the player asked for goes on while he scrolls too (it
+		// stood still until the map stopped, and the mouse at the screen's edge held it for good)
+		const Bool gxWheelWhileScrolling = isScrolling && m_gxWheelZoom && !didScriptedMovement && GXHorizon::isActive() && this == TheTacticalView;
+		if (gxWheelWhileScrolling && !adjustZoomWhenScrolling && !m_gxFreeCamera)
+		{
+			if (zoomCameraToDesiredHeight())
+			{
+				m_recalcCamera = true;
+				m_recalcCameraConstraintsAfterScrolling = true;
+			}
+		}
+		else if ((adjustZoomWhenScrolling || adjustZoomWhenNotScrolling) && !m_gxFreeCamera)	// GeneralsX: a free camera stays put
 		{
 			// TheSuperHackers @info The camera zoom has two modes:
 			// 1. Zoom by scaling the distance of the camera origin to the look-at target.
@@ -2666,7 +2699,7 @@ void W3DView::draw()
 	// (between, the scene and the far land over it - more of it the higher: a fade, not a switch)
 	Real gxFarView = 0.0f;
 	if (!skipRender && this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
-		gxFarView = GXHorizon::farViewAmount(getHeightAboveGround());
+		gxFarView = GXHorizon::farViewAmount(getCurrentHeightAboveGround());
 	if (gxFarView >= 1.0f)
 	{
 		skipRender = true;
@@ -2675,6 +2708,9 @@ void W3DView::draw()
 
 	if (!skipRender)
 	{
+		// GeneralsX @feature ZeroHourEarth 12/12/2026: the eye over the camera's ceiling while the far view still fades in: the
+		// scene and all over it from there (the picture stood still until the fade was done, then jumped)
+		CameraClass *const gxCamera = this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT ? GXHorizon::raisedCamera(*m_3DCamera) : m_3DCamera;
 		// Render 3D scene from our camera
 		W3DDisplay::m_3DScene->setCustomPassMode(customScenePassMode);
 		if (m_isWireFrameEnabled)
@@ -2692,27 +2728,28 @@ void W3DView::draw()
 				s_xNoFire = (e && e[0] == '1' && e[1] == '\0') ? 1 : 0;
 				GxShadowMapXNoFire = s_xNoFire == 1;
 			}
-			GxShadowMapArmedCamera = m_3DCamera;
+			GxShadowMapArmedCamera = gxCamera;
 			GxShadowMapArmedScene = W3DDisplay::m_3DScene;
 		}
 		// GeneralsX @feature ZeroHourEarth: World Exploration's far land, where the scene drew nothing (GXHorizon.h) - and
 		// the clouds' shadows on the window (27/11/2026): drawn by the scene before its translucent things (28/11/2026:
 		// smoke over the far land), here after it only if its pass did not get there
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
-			GXHorizon::armFarLand(m_3DCamera);
+			GXHorizon::armFarLand(gxCamera);
 		GXHorizon::setParticlesLate(gxFarView > 0.0f);
-		W3DDisplay::m_3DScene->doRender( m_3DCamera );
+		W3DDisplay::m_3DScene->doRender( gxCamera );
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
 			GXHorizon::drawArmedFarLand(nullptr);
 		if (gxFarView > 0.0f)
 		{
-			GXHorizon::drawFarViewOver(*m_3DCamera, gxFarView);
-			GXHorizon::drawParticles(*m_3DCamera);		// (left out of the scene: over the far land's overlay)
+			GXHorizon::drawFarViewOver(*gxCamera, gxFarView);
+			GXHorizon::drawParticles(*gxCamera);		// (left out of the scene: over the far land's overlay)
 		}
 		GXHorizon::setParticlesLate(FALSE);
 		// ZeroHourEarth 27/11/2026: the cloud deck, over the scene and the far land
 		if (this == TheTacticalView && customScenePassMode == SCENE_PASS_DEFAULT)
-			GXHorizon::drawCloudsAfterScene(*m_3DCamera);
+			GXHorizon::drawCloudsAfterScene(*gxCamera);
+		if (gxCamera != m_3DCamera) m_3DCamera->Apply();
 		GxShadowMapArmedCamera = nullptr;	// never left armed past the pass (a scene that did not fire it starts no frame)
 		GxShadowMapArmedScene = nullptr;
 		if (gxShadowFrame)
@@ -3112,6 +3149,14 @@ void W3DView::scrollBy( const Coord2D *delta )
 		world.Y = worldEnd.Y - worldStart.Y;
 		world.Z = worldEnd.Z - worldStart.Z;
 
+		// GeneralsX @feature ZeroHourEarth 12/12/2026: World Exploration's camera goes faster the higher it is
+		if (this == TheTacticalView)
+		{
+			const Real gxScale = GXHorizon::scrollScale(getCurrentHeightAboveGround(), (Real)getWidth());
+			world.X *= gxScale;
+			world.Y *= gxScale;
+		}
+
 		// scroll by delta
 		Coord2D pos = getPosition2D();
 		pos.x += world.X;
@@ -3381,6 +3426,7 @@ void W3DView::setDefaultView(Real pitch, Real angle, Real maxHeight)
 void W3DView::setHeightAboveGround(Real z)
 {
 	View::setHeightAboveGround(z);
+	m_gxWheelZoom = true;
 
 	stopDoingScriptedCamera();
 	m_CameraArrivedAtWaypointOnPathFlag = false;

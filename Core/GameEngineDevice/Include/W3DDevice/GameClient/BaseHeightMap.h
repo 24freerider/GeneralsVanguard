@@ -160,6 +160,8 @@ public:
 	/// The streamed window's bridges: every bridge of the map is replaced by these (deck end points, Roads.ini bridge
 	/// names). Each is a real game bridge - model, GenericBridge object and pathfinder layer. Returns how many stand.
 	Int streamSetBridges(const W3DStreamBridge *bridges, Int count);
+	/// 12/12/2026: more bridges as models alone (nothing crosses them), after the set above; the ones before go. Returns how many stand.
+	Int streamSetBridgeModels(const W3DStreamBridge *bridges, Int count);
 #endif
 	Bool hasTerrainHeightChanges() const { return m_numDirtyRegions > 0; }
 	Int flushTerrainHeightChanges(RefRenderObjListIterator *pLightsIterator);	///< Client frame: rebuild them; returns the cells rebuilt.

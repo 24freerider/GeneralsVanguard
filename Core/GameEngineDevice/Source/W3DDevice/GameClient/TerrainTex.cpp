@@ -92,6 +92,14 @@ static const int kGxgKeyPreset[5] = { 100, 100, 100, 100, 50 };
 // and gutter is that class's own repeating art averaged over the texel's footprint (a periodic box pyramid, sampled
 // bilinearly with wrap at the texel's centre) - never a neighbour's. Texels of no class keep the box filter's value.
 // Load time only (a few ms a map); the mips cost ~1/3 of level 0 either way. A8R8G8B8 only.
+// (6/12/2026, the owner: "the stripes came with that fix") NOT the full chain: kGxAtlasLevels. The atlas grid is 72 texels
+// (TILE_PIXEL_EXTENT 64 + TILE_OFFSET 8, WorldHeightMap), so a class's block with its gutters starts and ends on a multiple of
+// 8: down to level 3 (8 texels a texel) every texel belongs to one class, and a tile's seam samples its own wrap. From level 4
+// a texel straddles two classes' gutters, and the seam of every tile picked up half a neighbour's colour - a dark line at each
+// tile repeat on far fields (seen along the view, where anisotropic filtering takes the coarse level).
+// (6/12/2026, the owner's test: the lines stayed with 4 levels too) back to the stock 3 (MIP_LEVELS_3, as before item 51):
+// gxAtlasClassMips(…, 3) then has no level to fill. The far moire is back; it wants another way, tested in the game.
+static const Int kGxAtlasLevels = 3;
 //=============================================================================
 static void gxAtlasClassMips(IDirect3DTexture8 *tex, const std::vector<GXGroundClassRect> &classes, Int fromLevel)
 {
@@ -203,6 +211,25 @@ static Int s_gxgAtN = 0;							// GX_GROUND_AT entries (0 = no in-run switching,
 static Int s_gxgLastMode = -1;
 static Int s_gxgLastStep = GXGROUND_STEP_FULL;		// the governor step the last base pass saw (a change is logged)
 static Int s_gxgFrameStep = GXGROUND_STEP_FULL;		// the step GXGround_Base drew with: this Render's MultBegin draws the same
+
+// SATELLITE FIELDS (ZeroHourEarth 11/12/2026, the owner: "the satellite picture on the fields instead of the texture, a toggle in
+// DEV; close up the texture"): the MULT pass's macro layer (t3) swapped for a colour map GXWorldStream writes - on a field the
+// satellite's colour over the field texture's mean (macro' = sat / 2 mean: the pass doubles, so dest = texture x sat / mean:
+// the picture's colour with the texture's grain), elsewhere the macro variation itself. The map wraps every s_satSpan world
+// units (the window always fits in one span), so a chunk's texels are written once when it comes and a window shift only
+// moves the origin. No new program: the catalogued MULT samples it as it samples the macro texture (every renderer).
+static const Int kGxgSatLevels = 4;					// mips: the far fields do not shimmer; the 4th is 1/8 (8-texel aligned writes)
+static IDirect3DTexture8 *s_satTex = nullptr;		// on s_gxgDev
+static std::vector<UnsignedInt> s_satPix;			// level 0, A8R8G8B8, size x size, rows by world y
+static Int s_satSize = 0;
+static Real s_satSpan = 0.0f;						// world units one repeat
+static double s_satOx = 0.0, s_satOy = 0.0;			// game position + this = the colour map's (global grid) position
+static Bool s_satOn = false;
+static Int s_satDirty[4] = { 0, 0, 0, 0 };			// x0, y0, x1, y1 (exclusive) to upload; x1 == 0: nothing
+static std::vector<float> s_gxgMacroPlanes[3];		// the macro variation's level 0 (gxgMacroPlanes), for GXGround_MacroAt
+static Bool gxgSatReady(IDirect3DDevice8 *device);
+static inline Int gxgMinI(Int a, Int b) { return a < b ? a : b; }
+static inline Int gxgMaxI(Int a, Int b) { return a > b ? a : b; }
 
 static Int gxgEnvInt(const char *name, Int dflt, Int lo, Int hi)
 {
@@ -515,7 +542,7 @@ static Bool gxgBake(IDirect3DDevice8 *device, const GXGroundLight *L, Int nl, fl
 	if (s_gxgLum.empty()) return false;
 	const auto t0 = std::chrono::steady_clock::now();
 	IDirect3DTexture8 *tex = nullptr;
-	if (FAILED(D3DXCreateTexture(device, s_gxgW, s_gxgH, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr) {	// all mips (gxAtlasClassMips)
+	if (FAILED(D3DXCreateTexture(device, s_gxgW, s_gxgH, kGxAtlasLevels, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr) {	// gxAtlasClassMips
 		fprintf(stderr, "[GXGROUND] shade atlas %dx%d: create failed, stock path\n", s_gxgW, s_gxgH);
 		fflush(stderr);
 		return false;
@@ -694,6 +721,25 @@ static IDirect3DTexture8 *gxgMakeTex(IDirect3DDevice8 *device, Int n, const std:
 
 // The three ps.1.1 programs (BASE, MULT, MULT_LITE) and their source text: GameClient/GXGroundPrograms.h.
 
+// Macro variation, 256 px per 1600 world units: x(1 +- 10%) brightness, +-4% warm (dry) / cool (lush). Made once and kept (the
+// satellite fields' colour map carries it where there is no field: GXGround_MacroAt).
+static const std::vector<float> *gxgMacroPlanes()
+{
+	if (s_gxgMacroPlanes[0].empty()) {
+		std::vector<float> v, h;
+		gxgFbm(v, 256, 4, 4, 0.55f, 11);
+		gxgFbm(h, 256, 3, 3, 0.5f, 12);
+		for (Int c = 0; c < 3; c++) s_gxgMacroPlanes[c].resize(v.size());
+		for (size_t i = 0; i < v.size(); i++) {
+			const float b = 1.0f + 0.10f * v[i];
+			s_gxgMacroPlanes[0][i] = 0.5f * b * (1.0f + 0.04f * h[i]);
+			s_gxgMacroPlanes[1][i] = 0.5f * b * (1.0f - 0.012f * h[i]);
+			s_gxgMacroPlanes[2][i] = 0.5f * b * (1.0f - 0.04f * h[i]);
+		}
+	}
+	return s_gxgMacroPlanes;
+}
+
 // GX-ground device objects: the three pixel shaders, the detail / macro textures and a 1x1 white. False = stock path. Built at
 // map load (GXGround_Prepare), so a governor step change mid-match never creates anything.
 static Bool gxgEnsureDevice(IDirect3DDevice8 *device)
@@ -702,6 +748,7 @@ static Bool gxgEnsureDevice(IDirect3DDevice8 *device)
 		// A different device: the old objects died with theirs (W3DShaderManager::shutdown drops them while it is alive).
 		s_gxgPSBase = s_gxgPSMult = s_gxgPSMultLite = 0;
 		s_gxgShade = s_gxgDetail = s_gxgMacro = s_gxgWhite = nullptr;
+		s_satTex = nullptr;
 		s_gxgDev = device;
 		s_gxgDevFailed = false;
 		g_gxGroundEngaged = s_gxgOn && !s_gxgBakeFailed && !s_gxgDevFailed;	// GXGroundSteps.h: the governor's availability
@@ -741,20 +788,8 @@ static Bool gxgEnsureDevice(IDirect3DDevice8 *device)
 		s_gxgDetail = gxgMakeTex(device, 256, ch, fade, 5);
 	}
 	if (s_gxgMacro == nullptr) {
-		// Macro variation, 256 px per 1600 world units: x(1 +- 10%) brightness, +-4% warm (dry) / cool (lush).
-		std::vector<float> v, h;
-		gxgFbm(v, 256, 4, 4, 0.55f, 11);
-		gxgFbm(h, 256, 3, 3, 0.5f, 12);
-		std::vector<float> ch[3];
-		for (Int c = 0; c < 3; c++) ch[c].resize(v.size());
-		for (size_t i = 0; i < v.size(); i++) {
-			const float b = 1.0f + 0.10f * v[i];
-			ch[0][i] = 0.5f * b * (1.0f + 0.04f * h[i]);
-			ch[1][i] = 0.5f * b * (1.0f - 0.012f * h[i]);
-			ch[2][i] = 0.5f * b * (1.0f - 0.04f * h[i]);
-		}
 		const float fade[] = { 1, 1, 1, 1, 1, 1, 1, 1, 1 };
-		s_gxgMacro = gxgMakeTex(device, 256, ch, fade, 9);
+		s_gxgMacro = gxgMakeTex(device, 256, gxgMacroPlanes(), fade, 9);
 	}
 	if (s_gxgWhite == nullptr) {
 		if (SUCCEEDED(D3DXCreateTexture(device, 1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &s_gxgWhite)) && s_gxgWhite != nullptr) {
@@ -869,10 +904,20 @@ Bool GXGround_MultBegin(TextureClass *cloud, TextureClass *noise)
 	*(D3DXMATRIX *)&m[2] = inv * sc;	// detail: one repeat per 32 world units
 	D3DXMatrixScaling(&sc, 1.0f / 1600.0f, 1.0f / 1600.0f, 1.0f);
 	*(D3DXMATRIX *)&m[3] = inv * sc;	// macro: one repeat per 1600 world units
+	// SATELLITE FIELDS: the colour map instead (one repeat per s_satSpan, at the global grid's place: the origin's whole repeats
+	// dropped, so the floats stay small however far the window has gone)
+	const Bool sat = !lite && gxgSatReady(device);
+	if (sat) {
+		D3DXMatrixScaling(&sc, 1.0f / s_satSpan, 1.0f / s_satSpan, 1.0f);
+		const double fu = s_satOx / s_satSpan - floor(s_satOx / s_satSpan), fv = s_satOy / s_satSpan - floor(s_satOy / s_satSpan);
+		D3DXMATRIX tr;
+		D3DXMatrixTranslation(&tr, (float)fu, (float)fv, 0.0f);
+		*(D3DXMATRIX *)&m[3] = inv * sc * tr;
+	}
 	IDirect3DBaseTexture8 *t[4] = {
 		(cloud != nullptr && cloud->Peek_D3D_Texture() != nullptr) ? (IDirect3DBaseTexture8 *)cloud->Peek_D3D_Texture() : (IDirect3DBaseTexture8 *)s_gxgWhite,
 		(noise != nullptr && noise->Peek_D3D_Texture() != nullptr) ? (IDirect3DBaseTexture8 *)noise->Peek_D3D_Texture() : (IDirect3DBaseTexture8 *)s_gxgWhite,
-		s_gxgDetail, s_gxgMacro };
+		s_gxgDetail, sat ? (IDirect3DBaseTexture8 *)s_satTex : (IDirect3DBaseTexture8 *)s_gxgMacro };
 	s_gxgMultSet = true;
 	// One stage setup for both programs: MULT_LITE simply never samples t2/t3, so MultEnd restores the same state either way.
 	for (Int stage = 0; stage < 4; stage++) {
@@ -911,12 +956,131 @@ Bool GXGround_MultBegin(TextureClass *cloud, TextureClass *noise)
 	// c0, c1 serve both programs; c2-c4 only MULT's detail and macro layers.
 	const float c0[4] = { p->noise, p->noise, p->noise, p->noise }, c1[4] = { 1, 1, 1, 1 };
 	const float c2[4] = { p->detail, p->detail, p->detail, p->detail }, c3[4] = { 0.5f, 0.5f, 0.5f, 0.5f };
-	const float c4[4] = { p->macro, p->macro, p->macro, p->macro };
+	const float mac = sat ? 1.0f : p->macro;		// the colour map holds macro' itself (the variation's strength baked in)
+	const float c4[4] = { mac, mac, mac, mac };
 	device->SetPixelShaderConstant(0, c0, 1);
 	device->SetPixelShaderConstant(1, c1, 1);
 	device->SetPixelShaderConstant(2, c2, 1);
 	device->SetPixelShaderConstant(3, c3, 1);
 	device->SetPixelShaderConstant(4, c4, 1);
+	return TRUE;
+}
+
+// ------------------------------------------------------------------------------------------------ satellite fields
+// Upload what GXWorldStream wrote since the last frame: level 0 as it is, each mip the box average of level 0's texels under it
+// (the dirty box widened to whole 8-texel blocks). FALSE: off, or no texture on this device (then nothing is bound).
+static Bool gxgSatReady(IDirect3DDevice8 *device)
+{
+	if (!s_satOn || s_satSize <= 0 || s_satSpan <= 0.0f || (Int)s_satPix.size() != s_satSize * s_satSize) return false;
+	if (s_satTex == nullptr) {
+		if (FAILED(D3DXCreateTexture(device, s_satSize, s_satSize, kGxgSatLevels, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &s_satTex)) ||
+				s_satTex == nullptr) {
+			s_satTex = nullptr;
+			s_satOn = false;
+			g_gxGroundSatColours = false;
+			fprintf(stderr, "[GXGROUND] satellite fields: the %dx%d colour map could not be made: off\n", s_satSize, s_satSize);
+			fflush(stderr);
+			return false;
+		}
+		s_satDirty[0] = 0; s_satDirty[1] = 0; s_satDirty[2] = s_satSize; s_satDirty[3] = s_satSize;
+	}
+	if (s_satDirty[2] > s_satDirty[0] && s_satDirty[3] > s_satDirty[1]) {
+		const Int x0 = s_satDirty[0] & ~7, y0 = s_satDirty[1] & ~7;
+		const Int x1 = gxgMinI(s_satSize, (s_satDirty[2] + 7) & ~7), y1 = gxgMinI(s_satSize, (s_satDirty[3] + 7) & ~7);
+		const Int levels = (Int)s_satTex->GetLevelCount();
+		for (Int lev = 0; lev < levels; lev++) {
+			const Int f = 1 << lev;
+			RECT r = { x0 / f, y0 / f, x1 / f, y1 / f };
+			D3DLOCKED_RECT lr;
+			if (r.right <= r.left || r.bottom <= r.top || FAILED(s_satTex->LockRect(lev, &lr, &r, 0)) || lr.pBits == nullptr) continue;
+			for (Int y = r.top; y < r.bottom; y++) {
+				UnsignedInt *o = (UnsignedInt *)((UnsignedByte *)lr.pBits + (size_t)(y - r.top) * lr.Pitch);
+				for (Int x = r.left; x < r.right; x++, o++) {
+					if (lev == 0) { *o = s_satPix[(size_t)y * s_satSize + x]; continue; }
+					UnsignedInt sum[3] = { 0, 0, 0 };
+					for (Int v = 0; v < f; v++) {
+						const UnsignedInt *s = &s_satPix[(size_t)(y * f + v) * s_satSize + x * f];
+						for (Int u = 0; u < f; u++) {
+							sum[0] += (s[u] >> 16) & 0xff; sum[1] += (s[u] >> 8) & 0xff; sum[2] += s[u] & 0xff;
+						}
+					}
+					const UnsignedInt n = (UnsignedInt)(f * f);
+					*o = 0xff000000u | ((sum[0] / n) << 16) | ((sum[1] / n) << 8) | (sum[2] / n);
+				}
+			}
+			s_satTex->UnlockRect(lev);
+		}
+		s_satDirty[0] = s_satDirty[1] = s_satDirty[2] = s_satDirty[3] = 0;
+	}
+	return true;
+}
+
+void GXGround_SatSetup(Int size, Real spanUnits)
+{
+	if (s_satTex != nullptr && (size != s_satSize || size <= 0)) {
+		if (s_gxgDev != nullptr && DX8Wrapper::_Get_D3D_Device8() == s_gxgDev) s_satTex->Release();
+		s_satTex = nullptr;
+	}
+	if (size <= 0) {
+		std::vector<UnsignedInt>().swap(s_satPix);
+		s_satSize = 0;
+		s_satSpan = 0.0f;
+		s_satOn = false;
+		g_gxGroundSatColours = false;
+		return;
+	}
+	s_satSize = size;
+	s_satSpan = spanUnits;
+	s_satPix.assign((size_t)size * size, 0xff808080u);
+	s_satDirty[0] = 0; s_satDirty[1] = 0; s_satDirty[2] = size; s_satDirty[3] = size;
+}
+
+UnsignedInt *GXGround_SatPixels()
+{
+	return s_satSize > 0 && !s_satPix.empty() ? s_satPix.data() : nullptr;
+}
+
+void GXGround_SatTouched(Int x0, Int y0, Int w, Int h)
+{
+	if (w <= 0 || h <= 0 || s_satSize <= 0) return;
+	const Int x1 = gxgMinI(s_satSize, x0 + w), y1 = gxgMinI(s_satSize, y0 + h);
+	x0 = gxgMaxI(0, x0); y0 = gxgMaxI(0, y0);
+	if (s_satDirty[2] <= s_satDirty[0]) {
+		s_satDirty[0] = x0; s_satDirty[1] = y0; s_satDirty[2] = x1; s_satDirty[3] = y1;
+	} else {
+		s_satDirty[0] = gxgMinI(s_satDirty[0], x0); s_satDirty[1] = gxgMinI(s_satDirty[1], y0);
+		s_satDirty[2] = gxgMaxI(s_satDirty[2], x1); s_satDirty[3] = gxgMaxI(s_satDirty[3], y1);
+	}
+}
+
+void GXGround_SatOrigin(double gameToGlobalX, double gameToGlobalY)
+{
+	s_satOx = gameToGlobalX;
+	s_satOy = gameToGlobalY;
+}
+
+void GXGround_SatEnable(Bool on)
+{
+	s_satOn = on && s_satSize > 0;
+	g_gxGroundSatColours = s_satOn;	// GXGroundSteps.h: the governor leaves the ground's steps alone
+}
+
+Bool GXGround_MacroAt(double gx, double gy, Real out[3])
+{
+	const GXGroundPreset *p = gxgActive();
+	if (p == nullptr) return FALSE;
+	const std::vector<float> *pl = gxgMacroPlanes();
+	// the texture's own sampling: 256 texels a 1600-unit repeat, bilinear, wrapping
+	const double u = gx / 1600.0 * 256.0 - 0.5, v = gy / 1600.0 * 256.0 - 0.5;
+	const double fu = floor(u), fv = floor(v);
+	const float wx = (float)(u - fu), wy = (float)(v - fv);
+	const Int x = ((Int)fmod(fu, 256.0) + 256) & 255, y = ((Int)fmod(fv, 256.0) + 256) & 255;
+	const Int x1 = (x + 1) & 255, y1 = (y + 1) & 255;
+	for (Int c = 0; c < 3; c++) {
+		const float m = (pl[c][(size_t)y * 256 + x] * (1 - wx) + pl[c][(size_t)y * 256 + x1] * wx) * (1 - wy) +
+			(pl[c][(size_t)y1 * 256 + x] * (1 - wx) + pl[c][(size_t)y1 * 256 + x1] * wx) * wy;
+		out[c] = 0.5f + (m - 0.5f) * p->macro;		// lrp c4, t3, 0.5
+	}
 	return TRUE;
 }
 
@@ -955,7 +1119,9 @@ void GXGround_ReleaseDeviceObjects()
 		if (s_gxgDetail != nullptr) s_gxgDetail->Release();
 		if (s_gxgMacro != nullptr) s_gxgMacro->Release();
 		if (s_gxgWhite != nullptr) s_gxgWhite->Release();
+		if (s_satTex != nullptr) s_satTex->Release();
 	}
+	s_satTex = nullptr;		// (made again at the next MULT pass, all of it uploaded)
 	s_gxgPSBase = s_gxgPSMult = s_gxgPSMultLite = 0;
 	s_gxgShade = s_gxgDetail = s_gxgMacro = s_gxgWhite = nullptr;
 	s_gxgDev = nullptr;
@@ -1040,8 +1206,8 @@ TerrainTextureClass::TerrainTextureClass(int height) :
 		return;
 	}
 	IDirect3DTexture8 *tex = nullptr;
-	// (ZeroHourEarth 07/12/2026: the full mip chain, the levels past the third made class by class - gxAtlasClassMips)
-	if (FAILED(D3DXCreateTexture(device, TEXTURE_WIDTH, height, 0, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr) {
+	// (ZeroHourEarth 07/12/2026: one level more than stock, made class by class - gxAtlasClassMips, kGxAtlasLevels)
+	if (FAILED(D3DXCreateTexture(device, TEXTURE_WIDTH, height, kGxAtlasLevels, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)) || tex == nullptr) {
 		return;
 	}
 	D3DSURFACE_DESC desc;

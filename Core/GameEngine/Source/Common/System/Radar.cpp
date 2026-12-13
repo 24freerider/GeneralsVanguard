@@ -931,7 +931,8 @@ void Radar::findDrawPositions( Int startX, Int startY, Int width, Int height,
 	{
 		const Real sw = (lr->x - ul->x) * m_gxStreamZoom, sh = (lr->y - ul->y) * m_gxStreamZoom;
 		const Coord3D &look = TheTacticalView->getPosition();
-		const Real half = 0.5f / m_gxStreamZoom;
+		Real half = 0.5f / m_gxStreamZoom + m_gxStreamMargin;		// (the nearest to the map's edge the middle may come)
+		if( half > 0.5f ) half = 0.5f;
 		Real fx = (look.x - m_mapExtent.lo.x) / m_mapExtent.width();
 		Real fy = (look.y - m_mapExtent.lo.y) / m_mapExtent.height();
 		fx = fx < half ? half : (fx > 1.0f - half ? 1.0f - half : fx);

@@ -75,6 +75,7 @@
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 #include "W3DDevice/GameClient/GxWorldPass.h"
 #include "W3DDevice/GameClient/W3DWorldSeam.h"
+#include "W3DDevice/GameClient/GXHorizon.h"	// ZeroHourEarth: the satellite picture in the streamed world's water (waterVertex)
 #include "GameClient/GXWaterClear.h"	// GeneralsX: clearer water: the glue is GXWaterClearGlue.inl, at the end
 #include "GameClient/GXWaterLive.h"	// GeneralsX: live water: the glue is GXWaterLiveGlue.inl, at the end
 #include "GameClient/GXWaterRA3.h"	// GeneralsX: RA3 water: the glue is GXWaterRA3Glue.inl, at the end
@@ -3824,6 +3825,7 @@ void WaterRenderObjClass::drawTrapezoidWater(Vector3 points[4])
 		Real constC=25*m_riverVOrigin;
 		Real ooWaterFactor = 1.0f/waterFactor;
 		const Real constD=PI/(4*MAP_XY_FACTOR);
+		const Bool gxMixed = GXHorizon::waterMixed();	// ZeroHourEarth 12/12/2026: the satellite's share, in patches
 		Real constE=1.0f/(Real)(vCount-1);
 		Real constF=1.0f/(Real)(uCount-1);
 
@@ -3843,7 +3845,7 @@ void WaterRenderObjClass::drawTrapezoidWater(Vector3 points[4])
 				vb->y=vertex.Y;
 				vb->z=vertex.Z;
 
-				vb->diffuse= diffuse;
+				vb->diffuse= gxMixed ? (Int)GXHorizon::waterVertex(vertex.X, vertex.Y, (UnsignedInt)diffuse) : diffuse;
 				//Old slower version
  				//vb->u1=(vertex.X/waterFactor) + 0.02*cos(11*m_riverVOrigin)*sin(25*m_riverVOrigin+vertex.X*PI/(4*MAP_XY_FACTOR));
  				//vb->v1=(vertex.Y/waterFactor) + 0.02*cos(5*m_riverVOrigin)*sin(25*m_riverVOrigin+vertex.Y*PI/(4*MAP_XY_FACTOR));
@@ -4129,3 +4131,38 @@ void WaterRenderObjClass::loadPostProcess()
 #include "GXWaterLiveGlue.inl"
 // GeneralsX: RA3 water: the engine glue, below every GX-SIMID region (GameClient/GXWaterRA3.h).
 #include "GXWaterRA3Glue.inl"
+
+// GeneralsX @feature ZeroHourEarth 12/12/2026: the game's water as one colour, the way it looks a couple of kilometres off from `up`
+// units over it: for the far land's rivers, lakes and seas (GXHorizon, THE WATER). RA3 water: its deep colour on our surface (0.9 of it,
+// on average), the sun's glints as the eye sums them up, the sky by its angle. Measured on a picture of New York's harbour from 1 km: the
+// water 63,147,167 in front of the camera, 68,164,191 at the window's edge; here 60,145,166 and 68,155,179. Retail water: TWWater01's mean.
+Bool gxWaterFarColour(Real up, Real rgb[3])
+{
+	if (TheGlobalData == nullptr || rgb == nullptr) return FALSE;
+	float amb[3], dif[3];
+	gxWaterLiveLights(amb, dif);
+	if (gxWaterRA3Active()) {
+		const unsigned deep = gxWaterRA3DeepDiffuse(amb, dif, s_gxRA3Tune, 0xff000000u);
+		const Real h = up > 1.0f ? up : 1.0f, far2 = 10000.0f * 10000.0f;
+		const unsigned sky = gxWaterRA3SkyDiffuse(amb, dif, s_gxRA3Tune, 1.0f - h / sqrtf(h * h + far2));
+		float sun[4];
+		gxWaterRA3SunConst(dif, s_gxRA3Tune, sun);
+		for (Int c = 0; c < 3; ++c) {
+			const Int sh = 16 - 8 * c;
+			const Real surface = s_gxRA3Tune.flat >= 0.5f ? 0.9f : c == 0 ? 0.16f : c == 1 ? 0.40f : 0.57f;
+			const Real glints = gxWaterRA3SheenOn(s_gxRA3Tune) ? 0.29f * 255.0f * sun[c] + (Real)(sky >> sh & 255) : 0.0f;
+			const Real v = surface * (Real)(deep >> sh & 255) + glints;
+			rgb[c] = v > 255.0f ? 255.0f : v;
+		}
+		return TRUE;
+	}
+	const RGBAColorInt &own = WaterSettings[TheGlobalData->m_timeOfDay].m_waterDiffuseColor;
+	const Real mean[3] = { 40.0f, 102.0f, 145.0f };
+	const Real shade[3] = { (Real)own.red / 255.0f, (Real)own.green / 255.0f, (Real)own.blue / 255.0f };
+	for (Int c = 0; c < 3; ++c) {
+		Real light = (amb[c] + dif[c]) * shade[c];
+		light = light < 0.0f ? 0.0f : light > 1.0f ? 1.0f : light;
+		rgb[c] = mean[c] * light;
+	}
+	return TRUE;
+}

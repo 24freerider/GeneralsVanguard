@@ -47,6 +47,15 @@ void GXGround_MultEnd();
 void GXGround_ReleaseDeviceObjects();	///< W3DShaderManager::shutdown: drop every device object (device teardown/reset)
 /// W3DShaderManager.cpp: the retail terrain cloud and macro-noise texture matrices for this frame (two 4x4, D3DXMATRIX layout).
 void GXGround_TerrainNoiseMatrices(float *cloud16, float *noise16);
+/// ZeroHourEarth 11/12/2026, SATELLITE FIELDS: the MULT pass's macro layer replaced by a colour map (A8R8G8B8, size x size) that
+/// wraps every spanUnits world units of the global grid. GXWorldStream writes it (macro' per texel) and moves it with the window.
+void GXGround_SatSetup(Int size, Real spanUnits);	///< size <= 0: off, freed
+UnsignedInt *GXGround_SatPixels();					///< level 0, rows by world y; nullptr while there is none
+void GXGround_SatTouched(Int x0, Int y0, Int w, Int h);	///< texels written (inside the map, not wrapping): uploaded at the next frame
+void GXGround_SatOrigin(double gameToGlobalX, double gameToGlobalY);	///< a game position + this = its place on the global grid
+void GXGround_SatEnable(Bool on);
+/// The macro layer's macro' (its strength applied) at a place - what a texel without a field holds. FALSE: the ground is off.
+Bool GXGround_MacroAt(double x, double y, Real out[3]);
 /** ***********************************************************************
 **                             TerrainTextureClass
 ***************************************************************************/

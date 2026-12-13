@@ -31,7 +31,13 @@
 #include "GameClient/GXWorldStream.h"
 
 #include "Common/GameCommon.h"
+#include "Common/GlobalData.h"
+#include "Common/MessageStream.h"
+#include "Common/Money.h"
 #include "Common/NameKeyGenerator.h"
+#include "Common/PlayerTemplate.h"
+#include "Common/RandomValue.h"
+#include "Common/SkirmishPreferences.h"
 #include "GameClient/CodeGui.h"
 #include "GameClient/Color.h"
 #include "GameClient/Gadget.h"
@@ -43,6 +49,8 @@
 #include "GameClient/GadgetTextEntry.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
+#include "GameLogic/GameLogic.h"
+#include "GameNetwork/GameInfo.h"
 
 // MainMenu.cpp: fade the menu out and start `mapName` as a single player game
 extern void setupGameStart(AsciiString mapName, GameDifficulty diff);
@@ -63,6 +71,7 @@ static GameWindow *s_list = nullptr;
 static GameWindow *s_status = nullptr;
 static GameWindow *s_search = nullptr;
 static GameWindow *s_start = nullptr;
+static Bool s_startNowShown = FALSE;		///< s_start says START NOW (the world prepared, its middle in)
 static GameWindow *s_back = nullptr;
 static Int s_shownSerial = -1;
 static Bool s_starting = FALSE;								///< Start was pressed: waiting for the first window
@@ -70,6 +79,8 @@ static NameKeyType s_buttonID = NAMEKEY_INVALID;
 
 // the settings (kept for the session of the game; GXWorldSettings has the defaults), on four tabs under the place
 static GXWorldSettings s_settings;
+/// The player's choices (GXEarthSkirmish.cpp takes the look and the dev switches from them)
+const GXWorldSettings &GXWorldExploreSettings() { return s_settings; }
 enum { TAB_WORLD = 0, TAB_HUMVEE, TAB_CONQUEST, TAB_FRONTLINE, TAB_LOOK, TAB_DEV, TAB_COUNT };
 static Int s_tab = TAB_WORLD;
 static GameWindow *s_tabs[TAB_COUNT] = {};		///< the tab buttons
@@ -122,6 +133,8 @@ static GameWindow *s_fBases = nullptr;				///< BASES A SIDE: 2..5
 static GameWindow *s_fExplore = nullptr;			///< WORLD EXPLORATION: OFF (the fixed battlefield, the AREA) / ON
 static GameWindow *s_fNote = nullptr;
 static GameWindow *s_fCraters = nullptr;
+static GameWindow *s_smallCull = nullptr;
+static GameWindow *s_satFields = nullptr;
 static GameWindow *s_nukeStyle = nullptr;		///< NUKE: CLASSIC / SUCTION (the dozer's nuke, every mode)		///< BATTLE CRATERS: every blast digs into the fixed battlefield
 static const Int kFrontUnits[] = { 200, 400, 700, 1000 };
 // DEVELOPER
@@ -290,8 +303,9 @@ static void showSettings()
 		}
 		setToggle(s_fExplore, L"WORLD EXPLORATION", s_settings.frontLineExplore);
 		if (s_fExplore != nullptr) s_fExplore->winEnable(on);
-		setToggle(s_fCraters, L"BATTLE CRATERS", s_settings.battleCraters);
-		if (s_fCraters != nullptr) s_fCraters->winEnable(on && !s_settings.frontLineExplore);
+		setToggle(s_fCraters, L"CRATERS", s_settings.battleCraters);	// (the DEV page: every mode - 6/12/2026)
+		setToggle(s_smallCull, L"SKIP TINY FAR OBJECTS", s_settings.smallCull);
+		setToggle(s_satFields, L"SATELLITE GROUND", s_settings.satFields);
 		if (s_fNote != nullptr)
 		{
 			UnicodeString note;
@@ -435,6 +449,12 @@ static void settingsFromEnvironment()
 	// ZHE_FLCRATERS=0|1: the battle's craters in the ground
 	if ((v = getenv("ZHE_FLCRATERS")) != nullptr && v[0] != '\0')
 		s_settings.battleCraters = v[0] == '1';
+	// ZHE_SMALLCULL=0|1: the tiny far models skipped (W3DScene)
+	if ((v = getenv("ZHE_SMALLCULL")) != nullptr && v[0] != '\0')
+		s_settings.smallCull = v[0] == '1';
+	// ZHE_SATFIELDS=0|1: the fields coloured by the satellite (TerrainTex GXGround_Sat*)
+	if ((v = getenv("ZHE_SATFIELDS")) != nullptr && v[0] != '\0')
+		s_settings.satFields = v[0] == '1';
 	// ZHE_FARVIEW_HIGH=0|1: SATELLITE FROM 2.6 / 4.5 km
 	if ((v = getenv("ZHE_FARVIEW_HIGH")) != nullptr && v[0] != '\0')
 		s_settings.farViewHigh = v[0] == '1';
@@ -489,27 +509,113 @@ static void fillPlaces()
 }
 
 //-------------------------------------------------------------------------------------------------
+static Bool s_askFamous = FALSE;		// the list is empty: ask for the famous places once the server is there
+static Bool s_reopen = FALSE;			// TRAVEL (GXWorldStream.cpp): the main menu opens this screen by itself
+
+void GXWorldExploreReopen() { s_reopen = TRUE; }
+
 static void doSearch()
 {
+	s_askFamous = FALSE;
 	if (TheWorldStream == nullptr || s_entry == nullptr || s_starting)
 		return;
 	UnicodeString query = GadgetTextEntryGetText(s_entry);
 	query.trim();
-	if (query.isEmpty())
-		return;
-	TheWorldStream->search(query);
+	TheWorldStream->search(query);		// (12/12/2026: empty - the famous places, worldserver/famous.py)
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX @feature ZeroHourEarth 12/12/2026 THE SKIRMISH (the prototype: ZHE_SKIRMISH=1, HANDOFF/SKIRMISH.md). The
+match's lobby, without its screen: the player (USA) on the map's first start, the stock medium AI (China) on the second,
+10 000 each. The main menu fades out and then starts it (GXWorldExploreStartSkirmish, from MainMenu's doGameStart).
+	ZHE_SKIRMISH_ARMY / ZHE_SKIRMISH_ENEMY=<PlayerTemplate>  ZHE_SKIRMISH_AI=easy|medium|hard  ZHE_SKIRMISH_MONEY=<n> */
+static Bool s_skirmishPending = FALSE;
+
+static Bool skirmishWanted()
+{
+	const char *v = getenv("ZHE_SKIRMISH");
+	return v != nullptr && v[0] == '1';
+}
+
+static Int armyFromEnvironment(const char *name, const char *otherwise)
+{
+	const char *v = getenv(name);
+	const Int wanted = v != nullptr && v[0] != '\0' ? ThePlayerTemplateStore->getTemplateNumByName(AsciiString(v)) : -1;
+	return wanted >= 0 ? wanted : ThePlayerTemplateStore->getTemplateNumByName(AsciiString(otherwise));
+}
+
+static void prepareSkirmish(const AsciiString &map)
+{
+	// as the skirmish screen opens its lobby (SkirmishGameOptionsMenuInit)
+	if (TheSkirmishGameInfo == nullptr)
+		TheSkirmishGameInfo = NEW SkirmishGameInfo;
+	else if (TheSkirmishGameInfo->isInGame())
+		TheSkirmishGameInfo->endGame();
+	TheSkirmishGameInfo->init();
+	TheSkirmishGameInfo->clearSlotList();
+	TheSkirmishGameInfo->reset();
+	TheSkirmishGameInfo->setLocalIP(TheSkirmishGameInfo->getSlot(0)->getIP());
+	TheSkirmishGameInfo->enterGame();
+
+	SkirmishPreferences prefs;
+	GameSlot player;
+	player.setState(SLOT_PLAYER, prefs.getUserName());
+	player.setPlayerTemplate(armyFromEnvironment("ZHE_SKIRMISH_ARMY", "FactionAmerica"));
+	player.setStartPos(0);
+	TheSkirmishGameInfo->setSlot(0, player);
+
+	const char *ai = getenv("ZHE_SKIRMISH_AI");
+	GameSlot enemy;
+	enemy.setState(ai != nullptr && ai[0] == 'e' ? SLOT_EASY_AI : ai != nullptr && ai[0] == 'h' ? SLOT_BRUTAL_AI : SLOT_MED_AI);
+	enemy.setPlayerTemplate(armyFromEnvironment("ZHE_SKIRMISH_ENEMY", "FactionChina"));
+	enemy.setStartPos(1);
+	TheSkirmishGameInfo->setSlot(1, enemy);
+
+	const char *money = getenv("ZHE_SKIRMISH_MONEY");
+	Money cash;
+	cash.deposit(money != nullptr && atoi(money) > 0 ? (UnsignedInt)atoi(money) : 10000u, FALSE, FALSE);
+	TheSkirmishGameInfo->setStartingCash(cash);
+	TheSkirmishGameInfo->setMap(map);
+	s_skirmishPending = TRUE;
+}
+
+/** The menu has faded out: the match, if one waits (FALSE: none, an ordinary game start). */
+Bool GXWorldExploreStartSkirmish()
+{
+	if (!s_skirmishPending || TheSkirmishGameInfo == nullptr)
+		return FALSE;
+	s_skirmishPending = FALSE;
+	TheWritableGlobalData->m_pendingFile.clear();
+	TheWritableGlobalData->m_mapName = TheSkirmishGameInfo->getMap();
+	TheSkirmishGameInfo->stampAiColours();
+	TheSkirmishGameInfo->startGame(0);
+	InitRandom(TheSkirmishGameInfo->getSeed());
+	GameMessage *msg = TheMessageStream->appendMessage(GameMessage::MSG_NEW_GAME);
+	msg->appendIntegerArgument(GAME_SKIRMISH);
+	msg->appendIntegerArgument(DIFFICULTY_NORMAL);		// (each AI has its own)
+	msg->appendIntegerArgument(0);
+	msg->appendIntegerArgument(LOGICFRAMES_PER_SECOND);	// the game speed: normal (GameLogic::onNewGame)
+	return TRUE;
 }
 
 //-------------------------------------------------------------------------------------------------
 static void doStart()
 {
-	if (TheWorldStream == nullptr || s_list == nullptr || s_starting)
+	if (TheWorldStream == nullptr || s_list == nullptr)
 		return;
+	if (s_starting)
+	{
+		// (11/12/2026) START NOW: in with what is in, the rest comes while it runs
+		if (TheWorldStream->canStartNow())
+			TheWorldStream->startNow();
+		return;
+	}
 	Int selected = -1;
 	GadgetListBoxGetSelected(s_list, &selected);
 	if (selected < 0 || selected >= TheWorldStream->getPlaceCount())
 		return;
 	readSettings();
+	s_settings.skirmishMode = skirmishWanted();
 	TheWorldStream->setSettings(s_settings);
 	TheWorldStream->open(selected);
 	s_starting = TRUE;
@@ -602,6 +708,8 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 			else if (control == s_fBases) { s_settings.frontLineBases = s_settings.frontLineBases >= 5 ? 2 : s_settings.frontLineBases + 1; showSettings(); }
 			else if (control == s_fExplore) { s_settings.frontLineExplore = !s_settings.frontLineExplore; showSettings(); }
 			else if (control == s_fCraters) { s_settings.battleCraters = !s_settings.battleCraters; showSettings(); }
+			else if (control == s_smallCull) { s_settings.smallCull = !s_settings.smallCull; showSettings(); }
+			else if (control == s_satFields) { s_settings.satFields = !s_settings.satFields; showSettings(); }
 			else if (control == s_nukeStyle) { s_settings.nukeStyle = s_settings.nukeStyle == GXWorldSettings::NUKE_SUCTION ? GXWorldSettings::NUKE_CLASSIC : GXWorldSettings::NUKE_SUCTION; showSettings(); }
 			else if (control == s_cArmy) { s_settings.conquestArmy = (s_settings.conquestArmy + 1) % 3; showSettings(); }
 			else if (control == s_cEnemy) { s_settings.conquestEnemy = (s_settings.conquestEnemy + 1) % 4; showSettings(); }
@@ -719,7 +827,7 @@ static void openScreen()
 	Int cy = top;
 	CodeGuiLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"WORLD EXPLORATION", TRUE, CodeGuiAtLeast(CodeGuiScaleY(15), 16), TRUE);
 	cy += row + gap;
-	CodeGuiRetailLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"Where on Earth do you want to start? A town, a street or a mountain:");
+	CodeGuiRetailLabel(s_screen, pad, cy, w - 2 * pad, row, nullptr, L"Type a town, a street or a mountain - or pick a famous place below:");
 	cy += row;
 	const Int searchW = CodeGuiScaleX(120);
 	s_entry = CodeGuiRetailTextEntry(s_screen, pad, cy, w - 2 * pad - searchW - gap, row, "GXWorldExplore:Query", 120);
@@ -810,8 +918,6 @@ static void openScreen()
 		L"Off: a fixed battlefield (the WORLD tab's AREA), the land beyond it on the horizon. On: the world streams on as always (slower).");
 	s_fNote = CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, "GXWorldExplore:FNote", L"");
 	CodeGuiRetailLabel(p, pad, at(3), w - 2 * pad, row, nullptr, L"V plays the selected unit; the dozer at your HQ builds anything it can.");
-	s_fCraters = CodeGuiRetailButton(p, pad, at(4), half, row, "GXWorldExplore:FCraters", L"BATTLE CRATERS",
-		L"Every shell, rocket and bomb digs a crater into the battlefield; they add up into a torn land. Not with WORLD EXPLORATION on.");
 
 	// TIME & LOOK
 	p = s_pages[TAB_LOOK];
@@ -837,6 +943,13 @@ static void openScreen()
 	CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, nullptr, L"Logs: ZHE_FPSLOG=1 frame times, ZHE_TRACE=1 streaming.");
 	s_nukeStyle = CodeGuiRetailButton(p, pad, at(3), half, row, "GXWorldExplore:NukeStyle", L"NUKE",
 		L"How the dozer's nuke looks, in every mode. Classic: the mushroom. Suction: the smoke around it is drawn into a column that pushes the glowing cap up (no particle limit: dearer).");
+	// (6/12/2026, the owner: "craters on/off in DEV, and everywhere") from the FrontLine page: every mode now
+	s_fCraters = CodeGuiRetailButton(p, col2, at(3), half, row, "GXWorldExplore:FCraters", L"CRATERS",
+		L"Every shell, rocket and bomb digs a crater into the ground, in every mode; they add up into a torn land and stay when you come back.");
+	s_smallCull = CodeGuiRetailButton(p, pad, at(4), half, row, "GXWorldExplore:SmallCull", L"SKIP TINY FAR OBJECTS",
+		L"Models smaller than about 2 pixels on the screen are not drawn: far houses, fences and props seen from the air. Fewer draws, the same picture.");
+	s_satFields = CodeGuiRetailButton(p, col2, at(4), half, row, "GXWorldExplore:SatFields", L"SATELLITE GROUND",
+		L"The fields take their colours from the satellite picture (green crops, yellow grain, brown ploughland); close up the field texture adds its grain.");
 
 	if (s_darkSlider != nullptr) GadgetSliderSetPosition(s_darkSlider, s_settings.darkness);
 	if (s_hazeSlider != nullptr) GadgetSliderSetPosition(s_hazeSlider, s_settings.hazeStrength);
@@ -852,11 +965,14 @@ static void openScreen()
 
 	s_shownSerial = -1;
 	s_starting = FALSE;
+	s_startNowShown = FALSE;
 	TheWindowManager->winSetModal(s_screen);
 	if (s_entry != nullptr)
 		TheWindowManager->winSetFocus(s_entry);
 	if (TheWorldStream->getPlaceCount() > 0)
 		fillPlaces();
+	else
+		s_askFamous = TRUE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -872,7 +988,7 @@ static void closeScreen()
 	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = s_clouds = s_events = s_farView = nullptr;
 	s_zDifficulty = s_zArea = s_nukePrice = nullptr;
 	s_conquest = s_cArmy = s_cEnemy = s_cDifficulty = s_cStart = s_cRegion = s_cCounter = s_cCapLabel = s_cCapSlider = nullptr;
-	s_front = s_fUnits = s_fBases = s_fExplore = s_fNote = s_fCraters = s_nukeStyle = nullptr;
+	s_front = s_fUnits = s_fBases = s_fExplore = s_fNote = s_fCraters = s_nukeStyle = s_smallCull = s_satFields = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;
@@ -976,10 +1092,22 @@ void GXWorldExploreMenuUpdate()
 		s_auto = s_screen != nullptr ? 2 : 0;
 	}
 
+	if (s_reopen && s_button != nullptr && !s_button->winIsHidden())
+	{
+		s_reopen = FALSE;
+		openScreen();
+		s_askFamous = TRUE;
+	}
+
 	if (s_screen == nullptr)
 		return;
 
 	const GXWorldStreamInterface::State state = TheWorldStream->getState();
+	if (s_askFamous && s_auto == 0 && !s_starting && (state == GXWorldStreamInterface::STATE_READY || state == GXWorldStreamInterface::STATE_SESSION_READY))
+	{
+		s_askFamous = FALSE;
+		TheWorldStream->search(UnicodeString::TheEmptyString);
+	}
 	if (s_auto == 2 && state == GXWorldStreamInterface::STATE_READY)
 	{
 		TheWorldStream->search(s_autoPlace);
@@ -1002,7 +1130,7 @@ void GXWorldExploreMenuUpdate()
 		UnicodeString text = TheWorldStream->getStatusText();
 		if (state == GXWorldStreamInterface::STATE_OFFLINE)
 			text = UnicodeString(L"The world server is not running. Start the game with \"Play OpenWorld.cmd\".");
-		else if (state == GXWorldStreamInterface::STATE_OPENING)
+		else if (state == GXWorldStreamInterface::STATE_OPENING && text.isEmpty())
 			text.format(L"Downloading the world around the spawn point... %d%%", (Int)(TheWorldStream->getOpenProgress() * 100.0f));
 		GadgetStaticTextSetText(s_status, text);
 	}
@@ -1013,7 +1141,17 @@ void GXWorldExploreMenuUpdate()
 	}
 	const Bool idle = state == GXWorldStreamInterface::STATE_READY || state == GXWorldStreamInterface::STATE_SESSION_READY;
 	if (s_search != nullptr) s_search->winEnable(idle && !s_starting);
-	if (s_start != nullptr) s_start->winEnable(idle && !s_starting && TheWorldStream->getPlaceCount() > 0);
+	// (11/12/2026) while the world is prepared, START is START NOW once the middle is in
+	const Bool startNow = s_starting && state == GXWorldStreamInterface::STATE_OPENING && TheWorldStream->canStartNow();
+	if (s_start != nullptr)
+	{
+		s_start->winEnable((idle && !s_starting && TheWorldStream->getPlaceCount() > 0) || startNow);
+		if (s_startNowShown != startNow)
+		{
+			s_startNowShown = startNow;
+			GadgetButtonSetText(s_start, UnicodeString(startNow ? L"START NOW" : L"START"));
+		}
+	}
 
 	if (s_starting)
 	{
@@ -1023,6 +1161,9 @@ void GXWorldExploreMenuUpdate()
 		{
 			const AsciiString map = TheWorldStream->getBaseMapPath();
 			closeScreen();
+			s_skirmishPending = FALSE;
+			if (TheWorldStream->getSettings().skirmish())
+				prepareSkirmish(map);
 			setupGameStart(map, DIFFICULTY_NORMAL);
 		}
 		else if (now != GXWorldStreamInterface::STATE_OPENING)

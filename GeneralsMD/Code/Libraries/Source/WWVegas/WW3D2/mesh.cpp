@@ -88,6 +88,7 @@
 
 #include "mesh.h"
 #include <assert.h>
+#include <float.h>	// FLT_MAX (GeneralsX: GxFloorZ)
 #include "w3d_file.h"
 #include "assetmgr.h"
 #include "w3derr.h"
@@ -123,6 +124,7 @@
 static unsigned MeshDebugIdCount;
 
 bool MeshClass::Legacy_Meshes_Fogged = true;
+float MeshClass::GxFloorZ = -FLT_MAX;	// GeneralsX @feature ZeroHourEarth (mesh.h)
 static SimpleDynVecClass<uint32> temp_apt;
 
 /*
@@ -660,6 +662,13 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 	WWPROFILE("Mesh::Render");
 	if (Is_Not_Hidden_At_All() == false) {
 		return;
+	}
+	// GeneralsX @feature ZeroHourEarth: a bone parked far under the ground (mesh.h GxFloorZ)
+	if (GxFloorZ > -FLT_MAX && !Model->Get_Flag(MeshGeometryClass::SKIN)) {
+		const SphereClass & sphere = Get_Bounding_Sphere();
+		if (sphere.Center.Z + sphere.Radius < GxFloorZ) {
+			return;
+		}
 	}
 
 	// If static sort lists are enabled and this mesh has a sort level, put it on the list instead

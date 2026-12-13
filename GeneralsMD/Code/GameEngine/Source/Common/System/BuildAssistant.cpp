@@ -42,6 +42,7 @@
 #include "Common/TerrainTypes.h"
 #include "Common/MapObject.h"
 #include "GameClient/ControlBar.h"
+#include "GameClient/GXWorldStream.h"	// GeneralsX @feature ZeroHourEarth: the dozer's STRUCTURES
 #include "GameClient/Drawable.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/TerrainVisual.h"
@@ -1375,6 +1376,17 @@ Bool BuildAssistant::isPossibleToMakeUnit( Object *builder, const ThingTemplate 
 	// sanity
 	if( builder == nullptr || whatToBuild == nullptr )
 		return FALSE;
+
+	// GeneralsX @feature ZeroHourEarth 11/12/2026: THE DOZER'S STRUCTURES. In World Exploration a dozer or a worker
+	// builds the civilian buildings of the mod's structures.ini (EARTH_Struct*, in the map's map.ini) although no command
+	// set of its lists them: the STRUCTURES row over the TERRAIN strip (GXTerrainWork) offers them. Their prerequisites,
+	// caps and money as any build's. Every other map and thing: as before (World Exploration has no multiplayer).
+	if( TheWorldStream != nullptr && TheWorldStream->isActive() && builder->isKindOf( KINDOF_DOZER ) &&
+			strncmp( whatToBuild->getName().str(), "EARTH_Struct", 12 ) == 0 )
+	{
+		Player *gxPlayer = builder->getControllingPlayer();
+		return gxPlayer != nullptr && gxPlayer->canBuild( whatToBuild );
+	}
 
 	// get the command set for the producer object
 	const CommandSet *commandSet = TheControlBar->findCommandSet( builder->getCommandSetString() );

@@ -228,3 +228,11 @@ extern FXListStore *TheFXListStore;
 /// offset and spread; 1 = as authored). Set round one FXList::doFXPos only - World Exploration's bigger nuke
 /// (NeutronMissileSlowDeathBehavior's GXFXScale) - and put back to 1 straight after.
 extern Real g_gxFXScale;
+
+/// ZeroHourEarth 12/12/2026: THE PLAYED UNIT'S GUN (the owner: a helicopter's bullets crept to what it fired at). A gun's
+/// tracer flies 150 to 300 m/s, made for the commander's view and 50 m of reach; from the unit's own view the shots go
+/// hundreds of metres. While this is set - round the played unit's own shot only (GXUnitView) - a shot with no projectile of
+/// its own goes at a bullet's pace: its tracer (FXList.cpp) and the moment it hurts (Weapon.cpp).
+extern Bool g_gxBulletShots;
+/// The shot's pace in units a logic frame: its own, or the bullet's while g_gxBulletShots is set
+Real gxShotPace(Real pace, Real distance);

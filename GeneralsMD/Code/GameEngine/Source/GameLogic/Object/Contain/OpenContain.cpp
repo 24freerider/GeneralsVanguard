@@ -353,6 +353,8 @@ void OpenContain::addToContain( Object *rider )
 
 	}
 
+	gxWakeForActivity();	// GeneralsX @feature ZeroHourEarth: a sleeping empty house runs again from the next frame
+
 	// Which list to physically add to needs to be overridable
 	addToContainList(rider);
 
@@ -1379,6 +1381,7 @@ void OpenContain::onObjectWantsToEnterOrExit(Object* obj, ObjectEnterExitType wa
 	else
 	{
 		m_objectEnterExitInfo[id] = wants;
+		gxWakeForActivity();	// GeneralsX @feature ZeroHourEarth: its update prunes the wanters again
 	}
 }
 

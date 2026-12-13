@@ -256,6 +256,12 @@ protected:
 
 	void pruneDeadWanters();
 
+	// GeneralsX @feature ZeroHourEarth 6/12/2026: a container whose update sleeps while nobody is in it (GarrisonContain in
+	// World Exploration: thousands of empty houses) is woken here when something enters or wants in or out. Base: nothing.
+	virtual void gxWakeForActivity() {}
+	// the OpenContain part's update has nothing to do: no door to close, nobody wanting in or out
+	Bool gxOpenPartQuiet() const { return m_doorCloseCountdown == 0 && m_objectEnterExitInfo.empty(); }
+
 	ContainedItemsList	m_containList;						///< the list of contained objects
 	UnsignedInt					m_containListSize;							///< size of contained list
 private:

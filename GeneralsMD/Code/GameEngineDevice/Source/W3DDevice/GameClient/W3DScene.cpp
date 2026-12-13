@@ -45,12 +45,13 @@
 #include "Common/GlobalData.h"
 #include "Common/OptionPreferences.h"	// GeneralsX S3: GXInfantryLight
 #include "GameClient/GXNoShroud.h"
+#include "GameClient/GXWorldStream.h"	// ZeroHourEarth: the tiny far model cull's switch (GXWorldSettings::smallCull)
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/GameLogic.h"
-#include "GameLogic/TerrainLogic.h"		// ZeroHourEarth: the underworld floor under the map only (gxDrawUnderworldFloor)
+#include "GameLogic/TerrainLogic.h"		// ZeroHourEarth: the window's lowest ground (GxFloorCull)
 #include "GameLogic/GhostObject.h"		// [GXDRAWCHECK]
 #include "GameLogic/PartitionManager.h"	// [GXDRAWCHECK]
 #include "GameClient/Drawable.h"
@@ -67,6 +68,7 @@
 #include "GameClient/GXGfxProbe.h"	// [GXSHADOW], [GXGFXF]
 #include "W3DDevice/GameClient/GXParallel.h"	// R-CPU pose pre-pass
 #include "W3DDevice/GameClient/GXHorizon.h"		// ZeroHourEarth: the far land before the translucent things
+#include "W3DDevice/GameClient/GXFarHouses.h"	// ZeroHourEarth: from high up the houses are their simple bodies
 #include "W3DDevice/GameClient/GXRender/Scene/GxScene.h"	// L2 (census today)
 #include "W3DDevice/GameClient/GXRender/Scene/GxL2Dry.h"
 #include "W3DDevice/GameClient/GxInterop.h"	// hybrid renderer interop
@@ -425,6 +427,45 @@ Bool RTS3DScene::castRay(RayCollisionTestClass & raytest, Bool testAll, Int coll
 		// get the render object
 		RenderObjClass * robj = it.Peek_Obj();
 		it.Next();
+
+		// GeneralsX @feature ZeroHourEarth 13/12/2026: a house in one piece (GXFarHouses) is not drawn by its object's model: the
+		// ray meets its box
+		const DrawableInfo *gxInfo = (const DrawableInfo *)robj->Get_User_Data();
+		if (gxInfo != nullptr && gxInfo->m_drawable != nullptr && gxInfo->m_drawable->testDrawableStatus(DRAWABLE_STATUS_GX_SOLID))
+		{
+			const Object *gxObj = gxInfo->m_drawable->getObject();
+			if ((robj->Get_Collision_Type() & collisionType) && gxObj != nullptr && !gxObj->isEffectivelyDead())
+			{
+				const GeometryInfo &g = gxObj->getGeometryInfo();
+				const Coord3D *at = gxObj->getPosition();
+				const Real c = cosf(gxObj->getOrientation()), s = sinf(gxObj->getOrientation());
+				const Vector3 p0 = tempRayTest.Ray.Get_P0(), d = tempRayTest.Ray.Get_P1() - p0;
+				const Real from[3] = { (p0.X - at->x) * c + (p0.Y - at->y) * s, -(p0.X - at->x) * s + (p0.Y - at->y) * c, p0.Z - at->z };
+				const Real along[3] = { d.X * c + d.Y * s, -d.X * s + d.Y * c, d.Z };
+				const Real lo[3] = { -g.getMajorRadius(), -g.getMinorRadius(), -14.0f }, hi[3] = { g.getMajorRadius(), g.getMinorRadius(), g.getMaxHeightAbovePosition() };
+				Real t0 = 0.0f, t1 = 1.0f;
+				for (Int a = 0; a < 3 && t0 <= t1; ++a)
+				{
+					if (fabsf(along[a]) < 1.0e-6f)
+					{
+						if (from[a] < lo[a] || from[a] > hi[a]) t1 = -1.0f;
+						continue;
+					}
+					const Real u = (lo[a] - from[a]) / along[a], v = (hi[a] - from[a]) / along[a];
+					t0 = std::max(t0, std::min(u, v));
+					t1 = std::min(t1, std::max(u, v));
+				}
+				if (t0 <= t1)
+				{
+					raytest.CollidedRenderObj = robj;
+					hit = TRUE;
+					newEndPoint = p0 + d * t0;
+					tempRayTest.Ray.Set(raytest.Ray.Get_P0(), newEndPoint);
+					tempRayTest.Result->Fraction = 1.0f;
+				}
+			}
+			continue;
+		}
 
 		// only intersect if it was visible or if we must test all
 		if(robj->Get_Collision_Type() & collisionType && (testAll || robj->Is_Really_Visible()))
@@ -913,6 +954,66 @@ static Int gxDrawCheckFrame()
 }
 
 //=============================================================================
+// GeneralsX @feature ZeroHourEarth 11/12/2026 (the owner: "a way to optimise"): THE TINY FAR MODEL CULL. A World
+// Exploration frame drew ~4900 draws; from the air most are houses, fences and props a pixel or two across. A model whose
+// bounding sphere would cover less than ZHE_SMALLCULLPX (1.0) pixels of radius on the screen is not drawn - the sphere
+// holds the whole model, so what it hides is smaller still. The selected ones and the models of no drawable (the terrain's
+// own, the horizon's) always drawn; the classic game untouched (World Exploration only, its DEV page switch). Per visible
+// model: one squared distance, no sqrt. ZHE_DRAWLOG=1 adds [ZHECULL] tiny=<skipped> of=<checked> a frame.
+//=============================================================================
+struct GxTinyCull
+{
+	Bool on = FALSE;
+	Real k2 = 0.0f;		///< (pixels per unit of size at distance 1)^2
+	Real t2 = 1.0f;		///< the threshold in pixels, squared
+	Vector3 eye;
+	Int culled = 0, seen = 0;
+
+	void begin(CameraClass *camera)
+	{
+		culled = seen = 0;
+		on = TheWorldStream != nullptr && TheWorldStream->isActive() && TheWorldStream->getSettings().smallCull && TheDisplay != nullptr;
+		if (!on) return;
+		static const Real s_px = []() { const char *v = getenv("ZHE_SMALLCULLPX"); const Real f = v != nullptr ? (Real)atof(v) : 1.0f; return f > 0.0f ? f : 1.0f; }();
+		Vector2 vmin, vmax;
+		camera->Get_Viewport(vmin, vmax);
+		const Real h = (Real)TheDisplay->getHeight() * (vmax.Y - vmin.Y);
+		const Real tanHalf = tanf(camera->Get_Vertical_FOV() * 0.5f);
+		if (h <= 0.0f || tanHalf <= 0.0f) { on = FALSE; return; }
+		const Real k = h / (2.0f * tanHalf);
+		k2 = k * k;
+		t2 = s_px * s_px;
+		eye = camera->Get_Position();
+	}
+	/// TRUE: too small to draw
+	Bool tiny(const SphereClass &s)
+	{
+		++seen;
+		if (s.Radius <= 0.0f) return FALSE;	// a model of no bounds: as it was
+		const Vector3 d = s.Center - eye;
+		if (s.Radius * s.Radius * k2 >= t2 * d.Length2()) return FALSE;
+		++culled;
+		return TRUE;
+	}
+	void end()
+	{
+		if (!GXDrawCost::on()) return;
+		static long long s_culled = 0, s_seen = 0;
+		static Int s_frames = 0;
+		static auto s_since = std::chrono::steady_clock::now();
+		s_culled += culled; s_seen += seen; ++s_frames;
+		const auto now = std::chrono::steady_clock::now();
+		if (std::chrono::duration<double>(now - s_since).count() >= 1.0)
+		{
+			fprintf(stderr, "[ZHECULL] %s tiny=%lld of=%lld (a frame)\n", on ? "on" : "off", s_culled / s_frames, s_seen / s_frames);
+			fflush(stderr);
+			s_culled = s_seen = 0; s_frames = 0; s_since = now;
+		}
+	}
+};
+static GxTinyCull s_gxTiny;
+
+//=============================================================================
 // RTS3DScene::Visibility_Check
 //=============================================================================
 /** Custom visibility check method for the RTS3DScene, we can put optimized
@@ -977,6 +1078,8 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	}
 	else
 	{
+		s_gxTiny.begin(camera);	// ZeroHourEarth: the tiny far model cull (GxTinyCull)
+		const Bool gxHousesAloft = GXFarHouses::aloft();
 
 		// Loop over all top-level RenderObjects in this scene. If the bounding sphere is not in front
 		// of all the frustum planes, it is invisible.
@@ -1010,6 +1113,22 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 							isVisible = FALSE;
 						  robj->Set_Visible(isVisible);
             }
+						else if (draw->testDrawableStatus(DRAWABLE_STATUS_GX_SOLID))
+						{
+							isVisible = FALSE;	// ZeroHourEarth 13/12/2026: only its body is ever drawn (GXFarHouses), its rubble too
+							robj->Set_Visible(isVisible);
+						}
+						else if (gxHousesAloft && draw->testDrawableStatus(DRAWABLE_STATUS_GX_HOUSE) && !draw->isSelected() &&
+								draw->getObject() != nullptr && !draw->getObject()->isEffectivelyDead())
+						{
+							isVisible = FALSE;	// ZeroHourEarth: its simple body is drawn (GXFarHouses); a ruin has none
+							robj->Set_Visible(isVisible);
+						}
+						else if (s_gxTiny.on && !draw->isSelected() && s_gxTiny.tiny(robj->Get_Bounding_Sphere()))
+						{
+							isVisible = FALSE;	// ZeroHourEarth: under the tiny cull's pixels (GxTinyCull)
+							robj->Set_Visible(isVisible);
+						}
 						//assume normal rendering.
 						drawInfo->m_flags = DrawableInfo::ERF_IS_NORMAL;	//clear any rendering flags that may be in effect.
 
@@ -1068,6 +1187,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 			//			robj->Prepare_LOD(*camera);
 			//		}
 		}
+		s_gxTiny.end();
 	}
 
    Visibility_Checked = true;
@@ -1780,8 +1900,24 @@ void RTS3DScene::updatePlayerColorPasses()
 #define ZBias 0.0001f
 
 //DECLARE_PERF_TIMER(NonTerrainRender)
+// GeneralsX @feature ZeroHourEarth 12/12/2026: World Exploration's way of hiding what old animations park underground
+// (gxDrawUnderworldFloor says why not its floor): no mesh wholly 100 m below the window's lowest ground is drawn. For this
+// scene's render alone - the HUD's little scenes draw their models round 0.
+struct GxFloorCull
+{
+	GxFloorCull()
+	{
+		if (!GXHorizon::isActive() || TheTerrainLogic == nullptr) return;
+		Region3D ext;
+		TheTerrainLogic->getExtent(&ext);
+		if (ext.hi.x - ext.lo.x > 1.0f) MeshClass::GxFloorZ = ext.lo.z - 400.0f;
+	}
+	~GxFloorCull() { MeshClass::GxFloorZ = -FLT_MAX; }
+};
+
 void RTS3DScene::Render(RenderInfoClass & rinfo)
 {
+	const GxFloorCull gxFloorCull;	// GeneralsX @feature ZeroHourEarth
 	GXDrawCost::Scope gxDrawCost(GXDrawCost::SCENE);	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 	//USE_PERF_TIMER(NonTerrainRender)
 	DX8Wrapper::Set_Fog(FogEnabled, FogColor, FogStart, FogEnd);
@@ -2001,6 +2137,12 @@ static void gxDrawUnderworldFloor( RenderInfoClass &rinfo )
 			fprintf(stderr, "[GXFLOOR] GX_FLOOR_Z='%s' (TEST-ONLY): %s z=%.1f\n", env, s_on ? "on" : "off", FLOOR_Z);
 		}
 	}
+	// GeneralsX @bugfix ZeroHourEarth 12/12/2026 (the owner: "as if the map were above the world"): not in World Exploration. The
+	// far land is drawn where nothing wrote depth, so the floor (5/12: under the map only) kept it out there; and the ground
+	// stands as high as the real one (Sliac: 4000 units), so from a slanted view the floor showed beside the map, a black
+	// square as big as it. What it hides is not drawn at all instead (GxFloorCull).
+	if (GXHorizon::isActive())
+		return;
 	// Depth only needs colour writes off; a device that cannot (no D3DPMISCCAPS_COLORWRITEENABLE) gets no floor.
 	if (!s_on || !(DX8Wrapper::Get_Current_Caps()->Get_DX8_Caps().PrimitiveMiscCaps & D3DPMISCCAPS_COLORWRITEENABLE))
 		return;
@@ -2034,21 +2176,8 @@ static void gxDrawUnderworldFloor( RenderInfoClass &rinfo )
 			UnsignedShort *ib = lockib.Get_Index_Array();
 			if (vb != nullptr && ib != nullptr)
 			{
-				Real fx0 = cam.X - HALF, fx1 = cam.X + HALF, fy0 = cam.Y - HALF, fy1 = cam.Y + HALF;
-					// GeneralsX @bugfix ZeroHourEarth 05/12/2026: with World Exploration's far land round the map, the floor
-					// only under the map - the far land is drawn at the far depth, and the floor's depth out there kept it
-					// out of the whole lower part of a high view (black wedges, the owner)
-					if (GXHorizon::isActive() && TheTerrainLogic != nullptr)
-					{
-						Region3D ext;
-						TheTerrainLogic->getExtent(&ext);
-						if (ext.hi.x - ext.lo.x > 1.0f && ext.hi.y - ext.lo.y > 1.0f)
-						{
-							fx0 = ext.lo.x; fx1 = ext.hi.x; fy0 = ext.lo.y; fy1 = ext.hi.y;
-						}
-					}
-					const Real xs[4] = { fx0, fx1, fx1, fx0 };
-				const Real ys[4] = { fy0, fy0, fy1, fy1 };
+				const Real xs[4] = { cam.X - HALF, cam.X + HALF, cam.X + HALF, cam.X - HALF };
+				const Real ys[4] = { cam.Y - HALF, cam.Y - HALF, cam.Y + HALF, cam.Y + HALF };
 				for (Int i = 0; i < 4; ++i)
 				{
 					vb[i].x = xs[i]; vb[i].y = ys[i]; vb[i].z = FLOOR_Z;

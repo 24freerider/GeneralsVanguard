@@ -45,6 +45,7 @@ public:
 	Bool active() const { return m_mode != OFF; }
 	/// the unit played as (nullptr: the RTS camera) - the streamed world's centre while it is played (28/11/2026)
 	Object *viewed() const { return m_mode != OFF ? unit() : nullptr; }
+	void play(Bool first, Object *unit) { setMode(first ? FIRST : THIRD, unit); }		///< as V does (a skirmish's START AS; 12/12/2026)
 
 	static Bool input(const GameMessage *msg);	///< gxWorldUnitInput (GameClient.cpp): TRUE takes the message
 	static Bool eye(Coord3D *eye, Coord3D *dir, Real *fov);	///< gxCameraEye (View.h)
@@ -98,6 +99,13 @@ private:
 	Bool m_handMoving = FALSE;							///< ... and moving (its setting off idles its AI)							///< a dozer moved by hand (no pathfinder) since the last frame
 	Int m_helpDozer = 0;									///< which help line m_help holds (0: none yet)
 	Real m_speedScale = 1.0f;							///< an aircraft's speed, Shift + wheel: times its own (0.5..4; 28/11/2026)
+	// SLOW MOTION (6/12/2026, the owner: "Shift + lock on: slow motion"): an aircraft's Shift + right button slows the game
+	void slowMotion(Real dt, const Object *u);		///< every draw (eye): eased in and out in real time
+	void slowMotionRelease();							///< the game's speed as it was (left the unit, the world closed)
+	Real m_slow = 0.0f;									///< 0 full speed .. 1 fully slowed
+	Bool m_slowOwned = FALSE;							///< the frame pacer's speed is this one's (saved below)
+	Int m_slowPrevFps = 0, m_slowSetFps = 0;			///< the pacer's before; the one last set (another's change ends it)
+	Bool m_slowPrevEnabled = FALSE;
 	UnsignedInt m_reloadAt[3] = { 0, 0, 0 };	///< an aircraft's empty weapon slot is full again at this frame (0: none due)
 	static Bool flies(const Object *u);		///< an aircraft, or anything on wings, thrust or hover
 	static Bool isTank(const Object *u);	///< a ground vehicle with its weapon on a turret: WASD the hull, the mouse the turret

@@ -112,6 +112,8 @@ protected:
 	AsciiString m_templateName;					///< Name of the bridge type.
 	BodyDamageType m_curDamageState;
 	Bool			m_enabled;
+	Bool			m_modelOnly = false;
+	Int				m_part = 0;						///< GeneralsX @feature ZeroHourEarth: which pair of draw buffers it is in
 
 protected:
 	Int getModelVerticesFixed(VertexFormatXYZNDUV1 *destination_vb, Int curVertex, const Matrix3D &mtx, MeshClass *pMesh, RefRenderObjListIterator *pLightsIterator);
@@ -134,12 +136,23 @@ public:
 	Bool load(BodyDamageType curDamageState);
 	BodyDamageType getDamageState() {return m_curDamageState;};
 	void setDamageState(BodyDamageType state) { m_curDamageState = state;};
-	void getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatXYZNDUV1 *destination_vb, Int *curIndexP, Int *curVertexP, RefRenderObjListIterator *pLightsIterator);
+	/// GeneralsX @feature ZeroHourEarth: returns false, and writes nothing, when the buffers have no room for the whole of it
+	Bool getIndicesNVertices(UnsignedShort *destination_ib, VertexFormatXYZNDUV1 *destination_vb, Int *curIndexP, Int *curVertexP, RefRenderObjListIterator *pLightsIterator);
 	Bool cullBridge(CameraClass * camera);						 ///< Culls the bridges.  Returns true if visibility changed.
 	void clearBridge();		///< Frees all objects associated with a bridge.
 	Bool isVisible() {return m_visible;};
 	Bool isEnabled() {return m_enabled;};
 	void setEnabled(Bool enable) {m_enabled = enable;};
+	/// GeneralsX @feature ZeroHourEarth 12/12/2026: drawn, with no bridge of the game under it (the pathfinder has few layers)
+	Bool isModelOnly() const {return m_modelOnly;};
+	Bool isDrawnWhole() const {return m_numPolygons > 0;};		///< (its models were there, and there was room for them)
+	Int getPart() const {return m_part;};
+	void setPart(Int part) {m_part = part; m_numPolygons = 0; m_numVertex = 0;};
+	Bool isOutOfView(CameraClass *camera) const;
+	/// A model-only bridge's slot left empty, for the next one
+	void makeEmpty() {clearBridge(); m_templateName.clear(); m_modelOnly = true;};
+	Bool isEmpty() const {return m_templateName.isEmpty();};
+	void setModelOnly(Bool only) {m_modelOnly = only;};
 	void renderBridge(Bool wireframe);
 	void getBridgeInfo(BridgeInfo *pInfo);
 };
@@ -167,10 +180,15 @@ public:
 	void updateCenter(CameraClass *camera, RefRenderObjListIterator *pLightsIterator);
 	enum { MAX_BRIDGE_VERTEX=12000, //make sure it stays under 65535
 					MAX_BRIDGE_INDEX=2*MAX_BRIDGE_VERTEX,	//make sure it stays under 65535
-					MAX_BRIDGES=200};
+					MAX_BRIDGES=200,
+					/// GeneralsX @feature ZeroHourEarth 12/12/2026: pairs of buffers, made when the one before is full. A stock map
+					/// uses the first alone; the 136 spans of Bratislava's middle need 63,000 vertices
+					MAX_BRIDGE_PARTS=16};
 protected:
 	DX8VertexBufferClass	*m_vertexBridge;	///<Bridge vertex buffer.
 	DX8IndexBufferClass			*m_indexBridge;	///<indices defining a triangles for the bridge drawing.
+	DX8VertexBufferClass	*m_vertexMore[MAX_BRIDGE_PARTS-1] = {};	///< GeneralsX @feature ZeroHourEarth: the parts after the first
+	DX8IndexBufferClass		*m_indexMore[MAX_BRIDGE_PARTS-1] = {};
 	VertexMaterialClass *m_vertexMaterial;
 	TextureClass *m_bridgeTexture;	///<Bridges texture
 	Int			m_curNumBridgeVertices; ///<Number of vertices used in m_vertexBridge.
@@ -185,6 +203,8 @@ protected:
 	void addBridge(Vector3 fromLoc, Vector3 toLoc, AsciiString name, W3DTerrainLogic *pTerrainLogic, Dict *props, Real width = 0.0f);
 	void loadBridgesInVertexAndIndexBuffers(RefRenderObjListIterator *pLightsIterator); ///< Fills the index and vertex buffers for drawing.
 	void allocateBridgeBuffers();							 ///< Allocates the buffers.
+	Bool needPart(Int part);									 ///< GeneralsX @feature ZeroHourEarth: that pair of buffers is there
+	void renderBridges(CameraClass *camera, Bool wireframe);	///< draws those enabled and in view; the first pair of buffers is set
 	void cull(CameraClass * camera);						 ///< Culls the bridges.
 	void freeBridgeBuffers();									 ///< Frees the index and vertex buffers.
 };

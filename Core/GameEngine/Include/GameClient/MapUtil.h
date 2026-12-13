@@ -167,6 +167,10 @@ Int populateMapListboxNoReset( GameWindow *listbox, Bool useSystemMaps, Bool isM
 	UnicodeString filter = UnicodeString::TheEmptyString );		/// Read a list of maps from the run directory and fill in the listbox.  Return the selected index
 Bool isValidMap( AsciiString mapName, Bool isMultiplayer );						/// Validate a map
 Image *getMapPreviewImage( AsciiString mapName );
+/// GeneralsX @feature ZeroHourEarth 12/12/2026: the name a map is listed under, when its maker knows a better one than its file's,
+/// and the part of it that is played on: what its picture shows (an Earth arena has real land round it)
+extern Bool (*gxMapTitleOf)( const AsciiString &mapPath, UnicodeString *title, Region3D *extent );
+extern Image *(*gxMapPreviewOf)( const AsciiString &mapName );	///< GeneralsX: a map made at run time: its picture, null for any other map
 AsciiString getDefaultMap( Bool isMultiplayer );											/// Find a valid map
 AsciiString getDefaultOfficialMap();
 Bool isOfficialMap( AsciiString mapName );

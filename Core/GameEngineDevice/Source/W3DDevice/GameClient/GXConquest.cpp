@@ -45,6 +45,7 @@
 #if RTS_ZEROHOUR
 
 #include "W3DDevice/GameClient/GXConquest.h"
+#include "W3DDevice/GameClient/GXTerrainWork.h"
 #include "W3DDevice/GameClient/GXWorldStreamNet.h"
 
 #include "Common/GameCommon.h"
@@ -207,6 +208,7 @@ Bool counts(Object *o)
 	if (o == nullptr || o->isEffectivelyDead() || o->isKindOf(KINDOF_PROJECTILE) || o->isKindOf(KINDOF_INERT) ||
 			o->isKindOf(KINDOF_DEMOTRAP) || o->isKindOf(KINDOF_MINE) || o->isKindOf(KINDOF_BOOBY_TRAP) ||
 			(o->getAIUpdateInterface() == nullptr && !o->isKindOf(KINDOF_STRUCTURE))) return FALSE;
+	if (GXTerrainWork::isWire(o)) return FALSE;		// (12/12/2026: nor does barbed wire on a wall)
 	// a building's own crew that it makes again and again (a stinger site's soldiers): the building counts, not they
 	if (o->getProducerID() != INVALID_ID && !o->isKindOf(KINDOF_STRUCTURE)) {
 		Object *maker = TheGameLogic->findObjectByID(o->getProducerID());
