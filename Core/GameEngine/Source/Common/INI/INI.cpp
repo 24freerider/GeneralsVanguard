@@ -186,35 +186,142 @@ INI::INI()
 }
 
 //-------------------------------------------------------------------------------------------------
-// GeneralsX: Mods that ship a whole Data\INI\CommandSet.ini / CommandButton.ini.
-// The Community Patch blanks those two monolithic files (0 bytes) and ships the same definitions as
-// Data\INI\CommandSet\*.ini / Data\INI\CommandButton\*.ini, and loadFileDirectory loads the file AND
-// the directory. A retail-style mod's non-empty monolith therefore defines every set twice and the game
-// dies at startup with a duplicate-definition error. In retail the mod's
-// file is the whole definition, so when a LOOSE file or a -mod archive supplies a non-empty monolith
-// the patch's split directory for that family is not loaded. Stock and patch archives never trigger
-// this, so a vanilla install is unaffected.
-static Bool modProvidesMonolithicIni(const AsciiString &iniFile)
+// GeneralsX: Mods that ship retail's monolithic Data\INI\CommandSet.ini, CommandButton.ini and Object\*.ini.
+// The Community Patch blanks those monoliths (0 bytes) and ships the same definitions again under Data\INI\CommandSet\,
+// CommandButton\ and Object\<faction|shared|...>\. A retail-style mod's monolith therefore met the patch's split files,
+// which define its objects a second time or name things the mod changed, and the load died at startup (Project Raptor,
+// 4a; issue #3). In retail the mod's file is the whole definition,
+// so once a MOD supplies one of those monoliths its family loads retail's way: every file from its first copy that is
+// not GV's own, and a file only GV has - the patch's split definitions, its blanks - not at all. A monolith the mod does
+// not replace then comes from retail's archive, as it did in retail.
+//
+// "A mod supplies it": the first copy of the monolith that is not GV's (a loose file, or an archive that is not one of
+// GV's overlay archives, ArchiveFileSystem::isOverlayArchive) is non-empty and outranks a 0-byte copy, the patch's
+// blank. Provenance is WHERE a copy comes from, not -mod: a game-folder mod and the archives a mod's own installer put in
+// the player's Zero Hour folder count too (gv-mods-crash cause #1), and a mod's own Object subfolders load (ROTR, cause
+// #3). Stock never qualifies - its first non-GV copy of each monolith is retail's, below the patch's blank - and an
+// additive mod (a new Data\INI\Object\MyUnits.ini) blanks nothing, so the split tree stays.
+//
+// GV's own copy outranking the mod's is stepped over only for a mod that replaces OBJECTS. !!GXCameoHD.big's whole
+// CommandButton.ini outranks a game-folder mod's ('!!' sorts before '!') and names stock objects and sciences, so under
+// ShockWave it fails to parse; but a player's own hotkey archive, one CommandButton.ini and no objects, sits in the same
+// place, and GV's copy has always won over it - letting it win now would turn a stock game into a mod and move its
+// dataID. A copy nothing of GV's outranks (a loose file, a -mod archive) counts by itself.
+
+// Copy `instance` of `file`, counted as FileSystem::openFile counts them: a loose file first, then the archives, highest
+// priority first. FALSE past the last copy.
+static Bool iniCopy(const AsciiString &file, Int instance, Int64 &size, Bool &gvOwn)
 {
 	FileInfo info;
-	if (TheLocalFileSystem != nullptr && TheLocalFileSystem->getFileInfo(iniFile, &info))
-		return info.size() > 0; // a loose file wins over every archive, as FileSystem::openFile does
-	if (TheArchiveFileSystem == nullptr || TheGlobalData == nullptr)
-		return FALSE;
-	ArchiveFile *archive = TheArchiveFileSystem->getArchiveFile(iniFile, 0);
-	if (archive == nullptr)
-		return FALSE;
-	if (!TheArchiveFileSystem->isModArchive(archive->getName().str()))
+	if (TheLocalFileSystem->doesFileExist(file.str()))	// the test openFile uses, so the numbering cannot drift
 	{
-		if (TheGlobalData->m_modBIG.isNotEmpty() || TheGlobalData->m_modDir.isNotEmpty())
+		if (instance == 0)
 		{
-			fprintf(stderr, "[INI] '%s' is served by archive '%s', not a -mod archive (-mod file '%s', -mod dir '%s')\n",
-				iniFile.str(), archive->getName().str(), TheGlobalData->m_modBIG.str(), TheGlobalData->m_modDir.str());
-			fflush(stderr);
+			// Measured by opening it, as the loader will: Win32LocalFileSystem::getFileInfo sees the working folder only,
+			// while doesFileExist and openFile also find the asset root (the player's Zero Hour folder). A file that exists
+			// but cannot be opened is no copy anyone reads - openFile serves archive 0 in its place - so it is stepped over
+			// like GV's, and the archive copies keep openFile's numbering.
+			File *loose = TheLocalFileSystem->openFile(file.str(), File::READ | File::BINARY);
+			size = loose != nullptr ? loose->size() : -1;
+			gvOwn = loose == nullptr;
+			if (loose != nullptr)
+				loose->close();
+			return TRUE;
 		}
-		return FALSE;
+		--instance;
 	}
-	return TheArchiveFileSystem->getFileInfo(iniFile, &info, 0) && info.size() > 0;
+	ArchiveFile *archive = TheArchiveFileSystem->getArchiveFile(file, (FileInstance)instance);
+	if (archive == nullptr || !TheArchiveFileSystem->getFileInfo(file, &info, (FileInstance)instance))
+		return FALSE;
+	size = info.size();
+	gvOwn = TheArchiveFileSystem->isOverlayArchive(archive->getName().str());
+	return TRUE;
+}
+
+// The copy of `file` a mod's family loads: its first that is not GV's own. -1 when GV has the only copies. gvAbove:
+// a non-empty copy of GV's outranks it.
+static Int firstNonOverlayCopy(const AsciiString &file, Int64 &size, Bool *gvAbove = nullptr)
+{
+	Bool gvOwn;
+	for (Int instance = 0; instance < 256 && iniCopy(file, instance, size, gvOwn); ++instance)
+	{
+		if (!gvOwn)
+			return instance;
+		if (gvAbove != nullptr && size > 0)
+			*gvAbove = TRUE;
+	}
+	return -1;
+}
+
+// The copy of a monolith a mod supplies - its first non-GV copy, non-empty, outranking a 0-byte copy - or -1.
+static Int modCopyOfMonolith(const AsciiString &file, Bool &gvAbove)
+{
+	gvAbove = FALSE;
+	if (TheLocalFileSystem == nullptr || TheArchiveFileSystem == nullptr)
+		return -1;
+	Int64 size = 0;
+	const Int mod = firstNonOverlayCopy(file, size, &gvAbove);
+	if (mod < 0 || size <= 0)
+		return -1;
+	Bool gvOwn;
+	for (Int instance = mod + 1; instance < 256 && iniCopy(file, instance, size, gvOwn); ++instance)
+	{
+		if (size == 0)
+			return mod;
+	}
+	return -1;
+}
+
+static Bool modSuppliesObjectMonolith(const AsciiString &iniDir)
+{
+	AsciiString dir = iniDir;
+	dir.concat('\\');
+	FilenameList files;
+	TheFileSystem->getFileListInDirectory(dir, "*.ini", files, FALSE);
+	for (FilenameList::const_iterator it = files.begin(); it != files.end(); ++it)
+	{
+		// only the top level holds monoliths; FALSE already lists only it (archives honour the flag since TheSuperHackers
+		// #3458), the leaf check keeps that true whatever a file system returns
+		const char *leaf = it->str() + dir.getLength();
+		Bool gvAbove;
+		if (strchr(leaf, '\\') == nullptr && strchr(leaf, '/') == nullptr && modCopyOfMonolith(*it, gvAbove) >= 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+// CommandSet.ini / CommandButton.ini: a mod's copy nothing of GV's outranks, or one GV's outranks when the mod also
+// replaces objects (see above).
+static Bool modSuppliesCommandMonolith(const AsciiString &iniFile)
+{
+	Bool gvAbove;
+	return modCopyOfMonolith(iniFile, gvAbove) >= 0 && (!gvAbove || modSuppliesObjectMonolith("Data\\INI\\Object"));
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: The copy of a command-bar INI file loadFileDirectory loads (a FileInstance), -1 when it skips the file, 0 for
+// any file outside Data\INI\CommandSet[.ini|\] and CommandButton[.ini|\]. ControlBar::init loads those with a null Xfer,
+// so they never reach m_iniCRC and SimulationId hashes them itself (TheSuperHackers #80): it must hash what was loaded -
+// a mod's copy below GV's own, and not the patch's split files the mod set aside.
+/*static*/ Int INI::loadedCopyOf(const AsciiString &file)
+{
+	std::string key(file.str() != nullptr ? file.str() : "");
+	for (std::string::size_type i = 0; i < key.size(); ++i)
+		key[i] = (key[i] == '\\') ? '/' : (char)tolower((unsigned char)key[i]);
+	static const char *const kFamilies[][2] = {
+		{ "data/ini/commandset", "Data\\INI\\CommandSet.ini" },
+		{ "data/ini/commandbutton", "Data\\INI\\CommandButton.ini" } };
+	for (const auto &family : kFamilies)
+	{
+		const std::string dir(family[0]);
+		if (key.compare(0, dir.size(), dir) != 0 || (key.substr(dir.size()) != ".ini" && key.compare(dir.size(), 1, "/") != 0))
+			continue;
+		if (!modSuppliesCommandMonolith(family[1]))
+			return 0;
+		Int64 size = 0;
+		return firstNonOverlayCopy(file, size);
+	}
+	return 0;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -241,34 +348,40 @@ UnsignedInt INI::loadFileDirectory( AsciiString fileDirName, INILoadType loadTyp
 		iniFile.concat(ext);
 	}
 
+	// GeneralsX: a mod's family loads retail's way; see "Mods that ship" above.
+	const Bool isCommandFamily = iniDir.compareNoCase("Data\\INI\\CommandSet") == 0
+		|| iniDir.compareNoCase("Data\\INI\\CommandButton") == 0;
+	const Bool modOwnsFamily = (isCommandFamily && modSuppliesCommandMonolith(iniFile))
+		|| (subdirs && iniDir.compareNoCase("Data\\INI\\Object") == 0 && modSuppliesObjectMonolith(iniDir));
+	if (modOwnsFamily && isCommandFamily)
+		fprintf(stderr, "[INI] loadFileDirectory - '%s' comes from a mod: the split directory '%s' loads only what is not GV's\n", iniFile.str(), iniDir.str());
+	else if (modOwnsFamily)
+		fprintf(stderr, "[INI] loadFileDirectory - a mod supplies '%s\\*.ini': files only GV's patch has are not loaded\n", iniDir.str());
+	fflush(stderr);
+
 	fprintf(stderr, "[INI] loadFileDirectory - checking iniFile: '%s'\n", iniFile.str());
 	fflush(stderr);
 	
 	if (TheFileSystem->doesFileExist(iniFile.str()))
 	{
-		fprintf(stderr, "[INI] loadFileDirectory - loading iniFile: '%s' START\n", iniFile.str());
-		fflush(stderr);
-		filesRead += load(iniFile, loadType, pXfer);
-		fprintf(stderr, "[INI] loadFileDirectory - loading iniFile: '%s' END\n", iniFile.str());
-		fflush(stderr);
+		Int64 size = 0;
+		const Int copy = modOwnsFamily ? firstNonOverlayCopy(iniFile, size) : 0;
+		if (copy >= 0)
+		{
+			fprintf(stderr, "[INI] loadFileDirectory - loading iniFile: '%s' START%s\n", iniFile.str(), copy > 0 ? " (a lower copy: the mod's)" : "");
+			fflush(stderr);
+			filesRead += load(iniFile, loadType, pXfer, (FileInstance)copy);
+			fprintf(stderr, "[INI] loadFileDirectory - loading iniFile: '%s' END\n", iniFile.str());
+			fflush(stderr);
+		}
 	}
 
 	// Load any additional ini files from a "filename" directory and its subdirectories.
-	const Bool isCommandFamily = iniDir.compareNoCase("Data\\INI\\CommandSet") == 0
-		|| iniDir.compareNoCase("Data\\INI\\CommandButton") == 0;
-	if (isCommandFamily && modProvidesMonolithicIni(iniFile))
-	{
-		fprintf(stderr, "[INI] loadFileDirectory - '%s' comes from a mod: the split directory '%s' is not loaded\n", iniFile.str(), iniDir.str());
-		fflush(stderr);
-	}
-	else
-	{
 	fprintf(stderr, "[INI] loadFileDirectory - calling loadDirectory('%s') START\n", iniDir.str());
 	fflush(stderr);
-	filesRead += loadDirectory(iniDir, loadType, pXfer, subdirs);
+	filesRead += loadDirectory(iniDir, loadType, pXfer, subdirs, modOwnsFamily);
 	fprintf(stderr, "[INI] loadFileDirectory - calling loadDirectory('%s') END\n", iniDir.str());
 	fflush(stderr);
-	}
 
 	// Expect to open and load at least one file.
 	if (filesRead == 0)
@@ -288,7 +401,7 @@ UnsignedInt INI::loadFileDirectory( AsciiString fileDirName, INILoadType loadTyp
 	* If we are to load subdirectories, we will load them *after* we load all the
 	* files in the current directory */
 //-------------------------------------------------------------------------------------------------
-UnsignedInt INI::loadDirectory( AsciiString dirName, INILoadType loadType, Xfer *pXfer, Bool subdirs )
+UnsignedInt INI::loadDirectory( AsciiString dirName, INILoadType loadType, Xfer *pXfer, Bool subdirs, Bool modOwnsFamily )
 {
 	// GeneralsX: Debug hang investigation
 	fprintf(stderr, "[INI] loadDirectory('%s') START\n", dirName.str());
@@ -327,6 +440,17 @@ UnsignedInt INI::loadDirectory( AsciiString dirName, INILoadType loadType, Xfer 
 		filenameList.insert(canon);
 	}
 
+	// GeneralsX: a mod's family (loadFileDirectory) loads each file from its first copy that is not GV's own and skips a
+	// file only GV has.
+	auto loadOne = [&](const AsciiString &file) -> UnsignedInt
+	{
+		if (!modOwnsFamily)
+			return load(file, loadType, pXfer);
+		Int64 size = 0;
+		const Int copy = firstNonOverlayCopy(file, size);
+		return copy < 0 ? 0 : load(file, loadType, pXfer, (FileInstance)copy);
+	};
+
 	// Load the INI files in the dir now, in a sorted order.  This keeps things the same between machines
 	// in a network game.
 	FilenameList::const_iterator it = filenameList.begin();
@@ -337,19 +461,21 @@ UnsignedInt INI::loadDirectory( AsciiString dirName, INILoadType loadType, Xfer 
 
 		if ((tempname.find('\\') == nullptr) && (tempname.find('/') == nullptr)) {
 			// this file doesn't reside in a subdirectory, load it first.
-			filesRead += load( *it, loadType, pXfer );
+			filesRead += loadOne( *it );
 		}
 		++it;
 	}
 
+	// GeneralsX: the flag is applied here as well: archives listed every depth whatever subdirs said until
+	// TheSuperHackers #3458 (ArchiveFile::getFileListInDirectory), and FALSE must mean the top level either way.
 	it = filenameList.begin();
-	while (it != filenameList.end())
+	while (subdirs && it != filenameList.end())
 	{
 		AsciiString tempname;
 		tempname = (*it).str() + dirName.getLength();
 
 		if ((tempname.find('\\') != nullptr) || (tempname.find('/') != nullptr)) {
-			filesRead += load( *it, loadType, pXfer );
+			filesRead += loadOne( *it );
 		}
 		++it;
 	}
@@ -359,7 +485,7 @@ UnsignedInt INI::loadDirectory( AsciiString dirName, INILoadType loadType, Xfer 
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
-void INI::prepFile( AsciiString filename, INILoadType loadType )
+void INI::prepFile( AsciiString filename, INILoadType loadType, FileInstance instance )
 {
 	// if we have a file open already -- we can't do another one
 	if( m_readBuffer != nullptr )
@@ -374,7 +500,7 @@ void INI::prepFile( AsciiString filename, INILoadType loadType )
 	// Windows hook for the SimID data identity: File::BINARY selects fopen mode rb, the same call as r on POSIX, so the
 	// macOS/iOS m_iniCRC is unchanged; on MSVC it stops text mode collapsing CRLF. Still open: the INI file LIST is not
 	// canonicalised, so m_iniCRC differs between Windows and Apple; fixing it must re-derive the retail checkpoints.
-	File* file = TheFileSystem->openFile(filename.str(), File::READ | File::BINARY);
+	File* file = TheFileSystem->openFile(filename.str(), File::READ | File::BINARY, File::BUFFERSIZE, instance);
 	if( file == nullptr )
 	{
 
@@ -454,7 +580,7 @@ static INIFieldParseProc findFieldParse(const FieldParse* parseTable, const char
 //-------------------------------------------------------------------------------------------------
 /** Load and parse an INI file */
 //-------------------------------------------------------------------------------------------------
-UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer )
+UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer, FileInstance instance )
 {
 	// GeneralsX: Debug hang investigation
 	fprintf(stderr, "[INI] load('%s') START\n", filename.str());
@@ -465,7 +591,7 @@ UnsignedInt INI::load( AsciiString filename, INILoadType loadType, Xfer *pXfer )
 	s_xfer = pXfer;
 	fprintf(stderr, "[INI] load - calling prepFile('%s') START\n", filename.str());
 	fflush(stderr);
-	prepFile(filename, loadType);
+	prepFile(filename, loadType, instance);
 	fprintf(stderr, "[INI] load - prepFile completed\n");
 	fflush(stderr);
 

@@ -75,6 +75,8 @@ public:
 	void clear( void ) { gxSecureClear(m_text); }
 
 	bool isEmpty( void ) const { return m_text[0] == '\0'; }
+	/// The held assertion is exactly this one (a renewed sign-in of the same account is not).
+	bool sameText( const char *assertion ) const { return assertion != NULL && strcmp(m_text, assertion) == 0; }
 
 	/// The held assertion names the same ACCOUNT - its `sub`, the second
 	/// '~' field - as this one. How GXLobbyPresence tells an account SWITCH from the lobby re-declaring, or

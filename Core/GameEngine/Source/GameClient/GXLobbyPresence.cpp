@@ -80,6 +80,11 @@ namespace
 	const char GX_TAG_SOA[]   = "GXSOA";
 	const char GX_RELAY_SOC_WORD[] = "soc1";
 	const UnsignedInt GX_SOC_RETRY_MS = 1000;
+	// GeneralsX @feature Friend settings and blocks kept by the relay - see sendSetting and relay.js SET_TAG. Same retry as GXSOC.
+	const char GX_TAG_SET[]   = "GXSET";
+	const char GX_TAG_SETK[]  = "GXSETK";
+	const char GX_TAG_SETS[]  = "GXSETS";
+	const char GX_RELAY_SET_WORD[] = "set1";
 	// The goodbye. See sendLeave() and relay.js BYE_TAG.
 	const char GX_TAG_BYE[]   = "GXBYE";
 	const char GX_TAG_CHT[]   = "GXCHT";
@@ -184,6 +189,8 @@ GXLobbyPresence::GXLobbyPresence()
 	memset(m_chat,       0, sizeof(m_chat));
 	memset(m_peer,       0, sizeof(m_peer));
 	m_relayAuth[0] = '\0';
+	m_admitEpoch = 0;
+	m_identityGen = 0;
 	m_authFenced = FALSE;
 	m_fencedUnacked = 0;
 	m_relayRecordsMatch = FALSE;
@@ -191,8 +198,12 @@ GXLobbyPresence::GXLobbyPresence()
 	clearRelayHw();
 	clearRelayPres1();
 	clearRelaySoc1();
+	clearRelaySet1();
+	m_setHave = FALSE;
+	m_setGen = 0;
+	m_setEpoch = 0;
 	m_socReq = (timeGetTime() ^ (UnsignedInt)time(NULL)) * 2654435761u;
-	clearSocial();
+	clearSocial();		// and the settings, both halves
 	m_presWanted = FALSE;
 	m_nextPresMs = 0;
 	m_presCount = 0;
@@ -280,6 +291,7 @@ Bool GXLobbyPresence::acquireRelayAddr( void )
 	clearRelayHw();
 	clearRelayPres1();
 	clearRelaySoc1();
+	clearRelaySet1();
 	return TRUE;
 }
 
@@ -304,6 +316,7 @@ void GXLobbyPresence::openSocket( void )
 	clearRelayHw();
 	clearRelayPres1();
 	clearRelaySoc1();
+	clearRelaySet1();
 	if (m_relayAddr == 0 || m_relayAddr == INADDR_NONE)
 	{
 		giveUp(timeGetTime());
@@ -368,6 +381,7 @@ void GXLobbyPresence::closeSocket( void )
 	clearRelayHw();
 	clearRelayPres1();
 	clearRelaySoc1();
+	clearRelaySet1();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -405,6 +419,8 @@ void GXLobbyPresence::leaveLobby( void )
 	// may not drop. The membership is now retracted on the wire (sendLeave above); the relay's timeout
 	// remains the backstop for the exits that cannot send. A later enterLobby() is declared afresh by
 	// the lobby screen.
+	if (!m_identity.isEmpty())
+		++m_identityGen;		// see getIdentityGeneration
 	m_identity.clear();
 }
 
@@ -500,9 +516,12 @@ void GXLobbyPresence::setIdentity( const char *assertion )
 	// clearIdentity. Only a switch: the lobby re-declares the account it already holds on every entry, and
 	// wiping then would drop the secret at the post-match re-acquire that needs it.
 	const bool leaving = !m_identity.isEmpty() && !m_identity.sameAccount(assertion);
+	const bool changed = !m_identity.sameText(assertion);
 	// A refused value leaves the held one alone (GXLobbyIdentity::set), so there is nothing new to say.
 	if (!m_identity.set(assertion))
 		return;
+	if (changed)
+		++m_identityGen;
 	if (leaving)
 	{
 		gxSecureClear(m_relayAuth);
@@ -530,6 +549,7 @@ void GXLobbyPresence::clearIdentity( void )
 	{
 		gxSecureClear(m_relayAuth);
 		m_authFenced = TRUE;
+		++m_identityGen;		// see getIdentityGeneration (c4 P3: a sign-out moves it too)
 	}
 	m_identity.clear();
 	clearSocial();
@@ -654,6 +674,11 @@ void GXLobbyPresence::clearSlotSpace( void )
 	m_peerHead    = 0;
 	m_peerTail    = 0;
 	m_socCount    = 0;		// not slot-addressed, but unacknowledged: the relay sends it again (sendSocial)
+	// GeneralsX @feature The settings belong to this membership too (c1 P1): its answer, what is still queued, and the
+	// relay's 'set1' - a relay restarted or rolled back meanwhile is sent no GXSET until a fresh GXCAPS says the word again.
+	clearSettingsOut();
+	clearSettingsIn();
+	clearRelaySet1();
 }
 
 // THE ONE WAY INTO STATE_GAVE_UP (header table, rows "-> GAVE_UP"). It ENDS the membership as suspend() does:
@@ -1084,6 +1109,9 @@ void GXLobbyPresence::clearSocial( void )
 	m_socTakenNext   = 0;
 	memset(m_socOut,   0, sizeof(m_socOut));
 	memset(m_socTaken, 0, sizeof(m_socTaken));
+	// The settings are the account's too: what was queued for it and what its relay said.
+	clearSettingsOut();
+	clearSettingsIn();
 }
 
 Bool GXLobbyPresence::sendSocial( const char *handle, const char *body )
@@ -1274,6 +1302,168 @@ Bool GXLobbyPresence::takeSocialResult( char *outHandle, char *outText, char *ou
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature Friend settings and blocks kept by the relay. See sendSetting in the header, relay.js SET_TAG and
+// GXFriendsSettings.h. The wire is GXSOC's: one req per op, repeated every GX_SOC_RETRY_MS until a GXSETK names it.
+//-------------------------------------------------------------------------------------------------
+void GXLobbyPresence::clearSettingsOut( void )
+{
+	m_setResultCount = 0;
+	memset(m_setOut, 0, sizeof(m_setOut));
+}
+
+void GXLobbyPresence::clearSettingsIn( void )
+{
+	if (m_setHave)
+		++m_setGen;
+	m_setHave = FALSE;
+	m_setSettings.clear();
+	m_setBlocks.clear();
+	m_setBuild.clear();
+	++m_setEpoch;
+}
+
+Bool GXLobbyPresence::sendSetting( const char *op )
+{
+	if (m_state != STATE_ADMITTED || m_sock == NULL || !relaySaidSet1() || m_identity.isEmpty() || !GXFriendsSettings::opOk(op)
+		|| strlen(op) >= (size_t)GX_SET_OP_MAX)
+		return FALSE;
+	SettingOut *out = NULL;
+	for (Int i = 0; i < GX_SET_OUT && out == NULL; ++i)
+	{
+		if (m_setOut[i].req == 0)
+			out = &m_setOut[i];
+	}
+	if (out == NULL)
+		return FALSE;
+	if (++m_socReq == 0)
+		m_socReq = 1;
+	out->req    = m_socReq;
+	out->tries  = 0;
+	out->nextMs = timeGetTime();		// the next update sends it
+	strcpy(out->op, op);
+	return TRUE;
+}
+
+void GXLobbyPresence::pumpSettings( UnsignedInt now )
+{
+	for (Int i = 0; i < GX_SET_OUT; ++i)
+	{
+		SettingOut &out = m_setOut[i];
+		if (out.req == 0 || !gxDue(now, out.nextMs))
+			continue;
+		// A relay that stopped saying set1 (a rollback, a failover) is sent nothing more: the op is over.
+		if (out.tries >= GX_SOC_TRIES || !relaySaidSet1())
+		{
+			finishSetting(out, "lost");
+			continue;
+		}
+		char tag[17];
+		m_identity.accountTag(tag);
+		if (tag[0] == '\0')
+		{
+			finishSetting(out, "auth");
+			continue;
+		}
+		// An ask goes out with a new req every time, retries too, and only that req's GXSETS pages are taken (c2 P1): two
+		// answers - to two asks, or to an ask and its retry while the list changed - are never put together.
+		if (strcmp(out.op, "?") == 0)
+		{
+			if (out.tries > 0 && ++m_socReq == 0)
+				m_socReq = 1;
+			if (out.tries > 0)
+				out.req = m_socReq;
+			m_setBuild.expect(out.req);
+		}
+		char line[sizeof(GX_TAG_SET) + 32 + 12 + sizeof(tag) + GX_SET_OP_MAX + 8];
+		const Int len = snprintf(line, sizeof(line), "%s %s %u %s %s", GX_TAG_SET, m_room.str(), (unsigned)out.req, tag, out.op);
+		if (len > 0 && len < (Int)sizeof(line))
+			m_sock->Write((const unsigned char *)line, len, m_relayAddr, m_relayPort);
+		++out.tries;
+		out.nextMs = now + GX_SOC_RETRY_MS;
+	}
+}
+
+void GXLobbyPresence::finishSetting( SettingOut &out, const char *code, UnsignedInt arg )
+{
+	if (m_setResultCount == GX_SET_OUT)
+	{
+		memmove(&m_setResult[0], &m_setResult[1], sizeof(SettingResult) * (GX_SET_OUT - 1));
+		--m_setResultCount;
+	}
+	SettingResult &r = m_setResult[m_setResultCount++];
+	strcpy(r.op, out.op);
+	strncpy(r.code, code, sizeof(r.code) - 1);
+	r.code[sizeof(r.code) - 1] = '\0';
+	r.arg = arg;
+	out.req = 0;
+}
+
+Bool GXLobbyPresence::takeSettingResult( char *outOp, char *outCode, UnsignedInt *outArg )
+{
+	if (m_setResultCount == 0)
+		return FALSE;
+	const SettingResult &r = m_setResult[0];
+	strcpy(outOp, r.op);
+	strcpy(outCode, r.code);
+	if (outArg != NULL)
+		*outArg = r.arg;
+	memmove(&m_setResult[0], &m_setResult[1], sizeof(SettingResult) * (m_setResultCount - 1));
+	--m_setResultCount;
+	return TRUE;
+}
+
+// "<req> <code> [<arg>]" - arg: 'old''s version, 1-10 digits
+void GXLobbyPresence::parseSettingAnswer( char *body )
+{
+	char *save = NULL;
+	const char *reqT = strtok_r(body, " ", &save);
+	const char *code = strtok_r(NULL, " ", &save);
+	const char *argT = strtok_r(NULL, " ", &save);
+	UnsignedInt req = 0, arg = 0;
+	if (reqT == NULL || code == NULL || strlen(code) >= GX_SOC_CODE_MAX || !gxPresDigits(reqT, 10, &req) || req == 0
+		|| (argT != NULL && !gxPresDigits(argT, 10, &arg)))
+		return;
+	for (Int i = 0; i < GX_SET_OUT; ++i)
+	{
+		if (m_setOut[i].req == req)
+		{
+			finishSetting(m_setOut[i], code, arg);
+			return;
+		}
+	}
+}
+
+// "<tag> <req> <i> <n> <settings> [<handle> ...]". Another account's answer - on its way when this socket changed accounts - is not
+// ours; nor is an answer to any ask but the last one sent (m_setBuild.expect, pumpSettings).
+void GXLobbyPresence::parseSettingsPage( char *body )
+{
+	char *save = NULL;
+	const char *tagT = strtok_r(body, " ", &save);
+	const char *reqT = strtok_r(NULL, " ", &save);
+	const char *iT   = strtok_r(NULL, " ", &save);
+	const char *nT   = strtok_r(NULL, " ", &save);
+	const char *sT   = strtok_r(NULL, " ", &save);
+	char mine[17];
+	m_identity.accountTag(mine);
+	UnsignedInt req = 0, i = 0, n = 0;
+	if (tagT == NULL || reqT == NULL || iT == NULL || nT == NULL || sT == NULL || mine[0] == '\0' || strcmp(tagT, mine) != 0
+		|| !gxPresDigits(reqT, 10, &req) || req == 0 || !gxPresDigits(iT, 1, &i) || !gxPresDigits(nT, 1, &n))
+		return;
+	std::vector<std::string> handles;
+	for (const char *h = strtok_r(NULL, " ", &save); h != NULL && handles.size() < (size_t)GXFriendsSettings::PAGE_MAX;
+			h = strtok_r(NULL, " ", &save))
+		handles.push_back(h);
+	std::string settings;
+	std::vector<std::string> blocks;
+	if (!m_setBuild.feed((unsigned)req, (int)i, (int)n, sT, handles, settings, blocks))
+		return;
+	m_setHave = TRUE;
+	m_setSettings = settings;
+	m_setBlocks = blocks;
+	++m_setGen;
+}
+
+//-------------------------------------------------------------------------------------------------
 void GXLobbyPresence::parseMembers( const char *body )
 {
 	m_rosterCount = 0;
@@ -1414,6 +1604,9 @@ Bool GXLobbyPresence::handleDatagram( const char *buf, Int len, UnsignedInt from
 			if (!had && relaySaidSoc1())
 				m_nextPresMs = timeGetTime();	// report it now: what is held for us waits for it
 		}
+		m_relaySet1 = gxRelayFlagsHave(sp, GX_RELAY_SET_WORD) ? TRUE : FALSE;	// see relaySaidSet1
+		m_relaySet1Addr = fromAddr;
+		m_relaySet1Port = fromPort;
 		return TRUE;
 	}
 
@@ -1477,18 +1670,42 @@ Bool GXLobbyPresence::handleDatagram( const char *buf, Int len, UnsignedInt from
 		// Whether this relay records the GXM1 envelope, re-read from
 		// EVERY GXAUTH that names our (room, id) - checked with the same parser that takes the secret,
 		// on a scratch buffer, so a stranger's line cannot set it - fenced or not.
+		Bool newSecret = FALSE;
 		{
 			char probe[GX_RELAY_SECRET_BUF];
 			GXScopedWipe wipeProbe(probe, sizeof(probe));
 			if (gxRelayAuthTake(sp, m_room.str(), m_myAddress, probe, sizeof(probe)))
+			{
 				m_relayRecordsMatch = gxRelayAuthHasCap(sp, "gxm1") ? TRUE : FALSE;
+				newSecret = strcmp(probe, m_relayAuth) != 0;
+			}
 		}
 		if (!m_authFenced)
 		{
+			// GeneralsX: A secret we did not hold is a NEW admission - the first one, or a relay that
+			// restarted and re-admitted us without our ever leaving STATE_ADMITTED. What that relay process named before
+			// (presence handles: relay.js SOC_TAG) may name others now; getAdmissionEpoch tells readers so.
+			if (newSecret)
+			{
+				++m_admitEpoch;
+				// A restarted relay: other settings, maybe another version - ask it again, after its own GXCAPS (which follows
+				// this GXAUTH in the same registration's answer) says set1. Nothing queued for the old process goes to it.
+				clearSettingsOut();
+				clearSettingsIn();
+				clearRelaySet1();
+			}
 			gxRelayAuthTake(sp, m_room.str(), m_myAddress, m_relayAuth, sizeof(m_relayAuth));
 			return TRUE;
 		}
-		// Fenced: whatever the secret, it may be the signed-out membership's own (see clearIdentity) - never kept.
+		// Fenced: whatever the secret, it may be the signed-out membership's own (see clearIdentity) - never kept. Nor compared:
+		// every fenced GXAUTH moves the epoch, so a relay that restarted meanwhile cannot leave its old handles believed
+		// (friends-panel). Readers then only re-learn, from the next list. The settings start over with it, as at a
+		// new secret above: nothing queued or confirmed carries across, and no GXSET goes out until a fresh GXCAPS says set1
+		// (friends-settings c2 P1).
+		++m_admitEpoch;
+		clearSettingsOut();
+		clearSettingsIn();
+		clearRelaySet1();
 		char seen[GX_RELAY_SECRET_BUF];
 		GXScopedWipe wipeSeen(seen, sizeof(seen));
 		if (gxRelayAuthTake(sp, m_room.str(), m_myAddress, seen, sizeof(seen)))
@@ -1534,6 +1751,22 @@ Bool GXLobbyPresence::handleDatagram( const char *buf, Int len, UnsignedInt from
 			parseSocial(rest);
 		else
 			parseSocialAnswer(rest);
+		return TRUE;
+	}
+
+	// "GXSETK <room> <req> <code> [<arg>]" and "GXSETS <room> <tag> <req> <i> <n> <settings> [<handle> ...]" - see sendSetting
+	if (strcmp(tag, GX_TAG_SETK) == 0 || strcmp(tag, GX_TAG_SETS) == 0)
+	{
+		char *rest = strchr(sp, ' ');
+		if (rest == NULL)
+			return TRUE;
+		*rest++ = '\0';
+		if (m_state != STATE_ADMITTED || m_room.isEmpty() || strcmp(sp, m_room.str()) != 0)
+			return TRUE;			// rule S: ADMITTED only, like everything else this socket reads
+		if (strcmp(tag, GX_TAG_SETK) == 0)
+			parseSettingAnswer(rest);
+		else
+			parseSettingsPage(rest);
 		return TRUE;
 	}
 
@@ -1749,6 +1982,7 @@ void GXLobbyPresence::update( void )
 				m_nextPresMs = now + GX_ROSTER_MS;
 			}
 			pumpSocial(now);
+			pumpSettings(now);
 			return;
 	}
 }

@@ -410,3 +410,8 @@ public:
 };
 
 extern MetaMap *TheMetaMap;
+
+// GeneralsX: SHIFT_PRODUCTION_QUEUE (GameClient/GXHotKeyBatch.h) - TRUE when a binding MetaEventTranslator fires owns the release of
+// `key` (a raw key code) with `modState` held: it ate the key's last fresh press, or a usable CommandMap record (either edge) or a
+// General key holds that chord where the player is now.
+Bool GXMetaOwnsChord( Int key, Int modState );

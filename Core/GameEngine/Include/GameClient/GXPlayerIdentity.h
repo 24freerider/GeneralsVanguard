@@ -88,7 +88,9 @@ public:
 	// --- ignore ---
 	// A durable ignore needs a real id: `/ignore` on a slot whose id is known (friend card exchange) lands here and lasts.
 	// A slot with no known id stays session-scoped in the lobby UI (a nickname key would mute whoever claims it next).
-	// Never sent to the relay: it has no storage for it, and an ignore list is more sensitive than a friends list.
+	// The ids never leave this machine. GeneralsX: A relay that says set1 keeps the account's blocks by
+	// presence HANDLE (relay.js SET_TAG): Block sends the handle kept with an ignored id, and WOLBuddyOverlay.cpp's sync moves
+	// these across once an admission. The local list stays: it is what hides chat on a relay without set1.
 	static Int         getIgnoreCount();
 	static const char *getIgnoreId(Int i);
 	static Bool        isIgnored(const char *id);

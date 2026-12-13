@@ -30,6 +30,8 @@
 
 #include "Common/ArchiveFileSystem.h"
 
+#include <set>
+
 class StdBIGFileSystem : public ArchiveFileSystem
 {
 public:
@@ -55,7 +57,7 @@ public:
 	// searchSubdirectories=FALSE: see the comment on the definition.
 	Bool loadBigFilesFromDirectory(AsciiString dir, AsciiString fileMask, Bool overwrite, Bool searchSubdirectories);
 	virtual Bool promoteIfAlreadyMounted(const Char *filename) override;
-	virtual Bool isModArchive(const Char *archiveName) const override;
+	virtual Bool isOverlayArchive(const Char *archiveName) const override;
 protected:
 
 	// GeneralsX: Community-patch overlay directory.
@@ -71,4 +73,8 @@ protected:
 	/// Absolute, canonical, no trailing separator. Empty when no overlay is configured or
 	/// the configured one does not exist - in which case nothing below it ever runs.
 	AsciiString m_patchOverlayDirectory;
+
+	/// GV's overlay archives by mount key: every one loadPatchOverlay mounted, and those a game-folder scan mounted under a
+	/// name GeneralsXPatch ships (an unmigrated install). isOverlayArchive's answer.
+	std::set<AsciiString> m_overlayArchives;
 };

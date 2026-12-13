@@ -61,6 +61,7 @@
 #include "Common/CommandLine.h"
 #include "Common/Debug.h"
 #include "Common/CRCDebug.h"
+#include "Common/GXCrashText.h"
 #include "Common/UnicodeString.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/GameText.h"
@@ -706,6 +707,7 @@ void ReleaseCrash(const char *reason)
 
 	char prevbuf[ _MAX_PATH ];
 	char curbuf[ _MAX_PATH ];
+	const char *crashFile = nullptr;	// GeneralsX: curbuf once written, for the box (GXCrashText.h)
 
 	// We are shutting down, and TheGlobalData has been freed.  jba. [4/15/2003]
 	// Skip only the crash FILE, which needs it for the user data path; do not
@@ -745,6 +747,7 @@ void ReleaseCrash(const char *reason)
 			fflush(theReleaseCrashLogFile);
 			fclose(theReleaseCrashLogFile);
 			theReleaseCrashLogFile = nullptr;
+			crashFile = curbuf;
 		}
 	}
 
@@ -755,6 +758,7 @@ void ReleaseCrash(const char *reason)
 	}
 
 #if defined(RTS_DEBUG)
+	(void)crashFile;	// the debug box shows the raw reason
 	/* static */ char buff[8192]; // not so static so we can be threadsafe
 	snprintf(buff, 8192, "Sorry, a serious error occurred. (%s)", reason);
 	if (!(TheReleaseCrashHeadless || (TheGlobalData && TheGlobalData->m_headless)))
@@ -773,7 +777,11 @@ void ReleaseCrash(const char *reason)
 	// m_headless test reads "not headless" and a -headless peer would park on a system-modal box.
 	if (!(TheReleaseCrashHeadless || (TheGlobalData && TheGlobalData->m_headless)))
 	{
-		::MessageBox(nullptr, "You have encountered a serious error.  Serious errors can be caused by many things including viruses, overheated hardware and hardware that does not meet the minimum specifications for the game. Please visit the forums at www.generals.ea.com for suggested courses of action or consult your manual for Technical Support contact information.",
+		// GeneralsX: An INI data error (a mod, nearly always: issue #3) says which file
+		// failed and where to get help instead of EA's text about viruses and hardware.
+		char iniText[2048];
+		const Bool iniError = gxIniCrashText(iniText, sizeof(iniText), reason, crashFile);
+		::MessageBox(nullptr, iniError ? iniText : "You have encountered a serious error.  Serious errors can be caused by many things including viruses, overheated hardware and hardware that does not meet the minimum specifications for the game. Please visit the forums at www.generals.ea.com for suggested courses of action or consult your manual for Technical Support contact information.",
 			"Technical Difficulties...",
 			MB_OK|MB_SYSTEMMODAL|MB_ICONERROR);
 	}

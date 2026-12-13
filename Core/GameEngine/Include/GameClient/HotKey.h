@@ -95,7 +95,9 @@ public:
 	// Returns FALSE when the key is already taken by another visible button (the first one bound
 	// keeps it). The refused button's letter is still drawn, greyed: see isHotKeyBoundTo.
 	Bool addHotKey( GameWindow *win, const AsciiString& key);
-	Bool executeHotKey( const AsciiString& key); // called front eh HotKeyTranslator
+	// called front eh HotKeyTranslator. GeneralsX: unitBuildOnly (a held Shift/Ctrl, GXHotKeyBatch.h) - only a unit's build button
+	// fires; any other button's key does nothing, as with a modifier held in retail.
+	Bool executeHotKey( const AsciiString& key, Bool unitBuildOnly = FALSE );
 	// GeneralsX: TRUE while pressing 'key' would fire 'win'. A button whose
 	// letter lost to another (a unit's command set owns S, the general's-power shortcut wants S too)
 	// or whose binding was cleared by a context switch reads FALSE, and its letter is drawn dimmed

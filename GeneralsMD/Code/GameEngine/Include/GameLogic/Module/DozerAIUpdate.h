@@ -153,10 +153,12 @@ public:
 	virtual Real getBoredRange() const = 0;							///< when we're bored, we look this far away to do things
 
 	// methods to override for the dozer behaviors
+	// GeneralsX: queueBehind (SHIFT_PLACE_BUILDINGS, Common/GXProRules.h) - make and pay the site, but leave this builder on its
+	// current build and the site with no builder: it waits for the builder to be free (DozerPrimaryIdleState).
 	virtual Object *construct( const ThingTemplate *what,
 														 const Coord3D *pos, Real angle,
 														 Player *owningPlayer,
-														 Bool isRebuild ) = 0;
+														 Bool isRebuild, Bool queueBehind = FALSE ) = 0;
 
 
 	// get task information
@@ -264,7 +266,7 @@ public:
 	virtual Object* construct( const ThingTemplate *what,
 														 const Coord3D *pos, Real angle,
 														 Player *owningPlayer,
-														 Bool isRebuild ) override;								///< construct an object
+														 Bool isRebuild, Bool queueBehind = FALSE ) override;	///< construct an object
 
 
 	// get task information
@@ -360,3 +362,9 @@ private:
 	void createMachines();		///< create our behavior machines we need
 
 };
+
+// GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - an order given to a human's builder by hand ends its Shift list: its queued
+// sites become ordinary abandoned foundations (DozerAIUpdate.cpp). Nothing without the match's rule.
+void gxEndShiftList( Object *builder );
+// GeneralsX: SHIFT_PLACE_BUILDINGS - TRUE while `builder` has queued sites waiting for it (DozerAIUpdate.cpp).
+Bool gxHasShiftList( const Object *builder );

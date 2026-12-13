@@ -33,6 +33,7 @@
 #else
 #include <limits.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <unistd.h>
 #endif
 
@@ -94,75 +95,34 @@ inline bool samePath(const std::string& lhs, const std::string& rhs)
 #endif
 }
 
-/// Is the archive named `archiveName` one the -mod argument supplied? `modBIG` is the single-file
-/// form, `modDir` the directory form (every *.big under it, recursively); either may be empty.
-/// Both sides go through
-/// canonicalPath, so `-mod /game/./`, `/game/mod/../mod`, a trailing slash and a case spelling the
-/// filesystem folds all name the same archives as the clean path. A raw string prefix test here let
-/// an odd spelling defeat INI::loadFileDirectory's suppression of the patch's split command files.
-/// A directory that resolves to the working directory (the game folder, `-mod .`) names no mod: it
-/// would make every stock archive a mod archive. A path that does not resolve matches nothing.
-inline bool isModArchive(const char* archiveName, const char* modBIG, const char* modDir)
+/// Is the archive named `archiveName` one of GV's own overlay archives BY NAME? An unmigrated install keeps them in the
+/// game folder rather than an overlay folder (loadPatchOverlay then skips, the overlay being the asset root), so their
+/// names are all that says they are GV's there; the BIG file systems ask this of game-folder archives only, at mount. EXACT names, every archive GeneralsXPatch has ever shipped
+/// (scripts/build/overlay-archives.txt, overlay-optional.txt and their history): nothing prunes a dropped entry, so the
+/// Leikeze hotkey archives, one carrying a non-empty CommandButton.ini, still sit on old installs. A prefix would also
+/// claim a mod's own "!GXBalance.big". Compares the file name only, ignoring case.
+inline bool isOverlayArchiveName(const char* archiveName)
 {
-	// The engine stores a -mod DIRECTORY with a trailing backslash ("/g/mod\\", CommandLine parseMod) and the
-	// engine's paths mix '\\' and '/': off Windows a backslash is a separator here too, or realpath() cannot
-	// resolve the argument and no archive ever matches (measured: every spelling without a trailing '/').
-	auto slashes = [](const char* p) {
-		std::string k(p != nullptr ? p : "");
-#ifndef _WIN32
-		for (char& ch : k) {
-			if (ch == '\\') {
-				ch = '/';
-			}
-		}
-#endif
-		return k;
-	};
-	const std::string archiveKey = slashes(archiveName), modBIGKey = slashes(modBIG), modDirKey = slashes(modDir);
-	archiveName = archiveKey.c_str();
-	modBIG = modBIGKey.c_str();
-	modDir = modDirKey.c_str();
-
-	const std::string archive = canonicalPath(archiveName);
-	if (archive.empty()) {
+	if (archiveName == nullptr) {
 		return false;
 	}
-	if (modBIG != nullptr && modBIG[0] != '\0' && samePath(archive, canonicalPath(modBIG))) {
-		return true;
+	const char* leaf = archiveName;
+	for (const char* p = archiveName; *p != '\0'; ++p) {
+		if (*p == '/' || *p == '\\') {
+			leaf = p + 1;
+		}
 	}
-	if (modDir != nullptr && modDir[0] != '\0') {
-		std::string dir = canonicalPath(modDir);
-		// The working directory is the game folder: a -mod directory that IS it, or that CONTAINS it (`-mod ..`),
-		// would turn every stock and patch archive into a mod archive. Such an argument names no mod.
-		const std::string cwd = canonicalPath(".");
-		if (dir.empty() || samePath(dir, cwd)) {
-			return false;
-		}
+	static const char* const kNames[] = {
+		"!!GXCameoHD.big", "!!GXEmblemHD.big", "!!GXModelsHD.big", "!!GXPropsHD.big", "!GXUI.big", "!GXUIHD.big",
+		"!GXUISide.big", "340_ControlBarPro-Fix1440ZH.big", "340_ControlBarPro1440ZH.big", "340_ControlBarProZH.big",
+		"500_900_CommunityPatch_CoreINI.big", "!HotkeysLeikezeIndicatorsZH.big", "!HotkeysLeikezeZH.big" };
+	for (const char* name : kNames) {
 #ifdef _WIN32
-		const char sep = '\\';
+		if (_stricmp(leaf, name) == 0) {
 #else
-		const char sep = '/';
+		if (strcasecmp(leaf, name) == 0) {
 #endif
-		if (dir.back() != sep) {
-			dir += sep;
-		}
-		if (cwd.size() > dir.size()) {
-#ifdef _WIN32
-			if (_strnicmp(cwd.c_str(), dir.c_str(), dir.size()) == 0) {
-				return false;
-			}
-#else
-			if (cwd.compare(0, dir.size(), dir) == 0) {
-				return false;
-			}
-#endif
-		}
-		if (archive.size() > dir.size()) {
-#ifdef _WIN32
-			return _strnicmp(archive.c_str(), dir.c_str(), dir.size()) == 0;
-#else
-			return archive.compare(0, dir.size(), dir) == 0;
-#endif
+			return true;
 		}
 	}
 	return false;

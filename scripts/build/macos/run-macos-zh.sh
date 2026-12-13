@@ -90,6 +90,10 @@ else
     echo "WARNING: ${GAME_DIR}/dxvk.conf not found; DXVK will use defaults."
 fi
 
+if [[ -d "${GAME_DIR}/fonts" ]]; then
+    export GENERALSX_FONT_DIR="${GENERALSX_FONT_DIR:-${GAME_DIR}/fonts}"
+fi
+
 # GeneralsX: Ensure bundled Fontconfig is used when launching via this wrapper.
 if [[ -f "${GAME_DIR}/fontconfig/fonts.conf" ]]; then
     export FONTCONFIG_FILE="${GAME_DIR}/fontconfig/fonts.conf"

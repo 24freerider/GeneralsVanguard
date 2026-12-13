@@ -232,7 +232,13 @@ enum
 	GX_CHAT_TONE_ADMIN  = 0x00EB5068u,
 	GX_CHAT_TONE_MOD    = 0x00B982FFu,
 	GX_CHAT_TONE_PLAYER = 0x00FFFFFFu,
-	GX_CHAT_TONE_MUTED  = 0x00AFAFAFu	///< the time column and notices
+	GX_CHAT_TONE_MUTED  = 0x00AFAFAFu,	///< the time column and notices
+	// Private messages (/msg, /r): a pink-magenta family, between the admin's coral-red (hue 351) and the
+	// moderator's purple (266), so a whisper is never read as a system line, public chat or a role.
+	// Contrast on the box: 8.9, 7.0 and 6.2:1; chat-line-test.cpp case 14.
+	GX_CHAT_TONE_WHISPER_SENT = 0x00FF9AD5u,	///< "[to X, private] ..." - what you sent
+	GX_CHAT_TONE_WHISPER_RECV = 0x00FF6FD8u,	///< what you received
+	GX_CHAT_TONE_WHISPER_NOTE = 0x00CC85AEu	///< delivery notices about a whisper: the sent tone, dimmer
 };
 
 #endif // __GXCHATLINE_H_

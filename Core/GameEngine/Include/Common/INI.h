@@ -174,11 +174,16 @@ public:
 
 	// Load INI files from a directory (and its subdirectories).
 	// Throws if one INI file is not read correctly.
-	UnsignedInt loadDirectory( AsciiString dirName, INILoadType loadType, Xfer *pXfer, Bool subdirs = TRUE );
+	// GeneralsX: modOwnsFamily loads each file from its first copy that is not GV's own (INI.cpp, modSuppliesMonolith).
+	UnsignedInt loadDirectory( AsciiString dirName, INILoadType loadType, Xfer *pXfer, Bool subdirs = TRUE, Bool modOwnsFamily = FALSE );
+
+	// GeneralsX: The copy of a CommandSet/CommandButton INI file loadFileDirectory loads, -1 when it skips it (INI.cpp).
+	static Int loadedCopyOf( const AsciiString &file );
 
 	// Load one specific INI file by name.
 	// Throws if the INI file is not found or is not read correctly.
-	UnsignedInt load( AsciiString filename, INILoadType loadType, Xfer *pXfer );
+	// GeneralsX: instance picks a lower copy of the file, a FileInstance (Common/FileSystem.h) as FileSystem::openFile counts them.
+	UnsignedInt load( AsciiString filename, INILoadType loadType, Xfer *pXfer, UnsignedByte instance = 0 );
 
 	static Bool isDeclarationOfType( AsciiString blockType, AsciiString blockName, char *bufferToCheck );
 	static Bool isEndOfBlock( char *bufferToCheck );
@@ -394,7 +399,7 @@ protected:
 
 	static Bool isValidINIFilename( const char *filename ); ///< is this a valid .ini filename
 
-	void prepFile( AsciiString filename, INILoadType loadType );
+	void prepFile( AsciiString filename, INILoadType loadType, UnsignedByte instance = 0 );
 	void unPrepFile();
 
 	void readLine();

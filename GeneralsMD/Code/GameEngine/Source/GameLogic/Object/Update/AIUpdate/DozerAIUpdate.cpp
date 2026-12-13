@@ -37,6 +37,7 @@
 #include "Common/ThingTemplate.h"
 #include "Common/ThingFactory.h"
 #include "Common/Player.h"
+#include "Common/GXProRules.h"	// GeneralsX: SHIFT_PLACE_BUILDINGS, a free builder takes its queued sites
 #include "Common/Money.h"
 #include "Common/Radar.h"
 #include "Common/RandomValue.h"
@@ -1093,6 +1094,51 @@ void DozerPrimaryIdleState::onExit( StateExitType status )
 }
 
 //-------------------------------------------------------------------------------------------------
+/** GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - the oldest site `dozer` was given with Shift behind another build and
+	* has not started: a foundation it produced that nobody builds yet (no builder - retail's construct and newTask always set one on
+	* a human's site) and that is still its player's. The lowest object ID is the first placed. */
+//-------------------------------------------------------------------------------------------------
+static Object *gxOldestQueuedSite( const Object *dozer )
+{
+	Object *site = nullptr;
+	for( Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject() )
+	{
+		if( o->getProducerID() == dozer->getID() && o->getBuilderID() == INVALID_ID
+				&& o->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) && !o->isEffectivelyDead()
+				&& o->getControllingPlayer() == dozer->getControllingPlayer()
+				&& ( site == nullptr || o->getID() < site->getID() ) )
+			site = o;
+	}
+	return site;
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: SHIFT_PLACE_BUILDINGS - does `builder` have queued sites waiting (DozerAIUpdate.h)?
+Bool gxHasShiftList( const Object *builder )
+{
+	return gxOldestQueuedSite( builder ) != nullptr;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** GeneralsX: SHIFT_PLACE_BUILDINGS - an order given to `builder` by hand (any player command, or a placement made without Shift)
+	* ends its Shift list, as in Reforged. Its queued sites stay on the ground, paid, as retail's abandoned foundations: this builder
+	* recorded as theirs but building none, so any builder may resume one by hand and none is taken on by itself any more. Only a
+	* human's builder under the match's rule; otherwise nothing at all. */
+//-------------------------------------------------------------------------------------------------
+void gxEndShiftList( Object *builder )
+{
+	if( builder == nullptr || !TheGameLogic->isGxProRule( GXProRules::SHIFT_PLACE_BUILDINGS )
+			|| builder->getControllingPlayer() == nullptr || builder->getControllingPlayer()->getPlayerType() != PLAYER_HUMAN )
+		return;
+	for( Object *o = TheGameLogic->getFirstObject(); o != nullptr; o = o->getNextObject() )
+	{
+		if( o->getProducerID() == builder->getID() && o->getBuilderID() == INVALID_ID
+				&& o->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) && o->getControllingPlayer() == builder->getControllingPlayer() )
+			o->setBuilder( builder );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Dozer idle behavior */
 //-------------------------------------------------------------------------------------------------
 StateReturnType DozerPrimaryIdleState::update()
@@ -1107,6 +1153,26 @@ StateReturnType DozerPrimaryIdleState::update()
 	if( !dozerAI )
 	{
 		return STATE_FAILURE;
+	}
+
+	// GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - a human's builder with nothing to do goes on to its oldest site placed
+	// with Shift behind another build. Asked as it becomes free and once a second while it stays free (the timestamp below, already
+	// saved), before the idle-worker list - a builder going straight on is not idle - and the bored repair. A computer player's
+	// builders are left as they were.
+	if( ai->isIdle() && dozerAI->isAnyTaskPending() == FALSE && !dozer->isEffectivelyDead()
+			&& TheGameLogic->isGxProRule( GXProRules::SHIFT_PLACE_BUILDINGS )
+			&& dozer->getControllingPlayer() != nullptr && dozer->getControllingPlayer()->getPlayerType() == PLAYER_HUMAN )
+	{
+		const UnsignedInt idleFor = TheGameLogic->getFrame() - m_idleTooLongTimestamp;
+		if( idleFor <= 1 || idleFor % LOGICFRAMES_PER_SECOND == 0 )
+		{
+			Object *site = gxOldestQueuedSite( dozer );
+			if( site != nullptr )
+			{
+				ai->aiResumeConstruction( site, CMD_FROM_AI );
+				return STATE_CONTINUE;
+			}
+		}
 	}
 
 	//
@@ -1676,7 +1742,7 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 																	const Coord3D *pos,
 																	Real angle,
 																	Player *owningPlayer,
-																	Bool isRebuild )
+																	Bool isRebuild, Bool queueBehind )
 {
 
 	// !!! NOTE: If you modify this you must modify the worker too !!!
@@ -1684,7 +1750,11 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 
 	// create our machines if they don't yet exist
 	///@todo make 'construct' a real AI command and you won't need a special case
-	m_isRebuild = isRebuild;
+	// GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - queueBehind: the site is made and paid as below, but this builder stays
+	// on the build it has (its rebuild flag and task untouched) and the site gets no builder, which is what marks it queued:
+	// DozerPrimaryIdleState hands it over once the builder is free. BuildAssistant::buildObjectNow passes it for a Shift placement only.
+	if( !queueBehind )
+		m_isRebuild = isRebuild;
 
 	createMachines();
 
@@ -1741,7 +1811,8 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 
 	// even though we haven't actually built anything yet, this keeps things tidy
 	obj->setProducer( getObject() );
-	obj->setBuilder( getObject() );
+	if( !queueBehind )
+		obj->setBuilder( getObject() );
 
 	// take the required money away from the player
 	if( isRebuild == FALSE )
@@ -1781,7 +1852,8 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 	);
 
 	// we have a construction pending
-	newTask( DOZER_TASK_BUILD, obj );
+	if( !queueBehind )
+		newTask( DOZER_TASK_BUILD, obj );
 
 	return obj;
 
@@ -2196,6 +2268,9 @@ Bool DozerAIUpdate::onBuildMoveEndedShort()
 	{
 		fprintf( stderr, "[GXDZFIX] giveup f=%u dozer=%u target=%u repicks=%d at=%.1f,%.1f\n", TheGameLogic->getFrame(),
 			(unsigned)me->getID(), (unsigned)target->getID(), m_buildStall.m_repicks, me->getPosition()->x, me->getPosition()->y );
+		// GeneralsX: SHIFT_PLACE_BUILDINGS - the site given up stays as retail leaves it (paid, its builder recorded, resumable by
+		// hand) and a Shift list goes on to its next site (DozerPrimaryIdleState): a site the builder cannot reach is skipped, never
+		// retried by itself - a site taken from the list has a builder and is never taken again, so the list cannot loop on it.
 		cancelTask( DOZER_TASK_BUILD );
 		return TRUE;
 	}
@@ -2637,6 +2712,11 @@ void DozerAIUpdate::aiDoCommand(const AICommandParms* parms)
 
 	if (!isAllowedToRespondToAiCommands(parms))
 		return;
+
+	// GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - an order by hand ends the Shift list (gxEndShiftList); the list's own
+	// next site is resumed with CMD_FROM_AI and goes on.
+	if( parms->m_cmdSource == CMD_FROM_PLAYER )
+		gxEndShiftList( getObject() );
 
 	// if we haven't made the dozer machine yet, do so now
 	createMachines();

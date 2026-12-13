@@ -117,6 +117,7 @@ GeneralsX-macos-*.zip
 GeneralsXZH-macos-*.zip
 GeneralsX-linux-*.tar.gz
 GeneralsXZH-linux-*.tar.gz
+GeneralsXZH-linux-*.debug
 # GeneralsX: iOS packages are build output, not source - the signed
 # GeneralsXZH-ios.ipa carries the full game assets and runs to 2 GB.
 *.ipa

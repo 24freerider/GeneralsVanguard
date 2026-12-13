@@ -555,6 +555,7 @@ sym:W3DDisplay::getDisplayModeDescription
 sym:W3DDisplay::getLastFrameDrawCalls
 sym:W3DDisplay::getViewportRect
 sym:W3DDisplay::getWindowSize
+sym:W3DDisplay::gxWarmImageTexture
 sym:W3DDisplay::init
 sym:W3DDisplay::isLetterBoxFading
 sym:W3DDisplay::isLetterBoxed
@@ -618,6 +619,7 @@ sym:std::__1::__function::__func<InGameUI::showObjectSuperweaponDisplayByScript(
 sym:std::__1::__function::__func<InGameUI::hideObjectSuperweaponDisplayByScript(Object const[*])::$_0, *
 sym:std::__1::__function::__func<InGameUI::setSuperweaponDisplayEnabledByScript(bool)::$_0, *
 sym:std::__1::__function::__func<InGameUI::pushReplayBanner(Player[*], UnicodeString const&, ObjectID, ScienceType, unsigned int)::$_0, *
+sym:std::__1::__function::__func<InGameUI::objectChangedTeam(Object const[*], int, int)::$_0, *	objectChangedTeam's closure (render-split step 3): from inside the tick it moves each listed power between the old and new owner's superweapon lists through findSWInfo, removeSuperweapon and addSuperweapon (exempt by sym:InGameUI::*) and sets s_gxSuperweaponCall, the file static only addSuperweapon reads. Display state only: its one simulation caller, Object.cpp's team change, gets void back and nothing digested reads those lists.
 sym:SuperweaponInfo::*
 sym:IdleWorkerSystem
 sym:INI::parseInGameUIDefinition
@@ -659,6 +661,9 @@ sym:HeightMapRenderObjClass::isVBTileCulled
 sym:HeightMapRenderObjClass::doTheDynamicLight
 sym:HeightMapRenderObjClass::renderTerrainPass
 sym:HeightMapRenderObjClass::renderExtraBlendTiles
+sym:HeightMapRenderObjClass::buildExtraBlendTiles
+sym:HeightMapRenderObjClass::releaseBlendCache
+sym:TheGxTerrainRenderRev	the terrain render caches' revision (R-1a/R-1b, bc9a4df758/1ad81e24e7): region code only bumps it (initHeightData through scheduleFullUpdate, BaseHeightMap.cpp:364/:2669) when the terrain or its lighting changes; only the extra blend tiles' cache key reads it (HeightMap.cpp renderExtraBlendTiles). Nothing digested reads its value, so its unhashed definition (HeightMap.cpp, outside the regions) cannot change a simulated result.
 sym:HeightMapRenderObjClass::getXWithOrigin
 sym:HeightMapRenderObjClass::getYWithOrigin
 sym:HeightMapRenderObjClass::updateVB

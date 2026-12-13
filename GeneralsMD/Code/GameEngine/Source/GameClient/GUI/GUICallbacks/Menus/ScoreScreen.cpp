@@ -355,7 +355,7 @@ static Int scoreScreenRowsRoom( GameWindow *parentWin, Int rowsListed )
 }
 
 // GeneralsX: PRO RULES (Common/GXProRules.h) - the rules a match was played under, on the screen its result is read from:
-// "Pro Rules: 5 of 13 on." centred in the widest free stretch of the button row (between SAVE REPLAY and EXIT in a LAN,
+// "Pro Rules: 5 of 15 on." centred in the widest free stretch of the button row (between SAVE REPLAY and EXIT in a LAN,
 // online or skirmish game). The campaign's "game saved" text carries it, hidden in every other game type, so it keeps the
 // screen's retail look - and so a campaign or challenge end screen is never touched (its save notice is that text; rules are
 // multiplayer and skirmish only). The logic still holds the match's mask here (clearGameData comes after ScoreScreenInit).

@@ -65,6 +65,10 @@
 #include "Common/UserPreferences.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/GadgetPushButton.h"
+#include "GameClient/GXHotKeyBatch.h"
+#if RTS_ZEROHOUR
+#include "GameLogic/GameLogic.h"
+#endif
 //-----------------------------------------------------------------------------
 // DEFINES ////////////////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
@@ -101,6 +105,18 @@ static const char *gxHotKeyWindowCommand( const GameWindow *win )
 	return command ? command->getName().str() : "(no command)";
 }
 
+// GeneralsX: SHIFT_PRODUCTION_QUEUE (GameClient/GXHotKeyBatch.h) - may a command-bar hotkey fire with these keys held (`modState`
+// non-zero)? By the match's own mask, never a local value, and never on a chord a binding in front of the hotkeys owns.
+static Bool gxBatchHotKey( Int key, Int modState )
+{
+#if RTS_ZEROHOUR
+	return TheGameLogic != nullptr && GXHotKeyBatch::fires( TheGameLogic->getGxProRules(), ( modState & SHIFT ) != 0,
+		( modState & CTRL ) != 0, ( modState & ALT ) != 0, GXMetaOwnsChord( key, modState ) );
+#else
+	return FALSE;
+#endif
+}
+
 //-----------------------------------------------------------------------------
 GameMessageDisposition HotKeyTranslator::translateGameMessage(const GameMessage *msg)
 {
@@ -131,7 +147,9 @@ GameMessageDisposition HotKeyTranslator::translateGameMessage(const GameMessage 
 		{
 			newModState |= ALT;
 		}
-		if(newModState != 0)
+		// GeneralsX: SHIFT_PRODUCTION_QUEUE - retail fires no hotkey while a modifier is held; under the rule Shift/Ctrl reach a unit's
+		// build button (executeHotKey below), which queues the batch a click with those keys does.
+		if( newModState != 0 && !gxBatchHotKey( msg->getArgument(0)->integer, newModState ) )
 		{
 			if( GXKeyTraceEnabled() )
 			{
@@ -148,8 +166,10 @@ GameMessageDisposition HotKeyTranslator::translateGameMessage(const GameMessage 
 		aKey.translate(uKey);
 		s_gxHotKeyResult = GX_HOTKEY_NOTHING;
 		s_gxHotKeyCommand = 0;
-		if(TheHotKeyManager && TheHotKeyManager->executeHotKey(aKey))
+		if(TheHotKeyManager && TheHotKeyManager->executeHotKey( aKey, newModState != 0 ))
 			disp = DESTROY_MESSAGE;
+		else if( newModState != 0 && s_gxHotKeyCommand == 0 )
+			return disp;	// GeneralsX: a held key on no unit's build button - what retail did above, the observer included
 		else if( GXKeyTraceEnabled() )
 		{
 			fprintf( stderr, "[GXKEY] hotkey: key=0x%02x char='%s' state=0x%x - not fired, passed on\n",
@@ -284,7 +304,7 @@ Bool HotKeyManager::isHotKeyBoundTo( const AsciiString& keyIn, const GameWindow 
 }
 
 //-----------------------------------------------------------------------------
-Bool HotKeyManager::executeHotKey( const AsciiString& keyIn )
+Bool HotKeyManager::executeHotKey( const AsciiString& keyIn, Bool unitBuildOnly )
 {
 	AsciiString key = keyIn;
 	key.toLower();
@@ -303,6 +323,8 @@ Bool HotKeyManager::executeHotKey( const AsciiString& keyIn )
 	if( !win )
 		return FALSE;
 	const CommandButton *gxCommand = (const CommandButton *)GadgetButtonGetData( win );
+	if( unitBuildOnly && ( gxCommand == nullptr || gxCommand->getCommandType() != GUI_COMMAND_UNIT_BUILD ) )
+		return FALSE;
 	s_gxHotKeyCommand = gxCommand ? (Int)gxCommand->getCommandType() : 0;
 	s_gxHotKeyResult = GX_HOTKEY_HIDDEN;
 	if( GXKeyTraceEnabled() )

@@ -261,6 +261,12 @@ echo "  Generating Data/INI/Weapon.ini..."
     python3 "${PROJECT_ROOT}/scripts/tooling/make-weapon-ini.py" --root "${RUNTIME_DIR}" --if-archive
 ) || exit 1
 
+# Bundled faces (Russo One, SIL OFL 1.1): run.sh cds here, and the engine also tries ./fonts.
+mkdir -p "${RUNTIME_DIR}/fonts"
+# The engine looks a bundled face up as <family lowercased, no spaces>.ttf: russoone.ttf.
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-Regular.ttf" "${RUNTIME_DIR}/fonts/russoone.ttf" || exit 1
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-OFL.txt" "${RUNTIME_DIR}/fonts/" || exit 1
+
 # Copy run wrapper script
 echo "  Copying run.sh wrapper..."
 cat > "${RUNTIME_DIR}/run.sh" << 'EOF'
@@ -371,10 +377,41 @@ if [[ -z "${ALSOFT_DRIVERS:-}" ]]; then
     echo "INFO: OpenAL: ALSOFT_DRIVERS=$ALSOFT_DRIVERS (pipewire excluded)"
 fi
 
+# GeneralsX: A MOD (the launcher's gxio::mods) runs from its own Zero Hour folder, which
+# the launcher names in CNC_GENERALS_ZH_PATH beside GENERALSX_MOD_NAME. From this folder our own loose files (the colour
+# pair, Weapon.ini, ExtrasMenu.wnd) would replace the mod's, as the .app's overlay did (gv-raptor-test 4c), so only the
+# engine and its libraries come from here. DXVK reads dxvk.conf and writes its log and cache against the cwd: pinned here,
+# where a stock start has them, so nothing lands in the mod's folder. The launcher reads this file for GENERALSX_MOD_NAME
+# before it starts a mod, so an older run.sh is refused rather than run.
+if [[ -n "${GENERALSX_MOD_NAME:-}" ]]; then
+    if [[ ! -d "${CNC_GENERALS_ZH_PATH:-}" ]]; then
+        echo "Generals Vanguard: a mod start needs CNC_GENERALS_ZH_PATH to name the mod's Zero Hour folder." >&2
+        exit 1
+    fi
+    # The community patch has to come along. Beside this folder (exported above) it does; still INSIDE it (an unmigrated
+    # install) it is mounted only while this folder is the asset root, so a mod in another folder would silently run
+    # without it. The launcher refuses that case first and says what to move.
+    if [[ ! -d "${GENERALSX_PATCH_PATH:-}" && ! -d "${SCRIPT_DIR}/GeneralsXPatch" \
+          && "$(cd "${CNC_GENERALS_ZH_PATH}" && pwd -P)" != "$(cd "${SCRIPT_DIR}" && pwd -P)" ]]; then
+        echo "Generals Vanguard: the community patch is still inside ${SCRIPT_DIR}; move it to ../GeneralsXPatch to start a mod from its own folder." >&2
+        exit 1
+    fi
+    export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-${SCRIPT_DIR}/dxvk.conf}"
+    export DXVK_LOG_PATH="${DXVK_LOG_PATH:-${SCRIPT_DIR}}"
+    export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-${SCRIPT_DIR}}"
+    cd "${CNC_GENERALS_ZH_PATH}" || exit 1
+    exec "${SCRIPT_DIR}/GeneralsXZH" "$@"
+fi
+
 # The engine resolves Local FS lookups (Data/INI/Default/... overrides, etc.)
 # relative to the binary's cwd. Without this cd, anything launched via absolute
 # path misses every loose INI / asset and only sees BIG-archived data.
 cd "${SCRIPT_DIR}"
+
+# GeneralsX: Bundled faces (Russo One): the engine tries this folder before Fontconfig.
+if [[ -d "${SCRIPT_DIR}/fonts" ]]; then
+    export GENERALSX_FONT_DIR="${GENERALSX_FONT_DIR:-${SCRIPT_DIR}/fonts}"
+fi
 
 # Run game with all arguments
 exec "./GeneralsXZH" "$@"

@@ -101,6 +101,19 @@
 ControlBar *TheControlBar = nullptr;
 // GX-SIMID-END
 
+//-------------------------------------------------------------------------------------------------
+// GeneralsX: SHIFT_PRODUCTION_QUEUE (Common/GXProRules.h) - the command pane's input. A build button ignores the right button (retail's
+// ControlBar.wnd marks none for it) and the window manager hands no click to a grey one, so a right-click on either lands here; a grey
+// button - queue full, money gone - is the one most worth cancelling from. Everything else goes to the pane's own input, as it always did.
+static GameWinInputFunc s_gxCommandPaneInput = nullptr;
+static WindowMsgHandledType gxCommandPaneInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
+{
+	if( msg == GWM_RIGHT_DOWN && TheControlBar != nullptr
+			&& TheControlBar->gxCancelBuildBatchAt( (Int)LOLONGTOSHORT( mData1 ), (Int)HILONGTOSHORT( mData1 ) ) )
+		return MSG_HANDLED;
+	return s_gxCommandPaneInput != nullptr ? s_gxCommandPaneInput( window, msg, mData1, mData2 ) : MSG_IGNORED;
+}
+
 const Image* ControlBar::m_rankVeteranIcon	= nullptr;
 const Image* ControlBar::m_rankEliteIcon		= nullptr;
 const Image* ControlBar::m_rankHeroicIcon		= nullptr;
@@ -1747,6 +1760,11 @@ void ControlBar::init()
 
 		id = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:CommandWindow" );
 		m_contextParent[ CP_COMMAND ] = TheWindowManager->winGetWindowFromId( nullptr, id );
+		if( m_contextParent[ CP_COMMAND ] != nullptr && m_contextParent[ CP_COMMAND ]->winGetInputFunc() != gxCommandPaneInput )
+		{
+			s_gxCommandPaneInput = m_contextParent[ CP_COMMAND ]->winGetInputFunc();
+			m_contextParent[ CP_COMMAND ]->winSetInputFunc( gxCommandPaneInput );
+		}
 
 		id = TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ProductionQueueWindow" );
 		m_contextParent[ CP_BUILD_QUEUE ] = TheWindowManager->winGetWindowFromId( nullptr, id );

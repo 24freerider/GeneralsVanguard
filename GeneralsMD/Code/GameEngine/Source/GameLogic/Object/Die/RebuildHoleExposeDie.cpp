@@ -124,9 +124,13 @@ void RebuildHoleExposeDie::onDie( const DamageInfo *damageInfo )
 	// if we are being constructed from either the first time or from a hole reconstruction
 	// we do not "spawn" a hole object
 	//
+	// GeneralsX: PRO RULES (Common/GXProRules.h) - nor for a building the match's rules refuse its owner (a superweapon that
+	// stood without being built: map- or script-placed, captured). The hole's rebuild skips every build door, so it would put
+	// the banned building back up; it dies as any other side's building does.
 	if( us->getControllingPlayer() != ThePlayerList->getNeutralPlayer()
 		  && us->getControllingPlayer()->isPlayerActive()
-			&& !us->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION ) )
+			&& !us->getStatusBits().test( OBJECT_STATUS_UNDER_CONSTRUCTION )
+			&& !us->getControllingPlayer()->gxProRulesRefusesBuild( us->getTemplate() ) )
 	{
 		Object *hole;
 

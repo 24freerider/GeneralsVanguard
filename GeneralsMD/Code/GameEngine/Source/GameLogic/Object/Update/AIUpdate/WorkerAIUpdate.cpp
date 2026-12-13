@@ -325,7 +325,7 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 																	 const Coord3D *pos,
 																	 Real angle,
 																	 Player *owningPlayer,
-																	 Bool isRebuild )
+																	 Bool isRebuild, Bool queueBehind )
 {
 
 	// !!! NOTE: If you modify this you must modify the dozer too !!!
@@ -339,7 +339,11 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 	// create our machines if they don't yet exist
 	///@todo make 'construct' a real AI command and you won't need a special case
 
-	m_isRebuild = isRebuild;
+	// GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - queueBehind: the site is made and paid as below, but this builder stays
+	// on the build it has (its rebuild flag and task untouched) and the site gets no builder, which is what marks it queued:
+	// DozerPrimaryIdleState hands it over once the builder is free. BuildAssistant::buildObjectNow passes it for a Shift placement only.
+	if( !queueBehind )
+		m_isRebuild = isRebuild;
 
 	createMachines();
 
@@ -398,7 +402,8 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 
 	// even though we haven't actually built anything yet, this keeps things tidy
 	obj->setProducer( getObject() );
-	obj->setBuilder( getObject() );
+	if( !queueBehind )
+		obj->setBuilder( getObject() );
 
 	// leave the supply truck state and now behave like a dozer.
 	exitingSupplyTruckState();
@@ -451,7 +456,8 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 	);
 
 	// we have a construction pending
-	newTask( DOZER_TASK_BUILD, obj );
+	if( !queueBehind )
+		newTask( DOZER_TASK_BUILD, obj );
 
 	return obj;
 
@@ -720,6 +726,9 @@ Bool WorkerAIUpdate::onBuildMoveEndedShort()
 	{
 		fprintf( stderr, "[GXDZFIX] giveup f=%u dozer=%u target=%u repicks=%d at=%.1f,%.1f\n", TheGameLogic->getFrame(),
 			(unsigned)me->getID(), (unsigned)target->getID(), m_buildStall.m_repicks, me->getPosition()->x, me->getPosition()->y );
+		// GeneralsX: SHIFT_PLACE_BUILDINGS - the site given up stays as retail leaves it (paid, its builder recorded, resumable by
+		// hand) and a Shift list goes on to its next site (DozerPrimaryIdleState): a site the builder cannot reach is skipped, never
+		// retried by itself - a site taken from the list has a builder and is never taken again, so the list cannot loop on it.
 		cancelTask( DOZER_TASK_BUILD );
 		return TRUE;
 	}
@@ -1119,6 +1128,11 @@ void WorkerAIUpdate::aiDoCommand(const AICommandParms* parms)
 
 	if (!isAllowedToRespondToAiCommands(parms))
 		return;
+
+	// GeneralsX: SHIFT_PLACE_BUILDINGS (Common/GXProRules.h) - an order by hand ends the Shift list (gxEndShiftList); the list's own
+	// next site is resumed with CMD_FROM_AI and goes on.
+	if( parms->m_cmdSource == CMD_FROM_PLAYER )
+		gxEndShiftList( getObject() );
 
 	// create our machines if they don't yet exist
 	createMachines();

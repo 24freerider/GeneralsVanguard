@@ -211,6 +211,12 @@ echo "  Generating Data/INI/Weapon.ini..."
     python3 "${PROJECT_ROOT}/scripts/tooling/make-weapon-ini.py" --root "${RUNTIME_DIR}" --if-archive
 ) || exit 1
 
+# Bundled faces (Russo One, SIL OFL 1.1): the engine finds them through GENERALSX_FONT_DIR, set in the generated run.sh.
+mkdir -p "${RUNTIME_DIR}/fonts"
+# The engine looks a bundled face up as <family lowercased, no spaces>.ttf: russoone.ttf.
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-Regular.ttf" "${RUNTIME_DIR}/fonts/russoone.ttf" || exit 1
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-OFL.txt" "${RUNTIME_DIR}/fonts/" || exit 1
+
 # Deploy Fontconfig config into runtime dir so FreeType/Fontconfig can resolve fonts on macOS.
 # GeneralsX: Guard Fontconfig conf.d copy so missing directory does not abort deploy under set -e.
 echo "  Deploying Fontconfig config..."
@@ -281,6 +287,10 @@ if [[ -f "\${SCRIPT_DIR}/MoltenVK_icd.json" ]]; then
     export VK_ICD_FILENAMES="\${SCRIPT_DIR}/MoltenVK_icd.json"
     # GeneralsX @bugfix fbraz3 20/03/2026 Vulkan Loader 1.3.236+ uses VK_DRIVER_FILES; keep VK_ICD_FILENAMES for older loaders
     export VK_DRIVER_FILES="\${SCRIPT_DIR}/MoltenVK_icd.json"
+fi
+
+if [[ -d "\${SCRIPT_DIR}/fonts" ]]; then
+    export GENERALSX_FONT_DIR="\${GENERALSX_FONT_DIR:-\${SCRIPT_DIR}/fonts}"
 fi
 
 # GeneralsX: Set bundled Fontconfig config path to avoid "Cannot load default config file: (null)" on macOS.

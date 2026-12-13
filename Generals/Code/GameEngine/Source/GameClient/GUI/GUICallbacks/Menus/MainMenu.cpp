@@ -48,6 +48,7 @@
 #include "GameClient/Gadget.h"
 #include "GameClient/GameText.h"
 #include "GameClient/HeaderTemplate.h"
+#include "GameClient/GXProductLabel.h"	// the wordmark's text: title, release version or dev sha, commit date
 #include "GameClient/MapUtil.h"
 #include "GameClient/Shell.h"
 #include "GameClient/ShellHooks.h"
@@ -394,7 +395,7 @@ static void initLabelVersion()
 	NameKeyType versionID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:LabelVersion" );
 	GameWindow *labelVersion = TheWindowManager->winGetWindowFromId( nullptr, versionID );
 	UnicodeString creditText;
-	creditText.translate("Generals Vanguard");
+	creditText = GXProductLabel( TheVersion ? TheVersion->getUnicodeProductTitle() : UnicodeString( L"Generals Vanguard" ) );
 
 	if (labelVersion)
 	{
@@ -433,7 +434,9 @@ static void initLabelVersion()
 			if (fallbackCreditLabel)
 			{
 				// GeneralsX: Keep fallback watermark subtle and aligned to bottom-left target placement.
-				fallbackCreditLabel->winSetFont(TheWindowManager->winFindFont("Arial", 12, FALSE));
+				// GeneralsX: The Button header template, as in Zero Hour: the menu's own face, scaled with it.
+				GameFont *font = TheHeaderTemplateManager ? TheHeaderTemplateManager->getFontFromTemplate( AsciiString( "Button" ) ) : nullptr;
+				fallbackCreditLabel->winSetFont(font ? font : TheWindowManager->winFindFont("Arial", 12, FALSE));
 				fallbackCreditLabel->winSetEnabledTextColors(GameMakeColor(255, 220, 60, 255), GameMakeColor(0, 0, 0, 0));
 				GadgetStaticTextSetText(fallbackCreditLabel, creditText);
 			}

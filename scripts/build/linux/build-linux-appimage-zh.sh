@@ -153,6 +153,10 @@ cp "${BINARY_SRC}" "${APPDIR}/usr/bin/GeneralsXZH"
 python3 -I "${PROJECT_ROOT}/scripts/legal/third_party_notices.py" check || exit 1
 mkdir -p "${APPDIR}/usr/share/generalsxzh"
 cp "${PROJECT_ROOT}/LICENSE.md" "${PROJECT_ROOT}/THIRD_PARTY_NOTICES.txt" "${APPDIR}/usr/share/generalsxzh/" || exit 1
+mkdir -p "${APPDIR}/usr/share/generalsxzh/fonts"
+# The engine looks a bundled face up as <family lowercased, no spaces>.ttf: russoone.ttf.
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-Regular.ttf" "${APPDIR}/usr/share/generalsxzh/fonts/russoone.ttf" || exit 1
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-OFL.txt" "${APPDIR}/usr/share/generalsxzh/fonts/" || exit 1
 chmod +x "${APPDIR}/usr/bin/GeneralsXZH"
 cp "${GAMESPY_LIB}" "${APPDIR}/usr/lib/"
 copy_optional_libs "${DXVK_LIB_DIR}" "libdxvk_d3d8.so*"
@@ -326,6 +330,9 @@ fi
 if [[ -z "${ALSOFT_DRIVERS:-}" ]]; then
     export ALSOFT_DRIVERS="pulse,alsa,oss,jack,null,wave"
 fi
+
+# GeneralsX: The AppImage's own fonts folder (Russo One): the engine tries it before Fontconfig.
+export GENERALSX_FONT_DIR="${GENERALSX_FONT_DIR:-${APPDIR}/usr/share/generalsxzh/fonts}"
 
 # GeneralsX: DXVK reads $DXVK_CONFIG_FILE or $PWD/dxvk.conf, and this AppRun cds to
 # the Zero Hour data root above, so the bundled conf (and its 16x anisotropy) was never read. A caller's

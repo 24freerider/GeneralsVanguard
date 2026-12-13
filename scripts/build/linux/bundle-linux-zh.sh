@@ -127,6 +127,19 @@ echo "  + GeneralsXZH"
 cp "${BINARY_SRC}" "${BUNDLE_DIR}/GeneralsXZH"
 chmod +x "${BUNDLE_DIR}/GeneralsXZH"
 
+# The engine's DWARF was ~86 MB of the gzipped download. --strip-debug keeps .symtab and the GNU build-id note, so
+# `crash-symbols.py extract` on the shipped binary still writes the same linux.gxsym (it reads only `nm` and the build-id).
+# The DWARF is kept BESIDE the tarball (<tarball>.debug, matched to the binary by build-id), never in it. Stripped before
+# patchelf below, so patchelf edits the final file.
+if ! command -v strip > /dev/null 2>&1 || ! command -v objcopy > /dev/null 2>&1 || ! command -v readelf > /dev/null 2>&1; then
+    echo "ERROR: strip/objcopy/readelf (binutils) are not installed - cannot drop the debug info from the shipped binary." >&2
+    exit 1
+fi
+OUTPUT_DEBUG="${OUTPUT_TARBALL%.tar.gz}.debug"
+objcopy --only-keep-debug --compress-debug-sections=zlib "${BUNDLE_DIR}/GeneralsXZH" "${STAGE_DIR}/GeneralsXZH.debug"
+strip --strip-debug "${BUNDLE_DIR}/GeneralsXZH"
+echo "  - debug info stripped (kept beside the tarball as $(basename "${OUTPUT_DEBUG}"))"
+
 # The openal-soft this engine was built against, and a runpath
 # of $ORIGIN so it is the one that loads. The tarball shipped no libopenal at all, so every player
 # ran the distro's copy - see scripts/build/linux/lib-openal.sh.
@@ -135,15 +148,16 @@ source "${SCRIPT_DIR}/lib-openal.sh"
 gx_origin_runpath "${BUNDLE_DIR}/GeneralsXZH" || exit 1
 gx_openal_stage "${BUILD_DIR}" "${BUNDLE_DIR}" "${BUNDLE_DIR}/licenses/openal-soft" || exit 1
 
-# DXVK libraries
+# DXVK libraries. cp -a: the .so and .so.0 names are symlinks in the build tree, and a plain cp shipped every one of
+# these libraries three times over.
 echo "  + DXVK libraries"
-cp "${DXVK_LIB_DIR}"/libdxvk_d3d8.so* "${BUNDLE_DIR}/" 2>/dev/null || echo "    (WARNING: libdxvk_d3d8.so not found)"
-cp "${DXVK_LIB_DIR}"/libdxvk_d3d9.so* "${BUNDLE_DIR}/" 2>/dev/null || true
+cp -a "${DXVK_LIB_DIR}"/libdxvk_d3d8.so* "${BUNDLE_DIR}/" 2>/dev/null || echo "    (WARNING: libdxvk_d3d8.so not found)"
+cp -a "${DXVK_LIB_DIR}"/libdxvk_d3d9.so* "${BUNDLE_DIR}/" 2>/dev/null || true
 
-# SDL3 and SDL3_image libraries
+# SDL3 and SDL3_image libraries (cp -a, as above)
 echo "  + SDL3 libraries"
-cp "${SDL3_LIB_DIR}"/libSDL3.so* "${BUNDLE_DIR}/"
-cp "${SDL3_IMAGE_LIB_DIR}"/libSDL3_image.so* "${BUNDLE_DIR}/"
+cp -a "${SDL3_LIB_DIR}"/libSDL3.so* "${BUNDLE_DIR}/"
+cp -a "${SDL3_IMAGE_LIB_DIR}"/libSDL3_image.so* "${BUNDLE_DIR}/"
 
 # GameSpy library
 echo "  + GameSpy library"
@@ -181,6 +195,23 @@ if ! compgen -G "${BUNDLE_DIR}/libavcodec.so*" > /dev/null; then
     echo "ERROR: Missing required bundle library libavcodec.so*"
     exit 1
 fi
+
+# The libraries this project builds (SDL3, SDL3_image, openal-soft, GameSpy, SagePatch) shipped their DWARF too. Only a
+# file that carries .debug_info is touched, so the distro's FFmpeg tree (none) stays byte-for-byte the package's.
+for gx_lib in "${BUNDLE_DIR}"/*.so*; do
+    [[ -f "${gx_lib}" && ! -L "${gx_lib}" ]] || continue
+    gx_sections="$(readelf -S -W "${gx_lib}")"   # a plain assignment, so set -e stops on a readelf failure (inside [[ ]] it would not)
+    [[ "${gx_sections}" == *" .debug_info "* ]] || continue
+    strip --strip-debug "${gx_lib}"
+    echo "  - debug info stripped from $(basename "${gx_lib}")"
+done
+
+# Bundled faces (Russo One, SIL OFL 1.1: the main menu's version line); run.sh points GENERALSX_FONT_DIR here.
+echo "  + fonts/ (Russo One + OFL text)"
+mkdir -p "${BUNDLE_DIR}/fonts"
+# The engine looks a bundled face up as <family lowercased, no spaces>.ttf: russoone.ttf.
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-Regular.ttf" "${BUNDLE_DIR}/fonts/russoone.ttf" || exit 1
+cp "${PROJECT_ROOT}/resources/fonts/RussoOne-OFL.txt" "${BUNDLE_DIR}/fonts/" || exit 1
 
 # DXVK config
 if [[ -f "${DXVK_CONF_SRC}" ]]; then
@@ -471,8 +502,11 @@ if [[ -d "${SCRIPT_DIR}/GeneralsXPatch" ]]; then
 fi
 # GeneralsX: The loose data (colour pair, Weapon.ini) this tarball carries: the
 # engine reads a relative path here before the working directory (StdLocalFileSystem.cpp).
+# GeneralsX: ${VAR-default}, not ${VAR:-default}: SET BUT EMPTY means OFF and stays off, as in
+# the macOS run.sh. The launcher starts a mod that way (gxio::mods): the overlay is read before the game folder and every
+# archive, so it would replace the mod's own Weapon.ini, Multiplayer.ini and Generals.csf with ours.
 if [[ -d "${SCRIPT_DIR}/gamedata" ]]; then
-    export GENERALSX_DATA_OVERLAY="${GENERALSX_DATA_OVERLAY:-${SCRIPT_DIR}/gamedata}"
+    export GENERALSX_DATA_OVERLAY="${GENERALSX_DATA_OVERLAY-${SCRIPT_DIR}/gamedata}"
 fi
 
 # Set DXVK environment
@@ -582,6 +616,21 @@ fi
 if [[ -z "${ALSOFT_DRIVERS:-}" ]]; then
     export ALSOFT_DRIVERS="pulse,alsa,oss,jack,null,wave"
     echo "INFO: OpenAL: ALSOFT_DRIVERS=$ALSOFT_DRIVERS (pipewire excluded)"
+fi
+
+# GeneralsX: A MOD (the launcher's gxio::mods) starts this wrapper from the mod's own Zero Hour
+# folder, named in CNC_GENERALS_ZH_PATH beside GENERALSX_MOD_NAME, with the overlay off (above). DXVK reads dxvk.conf and writes
+# its log and cache against the cwd, which is then the mod's folder: pinned to this folder, so a dxvk.conf a Windows mod carries
+# is not read and nothing is written into the mod. The launcher reads this file for GENERALSX_MOD_NAME before it starts a mod.
+if [[ -n "${GENERALSX_MOD_NAME:-}" ]]; then
+    export DXVK_CONFIG_FILE="${DXVK_CONFIG_FILE:-${SCRIPT_DIR}/dxvk.conf}"
+    export DXVK_LOG_PATH="${DXVK_LOG_PATH:-${SCRIPT_DIR}}"
+    export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-${SCRIPT_DIR}}"
+fi
+
+# GeneralsX: The tarball's own fonts folder (Russo One): the engine tries it before Fontconfig.
+if [[ -d "${SCRIPT_DIR}/fonts" ]]; then
+    export GENERALSX_FONT_DIR="${GENERALSX_FONT_DIR:-${SCRIPT_DIR}/fonts}"
 fi
 
 # GeneralsX: READ THE dxvk.conf THIS TARBALL SHIPS. DXVK loads $DXVK_CONFIG_FILE,
@@ -749,7 +798,10 @@ python3 -I "${PROJECT_ROOT}/scripts/legal/third_party_notices.py" check-path --p
 # Create tarball
 echo ""
 echo "Creating ${OUTPUT_TARBALL}..."
-rm -f "${OUTPUT_TARBALL}"
+rm -f "${OUTPUT_TARBALL}" "${OUTPUT_DEBUG}"
+# The .debug first: if it cannot be placed, no tarball is written whose DWARF the EXIT trap then deletes.
+mv "${STAGE_DIR}/GeneralsXZH.debug" "${OUTPUT_DEBUG}"
+echo "Debug info for this binary (not shipped): ${OUTPUT_DEBUG}"
 (cd "${STAGE_DIR}" && tar -czf "${OUTPUT_TARBALL}" GeneralsXZH-linux/)
 
 echo ""

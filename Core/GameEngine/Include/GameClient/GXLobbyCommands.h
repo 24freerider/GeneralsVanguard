@@ -156,6 +156,12 @@ extern Color GXChatMutedColor( void );
 /// The colour a notice is drawn in: always the notice gray, whatever its caller asked for, so no
 /// notice can be mistaken for an admin's crimson.
 extern Color GXChatNoticeColor( Color requested );
+/// What a notice IS, decided by the code that raises it (never by its words or its colour value).
+/// Private messages get their own tones: one you sent, one you received, and the delivery notice
+/// about one you sent.
+enum GXNoticeKind { GX_NOTICE_PLAIN = 0, GX_NOTICE_WHISPER_SENT, GX_NOTICE_WHISPER_RECV, GX_NOTICE_WHISPER_NOTE };
+/// PLAIN -> GXChatNoticeColor(requested); a whisper kind -> its own tone, `requested` ignored.
+extern Color GXChatNoticeColorOf( GXNoticeKind kind, Color requested );
 
 // SIGN-OUT, ONE SEQUENCE FOR EVERY SURFACE (`/logout` and the right-click "Sign Out"): 1. GXLoginFlow::cancel()
 // (a pending login would sign the player back in); 2. delete GXLogin.txt and any .tmp, drop the claims and raw

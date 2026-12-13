@@ -155,10 +155,11 @@ public:
 	/// device layer (StdDevice/Common/GXArchiveMount.h).
 	virtual Bool promoteIfAlreadyMounted(const Char *filename) = 0;
 
-	// GeneralsX: Is this mounted archive (its getName()) one the -mod argument supplied?
-	/// Answered by the device layer with canonical paths (GXArchiveMount::isModArchive), so every spelling of the
-	/// argument agrees; INI::loadFileDirectory uses it to decide whose monolithic CommandSet/CommandButton wins.
-	virtual Bool isModArchive(const Char *archiveName) const = 0;
+	// GeneralsX: Is this mounted archive (its getName()) one of GV's own overlay archives? Answered by the device layer from
+	/// where it was mounted: one loadPatchOverlay mounted, or one a game-folder scan mounted under a name GeneralsXPatch ships
+	/// (GXArchiveMount::isOverlayArchiveName; an unmigrated install keeps them in the game folder) - never a -mod archive.
+	/// INI::loadFileDirectory steps over these to tell a mod's monolithic CommandSet/CommandButton/Object files from GV's.
+	virtual Bool isOverlayArchive(const Char *archiveName) const = 0;
 
 	// GeneralsX:
 	/// FNV-1a over the SORTED, lowercased basenames of every mounted archive.

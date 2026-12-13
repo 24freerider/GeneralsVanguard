@@ -356,6 +356,8 @@ if [[ "${DEV_MODE}" != "1" ]]; then
     if [[ -d "${FONTS_SRC}" ]]; then
         mkdir -p "${APP}/GameData/fonts"
         cp "${FONTS_SRC}"/*.ttf "${APP}/GameData/fonts/"
+        # Russo One (SIL OFL 1.1), the main menu's version line: the engine reads fonts/russoone.ttf (lowercased family).
+        cp "${PROJECT_ROOT}/resources/fonts/RussoOne-Regular.ttf" "${APP}/GameData/fonts/russoone.ttf" || exit 1
     else
         echo "ERROR: fonts not staged at ${FONTS_SRC} — the app would render no text."
         echo "  Run scripts/build/ios/stage-fonts.sh once (downloads Liberation fonts and"
@@ -496,7 +498,8 @@ if [[ "${DO_INSTALL}" == "1" ]]; then
         fi
         echo "==> Installed (--dev). Copy game assets, fonts/ and dxvk.conf into the"
         echo "    app's Documents via Finder file sharing — a --dev bundle ships none"
-        echo "    of them, and without fonts/ the game renders no text."
+        echo "    of them, and without fonts/ the game renders no text. Re-copy fonts/ after"
+        echo "    stage-fonts.sh: an older fonts/ lacks russoone.ttf, so the menu's version line falls back to Arial."
     else
         echo "==> Installed. Assets are bundled; nothing further to copy."
     fi

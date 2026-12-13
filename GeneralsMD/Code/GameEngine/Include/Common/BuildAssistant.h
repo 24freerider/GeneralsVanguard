@@ -141,9 +141,10 @@ public:
 												 IterateFootprintFunc func,
 												 void *funcUserData );
 
-	/// create object from a build and put it in the world now
+	/// create object from a build and put it in the world now. GeneralsX: queued (SHIFT_PLACE_BUILDINGS, Common/GXProRules.h) - a
+	/// Shift placement: a builder already on a build keeps it, and the new site waits for it (DozerAIInterface::construct).
 	virtual Object *buildObjectNow( Object *constructorObject, const ThingTemplate *what,
-																	const Coord3D *pos, Real angle, Player *owningPlayer );
+																	const Coord3D *pos, Real angle, Player *owningPlayer, Bool queued = FALSE );
 
 	/// using the "line placement" for objects (like walls etc) create that line of objects line
 	virtual void buildObjectLineNow( Object *constructorObject, const ThingTemplate *what,

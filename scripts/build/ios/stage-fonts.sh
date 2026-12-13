@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Stage the fonts the iOS app bundles. The game asks for Windows font names
 # (arial.ttf etc.); we use the metric-compatible Liberation fonts (SIL OFL)
-# renamed accordingly. Pinned release for reproducibility.
+# renamed accordingly. Pinned release for reproducibility. Plus Russo One from resources/fonts.
 set -euo pipefail
 
 LIB_VERSION="2.1.5"
@@ -12,7 +12,11 @@ DEST="${GX_FONTS:-${HOME}/GeneralsX/ios-staging/fonts}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 
+REPO_FONTS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/resources/fonts"
 mkdir -p "${DEST}"
+# Russo One (SIL OFL 1.1, the main menu's version line) is a repo file, not a download: staged on every run so a
+# --dev install (which copies this folder) has it too.
+cp "${REPO_FONTS}/RussoOne-Regular.ttf" "${DEST}/russoone.ttf"
 if [[ -f "${DEST}/arial.ttf" && -f "${DEST}/arialbold.ttf" && -f "${DEST}/couriernew.ttf" && -f "${DEST}/timesnewroman.ttf" ]]; then
     echo "Fonts already staged at ${DEST}"
     exit 0

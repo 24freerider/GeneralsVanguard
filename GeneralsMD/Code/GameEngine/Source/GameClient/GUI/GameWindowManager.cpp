@@ -255,7 +255,10 @@ void GameWindowManager::update()
 void GameWindowManager::linkWindow( GameWindow *window )
 {
 	GameWindow *lastModalWindow = nullptr;
-	GameWindow *tmp = m_windowList;
+	// GeneralsX: the modal on top of the stack links at the head, over the modals under it, so it is drawn where its input
+	// is - from winSetModal, and from a winBringToTop after it (InGamePopupMessage).
+	// Every other window still goes behind the modals.
+	GameWindow *tmp = ( m_modalHead != nullptr && m_modalHead->window == window ) ? nullptr : m_windowList;
 	while (tmp)
 	{
 		const ModalWindow *modal = m_modalHead;
@@ -1466,7 +1469,7 @@ Int GameWindowManager::winDestroy( GameWindow *window )
 	// Unset unconditionally. The old guard only popped the window when it happened to be the modal
 	// HEAD, so destroying a modal that had another modal stacked on top of it left its ModalWindow
 	// entry in the list pointing at memory processDestroyList is about to free.
-	winUnsetModal( window );
+	const Bool wasModal = winUnsetModal( window ) == WIN_ERR_OK;
 
 	if( m_currMouseRgn == window )
 		m_currMouseRgn = nullptr;
@@ -1498,6 +1501,12 @@ Int GameWindowManager::winDestroy( GameWindow *window )
 	//
 	if( window->m_layout )
 		window->m_layout->removeWindow( window );
+
+	// GeneralsX: a modal gone with the keyboard (a message box's focused child went with it above) hands it to the modal now
+	// on top; else nothing that takes a key there gets one again, Esc on the Pro Rules panel under it included.
+	// A window that refuses the keyboard leaves it with nobody, as before.
+	if( wasModal && m_keyboardFocus == nullptr && m_modalHead != nullptr && m_modalHead->window != nullptr )
+		winSetFocus( m_modalHead->window );
 
 	return WIN_ERR_OK;
 
@@ -1551,6 +1560,18 @@ Int GameWindowManager::winSetModal( GameWindow *window )
 		return WIN_ERR_INVALID_PARAMETER;			// return error if not
 	}
 
+	// GeneralsX: going modal brings the window to the top of the draw order too: it is the modal head by then, which
+	// linkWindow puts at the head. A root created while another modal was up went BEHIND it (right for a plain window), so a
+	// message box raised over an open modal panel took the input while drawn beneath it.
+	const auto drawOnTop = [this, window]()
+	{
+		for( GameWindow *w = m_windowList; w != window; w = w->m_next )
+			if( w == nullptr )
+				return;		// not on the master list: nothing to draw
+		unlinkWindow( window );
+		linkWindow( window );
+	};
+
 	// TheSuperHackers @bugfix arcticdolphin 08/09/2026 If already modal, move to the top instead of duplicating.
 	// GeneralsX: Ported from TheSuperHackers PR #3224 (6512dc675). A second
 	// winSetModal on the same window used to push a duplicate entry, and only one of them was ever
@@ -1568,6 +1589,7 @@ Int GameWindowManager::winSetModal( GameWindow *window )
 			m_modalHead = existing;
 		}
 
+		drawOnTop();
 		return WIN_ERR_OK;
 	}
 
@@ -1584,6 +1606,7 @@ Int GameWindowManager::winSetModal( GameWindow *window )
 	modal->next = m_modalHead;
 	m_modalHead = modal;
 
+	drawOnTop();
 	return WIN_ERR_OK;
 
 }

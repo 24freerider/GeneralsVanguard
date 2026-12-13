@@ -31,6 +31,7 @@
 
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "GameClient/GameWindow.h"
+#include "GameClient/GXLobbyCommands.h"	// GXNoticeKind (GXLanGameNotice)
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 
@@ -360,6 +361,34 @@ extern Bool GXFriendsKeyHere( void );
 /// The lobby's already-decoded GXHERE answer - never a second Transport consumer;
 /// takeRelayPresence is a destructive read with exactly one permitted caller.
 extern Int GXRelayPresenceFor( const char *id );
+/// GeneralsX: What a friend is doing, for the Communicator panel: a GXFriendsPanel::Status
+/// (GameClient/GXFriendsPanel.h) from the relay-wide list by the friend's handle, else from the GXSEEN answer above.
+extern Int GXRelayFriendStatus( const char *id );
+/// GeneralsX: The Communicator panel's saved state (GXHud.ini, WOLBuddyOverlay.cpp): open when
+/// the player left it open on an Online screen. Only the player's own open and close write it - a screen change or a
+/// match start closing the panel does not - so it comes back on the next Online screen and after a restart.
+extern Bool GXBuddyOverlaySavedOpen( void );
+extern void GXBuddyOverlaySaveOpen( Bool open );
+/// The player's own close (EXIT, Esc): saves "closed" on an Online screen, then closes.
+extern void GXBuddyOverlayCloseByPlayer( void );
+
+/// GeneralsX: FRIEND SETTINGS AND BLOCKS KEPT BY THE RELAY (GXFriendsSettings.h, relay.js SET_TAG),
+/// in WOLBuddyOverlay.cpp. GXFriendsSyncPump runs every frame from GXBuddyOverlayPump; while admitted to a set1 relay and signed
+/// in it asks for the account's settings once per admission, uploads the friends list's handles whenever they change, moves the
+/// local ignores that have a handle across (b+), and drains the answers. Nothing is sent to a relay without set1.
+extern void GXFriendsSyncPump( void );
+/// The relay half of Block (on) / Unblock (off) for one account's presence handle, as an intent the sync sends; the local ignore
+/// is the caller's. `nick` (may be NULL) is what the Settings tab calls them when nothing better is known. TRUE: the relay will
+/// be asked - and GXRelayBlockSettled says what it answered. Says nothing itself.
+extern Bool GXFriendsSyncBlock( const char *handle, Bool on, const char *nick );
+/// The relay lists this handle among the account's blocks (its latest answer this admission), whatever the local ignores say.
+extern Bool GXFriendsSyncIsBlocked( const char *handle );
+/// Unblock by handle from the Settings tab's list: the local ignores keyed to that account (by id, or this session's) and the
+/// relay's block. `name` is what the row showed. Defined in WOLLobbyMenu.cpp, which owns the session ignores.
+extern Bool GXRelayUnblockHandle( const char *handle, const UnicodeString &name );
+/// How a Block (on) or Unblock ended ON THE RELAY, told to the player only now (c1 P1): `outcome` is GXFriendsSettings::DONE,
+/// REFUSED or LOST, `code` the relay's (full, self, auth, bad) or "lost". Defined in WOLLobbyMenu.cpp, which owns the chat lines.
+extern void GXRelayBlockSettled( const UnicodeString &name, Bool on, Int outcome, const char *code );
 
 // GeneralsX: The card exchange, overlay-driven. GXRelayCardAction is
 // the ONE writer of the fq/fa/fi pending state: the overlay's right-click handler maps its
@@ -381,7 +410,7 @@ enum
 extern Bool GXRelayCanInviteFriend( const char *id );
 extern Bool GXRelayInviteFriend( const char *id );
 /// A notice in the chat of a game's setup room; FALSE when no such room is on screen. Defined in LanGameOptionsMenu.cpp.
-extern Bool GXLanGameNotice( const UnicodeString &line, Color color );
+extern Bool GXLanGameNotice( const UnicodeString &line, Color color, GXNoticeKind kind = GX_NOTICE_PLAIN );
 extern Bool GXLanGameHasChat( void );
 extern Bool GXRelayCardAction( Int action, Int slot, const AsciiString &nickSnapshot, const char *handle );
 /// The account handle behind a peer, "" for a room slot: kept in the menu's payload and compared when it acts.

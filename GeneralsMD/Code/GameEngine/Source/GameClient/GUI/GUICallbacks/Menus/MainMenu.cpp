@@ -55,12 +55,14 @@
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
 #include "GameClient/CodeGui.h"			// the wordmark and update button sit in EA's 800x600 rects
+#include "GameClient/GXProductLabel.h"	// the wordmark's text: title, release version or dev sha, commit date
 #include "GameClient/MapUtil.h"
 #include "GameClient/Shell.h"
 #include "GameClient/ShellHooks.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GadgetStaticText.h"
+#include "GameClient/GameFont.h"			// TheFontLibrary: the wordmark's face at the Button template's size
 #include "GameClient/Mouse.h"
 #include "GameClient/WindowVideoManager.h"
 #include "GameClient/CampaignManager.h"
@@ -605,14 +607,27 @@ GameWindow *win = nullptr;
 }
 
 // GeneralsX: Print fixed project watermark in optional main-menu LabelVersion widget.
-// The wordmark is drawn the way EA draws its own version line, OptionsMenu.wnd:LabelVersion: the LabelSmall
-// template, centred in that label's rect at the foot of the screen, white with a black border.
+// The wordmark is drawn the way EA draws its own version line, OptionsMenu.wnd:LabelVersion: centred in that
+// label's rect at the foot of the screen, white with a black border.
+// GeneralsX: The line names the build - "Generals Vanguard 0.9.92 Â· 28 Nov 2026",
+// or "dev <sha>" off a release tag (GXProductLabel.h) - in the Button header template: the retail menu's own
+// face one step below the MainButton template the buttons beside it use, so it scales with them at every
+// resolution. It was LabelSmall, the smallest face EA has.
+// This static text is the whole label: the per-frame bottom-left Arial 12 copy
+// (W3DGeneralsXCreditDraw) is no longer drawn, so one line, in one place.
+// GeneralsX:
+// The line now sits BELOW the shell frame's bottom bar (the blue square ends at y~557 of 600), in the band between it and
+// the screen edge. GX_MENU_LABEL_FACE names a different face at the Button template's resolution-adjusted size; EMPTY
+// means the Button template's own face. A named face must be SHIPPED on all four platforms (GENERALSX_FONT_DIR / ./fonts on
+// macOS, Linux and iPadOS, AddFontResourceEx on Windows) or every player sees the renderer's fallback face.
+// GeneralsX: wh1ter0se (28/11, from pictures): "Russo One looks better to me". SIL OFL 1.1,
+// resources/fonts/RussoOne-Regular.ttf, shipped in every package.
+static const char *const GX_MENU_LABEL_FACE = "Russo One";
 static void initLabelVersion()
 {
 	NameKeyType versionID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:LabelVersion" );
 	GameWindow *labelVersion = TheWindowManager->winGetWindowFromId( nullptr, versionID );
-	UnicodeString creditText;
-	creditText.translate("Generals Vanguard");
+	UnicodeString creditText = GXProductLabel( TheVersion ? TheVersion->getUnicodeProductTitle() : UnicodeString( L"Generals Vanguard" ) );
 
 	if (labelVersion)
 	{
@@ -637,13 +652,20 @@ static void initLabelVersion()
 		instData.m_style = GWS_STATIC_TEXT;
 		instData.m_textLabelString = "GeneralsXCreditLabel";
 
-		// LabelVersion's SCREENRECT (152,560)-(632,578), mapped from 800x600 as the parser maps it.
+		// Below the frame: y 581-598 of 600 (EA's LabelVersion rect was 560-578, inside the frame's bottom bar), wider for a
+		// display face; mapped from 800x600 as the parser maps it.
 		Int x, y, width, height;
-		CodeGuiMapAuthoredRect(152, 560, 632, 578, &x, &y, &width, &height);
+		CodeGuiMapAuthoredRect(120, 581, 680, 598, &x, &y, &width, &height);
 
-		GameFont *font = CodeGuiTemplateFont("LabelSmall");
+		GameFont *font = CodeGuiTemplateFont("Button");
 		if (font == nullptr)
-			font = TheWindowManager->winFindFont("Arial", 8, FALSE);
+			font = TheWindowManager->winFindFont("Arial", 12, FALSE);
+		if (GX_MENU_LABEL_FACE[0] != '\0' && font != nullptr && TheFontLibrary != nullptr)
+		{
+			GameFont *face = TheFontLibrary->getFont(AsciiString(GX_MENU_LABEL_FACE), font->pointSize, FALSE);
+			if (face != nullptr)
+				font = face;
+		}
 
 		fallbackCreditLabel = TheWindowManager->gogoGadgetStaticText(parentMainMenu,
 			WIN_STATUS_ENABLED,
@@ -1091,6 +1113,28 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 		s_openLobbyAfterLogin = FALSE;
 		return;
 	}
+
+#if defined(GX_TEST_INSTRUMENTS)
+	// GeneralsX: GX_TEST_ONLINE_LOBBY=1: press Online once, two seconds into a main menu that holds a
+	// verified sign-in (a bot login, GX_IDENTITY_FILE), so a rig can take pictures of the Online screens without clicking
+	// through menus. Once per process. Test-instruments builds only: a shipping build never compiles it.
+	{
+		static Bool s_testOnlineDone = FALSE;
+		static UnsignedInt s_testOnlineAt = 0;
+		if (!s_testOnlineDone && getenv("GX_TEST_ONLINE_LOBBY") != nullptr && TheShell->top() == layout
+			&& TheWindowManager->winGetModal() == nullptr && GXPlayerIdentity::hasVerifiedIdentity())
+		{
+			if (s_testOnlineAt == 0)
+				s_testOnlineAt = timeGetTime();
+			else if (timeGetTime() - s_testOnlineAt >= 2000)
+			{
+				s_testOnlineDone = TRUE;
+				fprintf(stderr, "[GXTEST] GX_TEST_ONLINE_LOBBY: entering the Online lobby\n");
+				gxEnterOnlineLobby();
+			}
+		}
+	}
+#endif
 
 	// After the player signs in via the browser, carry them into the lobby when the login lands. Watched here
 	// because GXLoginFlow does not know which screen is on top.

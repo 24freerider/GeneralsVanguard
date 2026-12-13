@@ -99,7 +99,7 @@ inline const GXBenchArmyRow *gxBenchArmyFor( const char *side, int *rows )
 	  { P "ChinaInfantryTankHunter", 4, 1, 1, false }, { P "ChinaVehicleHelix", 4, 1, 0, false }, { P "ChinaTankGattling", 2, 2, -1, false }, \
 	  { P "ChinaGattlingCannon", 2, 2, 0, true }, { ART "ChinaVehicleInfernoCannon", 2, 3, -1, false }, { ART "ChinaVehicleNukeLauncher", 2, 3, 1, false } }
 	static const GXBenchArmyRow prc[] = GX_PRC( "", "" );
-	static const GXBenchArmyRow nuke[] = GX_PRC( "Nuke_", "Nuke_" );
+	static const GXBenchArmyRow nukeArmy[] = GX_PRC( "Nuke_", "Nuke_" );
 #undef GX_PRC
 	// The Tank general: the Emperor for the Overlord, the base artillery (his data has no Tank_ version of it).
 	static const GXBenchArmyRow tank[] = {
@@ -129,16 +129,16 @@ inline const GXBenchArmyRow *gxBenchArmyFor( const char *side, int *rows )
 
 	struct Entry { const char *side; const GXBenchArmyRow *rows; int n; };
 #define GX_E( S, A ) { S, A, (int)( sizeof( A ) / sizeof( A[ 0 ] ) ) }
-	static const Entry k[] = {
+	static const Entry armyBySide[] = {
 		GX_E( "America", usa ), GX_E( "AmericaLaserGeneral", lazr ), GX_E( "AmericaSuperWeaponGeneral", supw ), GX_E( "AmericaAirForceGeneral", airf ),
-		GX_E( "China", prc ), GX_E( "ChinaTankGeneral", tank ), GX_E( "ChinaInfantryGeneral", infa ), GX_E( "ChinaNukeGeneral", nuke ),
+		GX_E( "China", prc ), GX_E( "ChinaTankGeneral", tank ), GX_E( "ChinaInfantryGeneral", infa ), GX_E( "ChinaNukeGeneral", nukeArmy ),
 		GX_E( "GLA", gla ), GX_E( "GLAToxinGeneral", chem ), GX_E( "GLADemolitionGeneral", demo ), GX_E( "GLAStealthGeneral", slth ) };
 #undef GX_E
-	for( size_t i = 0; side != nullptr && i < sizeof( k ) / sizeof( k[ 0 ] ); ++i )
-		if( strcmp( k[ i ].side, side ) == 0 )
+	for( size_t i = 0; side != nullptr && i < sizeof( armyBySide ) / sizeof( armyBySide[ 0 ] ); ++i )
+		if( strcmp( armyBySide[ i ].side, side ) == 0 )
 		{
-			*rows = k[ i ].n;
-			return k[ i ].rows;
+			*rows = armyBySide[ i ].n;
+			return armyBySide[ i ].rows;
 		}
 	*rows = 0;
 	return nullptr;
@@ -165,16 +165,16 @@ inline bool gxBenchArmyHas( const char *name )
 /// reinforcements that arrive into the fight.
 inline const char *gxBenchPowerFor( const char *side )
 {
-	static const char *const k[][ 2 ] = {
+	static const char *const powerBySide[][ 2 ] = {
 		{ "America", "SuperweaponA10ThunderboltMissileStrike" }, { "AmericaLaserGeneral", "SuperweaponParadropAmerica" },
 		{ "AmericaSuperWeaponGeneral", "SuperweaponDaisyCutter" }, { "AmericaAirForceGeneral", "AirF_SuperweaponCarpetBomb" },
 		{ "China", "SuperweaponArtilleryBarrage" }, { "ChinaTankGeneral", "Tank_SuperweaponTankParadrop" },
 		{ "ChinaInfantryGeneral", "Infa_SuperweaponInfantryParadrop" }, { "ChinaNukeGeneral", "Nuke_SuperweaponChinaCarpetBomb" },
 		{ "GLA", "SuperweaponAnthraxBomb" }, { "GLAToxinGeneral", "SuperweaponAnthraxBomb" },
 		{ "GLADemolitionGeneral", "SuperweaponScudStorm" }, { "GLAStealthGeneral", "SuperweaponRebelAmbush" } };
-	for( size_t i = 0; side != nullptr && i < sizeof( k ) / sizeof( k[ 0 ] ); ++i )
-		if( strcmp( k[ i ][ 0 ], side ) == 0 )
-			return k[ i ][ 1 ];
+	for( size_t i = 0; side != nullptr && i < sizeof( powerBySide ) / sizeof( powerBySide[ 0 ] ); ++i )
+		if( strcmp( powerBySide[ i ][ 0 ], side ) == 0 )
+			return powerBySide[ i ][ 1 ];
 	return nullptr;
 }
 

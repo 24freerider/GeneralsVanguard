@@ -571,6 +571,13 @@ AsciiString GameState::findNextSaveFilename( UnicodeString desc )
 SaveResult GameState::saveGame( AsciiString filename, UnicodeString desc,
 													SaveFileType saveType, SnapshotType which )
 {
+#if RETAIL_COMPATIBLE_XFER_SAVE
+	// GeneralsX: PRO RULES - a retail-compatible save has no room for the rules (GameLogic v10) and its load clears them, so a
+	// match under them is not saved rather than loaded back without them. Here, before any file is
+	// touched, not in GameLogic::xfer: a deep CRC runs that in XFER_SAVE mode too.
+	if( TheGameLogic != nullptr && TheGameLogic->getGxProRules() != 0 )
+		return SaveResult( SC_ERROR, filename );
+#endif
 
 	// GeneralsX @feature ZeroHourEarth 23/11/2026: a World Exploration game is never saved - the save would hold its
 	// objects but not the streamed world (its place, its ground, the server's session), so loading it gave a flat

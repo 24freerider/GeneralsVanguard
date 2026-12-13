@@ -983,6 +983,7 @@ void Win32BIGFileSystem::loadPatchOverlay(const AsciiString& primaryAssetsDirect
 
 	FilenameListIter it = filenameList.begin();
 	while (it != filenameList.end()) {
+		m_overlayArchives.insert(*it);
 		if (m_archiveFileMap.find(*it) != m_archiveFileMap.end()) {
 			it++;
 			continue;
@@ -1231,9 +1232,9 @@ void Win32BIGFileSystem::closeAllFiles() {
 
 // GeneralsX: The single-file -mod half of the guard below: loadMods opens
 // that archive itself and never reaches loadBigFilesFromDirectory. Same rule, same helper.
-// GeneralsX: See ArchiveFileSystem::isModArchive.
-Bool Win32BIGFileSystem::isModArchive(const Char *archiveName) const {
-	return TheGlobalData != nullptr && GXArchiveMount::isModArchive(archiveName, TheGlobalData->m_modBIG.str(), TheGlobalData->m_modDir.str());
+// GeneralsX: See ArchiveFileSystem::isOverlayArchive.
+Bool Win32BIGFileSystem::isOverlayArchive(const Char *archiveName) const {
+	return archiveName != nullptr && m_overlayArchives.count(AsciiString(archiveName)) != 0;
 }
 
 Bool Win32BIGFileSystem::promoteIfAlreadyMounted(const Char *filename) {
@@ -1250,6 +1251,7 @@ Bool Win32BIGFileSystem::promoteIfAlreadyMounted(const Char *filename) {
 			if (existing != m_archiveFileMap.end()) {
 				loadIntoDirectoryTree(existing->second, TRUE);
 			}
+			m_overlayArchives.erase(AsciiString(key.c_str()));	// GeneralsX: picked with -mod, so the mod's, whatever its name
 		});
 }
 
@@ -1325,10 +1327,14 @@ Bool Win32BIGFileSystem::loadBigFilesFromDirectory(AsciiString dir, AsciiString 
 		// Already mounted under another spelling: not reopened, still counts as loaded, and a -mod
 		// load moves THAT archive to the front. Rules and reasons: GXArchiveMount::handleAlreadyMounted.
 		if (GXArchiveMount::handleAlreadyMounted(mountedKeys, (*it).str(), overwrite, actuallyAdded,
-				[this](const std::string& key) {
+				[this, searchSubdirectories](const std::string& key) {
 					ArchiveFileMap::iterator existing = m_archiveFileMap.find(AsciiString(key.c_str()));
 					if (existing != m_archiveFileMap.end()) {
 						loadIntoDirectoryTree(existing->second, TRUE);
+					}
+					// GeneralsX: a -mod folder (the recursive scan) picked it, so it is the mod's, whatever its name
+					if (searchSubdirectories) {
+						m_overlayArchives.erase(AsciiString(key.c_str()));
 					}
 				})) {
 			it++;
@@ -1341,6 +1347,11 @@ Bool Win32BIGFileSystem::loadBigFilesFromDirectory(AsciiString dir, AsciiString 
 			DEBUG_LOG(("Win32BIGFileSystem::loadBigFilesFromDirectory - loading %s into the directory tree.", (*it).str()));
 			loadIntoDirectoryTree(archiveFile, overwrite);
 			m_archiveFileMap[(*it)] = archiveFile;
+			// GeneralsX: an unmigrated install keeps GV's overlay archives in the game folder. A game-folder scan (FALSE;
+			// a -mod folder recurses) records them by name, so a mod picked with -mod is never GV's (isOverlayArchive).
+			if (!searchSubdirectories && GXArchiveMount::isOverlayArchiveName((*it).str())) {
+				m_overlayArchives.insert(*it);
+			}
 			mountedKeys.push_back((*it).str() != nullptr ? (*it).str() : "");
 			DEBUG_LOG(("Win32BIGFileSystem::loadBigFilesFromDirectory - %s inserted into the archive file map.", (*it).str()));
 			actuallyAdded = TRUE;

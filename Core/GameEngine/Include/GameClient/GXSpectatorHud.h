@@ -578,13 +578,18 @@ enum Mode { MODE_LEGACY, MODE_SPECTATOR, MODE_PLAYER };
 
 /// generalsx: the one switch. viewerMaySeeFeed: replay, observer seat or a defeated player (gxViewerMaySeeFeed).
 /// versusGame: skirmish, LAN or online - never the campaign, whose scripts hide and force parts of the bar themselves.
-inline Mode decideMode( bool generalsx, bool viewerMaySeeFeed, bool haveLocalPlayer, bool localIsObserver, bool versusGame )
+/// playerBarFits: the bar is Control Bar Pro's, the one the player look is laid out on. It turns the bar art off and
+/// trusts the world to show through (Pro's full-height view); on the retail bar (Pro switched off) that left black
+/// holes, a stretched portrait and the economy row floating over them, so a player there keeps the retail look.
+/// The spectator screen hides the bar and works on either.
+inline Mode decideMode( bool generalsx, bool viewerMaySeeFeed, bool haveLocalPlayer, bool localIsObserver, bool versusGame,
+	bool playerBarFits )
 {
 	if (!generalsx)
 		return MODE_LEGACY;
 	if (viewerMaySeeFeed)
 		return MODE_SPECTATOR;
-	return (haveLocalPlayer && !localIsObserver && versusGame) ? MODE_PLAYER : MODE_LEGACY;
+	return (haveLocalPlayer && !localIsObserver && versusGame && playerBarFits) ? MODE_PLAYER : MODE_LEGACY;
 }
 
 /// FAIRNESS (owner, verbatim): "a player sees only what retail already lets a player know. No enemy cash, income, power,
