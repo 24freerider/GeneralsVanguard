@@ -2136,7 +2136,8 @@ void W3DModelDraw::allocateShadows()
 	const ThingTemplate *tmplate=getDrawable()->getTemplate();
 
 	//Check if we don't already have a shadow but need one for this type of model.
-	if (m_shadow == nullptr && m_renderObject && TheW3DShadowManager && tmplate->getShadowType() != SHADOW_NONE)
+	if (m_shadow == nullptr && m_renderObject && TheW3DShadowManager && tmplate->getShadowType() != SHADOW_NONE &&
+			!getDrawable()->testDrawableStatus(DRAWABLE_STATUS_GX_SOLID))		// (ZeroHourEarth: a house whose body is GXFarHouses')
 	{
 		Shadow::ShadowTypeInfo shadowInfo;
 		strlcpy(shadowInfo.m_ShadowName, tmplate->getShadowTextureName().str(), ARRAY_SIZE(shadowInfo.m_ShadowName));
@@ -3623,7 +3624,8 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 		}
 
 		// set up shadows
-		if (m_renderObject && TheW3DShadowManager && tmplate->getShadowType() != SHADOW_NONE)
+		if (m_renderObject && TheW3DShadowManager && tmplate->getShadowType() != SHADOW_NONE &&
+				!(draw && draw->testDrawableStatus(DRAWABLE_STATUS_GX_SOLID)))		// (ZeroHourEarth: its body casts the shadow, GXFarHouses)
 		{
 			Shadow::ShadowTypeInfo shadowInfo;
 			strlcpy(shadowInfo.m_ShadowName, tmplate->getShadowTextureName().str(), ARRAY_SIZE(shadowInfo.m_ShadowName));

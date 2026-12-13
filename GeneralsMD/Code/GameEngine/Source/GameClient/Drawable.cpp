@@ -3507,7 +3507,7 @@ void Drawable::draw()
 		return;	// my, that was easy
 
 	if ( getObject() && !getObject()->isEffectivelyDead() )
-		setShadowsEnabled( m_stealthLook != STEALTHLOOK_VISIBLE_DETECTED );
+		setShadowsEnabled( m_stealthLook != STEALTHLOOK_VISIBLE_DETECTED && !testDrawableStatus(DRAWABLE_STATUS_GX_SOLID) );	// ZeroHourEarth: its body casts the shadow
 
 
 

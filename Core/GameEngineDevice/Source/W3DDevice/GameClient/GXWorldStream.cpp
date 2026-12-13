@@ -6271,6 +6271,7 @@ void GXWorldStream::createQueued(Int budget, double budgetMs)
 			if (obj->getDrawable() != nullptr) {
 				obj->getDrawable()->setShadowsEnabled(FALSE);
 				obj->getDrawable()->setDrawableStatus(DRAWABLE_STATUS_GX_SOLID);
+				obj->getDrawable()->releaseShadows();		// (the unseen model's: its body casts one)
 			}
 			const Real before = obj->getGeometryInfo().getMajorRadius() * obj->getGeometryInfo().getMinorRadius();
 			obj->setGeometryInfo(GeometryInfo(GEOMETRY_BOX, FALSE, house->high, box[0] * 0.5f, box[1] * 0.5f));
