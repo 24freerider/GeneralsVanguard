@@ -150,6 +150,10 @@ struct GXWorldSettings
 	/// coloured by the satellite (the remastered ground's MULT pass, TerrainTex GXGround_Sat*), the field texture's grain
 	/// close up. The DEV page; ZHE_SATFIELDS=0|1
 	Bool satFields;
+	/// POWER LINES (17/12/2026, the owner: "in Dev, power lines on / off"): the pylons and poles of OpenStreetMap's lines,
+	/// the concrete street poles and their wires (worldserver chunkgen; off: plain street lamps, no wires). The DEV page;
+	/// ZHE_POWERLINES=0|1. Told to the server when a place opens (openBody)
+	Bool powerLines;
 	/// THE SKIRMISH (12/12/2026, HANDOFF/SKIRMISH.md, GXSkirmish.h): a real skirmish game against the stock AI, the window its
 	/// fixed arena: 7 to 31 chunks a side (skirmish.py, TARGET_M). The prototype: ZHE_SKIRMISH=1
 	Bool skirmishMode;
@@ -164,7 +168,7 @@ struct GXWorldSettings
 		conquestMode(FALSE), conquestArmy(ARMY_USA), conquestEnemy(ENEMY_GLA), conquestDifficulty(Z_NORMAL),
 		conquestStart(START_BASE), conquestRegionKm(15), conquestCounter(TRUE), conquestEnemyCap(200),
 		frontLineMode(FALSE), frontLineUnits(400), frontLineBases(3), frontLineExplore(FALSE), battleCraters(TRUE), mapEvents(2),
-		farViewHigh(kFarViewHighDefault), nukeStyle(NUKE_SUCTION), smallCull(TRUE), satFields(TRUE), skirmishMode(FALSE),
+		farViewHigh(kFarViewHighDefault), nukeStyle(NUKE_SUCTION), smallCull(TRUE), satFields(TRUE), powerLines(TRUE), skirmishMode(FALSE),
 			startView(START_COMMANDER) {}
 	Bool skirmish() const { return skirmishMode; }
 	Bool conquest() const { return conquestMode && !frontLineMode && !skirmishMode; }

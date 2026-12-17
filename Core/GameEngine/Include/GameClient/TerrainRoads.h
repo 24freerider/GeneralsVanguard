@@ -210,6 +210,11 @@ public:
 
 	TerrainRoadType *findRoad( AsciiString name );		///< find road with matching name
 	TerrainRoadType *newRoad( AsciiString name );			///< allocate new road, assign name, and link to list
+	// GeneralsX @feature ZeroHourEarth 13/12/2026 World Exploration's streets: the game's asphalt roads at the width of the
+	// real street (a driveway was drawn as wide as a main road), and which of two roads lies on top where they meet
+	void addWorldRoads();																	///< after Roads.ini: the types of kWorldRoads
+	TerrainRoadType *findWorldRoad( AsciiString name, Real width );	///< the type for a streamed line, else the one of that name
+	static Int worldRoadStacking( AsciiString name );				///< 0 = the bottom
 	TerrainRoadType *firstRoad() { return m_roadList; }			///< return first road
 	TerrainRoadType *nextRoad( TerrainRoadType *road );						///< get next road
 

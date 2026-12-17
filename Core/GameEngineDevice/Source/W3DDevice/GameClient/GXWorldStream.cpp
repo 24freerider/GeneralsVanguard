@@ -61,6 +61,7 @@
 #include "W3DDevice/GameClient/GXHorizon.h"
 #include "W3DDevice/GameClient/GXFarBuildings.h"
 #include "W3DDevice/GameClient/GXFarHouses.h"
+#include "W3DDevice/GameClient/GXPowerLines.h"
 #include "W3DDevice/GameClient/GXBridges.h"
 #include "W3DDevice/GameClient/TerrainTex.h"				// GXGround_Sat* (satellite fields)
 #include "GameClient/GXGroundSteps.h"
@@ -209,7 +210,7 @@ enum
 };
 
 const int kPort = 47800;
-const unsigned int kProtocol = 22; // BRG1 road textures and verified tunnel mouths
+const unsigned int kProtocol = 23; // PWL1: the power lines' wires at a chunk's end
 // THE HORIZON (GXHorizon): per level, the grid's step (terrain cells: 32 = 80 m) and samples a side, and how far the
 // window's middle may move from the grid's before a new one is asked for (chunks)
 // 27/11/2026: level 0 every 16 cells (40 m) on 255 samples (the most a 16-bit index reaches), was 32 on 129
@@ -351,7 +352,8 @@ enum { KIND_BUILDING = 0, KIND_TREE = 1, KIND_PROP = 2 };
 enum { OBJECT_FLAG_DESTROYED = 1 };
 enum { ROAD_FLAG_BRIDGE = 1 };
 enum { WATER_FLAG_RIVER = 1, WATER_FLAG_FORD = 2 };
-enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4, LAYER_ZOMBIES = 8, LAYER_CONQUEST = 16, LAYER_SKIRMISH = 128 };	// 8: the zombie base map (protocol 3); 16: the conquest one, its army in bits 5-6 (protocol 6)
+enum { LAYER_BUILDINGS = 1, LAYER_ROADS = 2, LAYER_TREES = 4, LAYER_ZOMBIES = 8, LAYER_CONQUEST = 16, LAYER_SKIRMISH = 128 };
+enum { OPEN_NO_POWER = 1 };	// (protocol 23) a byte after the layers, outside a skirmish: the power lines off (DEV)	// 8: the zombie base map (protocol 3); 16: the conquest one, its army in bits 5-6 (protocol 6)
 
 void wsLog(const char *format, ...)
 {
@@ -481,6 +483,7 @@ struct Chunk
 	Bool earthDone = FALSE;							///< the earthworks' saved ground (m_earthEdits) put back into it
 	Bool farModels = FALSE;							///< its buildings' models (far past the objects' ring) are queued or stand
 	std::shared_ptr<const GXFarHouses::Houses> houses;		///< its houses' simple bodies (an older server's chunk has none)
+	std::shared_ptr<const GXPowerLines::Wires> wires;		///< its power lines' wires, PWL1 (17/12/2026; none from an older server)
 	std::vector<unsigned long long> housesFell;	///< those of them that stand no more (updateFarHouses)
 	Int housesSerial = 0;								///< one up whenever that changes; 0: not looked at yet
 	Int retries = 0;										///< how often it came again still incomplete (retryIncomplete)
@@ -502,10 +505,15 @@ void prepareChunkLines(Chunk *c, const std::vector<RawRoad> &raw);
 Chunk *parseChunk(const std::string &payload)
 {
 	Reader r(payload);
+	// (17/12/2026) the wires come last, found from the end: what is read before them ends where they start
+	size_t wireBytes = 0;
+	std::shared_ptr<const GXPowerLines::Wires> wires = GXPowerLines::read(r.p, (size_t)(r.end - r.p), wireBytes);
+	r.end -= wireBytes;
 	if (r.get<unsigned int>() != 0x4B435847u) return nullptr;	// 'GXCK'
 	const unsigned short version = r.get<unsigned short>();
 	const unsigned short flags = r.get<unsigned short>();	// 1: incomplete (a map tile, or the pitches, not there yet)
 	Chunk *c = new Chunk;
+	c->wires = wires;
 	c->incomplete = (flags & 1) != 0;
 	c->cx = r.get<int>();
 	c->cy = r.get<int>();
@@ -2457,6 +2465,8 @@ std::string GXWorldStream::openBody(const std::string &name, Int window) const
 		w.put<unsigned char>((unsigned char)(m_matchMine >= 0 ? m_matchMine : 255));
 		w.put<unsigned char>((unsigned char)m_matchStarts.size());
 		for (size_t i = 0; i < m_matchStarts.size(); ++i) { w.put<float>(m_matchStarts[i].x); w.put<float>(m_matchStarts[i].y); }
+	} else if (!m_settings.skirmish()) {
+		w.put<unsigned char>((unsigned char)(m_settings.powerLines ? 0 : OPEN_NO_POWER));	// protocol 23: more of the place's look
 	}
 	return w.b;
 }
@@ -4832,18 +4842,17 @@ void GXWorldStream::rebuildRoads(Bool now)
 			// the big window: the roads near the camera (a road type's draw buffer holds 65,535 vertices)
 			if (bigWindow() && focusDistance(c) > kRoadRing) continue;
 			const Real ox = (c->cx - m_winCx) * chunkUnits, oy = (c->cy - m_winCy) * chunkUnits;
-			std::vector<TerrainRoadType *> types(c->strings.size(), nullptr);
-			std::vector<char> looked(c->strings.size(), 0);
+			std::map<std::pair<Int, Int>, TerrainRoadType *> types;		// by name and width (tenths)
 			for (size_t k = 0; k < c->lines.size(); ++k) {
 				const ChunkLine &line = c->lines[k];
 				if (line.flags & ROAD_FLAG_BRIDGE) continue;		// bridges are models of their own (rebuildBridges)
-				if (!looked[line.tmpl]) {
-					looked[line.tmpl] = 1;
-					types[line.tmpl] = TheTerrainRoads->findRoad(AsciiString(c->strings[line.tmpl].c_str()));
-				}
-				if (types[line.tmpl] == nullptr || line.points() < 2) continue;
+				const std::pair<Int, Int> typeKey((Int)line.tmpl, (Int)(line.width * 10.0f));
+				std::map<std::pair<Int, Int>, TerrainRoadType *>::iterator known = types.find(typeKey);
+				if (known == types.end())
+					known = types.insert(std::make_pair(typeKey, TheTerrainRoads->findWorldRoad(AsciiString(c->strings[line.tmpl].c_str()), line.width))).first;
+				if (known->second == nullptr || line.points() < 2) continue;
 				RoadJob::Line l;
-				l.type = types[line.tmpl];
+				l.type = known->second;
 				l.ox = ox;
 				l.oy = oy;
 				// (29/11/2026, the owner: a road or a railway at the map's edge stood up as a long grey wall - a line runs on
@@ -5553,6 +5562,42 @@ void GXWorldStream::updateFarHouses()
 		}
 	}
 	GXFarHouses::end();
+	// (17/12/2026) the power lines' wires: of the chunks in the window, not with the camera high up
+	GXPowerLines::setCameraHeight(TheTacticalView != nullptr ? TheTacticalView->getHeightAboveGround() + GXHorizon::orbitHeight() : 0.0f);
+	GXPowerLines::begin();
+	if (m_active)
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			const Chunk *c = it->second;
+			if (c->wires != nullptr && c->applied && inWindow(c->cx, c->cy)) GXPowerLines::put(c->cx, c->cy, c->wires);
+		}
+	GXPowerLines::end();
+	// (17/12/2026, phase 3) which of the pylons, poles and houses the wires hang on are down: twice a second, over the
+	// window's objects (the power props: salt 11 the street poles, 13 the line's; a house: any of its pieces)
+	static UnsignedInt s_wiresTick = 0;
+	if (m_active && GXPowerLines::any() && (++s_wiresTick % 15) == 0) {
+		std::unordered_set<unsigned long long> props, houses;
+		for (std::map<ChunkKey, Chunk *>::iterator it = m_chunks.begin(); it != m_chunks.end(); ++it) {
+			const Chunk *c = it->second;
+			if (!c->applied || !inWindow(c->cx, c->cy)) continue;
+			for (size_t i = 0; i < c->objects.size(); ++i) {
+				const ChunkObject &o = c->objects[i];
+				const UnsignedInt salt = (UnsignedInt)((o.id >> 52) & 0xF);
+				const Bool power = o.kind == KIND_PROP && (o.id >> 60) == 3 && (salt == 11 || salt == 13);
+				if (!power && o.kind != KIND_BUILDING) continue;
+				Bool down = (o.flags & OBJECT_FLAG_DESTROYED) != 0;
+				if (!down && o.created != INVALID_ID) {
+					const Object *obj = TheGameLogic->findObjectByID(o.created);
+					down = obj == nullptr || obj->isEffectivelyDead();
+				}
+				if (!down) continue;
+				if (power) props.insert(o.id);
+				else houses.insert(o.id >> 8);
+			}
+		}
+		GXPowerLines::look([&](unsigned long long id, Bool house) {
+			return house ? houses.count(id) != 0 : props.count(id) != 0;
+		});
+	}
 }
 
 /** Which of the real buildings are no objects (or far models) now, which burnt and which fell: GXFarBuildings draws the first
@@ -9361,7 +9406,12 @@ void GXWorldStream::trafficRoads()
 			// cars: the carriageways; walkers: footways and paths along their middle, streets along their edge
 			Real lane = -1.0f, walkLane = -1.0f;
 			if (name == "TwoLaneDarkDotted") lane = 8.0f;
-			else if (name == "TwoLane") { lane = 6.0f; walkLane = 13.0f; }
+			else if (name == "TwoLane") {		// (13/12/2026: as wide as the street is drawn, TerrainRoadCollection::findWorldRoad)
+				TerrainRoadType *type = TheTerrainRoads->findWorldRoad(AsciiString(name.c_str()), line.width);
+				const Real half = type != nullptr ? type->getRoadWidth() * type->getRoadWidthInTexture() * 0.5f : 15.75f;
+				lane = half * 0.4f;
+				walkLane = half - 2.5f;
+			}
 			else if (name == "Cobblestone") { lane = 5.0f; walkLane = 11.0f; }
 			else if (name == "ConcreteOneLane") { lane = 3.0f; walkLane = 9.0f; }
 			else if (name == "GravelRoad") { lane = 3.5f; walkLane = 1.0f; }

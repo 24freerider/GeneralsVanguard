@@ -135,6 +135,7 @@ static GameWindow *s_fNote = nullptr;
 static GameWindow *s_fCraters = nullptr;
 static GameWindow *s_smallCull = nullptr;
 static GameWindow *s_satFields = nullptr;
+static GameWindow *s_powerLines = nullptr;
 static GameWindow *s_nukeStyle = nullptr;		///< NUKE: CLASSIC / SUCTION (the dozer's nuke, every mode)		///< BATTLE CRATERS: every blast digs into the fixed battlefield
 static const Int kFrontUnits[] = { 200, 400, 700, 1000 };
 // DEVELOPER
@@ -306,6 +307,7 @@ static void showSettings()
 		setToggle(s_fCraters, L"CRATERS", s_settings.battleCraters);	// (the DEV page: every mode - 6/12/2026)
 		setToggle(s_smallCull, L"SKIP TINY FAR OBJECTS", s_settings.smallCull);
 		setToggle(s_satFields, L"SATELLITE GROUND", s_settings.satFields);
+		setToggle(s_powerLines, L"POWER LINES", s_settings.powerLines);
 		if (s_fNote != nullptr)
 		{
 			UnicodeString note;
@@ -455,6 +457,9 @@ static void settingsFromEnvironment()
 	// ZHE_SATFIELDS=0|1: the fields coloured by the satellite (TerrainTex GXGround_Sat*)
 	if ((v = getenv("ZHE_SATFIELDS")) != nullptr && v[0] != '\0')
 		s_settings.satFields = v[0] == '1';
+	// ZHE_POWERLINES=0|1: the power lines (pylons, poles, wires)
+	if ((v = getenv("ZHE_POWERLINES")) != nullptr && v[0] != '\0')
+		s_settings.powerLines = v[0] == '1';
 	// ZHE_FARVIEW_HIGH=0|1: SATELLITE FROM 2.6 / 4.5 km
 	if ((v = getenv("ZHE_FARVIEW_HIGH")) != nullptr && v[0] != '\0')
 		s_settings.farViewHigh = v[0] == '1';
@@ -710,6 +715,7 @@ static WindowMsgHandledType screenSystem(GameWindow *window, UnsignedInt msg, Wi
 			else if (control == s_fCraters) { s_settings.battleCraters = !s_settings.battleCraters; showSettings(); }
 			else if (control == s_smallCull) { s_settings.smallCull = !s_settings.smallCull; showSettings(); }
 			else if (control == s_satFields) { s_settings.satFields = !s_settings.satFields; showSettings(); }
+			else if (control == s_powerLines) { s_settings.powerLines = !s_settings.powerLines; showSettings(); }
 			else if (control == s_nukeStyle) { s_settings.nukeStyle = s_settings.nukeStyle == GXWorldSettings::NUKE_SUCTION ? GXWorldSettings::NUKE_CLASSIC : GXWorldSettings::NUKE_SUCTION; showSettings(); }
 			else if (control == s_cArmy) { s_settings.conquestArmy = (s_settings.conquestArmy + 1) % 3; showSettings(); }
 			else if (control == s_cEnemy) { s_settings.conquestEnemy = (s_settings.conquestEnemy + 1) % 4; showSettings(); }
@@ -939,8 +945,9 @@ static void openScreen()
 	s_debugOverlay = CodeGuiRetailButton(p, pad, at(0), half, row, "GXWorldExplore:Overlay", L"DEBUG OVERLAY",
 		L"Chunk borders on the ground, the camera's GPS and what is loaded (Ctrl+F10 in the game).");
 	s_wireframe = CodeGuiRetailButton(p, col2, at(0), half, row, "GXWorldExplore:Wireframe", L"WIREFRAME");
-	CodeGuiRetailLabel(p, pad, at(1), w - 2 * pad, row, nullptr, L"Ctrl+F9 free camera, Ctrl+F10 overlay, PgUp / PgDn tilt.");
-	CodeGuiRetailLabel(p, pad, at(2), w - 2 * pad, row, nullptr, L"Logs: ZHE_FPSLOG=1 frame times, ZHE_TRACE=1 streaming.");
+	CodeGuiRetailLabel(p, pad, at(1), w - 2 * pad, row, nullptr, L"Ctrl+F9 free camera, Ctrl+F10 overlay, PgUp / PgDn tilt. Logs: ZHE_FPSLOG=1, ZHE_TRACE=1.");
+	s_powerLines = CodeGuiRetailButton(p, pad, at(2), half, row, "GXWorldExplore:PowerLines", L"POWER LINES",
+		L"Pylons and poles where OpenStreetMap's power lines run, concrete poles along village streets, and the wires between them; a fallen pylon drops its wires. Off: plain street lamps, no lines.");
 	s_nukeStyle = CodeGuiRetailButton(p, pad, at(3), half, row, "GXWorldExplore:NukeStyle", L"NUKE",
 		L"How the dozer's nuke looks, in every mode. Classic: the mushroom. Suction: the smoke around it is drawn into a column that pushes the glowing cap up (no particle limit: dearer).");
 	// (6/12/2026, the owner: "craters on/off in DEV, and everywhere") from the FrontLine page: every mode now
@@ -988,7 +995,7 @@ static void closeScreen()
 	s_timeOfDay = s_zombieNote = s_haze = s_hazeLabel = s_hazeSlider = s_traffic = s_ambience = s_clouds = s_events = s_farView = nullptr;
 	s_zDifficulty = s_zArea = s_nukePrice = nullptr;
 	s_conquest = s_cArmy = s_cEnemy = s_cDifficulty = s_cStart = s_cRegion = s_cCounter = s_cCapLabel = s_cCapSlider = nullptr;
-	s_front = s_fUnits = s_fBases = s_fExplore = s_fNote = s_fCraters = s_nukeStyle = s_smallCull = s_satFields = nullptr;
+	s_front = s_fUnits = s_fBases = s_fExplore = s_fNote = s_fCraters = s_nukeStyle = s_smallCull = s_satFields = s_powerLines = nullptr;
 	for (Int t = 0; t < TAB_COUNT; ++t)
 		s_tabs[t] = s_pages[t] = nullptr;
 	s_starting = FALSE;

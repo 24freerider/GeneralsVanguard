@@ -4158,6 +4158,18 @@ void W3DRoadBuffer::finishStreamRoads(Bool preload)
 	else m_updateBuffers = true;
 	const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
 	sizeRoadTypeBuffers();
+	// GeneralsX @feature ZeroHourEarth 13/12/2026 (the owner: the roads cross each other instead of joining) The game lays a
+	// road that ends on another over it, its square end across the main road's lines. On the real map the main road lies on
+	// top and the lesser one goes under its edge, the same for every pair of types whatever ends where.
+	for (Int i = 0; i < m_maxRoadTypes; ++i) m_roadTypes[i].setStacking(0);
+	for (TerrainRoadType *road = TheTerrainRoads->firstRoad(); road; road = TheTerrainRoads->nextRoad(road)) {
+		for (Int i = 0; i < m_maxRoadTypes; ++i) {
+			if (m_roadTypes[i].getUniqueID() == (Int)road->getID()) {
+				m_roadTypes[i].setStacking(TerrainRoadCollection::worldRoadStacking(road->getName()));
+				break;
+			}
+		}
+	}
 	m_maxRebuildDropped = 0;
 	m_updateBuffers = true;
 	fprintf(stderr, "[GXROADS] stream pieces=%d segments=%d cap=%d full=%d preload_ms=%.1f size_ms=%.1f\n", (Int)m_streamSegments.size(),

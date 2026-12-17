@@ -32,6 +32,7 @@
 #include "W3DDevice/GameClient/GXHorizon.h"
 #include "W3DDevice/GameClient/GXFarBuildings.h"		// the real buildings past the window and in the far view
 #include "W3DDevice/GameClient/GXFarHouses.h"
+#include "W3DDevice/GameClient/GXPowerLines.h"
 #include "Common/GXDrawCost.h"	// GeneralsX @feature ZeroHourEarth ZHE_DRAWLOG
 
 #include "WW3D2/dx8wrapper.h"
@@ -902,6 +903,7 @@ void reset()
 	++s_serial;
 	GXFarBuildings::reset();
 	GXFarHouses::reset();
+	GXPowerLines::reset();
 	orbitReset();
 	{
 		std::lock_guard<std::mutex> lock(s_lock);
@@ -956,6 +958,7 @@ void setWindow(Real chunkUnits, Int cellsPerChunk, Int winCx, Int winCy)
 	s_winCy = winCy;
 	GXFarBuildings::setWindow(chunkUnits, winCx, winCy);
 	GXFarHouses::setWindow(chunkUnits, winCx, winCy);
+	GXPowerLines::setWindow(chunkUnits, winCx, winCy);
 }
 
 void submit(Int level, Int ccx, Int ccy, Int step, Int n, const float *heights, const unsigned char *cover, const Look &look)
@@ -1400,7 +1403,10 @@ void armFarLand(CameraClass *camera)
 
 void drawArmedHouses(CameraClass *camera)
 {
-	if (s_armedFarCamera != nullptr && camera == s_armedFarCamera) GXFarHouses::draw(*camera);
+	if (s_armedFarCamera != nullptr && camera == s_armedFarCamera) {
+		GXFarHouses::draw(*camera);
+		GXPowerLines::draw(*camera);		// (17/12/2026: see-through, after the opaque houses)
+	}
 }
 
 void drawArmedFarLand(CameraClass *camera)

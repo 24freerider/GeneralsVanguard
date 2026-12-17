@@ -357,6 +357,67 @@ TerrainRoadType *TerrainRoadCollection::findBridge( AsciiString name )
 }
 
 //-------------------------------------------------------------------------------------------------
+// GeneralsX @feature ZeroHourEarth 13/12/2026 The streamed world's roads (chunkgen.py ROAD_CLASSES has the same table).
+// A line's own width picks the type: the first of its name that the width reaches. `drawn` is the asphalt's width.
+//-------------------------------------------------------------------------------------------------
+namespace
+{
+struct WorldRoad { const char *name, *base; Real from, drawn; Int stacking; };
+const WorldRoad kWorldRoads[] = {
+	{ "GXMotorway", "TwoLaneDarkDotted", 40.0f, 42.0f, 10 },
+	{ "GXTrunk", "TwoLaneDarkDotted", 36.0f, 36.0f, 9 },
+	{ "GXMain", "TwoLaneDarkDotted", 0.0f, 32.0f, 8 },
+	{ "GXAvenue", "TwoLane", 27.0f, 29.0f, 7 },
+	{ "GXStreet", "TwoLane", 23.0f, 26.0f, 5 },
+	{ "GXLane", "TwoLane", 18.0f, 21.0f, 4 },
+	{ "GXDrive", "TwoLane", 0.0f, 17.0f, 3 },
+	{ "GXBaseLane", "TwoLaneDark", 0.0f, 24.0f, 4 },
+};
+}
+
+void TerrainRoadCollection::addWorldRoads()
+{
+	for( const WorldRoad &w : kWorldRoads )
+	{
+		TerrainRoadType *base = findRoad( w.base );
+		if( base == nullptr || base->getRoadWidthInTexture() <= 0.0f || findRoad( w.name ) != nullptr )
+			continue;
+		TerrainRoadType *road = newRoad( w.name );
+		road->friend_setTexture( base->getTexture() );
+		road->friend_setRoadWidthInTexture( base->getRoadWidthInTexture() );
+		road->friend_setRoadWidth( w.drawn / base->getRoadWidthInTexture() );
+	}
+}
+
+TerrainRoadType *TerrainRoadCollection::findWorldRoad( AsciiString name, Real width )
+{
+	for( const WorldRoad &w : kWorldRoads )
+	{
+		if( width < w.from || name != w.base )
+			continue;
+		TerrainRoadType *road = findRoad( w.name );
+		return road != nullptr ? road : findRoad( name );
+	}
+	return findRoad( name );
+}
+
+Int TerrainRoadCollection::worldRoadStacking( AsciiString name )
+{
+	for( const WorldRoad &w : kWorldRoads )
+	{
+		if( name == w.name )
+			return w.stacking;
+	}
+	const char *s = name.str();
+	if( name == "TrainTrack" ) return 11;
+	if( strstr( s, "Line" ) != nullptr || strstr( s, "CrossWalk" ) != nullptr ) return 12;		// paint
+	if( strstr( s, "Lane" ) != nullptr ) return 6;
+	if( name == "Cobblestone" || name == "Sidewalk4" ) return 2;
+	if( strstr( s, "Sidewalk" ) != nullptr || strstr( s, "Path" ) != nullptr ) return 0;
+	return 1;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Search the roads AND bridge lists for the name */
 //-------------------------------------------------------------------------------------------------
 TerrainRoadType *TerrainRoadCollection::findRoadOrBridge( AsciiString name )
