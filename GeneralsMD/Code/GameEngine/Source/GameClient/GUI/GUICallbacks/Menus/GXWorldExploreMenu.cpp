@@ -519,6 +519,17 @@ static Bool s_reopen = FALSE;			// TRAVEL (GXWorldStream.cpp): the main menu ope
 
 void GXWorldExploreReopen() { s_reopen = TRUE; }
 
+// (17/12/2026) SKIRMISH from the world (GXEarthSkirmish.cpp): after its match, back into the world at the same place
+static Int s_returnStep = 0;				// 1 the main menu, 2 the screen open: search, 3 the answer: in
+static Int s_returnSerial = -1;
+static GXWorldPlace s_returnPlace;
+
+void GXWorldExploreReturn(const GXWorldPlace &place)
+{
+	s_returnPlace = place;
+	s_returnStep = 1;
+}
+
 static void doSearch()
 {
 	s_askFamous = FALSE;
@@ -1105,11 +1116,46 @@ void GXWorldExploreMenuUpdate()
 		openScreen();
 		s_askFamous = TRUE;
 	}
+	if (s_returnStep == 1 && s_button != nullptr && !s_button->winIsHidden())
+	{
+		openScreen();
+		s_askFamous = FALSE;
+		s_returnStep = s_screen != nullptr ? 2 : 0;
+	}
 
 	if (s_screen == nullptr)
 		return;
 
 	const GXWorldStreamInterface::State state = TheWorldStream->getState();
+	if (s_returnStep == 2 && !s_starting && state == GXWorldStreamInterface::STATE_READY)
+	{
+		// the place's name to its first comma (the whole line of the list is not a search)
+		UnicodeString name;
+		const WideChar *text = s_returnPlace.name.str();
+		for (Int i = 0; text != nullptr && text[i] != 0 && text[i] != L','; ++i) name.concat(text[i]);
+		s_askFamous = FALSE;
+		s_returnSerial = TheWorldStream->getSearchSerial();
+		TheWorldStream->search(name);
+		s_returnStep = 3;
+	}
+	else if (s_returnStep == 3 && state == GXWorldStreamInterface::STATE_READY && TheWorldStream->getSearchSerial() != s_returnSerial)
+	{
+		s_returnStep = 0;
+		fillPlaces();
+		Int best = -1;
+		Real bestFar = 0.05f;		// (degrees: the very place, or none)
+		for (Int i = 0; i < TheWorldStream->getPlaceCount(); ++i)
+		{
+			const GXWorldPlace *p = TheWorldStream->getPlace(i);
+			const Real off = (Real)(fabs(p->lat - s_returnPlace.lat) + fabs(p->lon - s_returnPlace.lon));
+			if (off < bestFar) { bestFar = off; best = i; }
+		}
+		if (best >= 0 && s_list != nullptr)
+		{
+			GadgetListBoxSetSelected(s_list, best);
+			doStart();
+		}
+	}
 	if (s_askFamous && s_auto == 0 && !s_starting && (state == GXWorldStreamInterface::STATE_READY || state == GXWorldStreamInterface::STATE_SESSION_READY))
 	{
 		s_askFamous = FALSE;

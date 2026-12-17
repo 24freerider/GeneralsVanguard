@@ -325,5 +325,10 @@ class GameWindow;
 void GXWorldExploreMenuInit( GameWindow *parentMainMenu, GameWindow *buttonSinglePlayer );
 void GXWorldExploreMenuUpdate();
 void GXWorldExploreReopen();																	///< TRAVEL: the screen opens by itself once the main menu is back
+// (17/12/2026) SKIRMISH from the world: the locked area's match (GXWorldStream.cpp) played through the EARTH SKIRMISH screen
+// (GXEarthSkirmish.cpp), and after it back into the world (GXWorldExploreMenu.cpp)
+Int GXEarthSkirmishWindow();																	///< the arena's size set on that screen (chunks a side)
+void GXEarthSkirmishFromWorld( const GXWorldPlace &place, Int window, Int cx0, Int cy0, const std::vector<GXArenaPoint> &starts, Int mine, Int ai, Bool lobby );	///< ai: 0 easy, 1 medium, 2 hard; lobby: stay on the screen
+void GXWorldExploreReturn( const GXWorldPlace &place );
 Bool GXWorldExploreMenuSelected( GameWindow *control );			///< TRUE if `control` was our button and was handled
 void GXWorldExploreMenuShutdown();

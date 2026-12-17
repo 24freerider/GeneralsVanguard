@@ -115,6 +115,13 @@ Int s_lobbySerial = -1, s_lobbyCheck = -1;
 GameWindow *s_keep = nullptr;						///< SAVE ARENA
 Bool s_go = FALSE;											///< PLAY GAME of a saved arena: nothing to prepare
 
+// ---- (17/12/2026) SKIRMISH from the world: its match comes here, is played, and the player goes back into the world
+Int s_world = 0;												///< 0 none, 1 to the screen, 2 its slots to fill, 3 handed over, 4 back from the match
+Bool s_worldStarted = FALSE;						///< PLAY GAME went through
+Choice s_worldChoice;
+Int s_worldAi = 1;
+Bool s_worldLobby = FALSE;
+
 //-------------------------------------------------------------------------------------------------
 GameWindow *stockWindow(const char *name)
 {
@@ -1386,7 +1393,61 @@ void autoStep()
 	}
 }
 
+/// SKIRMISH from the world on this screen: its slots filled and PLAY GAME pressed; after the match, back into the world.
+/// TRUE: nothing else this frame
+Bool worldStep()
+{
+	if (!TheShell->isAnimFinished() || !TheTransitionHandler->isFinished()) return TRUE;
+	if (s_world == 4) {
+		s_world = 0;
+		s_worldStarted = FALSE;
+		GXWorldExploreReturn(s_worldChoice.place);
+		GameWindow *back = stockWindow("ButtonBack");
+		if (back != nullptr) TheWindowManager->winSendSystemMsg(s_lobby, GBM_SELECTED, (WindowMsgData)back, 0);
+		return TRUE;
+	}
+	const GXWorldStreamInterface::State state = TheWorldStream->getState();
+	if ((state != GXWorldStreamInterface::STATE_READY && state != GXWorldStreamInterface::STATE_SESSION_READY) || !TheWorldStream->arenaKnown())
+		return FALSE;
+	s_world = 3;
+	s_worldStarted = FALSE;
+	playersToStarts();
+	const SlotState ai = s_worldAi <= 0 ? SLOT_EASY_AI : s_worldAi >= 2 ? SLOT_BRUTAL_AI : SLOT_MED_AI;
+	for (Int i = 1; i < (Int)s_choice.starts.size() && i < MAX_SLOTS; ++i)
+		TheSkirmishGameInfo->getSlot(i)->setState(ai);
+	refreshLobby();
+	if (!s_worldLobby) TheWindowManager->winSendSystemMsg(s_lobby, GBM_SELECTED, (WindowMsgData)stockWindow("ButtonStart"), 0);
+	return TRUE;
+}
+
 } // namespace
+
+Int GXEarthSkirmishWindow()
+{
+	UserPreferences prefs;
+	prefs.load(GXEarthSkirmish::preferencesFile());
+	const Int window = prefs.getInt("EarthWindow", 13);
+	for (Int i = 0; i < (Int)ARRAY_SIZE(kWindows); ++i)
+		if (kWindows[i] == window) return window;
+	return 13;
+}
+
+void GXEarthSkirmishFromWorld(const GXWorldPlace &place, Int window, Int cx0, Int cy0, const std::vector<GXArenaPoint> &starts, Int mine, Int ai, Bool lobby)
+{
+	Choice c;
+	c.chosen = starts.size() >= 2;
+	c.place = place;
+	c.window = window;
+	c.cx0 = cx0;
+	c.cy0 = cy0;
+	c.starts = starts;
+	c.mine = mine >= 0 && mine < (Int)starts.size() ? mine : 0;
+	s_worldChoice = c;
+	s_worldAi = ai;
+	s_worldLobby = lobby;
+	s_world = c.chosen ? 1 : 0;
+	s_worldStarted = FALSE;
+}
 
 // ------------------------------------------------------------------------------------------------ the main menu
 void GXEarthSkirmish::mainMenuInit(GameWindow *parentMainMenu)
@@ -1443,6 +1504,15 @@ void GXEarthSkirmish::mainMenuInit(GameWindow *parentMainMenu)
 
 void GXEarthSkirmish::mainMenuUpdate()
 {
+	if (s_world == 1 && TheShell->isAnimFinished() && TheTransitionHandler->isFinished()) {
+		GameWindow *solo = TheWindowManager->winGetWindowFromId(nullptr, TheNameKeyGenerator->nameToKey("MainMenu.wnd:ButtonSinglePlayer"));
+		if (solo != nullptr && !solo->winIsHidden()) {
+			s_world = 2;
+			choose(TRUE);
+			TheShell->push("Menus/SkirmishGameOptionsMenu.wnd");
+			return;
+		}
+	}
 	if (s_auto < 0) {
 		const char *place = getenv("ZHE_EARTHSKIRMISH");
 		s_auto = place != nullptr && place[0] != '\0' && TheWorldStream != nullptr ? 1 : 0;
@@ -1486,6 +1556,8 @@ void GXEarthSkirmish::lobbyOpening()
 	UserPreferences prefs;
 	prefs.load(preferencesFile());
 	load(prefs);
+	if (s_world == 2) s_choice = s_worldChoice;						// SKIRMISH from the world
+	else if (s_world == 3 && s_worldStarted) s_world = 4;
 	// (back from a match: the very same place, to the last bit - its picture is still here)
 	if (before.chosen && s_choice.chosen && before.window == s_choice.window && before.cx0 == s_choice.cx0 && before.cy0 == s_choice.cy0 &&
 			fabs(before.place.lat - s_choice.place.lat) < 1.0e-7 && fabs(before.place.lon - s_choice.place.lon) < 1.0e-7)
@@ -1595,6 +1667,7 @@ void GXEarthSkirmish::lobbyClosed()
 	for (Int i = 0; i < 4; ++i) s_line[i] = nullptr;
 	for (Int i = 0; i < (Int)ARRAY_SIZE(s_honour); ++i) s_honour[i] = nullptr;
 	if (s_earth && TheWorldStream != nullptr) TheWorldStream->leaveArena();		// (nothing when a match takes it over)
+	if (s_world == 3 && !s_worldStarted) s_world = 0;		// (left without a match: the next screen is an ordinary one)
 }
 
 void GXEarthSkirmish::save(UserPreferences &prefs)
@@ -1670,6 +1743,7 @@ Bool GXEarthSkirmish::start()
 		return FALSE;
 	}
 	waitOpen(FALSE);
+	if (s_world == 3) s_worldStarted = TRUE;
 	return TRUE;
 }
 
@@ -1705,6 +1779,7 @@ GXEarthSkirmish::Event GXEarthSkirmish::lobbyUpdate()
 		return EVENT_START;
 	}
 	if (s_wait != nullptr) return waitUpdate();
+	if ((s_world == 2 || s_world == 4) && worldStep()) return EVENT_NONE;
 	if (s_auto >= 2) autoStep();
 	if (s_pick.panel != nullptr) {
 		pickerUpdate();

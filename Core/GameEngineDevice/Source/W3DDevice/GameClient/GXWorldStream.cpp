@@ -1011,6 +1011,21 @@ private:
 	Int m_travelX = 0, m_travelY = 0, m_travelW = 0, m_travelH = 0;
 	Bool m_travelHover = FALSE, m_travelPressed = FALSE, m_travelGo = FALSE;
 	double m_travelSince = -100.0;				///< the first press: the second within kTravelSure seconds
+	// ---- SKIRMISH from the world (17/12/2026): the locked area's match, its starts clicked on the ground, played through the
+	// EARTH SKIRMISH screen (GXEarthSkirmish.cpp); the world server makes its arena as for that screen's map
+	enum { MATCH_BUTTONS = 8, MATCH_STATUS = 8, MATCH_TEXTS = 9 + 12 };
+	struct MatchBox { Int x, y, w, h; };
+	MatchBox m_matchBox[MATCH_BUTTONS] = {};
+	DisplayString *m_matchText[MATCH_TEXTS] = {};
+	UnicodeString m_matchTextSet[MATCH_TEXTS];
+	Bool m_matchOn = FALSE, m_matchPressed = FALSE, m_matchGround = FALSE, m_matchGo = FALSE, m_matchLobby = FALSE;
+	Bool m_matchAsked = FALSE, m_matchSuggest = FALSE, m_matchOk = FALSE;
+	Int m_matchHover = -1, m_matchBad = -1;
+	Int m_matchWindow = 13, m_wmCx0 = 0, m_wmCy0 = 0;
+	Int m_matchWant = 2, m_wmMine = 0, m_matchAi = 1;
+	Int m_matchSerial = -1, m_matchCheck = -1;		///< the arena's and the starts' answers taken
+	std::vector<GXArenaPoint> m_wmStarts;		///< from the arena's corner
+	UnicodeString m_matchWhy;
 	// ---- THE SIGHTS and THE FLIGHT (13/12/2026, the owner: names in the view from above, a click and the camera is there; the
 	// zoom waits over the clouds, LOADING, till the place under it is in)
 	struct Sight
@@ -1061,6 +1076,16 @@ public:
 	static Bool lockInput(const GameMessage *msg);
 	static Bool lockButtonAt(Int x, Int y);
 	static Int travelButtonAt(Int x, Int y);	///< TRAVEL's (below)
+	static Int matchButtonAt(Int x, Int y);		///< SKIRMISH's and its panel's: which, -1 none
+	Bool matchDesigning() const { return m_matchOn && m_lockW > 0; }
+	void matchOpen();
+	void matchClose();
+	void matchAsk(Bool suggest);
+	void matchCheck();
+	void matchClick(Int button);
+	void matchGroundAt(const ICoord2D &at);
+	void drawMatch();
+	void matchLabel(Int i, const UnicodeString &text, Bool big);
 private:
 	Int m_lockX = 0, m_lockY = 0, m_lockW = 0, m_lockH = 0;		///< the button as drawn (no width: not shown)
 	Bool m_lockHover = FALSE, m_lockPressed = FALSE;
@@ -2492,7 +2517,7 @@ void GXWorldStream::beginOpen()
 void GXWorldStream::askArena(const GXWorldPlace &place, Int window, Int want, ArenaMove move, Bool here, Int cx0, Int cy0)
 {
 	pump();
-	if (!m_connected || m_active || !arenaKnown()) {
+	if (!m_connected || !arenaKnown()) {		// (17/12/2026: in the world too - SKIRMISH there)
 		m_arenaError = UnicodeString(m_connected ? L"The world server is too old for this menu." : L"The world server is not running.");
 		return;
 	}
@@ -7409,6 +7434,18 @@ void GXWorldStream::handleKeys()
 		if (TheInGameUI != nullptr) TheInGameUI->setClientQuiet(TRUE);
 		return;
 	}
+	if (m_matchGo) {
+		// SKIRMISH: the match goes to the EARTH SKIRMISH screen, out of this world as TRAVEL goes
+		m_matchGo = FALSE;
+		GXEarthSkirmishFromWorld(m_openPlace, m_matchWindow, m_wmCx0, m_wmCy0, m_wmStarts, m_wmMine, m_matchAi, m_matchLobby);
+		wsLog("skirmish from the world: arena %d chunks at %d,%d, %d starts", m_matchWindow, m_wmCx0, m_wmCy0, (Int)m_wmStarts.size());
+		matchClose();
+		if (TheRecorder != nullptr && TheRecorder->getMode() == RECORDERMODETYPE_RECORD) TheRecorder->stopRecording();
+		TheGameLogic->setGamePaused(FALSE);
+		TheGameLogic->exitGame();
+		if (TheInGameUI != nullptr) TheInGameUI->setClientQuiet(TRUE);
+		return;
+	}
 	if (m_freeCamera && TheTacticalView != nullptr && !ctrl) {
 		const Real step = 1.5f * 3.14159265f / 180.0f;
 		if (GXWorldKeyDown(GXKEY_PAGE_UP)) TheTacticalView->setPitch(TheTacticalView->getPitch() + step);
@@ -10443,6 +10480,9 @@ void GXWorldStream::onGameEnded()
 	m_lockW = 0;
 	m_travelPressed = m_travelHover = m_travelGo = FALSE;
 	m_travelW = 0;
+	m_matchOn = m_matchPressed = m_matchGround = m_matchGo = m_matchAsked = FALSE;
+	m_matchHover = -1;
+	for (Int i = 0; i < MATCH_BUTTONS; ++i) m_matchBox[i].w = 0;
 	m_travelSince = -100.0;
 	clearSights();
 	m_sightsRid = 0; m_sightsHave = m_sightsOpen = FALSE; m_sightsAskedAt = -100.0;
@@ -11418,6 +11458,309 @@ void GXWorldStream::drawTravel()
 	m_travelText->draw(m_travelX + icon + 18, m_travelY + (m_travelH - th) / 2, 0xFFFFFFFF, 0xFF000000);
 }
 
+// ---- SKIRMISH FROM THE WORLD (17/12/2026) -------------------------------------------------------------------------------
+// Under TRAVEL while the area is locked. On: the arena (as big as the EARTH SKIRMISH screen has it, round the locked area)
+// is asked of the world server as that screen asks for it; its border and the bases' squares are drawn on the ground, a
+// click on the ground puts a start there or takes one away, and the server says whether they make a match. PLAY hands it
+// to the EARTH SKIRMISH screen, which plays it as its own; after the match the player is back in this world.
+static const Int kMatchMost = 12;									// as the world server (skirmish.py, MOST)
+static const Int kMatchWants[] = { 2, 3, 4, 5, 6, 8 };
+static const WideChar *const kMatchAi[] = { L"EASY", L"MEDIUM", L"HARD" };
+
+Int GXWorldStream::matchButtonAt(Int x, Int y)
+{
+	const GXWorldStream *self = static_cast<const GXWorldStream *>(TheWorldStream);
+	if (self == nullptr || !self->m_active || self->m_lockW <= 0) return -1;
+	for (Int i = 0; i < MATCH_BUTTONS; ++i) {
+		const MatchBox &b = self->m_matchBox[i];
+		if (b.w > 0 && x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return i;
+	}
+	return -1;
+}
+
+void GXWorldStream::matchOpen()
+{
+	if (!m_lockOn) {
+		if (TheInGameUI != nullptr) TheInGameUI->message(UnicodeString(L"SKIRMISH: lock the area first."));
+		return;
+	}
+	if (!arenaKnown()) {
+		if (TheInGameUI != nullptr) TheInGameUI->message(UnicodeString(L"SKIRMISH: the world server is too old."));
+		return;
+	}
+	m_matchWindow = GXEarthSkirmishWindow();
+	m_wmCx0 = m_winCx + m_lockCx - m_matchWindow / 2;
+	m_wmCy0 = m_winCy + m_lockCy - m_matchWindow / 2;
+	m_matchOn = TRUE;
+	m_wmStarts.clear();
+	m_wmMine = 0;
+	m_matchOk = FALSE;
+	m_matchBad = -1;
+	m_matchSerial = m_arena.serial;
+	m_matchCheck = getCheck().serial;
+	matchAsk(TRUE);
+	wsLog("skirmish: arena %d chunks at %d,%d asked", m_matchWindow, m_wmCx0, m_wmCy0);
+}
+
+void GXWorldStream::matchClose()
+{
+	m_matchOn = m_matchAsked = m_matchGround = FALSE;
+	m_wmStarts.clear();
+	// (the server's arena is let go with the world: M_CLOSE here would close the world too)
+}
+
+void GXWorldStream::matchAsk(Bool suggest)
+{
+	askArena(m_openPlace, m_matchWindow, suggest ? m_matchWant : 0, GXWorldStreamInterface::ARENA_STAYS, TRUE, m_wmCx0, m_wmCy0);
+	m_matchAsked = TRUE;
+	m_matchSuggest = suggest;
+	m_matchOk = FALSE;
+	m_matchWhy = UnicodeString(L"The world server reads the arena...");
+}
+
+void GXWorldStream::matchCheck()
+{
+	m_matchOk = FALSE;
+	m_matchBad = -1;
+	if (m_wmStarts.size() < 2) {
+		m_matchWhy = UnicodeString(L"Click the ground: at least 2 starts (a click on a start takes it away).");
+		return;
+	}
+	if (!arenaAtServer()) {
+		m_matchWhy = UnicodeString(L"The arena is not at the server: SUGGEST again.");
+		return;
+	}
+	checkStarts(m_wmStarts);
+	m_matchWhy = UnicodeString(L"The world server checks the starts...");
+}
+
+void GXWorldStream::matchClick(Int button)
+{
+	if (button == 0) {
+		if (m_matchOn) matchClose();
+		else matchOpen();
+		return;
+	}
+	if (!m_matchOn) return;
+	switch (button) {
+		case 1:					// SUGGEST
+			matchAsk(TRUE);
+			break;
+		case 2: {				// BASES
+			Int k = 0;
+			while (k < (Int)ARRAY_SIZE(kMatchWants) && kMatchWants[k] != m_matchWant) ++k;
+			m_matchWant = kMatchWants[(k + 1) % (Int)ARRAY_SIZE(kMatchWants)];
+			break;
+		}
+		case 3:					// YOUR START
+			if (!m_wmStarts.empty()) m_wmMine = (m_wmMine + 1) % (Int)m_wmStarts.size();
+			break;
+		case 4:					// AI
+			m_matchAi = (m_matchAi + 1) % 3;
+			break;
+		case 5:					// PLAY
+		case 6:					// MORE OPTIONS: the screen stays
+			if (m_wmStarts.size() < 2 || m_matchAsked) break;
+			if (button == 5 && !m_matchOk) {
+				if (TheInGameUI != nullptr) TheInGameUI->message(m_matchWhy);
+				break;
+			}
+			m_matchLobby = button == 6;
+			m_matchGo = TRUE;
+			break;
+		case 7:					// CANCEL
+			matchClose();
+			break;
+	}
+}
+
+void GXWorldStream::matchGroundAt(const ICoord2D &at)
+{
+	const GXArena &a = m_arena;
+	if (!m_matchOn || m_matchAsked || !a.valid || a.cx0 != m_wmCx0 || a.cy0 != m_wmCy0 || TheTacticalView == nullptr) return;
+	ICoord2D pixel = at;
+	Coord3D w;
+	if (!TheTacticalView->screenToTerrain(&pixel, &w)) return;
+	const Real cu = m_n * MAP_XY_FACTOR;
+	const Real x = w.x - (Real)(m_wmCx0 - m_winCx) * cu, y = w.y - (Real)(m_wmCy0 - m_winCy) * cu;
+	for (size_t i = 0; i < m_wmStarts.size(); ++i) {
+		const Real dx = m_wmStarts[i].x - x, dy = m_wmStarts[i].y - y;
+		if (fabsf(dx) < a.base * 0.5f && fabsf(dy) < a.base * 0.5f) {
+			m_wmStarts.erase(m_wmStarts.begin() + i);
+			if (m_wmMine >= (Int)m_wmStarts.size() || m_wmMine > (Int)i) m_wmMine = m_wmMine > 0 ? m_wmMine - 1 : 0;
+			matchCheck();
+			return;
+		}
+	}
+	if (x < 0.0f || y < 0.0f || x > a.side || y > a.side) {
+		if (TheInGameUI != nullptr) TheInGameUI->message(UnicodeString(L"SKIRMISH: that is outside the arena."));
+		return;
+	}
+	if ((Int)m_wmStarts.size() >= kMatchMost) return;
+	GXArenaPoint p;
+	p.x = x;
+	p.y = y;
+	m_wmStarts.push_back(p);
+	matchCheck();
+}
+
+void GXWorldStream::matchLabel(Int i, const UnicodeString &text, Bool big)
+{
+	if (m_matchText[i] == nullptr) {
+		m_matchText[i] = TheDisplayStringManager->newDisplayString();
+		if (m_matchText[i] == nullptr) return;
+		m_matchText[i]->setFont(TheFontLibrary->getFont(AsciiString("Arial"), big ? 14 : 12, TRUE));
+	}
+	if (m_matchTextSet[i] != text) {
+		m_matchTextSet[i] = text;
+		m_matchText[i]->setText(text);
+	}
+}
+
+/// A line on the ground, its height read every 60 units
+static void matchGroundLine(Real x0, Real y0, Real x1, Real y1, UnsignedInt color, Real width)
+{
+	const Real dx = x1 - x0, dy = y1 - y0;
+	const Int n = (Int)(sqrtf(dx * dx + dy * dy) / 60.0f) + 1;
+	ICoord2D last;
+	Bool hasLast = FALSE;
+	for (Int k = 0; k <= n; ++k) {
+		Coord3D w;
+		w.x = x0 + dx * (Real)k / (Real)n;
+		w.y = y0 + dy * (Real)k / (Real)n;
+		w.z = TheTerrainLogic->getGroundHeight(w.x, w.y) + 3.0f;
+		ICoord2D at;
+		const Bool seen = TheTacticalView->worldToScreenTriReturn(&w, &at) == View::WTS_INSIDE_FRUSTUM;
+		if (seen && hasLast) TheDisplay->drawLine(last.x, last.y, at.x, at.y, width, color);
+		last = at;
+		hasLast = seen;
+	}
+}
+
+static void matchGroundBox(Real x0, Real y0, Real x1, Real y1, UnsignedInt color, Real width)
+{
+	matchGroundLine(x0, y0, x1, y0, color, width);
+	matchGroundLine(x1, y0, x1, y1, color, width);
+	matchGroundLine(x1, y1, x0, y1, color, width);
+	matchGroundLine(x0, y1, x0, y0, color, width);
+}
+
+void GXWorldStream::drawMatch()
+{
+	for (Int i = 0; i < MATCH_BUTTONS; ++i) m_matchBox[i].w = 0;
+	if (m_travelW <= 0) return;
+	if (m_matchOn && !m_lockOn) matchClose();		// (unlocked: the arena is gone)
+	// the answers
+	const GXArena &a = m_arena;
+	if (m_matchOn && m_matchAsked) {
+		if (a.serial != m_matchSerial && a.valid && a.cx0 == m_wmCx0 && a.cy0 == m_wmCy0 && a.window == m_matchWindow) {
+			m_matchSerial = a.serial;
+			m_matchAsked = FALSE;
+			if (m_matchSuggest || m_wmStarts.empty()) {
+				m_wmStarts = a.suggested;
+				m_wmMine = 0;
+			}
+			if (m_matchSuggest && (Int)a.suggested.size() < m_matchWant && TheInGameUI != nullptr) {
+				UnicodeString text;
+				text.format(L"SKIRMISH: only %d bases fit here.", (Int)a.suggested.size());
+				TheInGameUI->message(text);
+			}
+			matchCheck();
+		} else if (!m_arenaBusy) {
+			m_matchAsked = FALSE;
+			m_matchWhy = m_arenaError.isEmpty() ? UnicodeString(L"The world server did not answer: SUGGEST again.") : m_arenaError;
+		} else {
+			const UnicodeString doing = getArenaStatus();
+			if (!doing.isEmpty()) m_matchWhy = doing;
+		}
+	}
+	const GXArenaCheck &check = getCheck();
+	if (m_matchOn && check.serial != m_matchCheck) {
+		m_matchCheck = check.serial;
+		if (!m_matchAsked && m_wmStarts.size() >= 2) {
+			m_matchOk = check.ok;
+			m_matchBad = check.bad;
+			m_matchWhy = check.ok ? UnicodeString(L"The starts make a match: PLAY.") : check.why;
+		}
+	}
+
+	// the buttons, under TRAVEL and as wide as it
+	const Bool big = TheDisplay->getHeight() >= 1000;
+	const Int sw = (Int)TheDisplay->getWidth();
+	UnicodeString text[MATCH_BUTTONS];
+	text[0] = UnicodeString(m_matchOn ? L"SKIRMISH: ON" : L"SKIRMISH");
+	text[1].format(L"SUGGEST %d STARTS", m_matchWant);
+	text[2].format(L"BASES WANTED: %d", m_matchWant);
+	if (m_wmStarts.empty()) text[3] = UnicodeString(L"YOUR START: -");
+	else text[3].format(L"YOUR START: %d", m_wmMine + 1);
+	text[4].format(L"AI: %ls", kMatchAi[m_matchAi]);
+	text[5] = UnicodeString(L"PLAY");
+	text[6] = UnicodeString(L"MORE OPTIONS");
+	text[7] = UnicodeString(L"CANCEL");
+	const Int shown = m_matchOn ? MATCH_BUTTONS : 1;
+	Int width = m_travelW;
+	for (Int i = 0; i < shown; ++i) {
+		matchLabel(i, text[i], big);
+		if (m_matchText[i] == nullptr) return;
+		Int tw = 0, th = 0;
+		m_matchText[i]->getSize(&tw, &th);
+		if (tw + 24 > width) width = tw + 24;
+	}
+	Int y = m_travelY + m_travelH + 6;
+	for (Int i = 0; i < shown; ++i) {
+		MatchBox &b = m_matchBox[i];
+		b.w = width;
+		b.h = m_travelH;
+		b.x = sw - width - 10;
+		b.y = y;
+		y += b.h + (i == 0 ? 10 : 4);
+		const Bool off = (i == 5 && !m_matchOk) || ((i == 5 || i == 6) && (m_wmStarts.size() < 2 || m_matchAsked)) || (i == 1 && m_matchAsked);
+		const Bool lit = (i == 0 && m_matchOn) || (i == 5 && m_matchOk);
+		const UnsignedInt line = off ? 0xFF707070 : lit ? 0xFFFFC040 : 0xFF6E8A58;
+		TheDisplay->drawFillRect(b.x, b.y, b.w, b.h, lit ? 0xD0503810 : m_matchHover == i && !off ? 0xD0344A24 : 0xB0101810);
+		TheDisplay->drawOpenRect(b.x, b.y, b.w, b.h, 1.0f, line);
+		Int tw = 0, th = 0;
+		m_matchText[i]->getSize(&tw, &th);
+		m_matchText[i]->draw(b.x + (b.w - tw) / 2, b.y + (b.h - th) / 2, off ? 0xFFA0A0A0 : 0xFFFFFFFF, 0xFF000000);
+	}
+	if (!m_matchOn) return;
+	// what the server says, under them (right aligned)
+	matchLabel(MATCH_STATUS, m_matchWhy, big);
+	if (m_matchText[MATCH_STATUS] != nullptr) {
+		Int tw = 0, th = 0;
+		m_matchText[MATCH_STATUS]->getSize(&tw, &th);
+		TheDisplay->drawFillRect(sw - tw - 18, y, tw + 8, th + 6, 0xB0101810);
+		m_matchText[MATCH_STATUS]->draw(sw - tw - 14, y + 3, m_matchOk ? 0xFF90FF90 : 0xFFFFE0A0, 0xFF000000);
+	}
+
+	// on the ground: the arena's border, each base's square (green: it does; red: it does not), its number
+	if (TheTacticalView == nullptr || TheTerrainLogic == nullptr || !a.valid || a.cx0 != m_wmCx0 || a.cy0 != m_wmCy0) return;
+	const Real cu = m_n * MAP_XY_FACTOR, ox = (Real)(m_wmCx0 - m_winCx) * cu, oy = (Real)(m_wmCy0 - m_winCy) * cu;
+	matchGroundBox(ox, oy, ox + a.side, oy + a.side, 0xE0FFC040, 3.0f);
+	const Real half = a.base * 0.5f;
+	for (Int i = 0; i < (Int)m_wmStarts.size() && i < kMatchMost; ++i) {
+		const GXArenaPoint &p = m_wmStarts[i];
+		const Bool bad = m_matchBad == i || !a.fits(p.x, p.y);
+		const UnsignedInt color = bad ? 0xF0FF4040 : m_matchOk ? 0xF040FF40 : 0xF0E0E0E0;
+		matchGroundBox(ox + p.x - half, oy + p.y - half, ox + p.x + half, oy + p.y + half, color, i == m_wmMine ? 4.0f : 2.0f);
+		Coord3D w;
+		w.x = ox + p.x;
+		w.y = oy + p.y;
+		w.z = TheTerrainLogic->getGroundHeight(w.x, w.y) + 20.0f;
+		ICoord2D at;
+		if (TheTacticalView->worldToScreenTriReturn(&w, &at) != View::WTS_INSIDE_FRUSTUM) continue;
+		UnicodeString label;
+		if (i == m_wmMine) label.format(L"%d  YOU", i + 1);
+		else label.format(L"%d  AI", i + 1);
+		matchLabel(MATCH_STATUS + 1 + i, label, TRUE);
+		DisplayString *d = m_matchText[MATCH_STATUS + 1 + i];
+		if (d == nullptr) continue;
+		Int tw = 0, th = 0;
+		d->getSize(&tw, &th);
+		d->draw(at.x - tw / 2, at.y - th / 2, color, 0xFF000000);
+	}
+}
+
 // ---- THE SIGHTS AND THE FLIGHT ------------------------------------------------------------------------------------------
 static const char *kPreferences = "OpenWorld.ini";	///< the player's own switches, in the game's user folder
 static const Real kSightsFrom = 4500.0f;			///< the names show from this height up (the camera's units)
@@ -11843,9 +12186,34 @@ Bool GXWorldStream::lockInput(const GameMessage *msg)
 	if (self->sightsInput(type, at)) return TRUE;
 	if (self->m_lockW <= 0) return FALSE;
 	const Bool on = lockButtonAt(at.x, at.y), travel = travelButtonAt(at.x, at.y) != 0;
+	const Int match = matchButtonAt(at.x, at.y);
 	self->m_lockHover = on;
 	self->m_travelHover = travel;
+	self->m_matchHover = match;
 	if (type == GameMessage::MSG_RAW_MOUSE_POSITION) return FALSE;
+	if (match >= 0 || self->m_matchPressed) {		// (SKIRMISH and its panel: as TRAVEL)
+		if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN) {
+			self->m_matchPressed = match >= 0;
+			if (match >= 0) {
+				self->matchClick(match);
+				return TRUE;
+			}
+		} else {
+			if (type != GameMessage::MSG_RAW_MOUSE_LEFT_DRAG && type != GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP) self->m_matchPressed = FALSE;
+			return TRUE;
+		}
+	}
+	if (self->matchDesigning() && !on && !travel) {		// the ground: a start placed, or taken away
+		if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN) {
+			self->m_matchGround = TRUE;
+			self->matchGroundAt(at);
+			return TRUE;
+		}
+		if (self->m_matchGround || type == GameMessage::MSG_RAW_MOUSE_LEFT_CLICK || type == GameMessage::MSG_RAW_MOUSE_LEFT_DOUBLE_CLICK) {
+			if (type != GameMessage::MSG_RAW_MOUSE_LEFT_DRAG && type != GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP) self->m_matchGround = FALSE;
+			return TRUE;
+		}
+	}
 	if (travel || self->m_travelPressed) {		// (TRAVEL: taken from the press to the click, as LOCK's)
 		if (type == GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN) {
 			self->m_travelPressed = travel;
@@ -11908,6 +12276,7 @@ void GXWorldStream::drawLock()
 	TheDisplay->drawFillRect(ix + 3 + side + bow - 2, bt, 2, state == 2 ? by - bt : (by - bt) / 2 + 1, line);
 	m_lockText->draw(m_lockX + icon + 18, m_lockY + (h - th) / 2, 0xFFFFFFFF, 0xFF000000);
 	drawTravel();
+	drawMatch();
 	// the border, fading
 	const double shown = wsNow() - m_lockSince;
 	if (!m_lockOn || shown > kLockShownSeconds || TheTacticalView == nullptr || TheTerrainLogic == nullptr) return;
@@ -11935,7 +12304,12 @@ void GXWorldStream::drawLock()
 	}
 }
 
-Bool GXWorldLockButtonAt(Int x, Int y) { return GXWorldStream::lockButtonAt(x, y) || GXWorldStream::travelButtonAt(x, y) != 0; }		// (GXTerrainWork::input)
+Bool GXWorldLockButtonAt(Int x, Int y)		// (GXTerrainWork::input: SKIRMISH's starts take every click)
+{
+	const GXWorldStream *self = static_cast<const GXWorldStream *>(TheWorldStream);
+	return GXWorldStream::lockButtonAt(x, y) || GXWorldStream::travelButtonAt(x, y) != 0 || GXWorldStream::matchButtonAt(x, y) >= 0 ||
+		(self != nullptr && self->matchDesigning());
+}		// (GXTerrainWork::input)
 
 // ------------------------------------------------------------------------------------------------ overlay
 /** Ctrl+F10 (or the menu's Debug overlay): the chunk borders on the ground - the middle chunk yellow - and a few
